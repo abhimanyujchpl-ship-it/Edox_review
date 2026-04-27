@@ -1,0 +1,86 @@
+:root{
+  --vfx-bg0:#F6F7FB;
+  --vfx-ink:#0B1020;
+  --vfx-glass: #FFFFFF;
+  --vfx-border: #E6EBF2;
+  --vfx-accentA: #1D4ED8;
+  --vfx-accentB: #0F766E;
+  --vfx-accentC: #F97316;
+}
+
+.vfx-root{
+  height:100vh;
+  background:
+    radial-gradient(900px 520px at 18% 6%, rgba(29,78,216,.07), transparent 62%),
+    linear-gradient(180deg, #F8FAFF 0%, #F4F6FB 100%);
+  position:relative;
+  overflow:hidden;
+}
+
+.vfx-noise{
+  display:none;
+}
+
+.vfx-blobs{
+  display:none;
+}
+
+.vfx-blob{
+  position:absolute;
+  width:520px;
+  height:520px;
+  border-radius: 999px;
+  filter: blur(34px) saturate(1.0);
+  opacity: .35;
+  transform: translate3d(0,0,0);
+  animation: vfxFloat 18s ease-in-out infinite;
+}
+
+.vfx-blob.a{ left:6%; top:6%; background: radial-gradient(circle at 30% 30%, rgba(46,90,158,.62), rgba(46,90,158,.05) 62%, transparent 74%); animation-duration: 20s; }
+.vfx-blob.b{ right:4%; top:10%; background: radial-gradient(circle at 35% 35%, rgba(106,93,140,.60), rgba(106,93,140,.05) 62%, transparent 74%); animation-duration: 22s; animation-delay: -6s;}
+.vfx-blob.c{ right:18%; bottom:6%; background: radial-gradient(circle at 35% 35%, rgba(138,151,176,.55), rgba(138,151,176,.05) 62%, transparent 74%); animation-duration: 26s; animation-delay: -10s;}
+
+@keyframes vfxFloat{
+  0%{ transform: translate3d(0,0,0) scale(1); }
+  50%{ transform: translate3d(70px,-40px,0) scale(1.06); }
+  100%{ transform: translate3d(0,0,0) scale(1); }
+}
+
+.vfx-surface{
+  position:relative;
+  z-index:1;
+}
+
+.vfx-pop{
+  animation: vfxPop 520ms cubic-bezier(.2,.9,.2,1) both;
+}
+@keyframes vfxPop{
+  0%{ opacity:0; transform: translateY(14px) scale(.98); filter: blur(2px); }
+  100%{ opacity:1; transform: translateY(0) scale(1); filter: blur(0); }
+}
+
+.vfx-card:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(16, 24, 40, 0.10);
+  border-color: rgba(29,78,216,0.14);
+}
+
+.vfx-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  padding:10px 12px;
+  border-radius: 999px;
+  background: rgba(255,255,255,0.55);
+  border: 1px solid rgba(255,255,255,0.5);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.vfx-gradientText{
+  color: var(--vfx-accentA);
+}
+
+@media (prefers-reduced-motion: reduce){
+  .vfx-blob, .vfx-pop { animation: none !important; }
+}

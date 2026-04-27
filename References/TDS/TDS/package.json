@@ -1,0 +1,19 @@
+{
+  "name": "tds-reconciliation",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "npm -w backend run dev",
+    "dev:ai": "powershell -ExecutionPolicy Bypass -File .\\ai_service\\run-ai.ps1",
+    "dev:worker": "npm -w backend run worker",
+    "dev:frontend": "npm -w frontend run dev",
+    "build": "npm -w backend run build && npm -w frontend run build"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "@types/node": "^25.6.0"
+  }
+}

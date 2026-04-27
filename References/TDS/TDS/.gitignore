@@ -1,0 +1,16 @@
+node_modules
+.DS_Store
+dist
+build
+.env
+.env.*
+uploads
+tmp
+*.log
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
