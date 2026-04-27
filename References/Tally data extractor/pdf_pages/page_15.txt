@@ -1,0 +1,66 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+18 Revenue from operations
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Lease rent incomeIncome from leasing 850.87                           750.99                              
+Revenue from contract with customers:
+Asset management incomeProperty maintenance services 202.75                           171.50                              
+Other operating incomeOther operating revenues (refer note A below) 18.83                            6.66                                  
+1,072.45                       929.15                              
+A. Other operating revenues
+Power and fuel (net)Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+DG Power Charges - RioPower charges income * 3.11                               3.57                                  
+Water charges incomeWater charges income 15.72                             3.09                                  
+18.83                            6.66                                  
+(i) Reconciliation of  the amount of revenue recognised in the statement of profit & loss with the contracted price
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Revenue as per contracted price 221.58                          178.16                              
+Adjustments -                                -                                    
+Revenue from contract with customers 221.58                          178.16                              
+(ii) Timing of transfer of goods or services
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Revenue recognised over a period of time 218.47                          174.59                              
+Revenue recognised at a point of time 3.11                               3.57                                   
+Total revenue from contracts with customers 221.58                          178.16                              
+(iii) Contract Balances
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Trade receivables 15.25                            18.58                                
+Performance Obligation
+* Power charges income is net of power and fuel expenses reimbursed by the tenants aggregating to INR 125.60 million (31 December 2024: INR
+96.59 million)
+Contract asset is the right to consideration in exchange for goods or services transferred to the customer. Contract assets (unbilled receivables) are
+transferred to receivables when the rights become unconditional and contract liabilities are recognised as and when the performance obligation is
+satisfied.
+The performance obligation of the company in case of maintenance service income and other operating income is satisfied over-time. The company
+raises invoices as per the terms of the contract, upon which the payment is due to be made by the customers.
+As per the terms of the service contracts with the customers, the company has right to consideration from customers in an amount that directly
+corresponds with the value to the customers of the company's performance obligation completed till date. Accordingly, the company has used the
+practical expedient under Ind AS 115 'Revenue from contracts with customers' and has disclosed information relating to performance obligations to
+the extent required under Ind AS 115. The entire revenue is earned from the customers located in India.

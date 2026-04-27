@@ -1,0 +1,94 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+4 Investment property (continued)
+Note 1
+Description of Property  Gross 
+carrying 
+value (Rs. 
+in 
+millions) 
+ Held in name 
+of  
+ Whether 
+promoter, 
+director or 
+their relative 
+or employee 
+ Period held – 
+indicate range, 
+where 
+appropriate 
+ Reason for not 
+being held in the 
+name of 
+Company 
+Freehold land 2,375.05  
+Building 3,334.44  
+Income and expenditure related to investment property
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 
+2024 (Refer note 2) 
+Rental income derived from investment properties (including maintenance income) 1,053.62                        922.49                            
+Less: Direct operating expenses (including repairs and maintenance) generating rental income (149.02)                          (169.83)                          
+Profit arising from investment properties before depreciation and indirect expenses 904.60                           752.66                            
+Depreciation on investment properties (90.49)                            (90.41)                            
+Profit arising from investment properties before indirect expenses 814.11                           662.25                            
+Fair valuation and other information
+Fair Value  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+ Fair value of investment property 19,064.70                                             18,453.97 
+Description of valuation techniques used and key inputs to valuation on investment properties:
+Property Valuation 
+technique Significant unobservable Inputs
+ As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Estimated rental value per sq.ft. per month 115.00                           115.00                            
+Rent growth p.a. 5.00% 5.00%
+Long-term vacancy rate 2.00% 2.00%
+Discount rate 11.50% 11.75%
+Investment properties pledged as security
+Details of investment properties pledged are as per note 14
+The company has pledged its investment property in relation to borrowings as detailed in note 13. The Company has no contractual obligations to purchase, construct or
+develop investment properties. The Company has an obligation for repairs and maintenance of investment properties under lease arrangements as at Balance Sheet date.
+The fair value of investment properties is based on discounted cash flows and classified as level 3 fair value in the fair value hierarchy due to the use of unobservable
+inputs. There has been no change in valuation techniques used since prior years.
+The fair value of investment property has been determined by external, independent property valuer having appropriate recognised professional qualification, recent
+experience in the location and category of the property being valued and is a registered valuer as defined under rule 2 of Companies (Registered Valuers and Valuation)
+Rules, 2017. The Components have obtained independent valuation for its investment property at each balance sheet date and fair value measurements are categorised
+as level 3 measurement in the fair value hierarchy.
+ DCF 
+method 
+(refer 
+below) 
+Office Properties
+The title deeds of immovable properties (other than properties where the Company is the lessee and the lease agreements are duly executed in favour of the lessee)
+included in investment properties are held in the name of the Company. Immovable properties of land and buildings whose title deeds have been pledged as security for
+loans, are held in the name of the Company. Certain title deeds of the immovable Properties, in the nature of freehold land & buildings, as indicated in the below
+mentioned cases which were acquired pursuant to a Scheme of Amalgamation approved by National Company Law Tribunal's (NCLT) Order dated October 22, 2024,
+are not individually held in the name of the Company, however the Company is in the process of registering the deed of merger.
+Bagmane 
+Developers 
+Private Limited
+No July 01, 2024  As explained 
+above 
+The duration of the cash flows and the specific timing of inflows and outflows are determined by events such as rent reviews and lease renewal. The appropriate
+duration is typically driven by market behaviour that is a characteristic of the class of real estate property. Periodic cash flow is typically estimated as gross income less
+vacancy, non-recoverable expenses, collection losses, lease incentives, maintenance cost, agent and commission costs and other operating and management expenses.
+The series of periodic net operating income, along with an estimate of the terminal value anticipated at the end of the projection period, is then discounted.
+Under the DCF method, fair value is estimated using assumptions regarding the benefits and liabilities of ownership over the asset’s life including an exit or terminal
+value. This method involves the projection of a series of cash flows on a real estate property interest. To this projected cash flow series, a market-derived discount rate
+is applied to establish the present value of the income stream associated with the asset. The exit yield is normally separately determined and differs from the discount
+rate.

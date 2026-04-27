@@ -1,0 +1,87 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+33 Financial ratios (continued)
+(d) Trade receivables turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Revenue from operations (A) 1,072.45                     1,258.05                   
+Average Trade Receivables (B) = [(opening + closing) /2] 20.98                          72.48                        
+Trade receivables turnover ratio (C) = (A)/(B) 51.12                          17.36                        
+% change from previous year 194.50%                     
+Reason for variance: Change in ratio is mainly on account of decrease in trade receivables.
+(e) Trade payables turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Total expenses* (A) 201.11                        280.23                      
+Average Trade Payables (B) = [(opening + closing) /2] 47.14                          34.91                        
+Trade payables turnover ratio (C) = (A)/(B) 4.27                            8.03                          
+% change from previous year (46.85%)                     
+* Excludes finance cost, depreciation and amortisation expenses
+Reason for variance: Change in ratio is mainly on account of 9 months total expenses as compared to 12 months total expenses for the previous year.
+(f) Net capital turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Revenue from operations (A) 1,072.45                     1,258.05                   
+Average working Capital (B) (1,531.89)                    (1,340.71)                 
+Net capital turnover ratio (C) = (A)/(B) (0.70)                           (0.94)                        
+% change from previous year (25.39%)                     
+Reason for variance: Change in ratio is mainly on account of 9 months revenue from operations as compared to 12 months revenue from operations for the previous year.
+(g) Net profit ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax* (A) 349.31                        327.54                      
+Revenue from operations (B) 1,072.45                     1,258.05                   
+Net profit [%] (C) = (A)/(B)*100 32.57% 26.04%
+% change from previous year 25.10%                       
+* represents total comprehensive income
+Reason for variance: Change in ratio is mainly on account of increase in profit after tax for current period as compared to the previous year.
+(h) Return on capital employed
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax (A) 349.31                        327.54                      
+Adjustments
+        Add: Total tax expense (B) 138.39                        94.14                        
+        Add: Finance costs (C) 304.43                        449.13                      
+Earnings before interest and tax (D) = (A) + (B) + (C) 792.13                        870.81                      
+Total equity (E) 1,280.25                     930.94                      
+Current and Non-current borrowings (F) 3,982.41                     5,015.74                   
+Capital Employed (G) = (E) + (F) 5,262.66                     5,946.68                   
+Return on capital employed [%] (H) = (D) / (G) *100 15.05% 14.64%
+% change from previous year 2.79%                         
+(i) Return on equity ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Net Profit after tax* (A) 349.31                        327.54                      
+Average shareholder’s equity (B) = [(opening + closing) /2] 1,105.60                     2,678.13                   
+Return on equity [%] (C) = (A)/(B ) *100 31.59% 12.23%
+% change from previous year 158.33%                     
+* represents total comprehensive income
+Reason for variance: Change in ratio is mainly on account of decrease in equity compared to previous year.
+(j) Inventory turnover ratio - Not applicable
+(k) Return on investment - Not applicable

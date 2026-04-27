@@ -1,0 +1,24 @@
+# Dependencies
+**/node_modules/
+
+# Python cache and virtual envs
+**/__pycache__/
+*.pyc
+**/.venv/
+venv/
+
+# Environment files
+**/.env
+**/.env.*
+!**/.env.example
+
+# Build outputs
+**/dist/
+**/build/
+**/bin/
+**/obj/
+**/.dotnet/
+**/*.tsbuildinfo
+
+# Nested repository (keep out of parent repo history)
+References/TDS/TDS/

@@ -1,0 +1,51 @@
+Company Name
+CIN: 
+Interim Statement of Cash Flows for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+Particulars Note For the nine months 
+ended 31 December 
+2025 (Audited)
+ For the nine months 
+ended 31 December 
+2024 (Refer note 2) 
+Cash flow from operating activities
+Profit before tax
+Adjustments to reconcile profit before tax to net cashflows
+Depreciation expense
+Finance costs
+Interest income
+Allowance for credit loss
+Working capital changes:
+Changes in trade receivables
+Changes in other financial assets
+Changes in other assets
+Changes in trade payables
+Changes in other financial liabilities
+Changes in other liabilities
+Changes in provisions
+1,472.98                         1,344.57                        
+Income taxes (paid)/refund, net (133.62)                           (73.02)                            
+Net cash flows from/(used in) operating activities (A) 1,339.36                         1,271.55                        
+Cash flows from investing activities
+(49.17)                             (801.20)                          
+Investment in bank deposits (original maturity of more than three months) -                                  16.80                             
+Interest received 1.91                                -                                 
+Net cash flows from /(used in) investing activities (B) (47.26)                             (784.40)                          
+Cash flows from financing activities
+Proceeds from borrowings -                                  3,250.19                        
+Repayment of borrowings (345.63)                           (281.82)                          
+Finance cost paid (265.40)                           (297.64)                          
+Net cash flows from /(used in) financing activities (C) (611.03)                           2,670.73                        
+Net increase/ (decrease) in cash and cash equivalents (A+B+C) 681.07                            3,157.88                        
+Effect of change in net assets pursuant to scheme of arrangement 35 -                                  (3,821.91)                      
+Cash and cash equivalents at the beginning of the period (893.61)                           (214.77)                          
+Cash and cash equivalents at the end of the period (212.54)                           (878.80)                          
+Components of cash and cash equivalents 11
+Balances with banks
+- Current accounts 7.40                                0.47                                
+Less: Overdraft facilities from banks (219.94)                           (879.27)                          
+(212.54)                           (878.80)                          
+Non-cash financing activities 25
+Non-cash investing activities 4
+Changes in liabilities arising from financing activities 14
+Purchase of investment property (including Investment property under development and capital advances)

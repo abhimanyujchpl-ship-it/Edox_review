@@ -1,0 +1,70 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+28 Related party disclosures
+Holding Entity BAG TECH LLP
+Entities under common control BAG TECH 2 LLP
+BAG TECH 3 LLP
+BAG TECH 4 LLP
+BAG TECH 5 LLP
+Key Managerial Personnel ("KMP") ABC (Director)
+DEF  (Director)
+FG (Director)
+MG (Director)
+Relatives of KMP AE
+Transactions during the period
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Property management fees
+BAG TECH 2 LLP 34.03                          30.04                        
+Power and fuel
+BAG TECH 4 LLP 81.77                          -                           
+Repair and maintenance expense
+BAG TECH 5 LLP 37.37                          47.90                        
+Interest expense on borrowings
+BAG TECH LLP 0.10                            0.10                          
+Borrowings received
+BAG TECH LLP -                              0.19                          
+Repayment of borrowings
+BAG TECH LLP 1.44                            -                           
+Miscellaneous expenses
+BAG TECH LLP 1.50                            -                           
+Investments made
+BAG TECH 4 LLP *
+Partner's capital account -                              -                           
+Details of balances receivable from and payable to related parties are as follows:
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current investments
+Bagmane Realty & Infrastructure LLP-UnsecuredBAG TECH 4 LLP *
+Partner's capital account -                              -                           
+Partner's current account -                              -                           
+Non-current borrowings
+Bagmane Realty & Infrastructure LLP-UnsecuredBAG TECH LLP -                              1.44                          
+Trade payables
+BAG TECH 4 LLPBAG TECH 4 LLP 18.10                          10.80                        
+BAG TECH 5 LLP-RIOBAG TECH 5 LLP 4.82                            14.20                        
+Bagmane Realty Investment Manager Pvt Ltd-S CrsBAG TECH 2 LLP 7.82                            3.63                          
+Bagmane Reality and Infrastructure LLP - ScrsBAG TECH LLP 1.62                            -                           
+BAG TECH 3 LLP (BCBP)Other receivables
+BAG TECH 3 LLP (BTP)BAG TECH 3 LLP -                              188.62                      
+Guarantees given by and outstanding**
+BAG TECH LLP 5,500.00                     5,500.00                   
+** Based on loan sanctioned limit. Also refer note 14
+Terms and conditions of transactions with related parties
+The sales to and purchases from related parties are made on terms equivalent to those that prevail in arm’s length transactions. The terms of loans from related parties are
+as detailed in Note 14. Outstanding balances at the period-end are unsecured and interest free and settlement occurs in cash. 
+There have been no guarantees provided or received for any related party receivables or payables, other than those disclosed above. For the current and previous periods,
+the Company has not recorded any impairment of receivables relating to amounts owed by related parties. This assessment is undertaken each financial year through
+examining the financial position of the related party and the market in which the related party operates.
+Transactions with the related parties are in compliance with section 188 of Companies Act, 2013 where applicable and the details have been disclosed above, as required
+by the applicable accounting standards. The provisions of section 177 are not applicable to the Company.

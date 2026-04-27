@@ -1,0 +1,70 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+9 Trade receivables (continued)
+Movement in Expected credit loss allowance under simplified approach -                      
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Opening Balance 0.60                         1.20                    
+Add/(Less): Provided/(reversed) during the period / year 7.90                         (0.60)                   
+Closing balance 8.50                         0.60                    
+Trade receivables ageing schedule:
+Particulars
+<6 months 6 months-1 year 1-2 years 2-3 years  >3 years 
+As at  31 December 2025  (Audited)
+Undisputed - considered good 15.65           -                      8.35            -              -                           24.00                  
+Undisputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Undisputed - credit impaired -               -                      -              -              -                           -                      
+Disputed - considered good -               -                      -              -              -                           -                      
+Disputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Disputed - credit impaired -               -                      -              -              -                           -                      
+15.65           -                      8.35            -              -                           24.00                  
+Particulars
+<6 months 6 months-1 year 1-2 years 2-3 years  >3 years 
+As at  31 March 2025  (Audited)
+Undisputed - considered good 27.06           -                      -              -              -                           27.06                  
+Undisputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Undisputed - credit impaired -               -                      -              -              -                           -                      
+Disputed - considered good -               -                      -              -              -                           -                      
+Disputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Disputed - credit impaired -               -                      -              -              -                           -                      
+27.06           -                      -              -              -                           27.06                  
+10 Deferred tax assets/ (liability) (net)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Deferred tax asset and liabilities are attributable to the following (also refer note 23):
+Deferred tax assets
+                          2.65 0.18                    
+Deferred tax liabilities
+                                - (37.98)                 
+Impact of financial instruments carried at amortised cost (2.13)                        (3.13)                   
+                    (267.27) (224.41)               
+Deferred tax asset / (liability)Deferred tax asset / (liability) (net) (266.75)                    (265.34)               
+Reconciliation of deferred tax liabilities (net)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Opening balance (265.34)                                   (253.97)
+(Tax charge) / credit recognised in Statement of Profit and Loss (1.41)                        (11.37)                 
+(Tax charge) / credit recognised in Other Comprehensive Income -                           -                      
+Deferred tax asset / (liability)Closing balance - asset / (liability) (net) (266.75)                    (265.34)               
+Impact of expense charged to statement of profit and loss in the year but allowed for tax purposes in subsequent years
+Impact of income recognised in the statement of profit and loss in the year but recognised tax purposes in subsequent 
+years
+Outstanding for the following periods from due date of payment
+Outstanding for the following periods from due date of payment
+ Total 
+ Total 
+Impact of difference between written down value of fixed assets as per tax laws and as per books of accounts

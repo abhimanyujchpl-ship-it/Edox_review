@@ -1,0 +1,35 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.5.2.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "backend", "backend", "{1AE8ACA6-933B-BF2A-3671-3E2EAC007D16}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "collector_agent", "collector_agent", "{E4EC4F3B-28F5-FCA1-743B-53954326631C}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "dotnet", "dotnet", "{EB082AA7-8811-8205-E8C1-07BFF691535F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TallyCollector", "backend\collector_agent\dotnet\TallyCollector.csproj", "{0AA90FE2-466F-D62B-C460-D38E352674A2}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{0AA90FE2-466F-D62B-C460-D38E352674A2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0AA90FE2-466F-D62B-C460-D38E352674A2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0AA90FE2-466F-D62B-C460-D38E352674A2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0AA90FE2-466F-D62B-C460-D38E352674A2}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{E4EC4F3B-28F5-FCA1-743B-53954326631C} = {1AE8ACA6-933B-BF2A-3671-3E2EAC007D16}
+		{EB082AA7-8811-8205-E8C1-07BFF691535F} = {E4EC4F3B-28F5-FCA1-743B-53954326631C}
+		{0AA90FE2-466F-D62B-C460-D38E352674A2} = {EB082AA7-8811-8205-E8C1-07BFF691535F}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {4096441A-2093-40FA-A0B8-E5E0BAE7028D}
+	EndGlobalSection
+EndGlobal

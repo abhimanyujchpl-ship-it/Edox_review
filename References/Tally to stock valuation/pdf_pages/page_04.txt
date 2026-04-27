@@ -1,0 +1,57 @@
+Company Name
+CIN: 
+Interim Statement of Changes in Equity for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+a. Equity share capital
+ Equity Share Capital
+(i) Share Capital account 12
+Balance as at 01 April 2024 0.10                             
+Issue of Share Capital pursuant to scheme of arrangement 5.32                             
+Balance as at 31 March 2025 (Audited) 5.42                             
+Balance as at 01 April 2025 5.42                             
+Change during the period -                               
+Balance as at 31 December 2025 (Audited) 5.42                             
+Balance as at 01 April 2024 0.10                             
+Change during the period 5.32                             
+5.42                             
+(ii) Share Capital Suspense Account 12
+Balance as at 01 April 2024 5.32                              
+Change upon issuance of shares pursuant to scheme of arrangement (5.32)                            
+Balance as at 31 March 2025 (Audited) -                               
+Balance as at 01 April 2025 -                               
+Change during the period -                               
+Balance as at 31 December 2025 (Audited) -                               
+Balance as at 01 April 2024 5.32                             
+Change during the period (5.32)                            
+-                               
+Total equity share capital as at 31 December 2025 (Audited) 5.42                             
+Total equity share capital as at 31 March 2025 (Audited) 5.42                              
+Total equity share capital as at 31 December 2024 (Refer note 2) 5.42                              
+Refer note 12
+b. Other equity
+Note Capital reserve Retained earnings Total
+As at 01 April 2024 13 3,873.57                   546.32                           4,419.89                      
+Profit for the year -                            327.54                           327.54                         
+Other comprehensive income -                            -                                 -                               
+Total comprehensive income -                            327.54                           327.54                         
+(3,821.91)                  -                                 (3,821.91)                     
+As at  31 March 2025  (Audited) 51.66                        873.86                           925.52                         
+Balance as at 01 April 2025 13 925.52                         
+Profit for the period 349.31                         
+Other comprehensive income -                               
+Total comprehensive income 349.31                         
+As at 31 December 2025 (Audited) 51.66                        1,223.17                        1,274.83                      
+Balance as at 01 April 2024 13 3,873.57                   546.32                           4,419.89                      
+Profit for the period -                            255.80                           255.80                         
+Other comprehensive income -                            -                                 -                               
+Total comprehensive income -                            255.80                           255.80                         
+(3,821.91)                  -                                 (3,821.91)                     
+As at 31 December 2024 (Refer note 2) 51.66                        802.12                           853.78                         
+Transfer (from)/to Capital reserve on account of change in net assets pursuant to scheme 
+of arrangement
+Particulars
+Transfer (from)/to Capital reserve on account of change in net assets pursuant to scheme 
+of arrangement
+Particulars Note
+As at  31 December 2024  (Refer note 2)
+As at  31 December 2024  (Refer note 2)

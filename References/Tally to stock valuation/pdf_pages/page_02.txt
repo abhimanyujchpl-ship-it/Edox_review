@@ -1,0 +1,31 @@
+Company Name
+CIN: 
+Interim Statement of Profit and Loss for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+Particulars Note For the nine months 
+ended 31 December 
+2025 (Audited)
+For the nine months 
+ended 31 December 
+2024 (Refer note 2)
+INCOME
+Revenue from operations 18 1,072.45                         929.15                          
+Other income 19 11.28                               9.03                              
+Total Income 1,083.73                         938.18                          
+EXPENSES
+Sub-contractor cost 1.05                                 16.28                            
+Finance costs 20 304.43                             330.60                          
+Depreciation expense 21 90.49                               90.41                            
+Other expenses 22 200.06                             187.66                          
+Total Expenses 596.03                             624.95                          
+Profit before tax 487.70                             313.23                          
+Tax expense: 23
+Minimum alternate taxCurrent tax 136.98                             48.90                            
+Deferred tax expense / (credit)Deferred tax 1.41                                 8.53                              
+Total tax expenses 138.39                             57.43                            
+Profit for the period 349.31                             255.80                          
+Other comprehensive income for the period ('OCI') -                                  -                                
+Total comprehensive income for the period 349.31                             255.80                          
+(comprising profit for the period and OCI)
+Earnings per equity share [nominal value of  INR 10 each] 24
+Basic and diluted 644.75                             472.15                          

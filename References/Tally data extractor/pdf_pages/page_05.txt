@@ -1,0 +1,31 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+4 Investment property
+Particulars Leasehold 
+land** Freehold Land Building*** Furniture and 
+fixtures Plant and equipment Total
+Gross block
+At 01 April 2024 332.19             2,042.86          2,635.10           57.51                   623.74                           5,691.40                        
+Additions during the year* -                    211.54             699.34              -                       0.40                               911.28                            
+Transfer during the year ** (332.19)            332.19             -                    -                       -                                 -                                 
+As at  31 March 2025  (Audited) -                   2,586.59          3,334.44           57.51                   624.14                           6,602.68                        
+At 01 April 2025 -                   2,586.59          3,334.44           57.51                   624.14                           6,602.68                        
+Additions during the period -                   8.57                 -                    -                       -                                 8.57                                
+Deletions during the period -                   (38.96)              (60.06)               (1.07)                    (11.63)                            (111.72)                          
+As at  31 December 2025  (Audited) -                   2,556.20          3,274.38           56.44                   612.51                           6,499.53                        
+Accumulated depreciation
+At 01 April 2024 -                   -                   96.46                6.62                     50.51                             153.59                            
+Charge for the year* -                   -                   75.17                5.46                     39.50                             120.13                            
+As at  31 March 2025  (Audited) -                   -                   171.63              12.08                   90.01                             273.72                            
+At 01 April 2025 -                   -                   171.63              12.08                   90.01                             273.72                            
+Charge for the period -                   -                   56.61                4.12                     29.76                             90.49                              
+Deletions during the period -                   -                   (2.62)                 (0.30)                    (2.23)                              (5.15)                              
+As at  31 December 2025  (Audited) -                   -                   225.62              15.90                   117.54                           359.06                            
+Net carrying amount
+As at  31 December 2025  (Audited) -                   2,556.20          3,048.76           40.54                   494.97                           6,140.47                        
+As at  31 March 2025  (Audited) -                   2,586.59          3,162.81           45.43                   534.13                           6,328.96                        
+Additions to gross block                       -                         -                  699.34                           -                                   0.40                             699.74 
+Depreciation charge                       -                         -                    56.54                       4.11                               29.76                               90.41 
+* Includes for the nine months ended December 31, 2024

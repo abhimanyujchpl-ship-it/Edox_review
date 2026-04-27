@@ -1,0 +1,65 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+30 Financial risk management objectives and policies (continued)
+B. Credit risk
+C. Liquidity risk
+Particulars On demand < 1 year 1 to 5 years > 5 years Total
+As at  31 December 2025  (Audited)
+Borrowings 219.94  728.52      2,720.67         1,358.06   5,027.19                     
+Trade payables -        57.94        -                  -            57.94                          
+Other financial liabilities
+a) Lease deposits -        703.02      -                  -            703.02                        
+b) Others -        125.79      -                  -            125.79                        
+219.94  1,615.27   2,720.67         1,358.06   5,913.94                     
+Particulars On demand < 1 year 1 to 5 years > 5 years Total
+As at  31 March 2025  (Audited)
+Borrowings 910.40  772.94      3,041.69         1,768.90   6,493.93                     
+Trade payables -        36.33        -                  -            36.33                          
+Other financial liabilities
+a) Lease deposits -        -            622.83            -            622.83                        
+b) Others -        316.87      -                  -            316.87                        
+910.40  1,126.14   3,664.52         1,768.90   7,469.96                     
+31 Capital management
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Borrowings 3,982.41                     5,015.74                   
+Less: Cash and bank balances (176.85)                       (175.97)                    
+Total Debt less cash and bank balances (Net Debt) 3,805.56                     4,839.77                   
+Trade payables 57.94                          36.33                        
+Other payables 885.99                        937.62                      
+Net debt 8,555.05                     5,813.72                   
+Total equity 1,280.25                     930.94                      
+Total Capital 1,280.25                     930.94                      
+Total Capital plus net debt 9,835.30                     6,744.66                   
+Gearing ratio 86.98% 86.20%
+No changes were made in the objectives, policies or processes for managing capital.
+The tables below analyse the Company’s financial liabilities into relevant maturity groupings based on their contractual maturities for all financial liabilities.
+Credit risk is the risk of loss that may arise on outstanding financial instruments should a counterparty default on its obligations. The carrying amount of cash and cash
+equivalents, advances, unbilled revenue and trade receivables represent the Company's maximum exposure to credit risk in relation to financial assets. Credit risk arises
+from cash held with banks and financial institutions, as well as credit exposure to clients, including outstanding accounts receivable. The objective of managing
+counterparty credit risk is to prevent losses in financial assets. The Company assesses the credit quality of the counterparties, taking into account their financial position,
+past experience and other factors.
+The Company monitors exposure to credit risk on an ongoing basis with the result that the Company's exposure to bad debts is not significant. At the balance sheet date,
+there is no significant concentration of credit risk. Refer note 8 for ageing of trade receivables.
+Expected credit loss assessment for corporate customers as at the balance sheet date are as follows:
+The Company uses an allowance matrix to measure the expected credit loss of trade receivable from customers. Based on industry practices and the business environment
+in which the entity operates, the management considers the trade receivables for loss allowance under simplified approach. These rates have been adjusted to reflect the
+management's view of economic conditions over the expected lives of the receivables.
+Liquidity risk is the risk that the Company will encounter difficulty in meeting financial obligations due to shortage of funds. The Company's financing activities are
+managed centrally by maintaining an adequate level of cash and cash equivalents to finance the Company's operations.
+For the purpose of the Company’s capital management, capital includes issued equity capital, securities premium and all other equity reserves attributable to the equity
+holders of the Company. The primary objective of the Company’s capital management is to maintain strong credit rating and healthy capital ratios in order to support its
+business and maximise the shareholder value.
+The Company manages its capital structure and makes adjustments in light of changes in economic conditions and the requirements of the financial covenants. To
+maintain or adjust the capital structure, the Company may adjust the dividend payment to shareholders, return capital to shareholders or issue new shares. The Company
+monitors capital using a gearing ratio, which is net debt and other liabilities divided by total capital plus net debt and other liabilities. Debt includes interest bearing loans
+and borrowings and other liabilities includes trade and other payables, net of cash and bank balances comprising cash and cash equivalents, bank balances other than cash
+and cash equivalents, non-current bank balances and other bank balances. Total capital represents total equity.
+In order to achieve this overall objective, the Company's capital management, amongst other things, aims to ensure that it meets financial covenants attached to the interest-
+bearing loans and borrowings that define capital structure requirements.

@@ -1,0 +1,342 @@
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from sqlalchemy import text
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
+from app.api import companies, reports, sync_api
+from app.core.config import get_settings
+from app.core.database import Base, SessionLocal, engine
+from app.core.limiter import limiter
+from app.models import (  # noqa: F401
+    adjustment,
+    audit,
+    company,
+    disclosure,
+    document,
+    financial,
+    mapping,
+    masters,
+    raw_xml,
+    stock_cache,
+    sync,
+    system_setting,
+    tenancy,
+    trial_balance,
+    voucher,
+)
+from app.modules.finance_reporting.api import (
+    adjustments,
+    analytics_api,
+    books_review,
+    cost_centres,
+    disclosures,
+    documents,
+    export_api,
+    financials,
+    mapping_api,
+    schedules,
+    search_api,
+    trial_balance as trial_balance_api,
+    validation_api,
+)
+
+settings = get_settings()
+
+logging.basicConfig(
+    level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
+# Create tables for extraction + extracted data.
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title="Tally Data Extractor",
+    version="1.0.0",
+    description="Tally extraction and extracted data APIs",
+)
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+app.include_router(companies.router)
+app.include_router(sync_api.router)
+app.include_router(reports.router)
+app.include_router(financials.router)
+app.include_router(books_review.router)
+app.include_router(trial_balance_api.router)
+app.include_router(adjustments.router)
+app.include_router(mapping_api.router)
+app.include_router(disclosures.router)
+app.include_router(documents.router)
+app.include_router(validation_api.router)
+app.include_router(schedules.router)
+app.include_router(analytics_api.router)
+app.include_router(search_api.router)
+app.include_router(export_api.router)
+app.include_router(cost_centres.router)
+
+
+@app.on_event("startup")
+def apply_schema_migrations() -> None:
+    """Add new columns to existing tables without breaking running instances."""
+    migrations = [
+        """
+        CREATE TABLE IF NOT EXISTS sync_offline_sources (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            filename VARCHAR(255) NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            uploaded_by VARCHAR(100),
+            xml_content TEXT NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS sync_agent_jobs (
+            id SERIAL PRIMARY KEY,
+            sync_run_id INTEGER NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            status VARCHAR(30) NOT NULL DEFAULT 'queued',
+            agent_id VARCHAR(120),
+            date_from VARCHAR(10),
+            date_to VARCHAR(10),
+            payload TEXT,
+            error_summary TEXT,
+            assigned_at TIMESTAMPTZ,
+            heartbeat_at TIMESTAMPTZ,
+            completed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS workspace_licenses (
+            id SERIAL PRIMARY KEY,
+            license_name VARCHAR(255) NOT NULL,
+            owner_username VARCHAR(120),
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_licenses_name_ci ON workspace_licenses (lower(license_name))",
+        """
+        CREATE TABLE IF NOT EXISTS tenant_groups (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            name VARCHAR(255) NOT NULL,
+            series_code VARCHAR(80) NOT NULL,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_tenant_groups_workspace_name_ci ON tenant_groups (workspace_id, lower(name))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_tenant_groups_workspace_series_ci ON tenant_groups (workspace_id, lower(series_code))",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE RESTRICT",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tenant_groups(id) ON DELETE SET NULL",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS entity_code VARCHAR(80)",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS has_multiple_branches BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE companies ALTER COLUMN has_multiple_branches SET DEFAULT FALSE",
+        "UPDATE companies SET has_multiple_branches = FALSE WHERE has_multiple_branches IS NULL",
+        """
+        CREATE TABLE IF NOT EXISTS entity_branches (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            branch_name VARCHAR(255) NOT NULL,
+            branch_code VARCHAR(80),
+            is_primary BOOLEAN DEFAULT FALSE,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_name_ci ON entity_branches (entity_id, lower(branch_name))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_code_ci ON entity_branches (entity_id, lower(branch_code)) WHERE branch_code IS NOT NULL",
+        """
+        INSERT INTO workspace_licenses (license_name, owner_username, is_active)
+        SELECT 'Default License', 'sai', TRUE
+        WHERE NOT EXISTS (
+            SELECT 1 FROM workspace_licenses WHERE lower(license_name) = lower('Default License')
+        )
+        """,
+        """
+        INSERT INTO tenant_groups (workspace_id, name, series_code, is_active)
+        SELECT wl.id, 'Default Group', 'DEF', TRUE
+        FROM workspace_licenses wl
+        WHERE wl.id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1)
+          AND NOT EXISTS (
+            SELECT 1 FROM tenant_groups tg
+            WHERE tg.workspace_id = wl.id
+              AND lower(tg.name) = lower('Default Group')
+          )
+        """,
+        "UPDATE companies SET workspace_id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1) WHERE workspace_id IS NULL",
+        """
+        UPDATE companies
+        SET group_id = (
+            SELECT tg.id
+            FROM tenant_groups tg
+            WHERE tg.workspace_id = companies.workspace_id
+            ORDER BY tg.id
+            LIMIT 1
+        )
+        WHERE group_id IS NULL AND workspace_id IS NOT NULL
+        """,
+        "UPDATE companies SET branch_name = display_name WHERE (branch_name IS NULL OR btrim(branch_name) = '')",
+        """
+        INSERT INTO entity_branches (entity_id, branch_name, is_primary, is_active)
+        SELECT
+            c.id,
+            COALESCE(NULLIF(BTRIM(c.branch_name), ''), c.display_name),
+            TRUE,
+            TRUE
+        FROM companies c
+        WHERE NOT EXISTS (SELECT 1 FROM entity_branches b WHERE b.entity_id = c.id)
+        """,
+        """
+        WITH first_branch AS (
+            SELECT DISTINCT ON (entity_id) id, entity_id
+            FROM entity_branches
+            ORDER BY entity_id, is_primary DESC, id
+        )
+        UPDATE entity_branches b
+        SET is_primary = CASE WHEN b.id = fb.id THEN TRUE ELSE FALSE END
+        FROM first_branch fb
+        WHERE b.entity_id = fb.entity_id
+        """,
+        """
+        UPDATE companies c
+        SET branch_name = b.branch_name
+        FROM entity_branches b
+        WHERE b.entity_id = c.id
+          AND b.is_primary = TRUE
+        """,
+        """
+        UPDATE companies c
+        SET has_multiple_branches = (
+            SELECT COUNT(*) > 1
+            FROM entity_branches b
+            WHERE b.entity_id = c.id
+        )
+        """,
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_note TEXT",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS windows_done INTEGER DEFAULT 0",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS strategy VARCHAR(30) DEFAULT 'hybrid'",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS load_mode VARCHAR(30) DEFAULT 'full'",
+        "ALTER TABLE sync_runs ALTER COLUMN load_mode SET DEFAULT 'full'",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS offline_source_id INTEGER REFERENCES sync_offline_sources(id) ON DELETE SET NULL",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS stage VARCHAR(50)",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS stage_status VARCHAR(30)",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS fallback_reason TEXT",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS checkpoint_token TEXT",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS voucher_type_category_map JSON",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS ledger_tax_tag_map JSON",
+        # Performance indexes for stock and reconciliation APIs
+        "CREATE INDEX IF NOT EXISTS ix_voucher_company_date_id ON voucher_header (company_id, voucher_date, id)",
+        "CREATE INDEX IF NOT EXISTS ix_vinv_voucher_item_godown ON voucher_inventory_lines (voucher_id, item_name, godown)",
+        "CREATE INDEX IF NOT EXISTS ix_vinv_item_godown ON voucher_inventory_lines (item_name, godown)",
+        "CREATE INDEX IF NOT EXISTS ix_vinv_item_name_lower ON voucher_inventory_lines (lower(item_name))",
+        "CREATE INDEX IF NOT EXISTS ix_vinv_godown_lower ON voucher_inventory_lines (lower(godown))",
+        """
+        CREATE TABLE IF NOT EXISTS daily_stock_movements (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            movement_date DATE NOT NULL,
+            item_name VARCHAR(500) NOT NULL,
+            godown VARCHAR(255) NOT NULL,
+            inward_qty NUMERIC(18,3) NOT NULL DEFAULT 0,
+            inward_value NUMERIC(18,2) NOT NULL DEFAULT 0,
+            outward_qty NUMERIC(18,3) NOT NULL DEFAULT 0,
+            outward_value NUMERIC(18,2) NOT NULL DEFAULT 0,
+            net_qty NUMERIC(18,3) NOT NULL DEFAULT 0,
+            net_value NUMERIC(18,2) NOT NULL DEFAULT 0,
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_dsm_company_date ON daily_stock_movements (company_id, movement_date)",
+        "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
+    ]
+    try:
+        with engine.connect() as conn:
+            for stmt in migrations:
+                conn.execute(text(stmt))
+            conn.commit()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Schema migration skipped: %s", exc)
+
+
+@app.on_event("startup")
+def cleanup_orphaned_sync_runs() -> None:
+    """Mark stale running/queued sync rows as failed after restart."""
+    db = SessionLocal()
+    try:
+        result = db.execute(
+            text(
+                """
+                UPDATE sync_runs
+                SET status = :status,
+                    finished_at = NOW(),
+                    error_summary = :msg
+                WHERE status IN ('running', 'queued')
+                """
+            ),
+            {
+                "status": "failed",
+                "msg": "Sync interrupted: server restarted while sync was in progress. Please re-trigger.",
+            },
+        )
+        db.commit()
+        if result.rowcount:
+            logging.getLogger(__name__).warning(
+                "Cleaned up %s orphaned sync run(s) on startup.",
+                result.rowcount,
+            )
+    except Exception as exc:
+        logging.getLogger(__name__).error("Startup sync cleanup failed: %s", exc)
+        db.rollback()
+    finally:
+        db.close()
+
+
+@app.get("/api/health")
+def health() -> dict:
+    try:
+        db = SessionLocal()
+        db.execute(text("SELECT 1"))
+        db.close()
+        db_status = "connected"
+    except Exception:
+        db_status = "disconnected"
+    return {
+        "status": "ok",
+        "version": "1.0.0",
+        "database": db_status,
+        "environment": settings.ENVIRONMENT,
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host="127.0.0.1",
+        port=8012,
+        reload=settings.ENVIRONMENT == "development",
+    )

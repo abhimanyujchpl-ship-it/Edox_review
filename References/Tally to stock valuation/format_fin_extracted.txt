@@ -1,0 +1,1553 @@
+
+
+===== PAGE 1 =====
+Company Name
+CIN: 
+Interim Balance Sheet as at 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+Particulars Note
+As at
+ 31 December 2025
+ (Audited)
+As at
+ 31 March 2025
+ (Audited)
+ASSETS
+Non-current assets
+Investment propertyInvestment properties 4
+Financial assets
+Investments 5
+Other financial assets 6
+Income tax assets (net) 7 24.62                          27.98                                 
+Other non-current assets 8 30.67                          69.75                                 
+Total Non-current assets 6,370.21                     6,767.29                            
+Current assets
+Financial assets
+Trade receivables 9 15.50                          26.46                                 
+Cash and cash equivalents 11 7.40                            15.35                                 
+Other financial assets 6 35.44                          356.46                               
+Other current assets 8 44.79                          20.41                                 
+Total Current assets 103.13                        418.68                               
+Total Assets 6,473.34                     7,185.97                            
+EQUITY AND LIABILITIES
+Equity
+Equity share capital 12 5.42                            5.42                                   
+Other equity 13 1,274.83                     925.52                               
+Total Equity 1,280.25                     930.94                               
+Non-current liabilities
+Financial liabilities
+Borrowings 14 3,291.32                     3,661.53                            
+Other financial liabilities 15 -                              535.48                               
+Deferred tax asset / (liability)Deferred tax liabilities (net) 10 266.75                        265.34                               
+Other non-current liabilities 16 -                              33.29                                 
+Total Non-current liabilities 3,558.07                     4,495.64                            
+Current liabilities
+Financial liabilities
+Borrowings 14 691.09                        1,354.21                            
+Trade payables 17
+Total outstanding dues of micro and small enterprises -                              -                                     
+Total outstanding dues of creditors other than micro and small enterprises 57.94                          36.33                                 
+Other financial liabilities 15 828.81                        316.87                               
+Other current liabilities 16 57.18                          51.98                                 
+Total Current liabilities 1,635.02                     1,759.39                            
+Total liabilities 5,193.09                     6,255.03                            
+Total Equity And Liabilities 6,473.34                     7,185.97                            
+
+===== PAGE 2 =====
+Company Name
+CIN: 
+Interim Statement of Profit and Loss for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+Particulars Note For the nine months 
+ended 31 December 
+2025 (Audited)
+For the nine months 
+ended 31 December 
+2024 (Refer note 2)
+INCOME
+Revenue from operations 18 1,072.45                         929.15                          
+Other income 19 11.28                               9.03                              
+Total Income 1,083.73                         938.18                          
+EXPENSES
+Sub-contractor cost 1.05                                 16.28                            
+Finance costs 20 304.43                             330.60                          
+Depreciation expense 21 90.49                               90.41                            
+Other expenses 22 200.06                             187.66                          
+Total Expenses 596.03                             624.95                          
+Profit before tax 487.70                             313.23                          
+Tax expense: 23
+Minimum alternate taxCurrent tax 136.98                             48.90                            
+Deferred tax expense / (credit)Deferred tax 1.41                                 8.53                              
+Total tax expenses 138.39                             57.43                            
+Profit for the period 349.31                             255.80                          
+Other comprehensive income for the period ('OCI') -                                  -                                
+Total comprehensive income for the period 349.31                             255.80                          
+(comprising profit for the period and OCI)
+Earnings per equity share [nominal value of  INR 10 each] 24
+Basic and diluted 644.75                             472.15                          
+
+===== PAGE 3 =====
+Company Name
+CIN: 
+Interim Statement of Cash Flows for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+Particulars Note For the nine months 
+ended 31 December 
+2025 (Audited)
+ For the nine months 
+ended 31 December 
+2024 (Refer note 2) 
+Cash flow from operating activities
+Profit before tax
+Adjustments to reconcile profit before tax to net cashflows
+Depreciation expense
+Finance costs
+Interest income
+Allowance for credit loss
+Working capital changes:
+Changes in trade receivables
+Changes in other financial assets
+Changes in other assets
+Changes in trade payables
+Changes in other financial liabilities
+Changes in other liabilities
+Changes in provisions
+1,472.98                         1,344.57                        
+Income taxes (paid)/refund, net (133.62)                           (73.02)                            
+Net cash flows from/(used in) operating activities (A) 1,339.36                         1,271.55                        
+Cash flows from investing activities
+(49.17)                             (801.20)                          
+Investment in bank deposits (original maturity of more than three months) -                                  16.80                             
+Interest received 1.91                                -                                 
+Net cash flows from /(used in) investing activities (B) (47.26)                             (784.40)                          
+Cash flows from financing activities
+Proceeds from borrowings -                                  3,250.19                        
+Repayment of borrowings (345.63)                           (281.82)                          
+Finance cost paid (265.40)                           (297.64)                          
+Net cash flows from /(used in) financing activities (C) (611.03)                           2,670.73                        
+Net increase/ (decrease) in cash and cash equivalents (A+B+C) 681.07                            3,157.88                        
+Effect of change in net assets pursuant to scheme of arrangement 35 -                                  (3,821.91)                      
+Cash and cash equivalents at the beginning of the period (893.61)                           (214.77)                          
+Cash and cash equivalents at the end of the period (212.54)                           (878.80)                          
+Components of cash and cash equivalents 11
+Balances with banks
+- Current accounts 7.40                                0.47                                
+Less: Overdraft facilities from banks (219.94)                           (879.27)                          
+(212.54)                           (878.80)                          
+Non-cash financing activities 25
+Non-cash investing activities 4
+Changes in liabilities arising from financing activities 14
+Purchase of investment property (including Investment property under development and capital advances)
+
+===== PAGE 4 =====
+Company Name
+CIN: 
+Interim Statement of Changes in Equity for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+a. Equity share capital
+ Equity Share Capital
+(i) Share Capital account 12
+Balance as at 01 April 2024 0.10                             
+Issue of Share Capital pursuant to scheme of arrangement 5.32                             
+Balance as at 31 March 2025 (Audited) 5.42                             
+Balance as at 01 April 2025 5.42                             
+Change during the period -                               
+Balance as at 31 December 2025 (Audited) 5.42                             
+Balance as at 01 April 2024 0.10                             
+Change during the period 5.32                             
+5.42                             
+(ii) Share Capital Suspense Account 12
+Balance as at 01 April 2024 5.32                              
+Change upon issuance of shares pursuant to scheme of arrangement (5.32)                            
+Balance as at 31 March 2025 (Audited) -                               
+Balance as at 01 April 2025 -                               
+Change during the period -                               
+Balance as at 31 December 2025 (Audited) -                               
+Balance as at 01 April 2024 5.32                             
+Change during the period (5.32)                            
+-                               
+Total equity share capital as at 31 December 2025 (Audited) 5.42                             
+Total equity share capital as at 31 March 2025 (Audited) 5.42                              
+Total equity share capital as at 31 December 2024 (Refer note 2) 5.42                              
+Refer note 12
+b. Other equity
+Note Capital reserve Retained earnings Total
+As at 01 April 2024 13 3,873.57                   546.32                           4,419.89                      
+Profit for the year -                            327.54                           327.54                         
+Other comprehensive income -                            -                                 -                               
+Total comprehensive income -                            327.54                           327.54                         
+(3,821.91)                  -                                 (3,821.91)                     
+As at  31 March 2025  (Audited) 51.66                        873.86                           925.52                         
+Balance as at 01 April 2025 13 925.52                         
+Profit for the period 349.31                         
+Other comprehensive income -                               
+Total comprehensive income 349.31                         
+As at 31 December 2025 (Audited) 51.66                        1,223.17                        1,274.83                      
+Balance as at 01 April 2024 13 3,873.57                   546.32                           4,419.89                      
+Profit for the period -                            255.80                           255.80                         
+Other comprehensive income -                            -                                 -                               
+Total comprehensive income -                            255.80                           255.80                         
+(3,821.91)                  -                                 (3,821.91)                     
+As at 31 December 2024 (Refer note 2) 51.66                        802.12                           853.78                         
+Transfer (from)/to Capital reserve on account of change in net assets pursuant to scheme 
+of arrangement
+Particulars
+Transfer (from)/to Capital reserve on account of change in net assets pursuant to scheme 
+of arrangement
+Particulars Note
+As at  31 December 2024  (Refer note 2)
+As at  31 December 2024  (Refer note 2)
+
+===== PAGE 5 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+4 Investment property
+Particulars Leasehold 
+land** Freehold Land Building*** Furniture and 
+fixtures Plant and equipment Total
+Gross block
+At 01 April 2024 332.19             2,042.86          2,635.10           57.51                   623.74                           5,691.40                        
+Additions during the year* -                    211.54             699.34              -                       0.40                               911.28                            
+Transfer during the year ** (332.19)            332.19             -                    -                       -                                 -                                 
+As at  31 March 2025  (Audited) -                   2,586.59          3,334.44           57.51                   624.14                           6,602.68                        
+At 01 April 2025 -                   2,586.59          3,334.44           57.51                   624.14                           6,602.68                        
+Additions during the period -                   8.57                 -                    -                       -                                 8.57                                
+Deletions during the period -                   (38.96)              (60.06)               (1.07)                    (11.63)                            (111.72)                          
+As at  31 December 2025  (Audited) -                   2,556.20          3,274.38           56.44                   612.51                           6,499.53                        
+Accumulated depreciation
+At 01 April 2024 -                   -                   96.46                6.62                     50.51                             153.59                            
+Charge for the year* -                   -                   75.17                5.46                     39.50                             120.13                            
+As at  31 March 2025  (Audited) -                   -                   171.63              12.08                   90.01                             273.72                            
+At 01 April 2025 -                   -                   171.63              12.08                   90.01                             273.72                            
+Charge for the period -                   -                   56.61                4.12                     29.76                             90.49                              
+Deletions during the period -                   -                   (2.62)                 (0.30)                    (2.23)                              (5.15)                              
+As at  31 December 2025  (Audited) -                   -                   225.62              15.90                   117.54                           359.06                            
+Net carrying amount
+As at  31 December 2025  (Audited) -                   2,556.20          3,048.76           40.54                   494.97                           6,140.47                        
+As at  31 March 2025  (Audited) -                   2,586.59          3,162.81           45.43                   534.13                           6,328.96                        
+Additions to gross block                       -                         -                  699.34                           -                                   0.40                             699.74 
+Depreciation charge                       -                         -                    56.54                       4.11                               29.76                               90.41 
+* Includes for the nine months ended December 31, 2024
+
+===== PAGE 6 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+4 Investment property (continued)
+Note 1
+Description of Property  Gross 
+carrying 
+value (Rs. 
+in 
+millions) 
+ Held in name 
+of  
+ Whether 
+promoter, 
+director or 
+their relative 
+or employee 
+ Period held – 
+indicate range, 
+where 
+appropriate 
+ Reason for not 
+being held in the 
+name of 
+Company 
+Freehold land 2,375.05  
+Building 3,334.44  
+Income and expenditure related to investment property
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 
+2024 (Refer note 2) 
+Rental income derived from investment properties (including maintenance income) 1,053.62                        922.49                            
+Less: Direct operating expenses (including repairs and maintenance) generating rental income (149.02)                          (169.83)                          
+Profit arising from investment properties before depreciation and indirect expenses 904.60                           752.66                            
+Depreciation on investment properties (90.49)                            (90.41)                            
+Profit arising from investment properties before indirect expenses 814.11                           662.25                            
+Fair valuation and other information
+Fair Value  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+ Fair value of investment property 19,064.70                                             18,453.97 
+Description of valuation techniques used and key inputs to valuation on investment properties:
+Property Valuation 
+technique Significant unobservable Inputs
+ As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Estimated rental value per sq.ft. per month 115.00                           115.00                            
+Rent growth p.a. 5.00% 5.00%
+Long-term vacancy rate 2.00% 2.00%
+Discount rate 11.50% 11.75%
+Investment properties pledged as security
+Details of investment properties pledged are as per note 14
+The company has pledged its investment property in relation to borrowings as detailed in note 13. The Company has no contractual obligations to purchase, construct or
+develop investment properties. The Company has an obligation for repairs and maintenance of investment properties under lease arrangements as at Balance Sheet date.
+The fair value of investment properties is based on discounted cash flows and classified as level 3 fair value in the fair value hierarchy due to the use of unobservable
+inputs. There has been no change in valuation techniques used since prior years.
+The fair value of investment property has been determined by external, independent property valuer having appropriate recognised professional qualification, recent
+experience in the location and category of the property being valued and is a registered valuer as defined under rule 2 of Companies (Registered Valuers and Valuation)
+Rules, 2017. The Components have obtained independent valuation for its investment property at each balance sheet date and fair value measurements are categorised
+as level 3 measurement in the fair value hierarchy.
+ DCF 
+method 
+(refer 
+below) 
+Office Properties
+The title deeds of immovable properties (other than properties where the Company is the lessee and the lease agreements are duly executed in favour of the lessee)
+included in investment properties are held in the name of the Company. Immovable properties of land and buildings whose title deeds have been pledged as security for
+loans, are held in the name of the Company. Certain title deeds of the immovable Properties, in the nature of freehold land & buildings, as indicated in the below
+mentioned cases which were acquired pursuant to a Scheme of Amalgamation approved by National Company Law Tribunal's (NCLT) Order dated October 22, 2024,
+are not individually held in the name of the Company, however the Company is in the process of registering the deed of merger.
+Bagmane 
+Developers 
+Private Limited
+No July 01, 2024  As explained 
+above 
+The duration of the cash flows and the specific timing of inflows and outflows are determined by events such as rent reviews and lease renewal. The appropriate
+duration is typically driven by market behaviour that is a characteristic of the class of real estate property. Periodic cash flow is typically estimated as gross income less
+vacancy, non-recoverable expenses, collection losses, lease incentives, maintenance cost, agent and commission costs and other operating and management expenses.
+The series of periodic net operating income, along with an estimate of the terminal value anticipated at the end of the projection period, is then discounted.
+Under the DCF method, fair value is estimated using assumptions regarding the benefits and liabilities of ownership over the asset’s life including an exit or terminal
+value. This method involves the projection of a series of cash flows on a real estate property interest. To this projected cash flow series, a market-derived discount rate
+is applied to establish the present value of the income stream associated with the asset. The exit yield is normally separately determined and differs from the discount
+rate.
+
+===== PAGE 7 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+5 Non-current investments
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current investments:
+Investments carried at cost
+Investment in limited liability partnership (valued at cost)
+-                           -                      
+6 Other financial assets
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current
+Security deposits-LT Security deposits 5.00                          179.98                
+Non-current bank balances
+Margin Money Deposit - Margin money deposits* 169.45                      160.62                
+174.45                     340.60                
+Current
+Other Unbilled revenueUnbilled lease Income 35.44                        167.84                
+Receivable from related partiesReceivable from related parties (refer note 28)** -                            188.62                
+35.44                       356.46                
+7 Income tax assets (net)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Advance tax, net of provision for taxAdvance income tax (net of provision for income tax) 24.62                        27.98                  
+24.62                       27.98                  
+8 Other assets
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current
+Unsecured, considered good
+Unsecured, considered good  capital advances- NFACapital advances -                            31.93                  
+Deposits with statutory/government authoritiesDeposits with statutory / government authorities 29.78                        29.78                  
+Prepaid expenses - NFA - LTPrepaid expenses 0.89                          8.04                    
+30.67                       69.75                  
+Current
+Advance to suppliers Advance to suppliers 3.30                          8.63                    
+Prepaid expenses - NFA - STPrepaid expenses 26.42                        11.78                  
+Balances with statutory/government authorities - currentBalances with statutory / government authorities 15.07                        -                      
+44.79                       20.41                  
+9 Trade receivables -                      
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Unsecured, considered good
+Trade receivables - Unsecured, considered goodTrade receivables 24.00                        27.06                  
+Provision for expected credit lossesLess: Allowances for credit loss (under simplified approach) (8.50)                        (0.60)                   
+15.50                       26.46                  
+Notes:
+1. Trade receivable are non-interest bearing and are due for payment within 45 days from billing date.
+3. Details of trade receivables pledged against borrowings are as per note 13.
+
+===== PAGE 8 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+9 Trade receivables (continued)
+Movement in Expected credit loss allowance under simplified approach -                      
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Opening Balance 0.60                         1.20                    
+Add/(Less): Provided/(reversed) during the period / year 7.90                         (0.60)                   
+Closing balance 8.50                         0.60                    
+Trade receivables ageing schedule:
+Particulars
+<6 months 6 months-1 year 1-2 years 2-3 years  >3 years 
+As at  31 December 2025  (Audited)
+Undisputed - considered good 15.65           -                      8.35            -              -                           24.00                  
+Undisputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Undisputed - credit impaired -               -                      -              -              -                           -                      
+Disputed - considered good -               -                      -              -              -                           -                      
+Disputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Disputed - credit impaired -               -                      -              -              -                           -                      
+15.65           -                      8.35            -              -                           24.00                  
+Particulars
+<6 months 6 months-1 year 1-2 years 2-3 years  >3 years 
+As at  31 March 2025  (Audited)
+Undisputed - considered good 27.06           -                      -              -              -                           27.06                  
+Undisputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Undisputed - credit impaired -               -                      -              -              -                           -                      
+Disputed - considered good -               -                      -              -              -                           -                      
+Disputed - which have significant increase in credit risk -               -                      -              -              -                           -                      
+Disputed - credit impaired -               -                      -              -              -                           -                      
+27.06           -                      -              -              -                           27.06                  
+10 Deferred tax assets/ (liability) (net)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Deferred tax asset and liabilities are attributable to the following (also refer note 23):
+Deferred tax assets
+                          2.65 0.18                    
+Deferred tax liabilities
+                                - (37.98)                 
+Impact of financial instruments carried at amortised cost (2.13)                        (3.13)                   
+                    (267.27) (224.41)               
+Deferred tax asset / (liability)Deferred tax asset / (liability) (net) (266.75)                    (265.34)               
+Reconciliation of deferred tax liabilities (net)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Opening balance (265.34)                                   (253.97)
+(Tax charge) / credit recognised in Statement of Profit and Loss (1.41)                        (11.37)                 
+(Tax charge) / credit recognised in Other Comprehensive Income -                           -                      
+Deferred tax asset / (liability)Closing balance - asset / (liability) (net) (266.75)                    (265.34)               
+Impact of expense charged to statement of profit and loss in the year but allowed for tax purposes in subsequent years
+Impact of income recognised in the statement of profit and loss in the year but recognised tax purposes in subsequent 
+years
+Outstanding for the following periods from due date of payment
+Outstanding for the following periods from due date of payment
+ Total 
+ Total 
+Impact of difference between written down value of fixed assets as per tax laws and as per books of accounts
+
+===== PAGE 9 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+10 Deferred tax assets/ (liability) (net) (continued)
+Movement in deferred tax liabilities (net)
+Particulars Balance as 
+at
+ 01 April 
+2025
+Recognised 
+in statement 
+of profit or 
+loss
+Recognised in OCI  Balance as at
+ 31 December 
+2025
+(Audited) 
+(i) Deferred tax assets
+0.18            2.47            -                               2.65                    
+(ii) Deferred tax liabilities
+(37.98)         37.98          -                               -                          
+(3.13)           1.00            -                               (2.13)                   
+(224.41)       (42.86)         -                               (267.27)               
+(265.34)       (1.41)           -                               (266.75)               
+Particulars Balance as 
+at
+ 01 April 
+2024 
+Recognised 
+in statement 
+of profit or 
+loss
+Recognised in OCI  Balance as at
+ 31 March 2025
+(Audited) 
+(i) Deferred tax assets
+-                  0.18            -                               0.18                    
+Unused tax losses 0.02            (0.02)           -                               -                          
+(ii) Deferred tax liabilities
+(59.94)         21.96          -                               (37.98)                 
+(7.16)           4.03            -                               (3.13)                   
+(186.89)       (37.52)         -                               (224.41)               
+(253.97)       (11.37)         -                               (265.34)               
+11 Cash and cash equivalents
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Balances with banks
+Current account - Current accounts 7.40                         15.35                  
+7.40                         15.35                  
+Impact of expense charged to statement of profit and loss 
+in the year but allowed for tax purposes in subsequent 
+years
+Impact of income recognised in the statement of profit and 
+loss in the year but recognised tax purposes in subsequent 
+years
+Impact of difference between written down value of fixed 
+assets as per tax laws and as per books of accounts
+Impact of financial instruments carried at amortised cost
+Impact of expense charged to statement of profit and loss 
+in the year but allowed for tax purposes in subsequent 
+years
+Impact of income recognised in the statement of profit and 
+loss in the year but recognised tax purposes in subsequent 
+years
+Impact of financial instruments carried at amortised cost
+Impact of difference between written down value of fixed 
+assets as per tax laws and as per books of accounts
+
+===== PAGE 10 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+12 Equity share capital
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Authorised
+6,00,000 (31 March 2025: 6,00,000) equity shares of INR 10 each 6.00                                   6.00                                   
+Issued, subscribed and fully paid-up shares
+Share capital5,41,775 (31 March 2025: 10,000) equity shares of INR 10 each 5.42 0.10                                   
+Issue of equity shares pursuant to scheme of arrangement
+ Nil (31 March 2025: 5,31,775) equity shares of Rs.10 each, fully paid up -                                     5.32                                   
+Total issued, subscribed and fully paid up share capital 5.42                                   5.42                                   
+Total Share Capital 5.42                                   5.42                                   
+(a) Reconciliation of the number of shares and amount outstanding at the beginning and end of the reporting period / year
+No. of shares Amount No. of shares Amount
+At the beginning of the period / year 5,41,775             5.42                          10,000                               0.10                                   
+-                      -                            5,31,775                            5.32                                   
+At the end of the period / year 5,41,775             5.42                          5,41,775                            5.42                                   
+(b)
+(c) Shares held by holding/ ultimate holding company and / or their subsidiaries/ associates
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Bag Private limited
+5,03,400 (31 March 2025: 5,03,400) equity shares of INR 10 each fully paid up 5.03                                   5.03                                   
+(d) List of persons holding more than 5% equity shares in the Company
+No. of shares % of holding No. of shares % of holding
+Bag Private limited 5,03,400             92.92% 5,03,400                            92.92%
+Bag 2 Private limited 37,924                7.00% 37,924                               7.00%
+5,41,324             99.92% 5,41,324                            99.92%
+As at  31 March 2025  (Audited)
+As at  31 March 2025  (Audited)As at  31 December 2025  (Audited)
+As at  31 December 2025  (Audited)
+Issued during the period / year pursuant to the 
+scheme of arrangement
+Terms / rights attached to equity shares:
+The Company has one class of equity shares having a par value of INR 10 each. Each shareholder is eligible for one vote per share. The dividend
+proposed by the Board of Directors is subject to the approval of the shareholders in the ensuing Annual General Meeting, except in case of interim
+dividend.
+In the event of liquidation, the equity shareholders are eligible to receive the remaining assets of the Company after distribution of all preferential
+amounts, in proportion to their shareholding.
+Out of equity shares issued by the Company, shares held by its holding company, ultimate holding company and their subsidiaries/ associates are as
+below:
+
+===== PAGE 11 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+12 Equity share capital (continued)
+(e) Shares held by Promoters at the end of the period/year 
+Name
+As at  31 December 2025  (Audited)
+5,03,400                          -                       5,03,400                    92.92% 0.00%
+DEF 226                                  -                       226                            0.04% 0.00%
+Nagamani Raja 225                                  -                       225                            0.04% 0.00%
+Name
+As at  31 March 2025  (Audited)
+9,999                               4,93,401              5,03,400                    92.92% (7.07%)                               
+DEF 1                                      225                      226                            0.04% 0.03%
+FG -                                  225                      225                            0.04% 0.04%
+(f)
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+-                                     5.32                                   
+-                                     5.32                                   
+13 Other equity
+Retained earnings
+Capital reserve
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Retained earnings*
+Opening balance 873.86                               546.32                               
+Profit for the period / year 349.31 327.54                               
+Other Comprehensive Income -                                     -                                     
+Closing balance 1,223.17                            873.86                               
+Capital reserve
+Opening balance 51.66                                 3,873.57                            
+Capital ReserveAdditions pursuant to scheme of arrangement -                                     (3,821.91)                           
+Capital ReserveClosing balance 51.66                                 51.66                                 
+1,274.83                            925.52                               
+ABC
+No. of shares at the 
+beginning of the period
+Change during the 
+period
+No. of shares at the 
+end of the period % of total shares % change during the period
+As required under Ind AS compliant Schedule III, the Company has recognised re-measurement gains/(losses) on defined benefit plans (net of tax) as
+part of retained earnings.
+The Capital Reserve represents difference between consideration and net assets acquired under common control business combination transaction.
+*Retained earnings includes profit for the period from April 1, 2024 to June 30, 2024 of Rs.86.92 million pursuant to scheme of arrangement. (refer
+note 35)
+Aggregate number of shares issued for consideration other than cash during the period of five years immediately preceding the reporting date
+ABC
+No. of shares at the 
+beginning of the year
+Change during the 
+year
+No. of shares at the 
+end of the year % of total shares % change during the year
+Retained earnings represents accumulated profits, net of transfer, to be utilised in accordance with the requirements of the Companies Act 2013,
+including for distributions to its shareholders.
+Nil (31 March 2025: 5,31,775) equity shares of INR 10 each, issued pursuant to scheme of
+arrangement
+
+===== PAGE 12 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+14 Borrowings
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current borrowings
+Current maturities of long-term borrowingsSecured loans
+Term loan from banks-LTTerm loans from banks 3,762.47                         4,105.34                       
+Interest accrued but not due on borrowingsCurrent maturities disclosed under "Current Borrowings" (471.15)                          (443.81)                        
+Total Non-current borrowings 3,291.32                         3,661.53                       
+Current Borrowings
+Secured loans
+Overdraft facilities from banksOverdraft facilities from banks 219.94                            908.96                          
+Current maturities of long-term borrowingsCurrent maturities of non-current borrowings
+Interest accrued but not due on borrowingsTerm loan from banks-LT 471.15                            443.81                          
+Unsecured loans
+Loan from related parties-non-currentLoan from related parties -                                  1.44                              
+Total current borrowings 691.09                            1,354.21                       
+a) Term loans from banks
+31 December 
+2025 (Audited)
+31 March 2025 
+(Audited)
+Term loan from banks 3,762.47              4,105.34            7.50% - 8.50% 2033 120 Monthly 
+installments
+ranging from Rs.32 
+million to Rs.54 million.
+Overdraft facilities from banks 219.94                 908.96               7.50% - 8.50% Repayable on 
+Demand
+Repayable on Demand
+b) Loan form related Party
+31 December 
+2025 (Audited)
+31 March 2025 
+(Audited)
+Loan form related Party -                       1.44                   9.1% - 9.45% Repayable on 
+Demand
+Repayable on Demand
+c) Changes in liabilities arising from financing activities
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the year ending
+ 31 March 2025
+ (Audited) 
+Borrowings
+Opening balance 5,015.74                         1,465.72                       
+Add: Cash inflows -                                     3,250.00                       
+Less: Cash outflows (345.63)                          (393.94)                        
+Add: Interest expense on borrowings 266.72                            404.92                          
+Less: Interest paid (265.40)                          (404.97)                        
+Other Adjustments* -                                     0.54                              
+Add: Movement in bank overdraft facility considered as part of cash and cash equivalents (689.02)                          693.47                          
+At the end of the period/year 3,982.41                         5,015.74                       
+* Includes Ind AS adjustment on borrowings towards accounting under effective interest rate method and other charges.
+Repayment termsNature of borrowing Effective 
+Interest rate
+Amount outstanding as at
+Amount outstanding as at Effective 
+Interest rate
+Security details
+Security details
+a) Exclusive charge by way of
+equitable mortgage on the Developer's
+share in the land and building on the
+Property.
+b) Second charge on lease hold rights
+over 1 acre 17 guntas of the Property
+from Karnataka Industrial Areas
+Development Board ("KIADB")
+(subsequently freehold).
+c) Exclusive charge by way of
+hypothecation over Scheduled
+Receivables as set out under relevant
+Transaction Documents.
+d) Lien marked FD of two months'
+installment on each disbursement.
+e) Corporate guarantee by parent
+entity.
+f) Sanctioned amount of the facility is 
+Maturity
+Maturity
+Unsecured
+Nature of borrowing Repayment terms
+
+===== PAGE 13 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+14 Borrowings (continued)
+Assets pledged as security
+The carrying amounts of assets pledged as security for borrowings are:
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Trade Receivables 24.00                              26.46                            
+Investment property 6,140.47                         6,328.96                       
+Margin money deposit 169.45                            160.62                          
+Total assets pledged as security 6,333.92                         6,516.04                       
+Note:
+15 Other financial liabilities
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current
+Lease Rent deposits-LTLease rent deposits -                                  535.48                          
+-                                 535.48                          
+Current
+Lease Rent deposits-LTLease rent deposits 703.02                            -                               
+Liability under joint development arrangementLiability under joint development arrangement 92.99                              211.54                          
+Payable for construction work and purchase of fixed assets-FLCapital creditors 32.80                              105.33                          
+828.81                            316.87                          
+16 Other liabilities
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current
+Rentals received in advances - LTDeferred lease income -                                  33.29                            
+-                                 33.29                            
+Current
+Rentals received in advances - STDeferred lease income 55.95                              44.19                            
+Statutory dues Statutory dues payable 1.23                                7.79                              
+57.18                              51.98                            
+i) The Company has borrowings from banks or financial institutions on the basis of security of current assets. There are no requirements of filing quarterly returns or
+statements of current assets with banks or financial institutions as per the terms of the borrowings in this regard. The Company has not filed any quarterly
+returns/statements with such banks during the period / year.
+ii) The above loans were applied for the purpose for which such loans were obtained. Also, the Company has not defaulted in repayment of the above loans and interest
+thereon.
+iii) No funds raised on short-term basis have been used for long-term purposes by the Company.
+iv) Loans amounting to Rs. 219.94 million (31 March 2025: Rs. 910.40 million) are repayable on demand. Such loans and interest thereon have not been demanded for
+repayment during the period/year. The Company has not defaulted in repayment of other borrowings or payment of interest thereon to any lender.
+
+===== PAGE 14 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+17 Trade payables
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Trade payables
+Trade payables - MSMETotal outstanding dues of micro and small enterprises -                                  -                                
+Trade payables - othersTotal outstanding dues of creditors other than micro and small enterprises
+Provision for expenses- Others 25.59                              7.70                              
+Trade payables - Related Party- Related parties (refer note 28) 32.35                              28.63                            
+57.94                              36.33                            
+(a) Disclosure required under Micro, Small and Medium Enterprises Development Act, 2006
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+-                                       -                                     
+-                                       -                                     
+-                                       -                                     
+-                                       -                                     
+-                                       -                                     
+-                                       -                                     
+(b) Trade payables ageing schedule
+Particulars
+Unbilled Less than 1 
+year
+1-2 
+years
+2-3 
+yea
+rs
+ Total 
+As at  31 December 2025  (Audited)
+Undisputed dues - MSME -                  -                -             -                                 -                                
+Provision for expensesUndisputed dues - Others 18.55              39.39             -             -                                 57.94                            
+Disputed dues -MSME -                  -                -             -                                 -                                
+Disputed dues - Others -                  -                -             -                                 -                                
+18.55              39.39             -             -                                 57.94                            
+As at  31 March 2025  (Audited)
+Undisputed dues - MSME -                  -                -             -                                 -                                
+Provision for expensesUndisputed dues - Others 5.70                30.63             -             -                                 36.33                            
+Disputed dues -MSME -                  -                -             -                                 -                                
+Disputed dues - Others -                  -                -             -                                 -                                
+5.70                30.63             -             -                                 36.33                            
+Trade payables are non-interest bearing and are normally settled between 30 to 60 days terms
+v. The amount of interest accrued and remaining unpaid at the end of each accounting period / year.
+vi. The amount of further interest remaining due and payable even in the succeeding years, until such date when the 
+interest dues above are actually paid to the small enterprise, for the purpose of disallowance of a deductible expenditure 
+under section 23 of the MSMED Act.
+i. Principal amount remaining unpaid to any supplier as at the end of the accounting period / year
+ii. Interest due thereon remaining unpaid to any supplier as at the end of the accounting period / year
+iii. The amount of interest paid by the buyer in terms of section 16 of the MSMED Act, along with the amount of the 
+payment made to the supplier beyond the appointed day during each accounting period / year.
+iv. The amount of interest due and payable for the period of delay in making payment (which have been paid but 
+beyond the appointed day during the period / year) but without adding the interest specified under the MSMED Act.
+Outstanding for the following periods from due date of payment
+
+===== PAGE 15 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+18 Revenue from operations
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Lease rent incomeIncome from leasing 850.87                           750.99                              
+Revenue from contract with customers:
+Asset management incomeProperty maintenance services 202.75                           171.50                              
+Other operating incomeOther operating revenues (refer note A below) 18.83                            6.66                                  
+1,072.45                       929.15                              
+A. Other operating revenues
+Power and fuel (net)Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+DG Power Charges - RioPower charges income * 3.11                               3.57                                  
+Water charges incomeWater charges income 15.72                             3.09                                  
+18.83                            6.66                                  
+(i) Reconciliation of  the amount of revenue recognised in the statement of profit & loss with the contracted price
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Revenue as per contracted price 221.58                          178.16                              
+Adjustments -                                -                                    
+Revenue from contract with customers 221.58                          178.16                              
+(ii) Timing of transfer of goods or services
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Revenue recognised over a period of time 218.47                          174.59                              
+Revenue recognised at a point of time 3.11                               3.57                                   
+Total revenue from contracts with customers 221.58                          178.16                              
+(iii) Contract Balances
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Trade receivables 15.25                            18.58                                
+Performance Obligation
+* Power charges income is net of power and fuel expenses reimbursed by the tenants aggregating to INR 125.60 million (31 December 2024: INR
+96.59 million)
+Contract asset is the right to consideration in exchange for goods or services transferred to the customer. Contract assets (unbilled receivables) are
+transferred to receivables when the rights become unconditional and contract liabilities are recognised as and when the performance obligation is
+satisfied.
+The performance obligation of the company in case of maintenance service income and other operating income is satisfied over-time. The company
+raises invoices as per the terms of the contract, upon which the payment is due to be made by the customers.
+As per the terms of the service contracts with the customers, the company has right to consideration from customers in an amount that directly
+corresponds with the value to the customers of the company's performance obligation completed till date. Accordingly, the company has used the
+practical expedient under Ind AS 115 'Revenue from contracts with customers' and has disclosed information relating to performance obligations to
+the extent required under Ind AS 115. The entire revenue is earned from the customers located in India.
+
+===== PAGE 16 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+19 Other Income
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Interest income from:
+Interest income on Bank deposits- Bank deposits 8.83                               8.91                                  
+Interest income - others- Security deposits 1.91                               -                                    
+Insurance claimsMiscellaneous income 0.54                               0.12                                  
+11.28                            9.03                                  
+20 Finance costs
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Interest expense on:
+Interest expense - term loanBorrowings 266.72                           297.64                              
+Unwinding of discount on depositsSecurity deposits 37.71                             32.96                                
+304.43                          330.60                              
+21 Depreciation expense
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Depreciation and amortization expenseDepreciation of investment property (refer note 4)* 90.49                             90.41                                
+90.49                            90.41                                
+*Includes initial direct costs recognised over lease term 18.00                            18.00                                
+22 Other expenses
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Rates and taxesRates and taxes 0.44                               0.30                                  
+Business support servicesProperty management fees 34.03                             30.04                                
+Rent Rent -                                0.36                                  
+Property taxProperty tax 36.74                             33.20                                
+Repair and maintenance
+R&M building- buildings 97.16                             109.07                              
+R&M others - Others 12.69                             0.12                                  
+Power and fuelPower and fuel 1.14                               10.63                                
+Travel and conveyanceTravel and conveyance -                                0.18                                  
+Telephone and other communicationCommunication costs -                                0.11                                  
+Contribution towards CSRCSR expense 2.10                               -                                    
+Provision for Doubtful Debts-ECLAllowance for credit loss 7.90                               0.70                                  
+Advertisement and business promotionAdvertisement and business promotion -                                0.24                                  
+Legal and professional feesLegal and professional charges 1.39                               0.70                                  
+Audit fees (refer note 22a) 3.09                               1.27                                   
+Insurance - buildingInsurance 1.29                               0.53                                  
+Miscellaneous expensesMiscellaneous expenses 2.09                               0.21                                  
+Sundry credit balances written back 200.06                          187.66                              
+22a Auditors' Remuneration
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine months 
+ended 31 December 2024 
+(Refer note 2) 
+Payment to Auditors (excluding goods and service tax)
+Audit fees 2.94                               1.20                                   
+Out of pocket expenses 0.15                               0.07                                   
+3.09                              1.27                                  
+
+===== PAGE 17 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+23 Tax expense
+(a) Income tax recognised in Statement of Profit and Loss
+Particulars  For the nine months 
+ended 31 December 2025 
+(Audited) 
+ For the nine months ended 
+31 December 2024 (Refer 
+note 2) 
+Minimum alternate taxCurrent tax:
+Income tax - current yearCurrent income tax charge                                  136.98 48.90                                       
+Deferred tax:
+Deferred tax expense / (credit)Relating to origination and reversal of temporary differences                                      1.41 8.53                                         
+Deferred tax expense / (credit)Tax expense reported in the statement of profit or loss 138.39                                 57.43                                       
+(b) Reconciliation of tax expense and accounting profit
+Particulars  For the nine months 
+ended 31 December 2025 
+(Audited) 
+ For the nine months ended 
+31 December 2024 (Refer 
+note 2) 
+Profit before tax 487.70                                 313.23                                     
+Applicable tax rate 29.12% 29.12%
+Income tax expense calculated at applicable tax rate 142.02                                 91.21                                       
+Adjustments on account of:
+Tax impact  on account of change in income tax rate -                                          (44.53)                                     
+Others (3.63)                                   10.75                                       
+138.39                                 57.43                                       
+
+===== PAGE 18 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+24 Earning per share
+Particulars  For the nine months ended 
+31 December 2025 (Audited) 
+ For the nine months ended 31 
+December 2024 (Refer note 2) 
+Profit for the period attributable to equity share holders of the Company 349.31                                     255.80                                          
+Weighted average number of equity shares
+5,41,775                                  5,41,775                                       
+Earning per equity share (nominal value of INR 10 each)
+Basic and diluted 644.75                                     472.15                                          
+25 Leases
+Company as a lessor
+Operating leases:
+Amounts recognised in the statement of profit and loss
+Particulars  For the nine months ended 
+31 December 2025 (Audited) 
+ For the nine months ended 31 
+December 2024 (Refer note 2) 
+Lease rent income 850.87                                     750.99                                          
+The future minimum lease rental receivable under non cancellable operating leases in aggregate are as follows:
+Non-cancellable operating lease commitments
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Lease rent income
+Less than 1 year 1225.28 1,139.37                                       
+1-2 years -                                            671.93                                          
+2-3 years -                                           -                                                
+3-4 years -                                           -                                                
+4-5 years -                                           -                                                
+More than 5 years -                                           -                                                
+1,225.28                                  1,811.30                                       
+26 Commitments and contingencies
+a. Commitments
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+12.22                                        167.80                                           
+b. Contingent liabilities
+27 Unhedged foreign currency exposure
+There are no unhedged foreign currency exposures as at 31 December 2025 (31 March 2025 - Nil)
+Weighted average number of equity shares in calculating basic and diluted (in Numbers)
+The Company leases out its investment properties on operating lease basis. These leases have terms up to ten years. All leases include a clause to enable upward
+revision of the rental charge on a periodical basis.
+The Company is subject to certain legal proceedings and claims, which have arisen in the ordinary course of business, including certain litigation for commercial
+development or land parcels held for construction purposes, either through joint development arrangements or through outright purchases, the impact of which is not
+quantifiable. These cases are pending with various courts and are scheduled for hearings. After considering the circumstances and legal evaluation thereon, the
+management believes that these cases will not have an adverse effect on the financial statements.
+Estimated amount of contracts remaining to be executed on capital account and not provided for, 
+net of advance, as at the balance sheet date
+
+===== PAGE 19 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+28 Related party disclosures
+Holding Entity BAG TECH LLP
+Entities under common control BAG TECH 2 LLP
+BAG TECH 3 LLP
+BAG TECH 4 LLP
+BAG TECH 5 LLP
+Key Managerial Personnel ("KMP") ABC (Director)
+DEF  (Director)
+FG (Director)
+MG (Director)
+Relatives of KMP AE
+Transactions during the period
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Property management fees
+BAG TECH 2 LLP 34.03                          30.04                        
+Power and fuel
+BAG TECH 4 LLP 81.77                          -                           
+Repair and maintenance expense
+BAG TECH 5 LLP 37.37                          47.90                        
+Interest expense on borrowings
+BAG TECH LLP 0.10                            0.10                          
+Borrowings received
+BAG TECH LLP -                              0.19                          
+Repayment of borrowings
+BAG TECH LLP 1.44                            -                           
+Miscellaneous expenses
+BAG TECH LLP 1.50                            -                           
+Investments made
+BAG TECH 4 LLP *
+Partner's capital account -                              -                           
+Details of balances receivable from and payable to related parties are as follows:
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Non-current investments
+Bagmane Realty & Infrastructure LLP-UnsecuredBAG TECH 4 LLP *
+Partner's capital account -                              -                           
+Partner's current account -                              -                           
+Non-current borrowings
+Bagmane Realty & Infrastructure LLP-UnsecuredBAG TECH LLP -                              1.44                          
+Trade payables
+BAG TECH 4 LLPBAG TECH 4 LLP 18.10                          10.80                        
+BAG TECH 5 LLP-RIOBAG TECH 5 LLP 4.82                            14.20                        
+Bagmane Realty Investment Manager Pvt Ltd-S CrsBAG TECH 2 LLP 7.82                            3.63                          
+Bagmane Reality and Infrastructure LLP - ScrsBAG TECH LLP 1.62                            -                           
+BAG TECH 3 LLP (BCBP)Other receivables
+BAG TECH 3 LLP (BTP)BAG TECH 3 LLP -                              188.62                      
+Guarantees given by and outstanding**
+BAG TECH LLP 5,500.00                     5,500.00                   
+** Based on loan sanctioned limit. Also refer note 14
+Terms and conditions of transactions with related parties
+The sales to and purchases from related parties are made on terms equivalent to those that prevail in arm’s length transactions. The terms of loans from related parties are
+as detailed in Note 14. Outstanding balances at the period-end are unsecured and interest free and settlement occurs in cash. 
+There have been no guarantees provided or received for any related party receivables or payables, other than those disclosed above. For the current and previous periods,
+the Company has not recorded any impairment of receivables relating to amounts owed by related parties. This assessment is undertaken each financial year through
+examining the financial position of the related party and the market in which the related party operates.
+Transactions with the related parties are in compliance with section 188 of Companies Act, 2013 where applicable and the details have been disclosed above, as required
+by the applicable accounting standards. The provisions of section 177 are not applicable to the Company.
+
+===== PAGE 20 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+29 Financial instruments
+The carrying value and fair value of the financial assets and liabilities are as follows:
+Particulars
+Level 1 Level 2 Level 3 Level 1 Level 2 Level 3
+Financial assets, at amortised cost
+Trade receivables 15.50             -          -        15.50        26.46              -            -                              26.46                        
+Cash and cash equivalents 7.40               -          -        7.40          15.35              -            -                              15.35                        
+Other financial assets 209.89           -          -        209.89      697.06            -            -                              697.06                      
+232.79           -          -        232.79      738.87            -            -                              738.87                      
+Assets for which fair value disclosed
+Measured at cost
+Investment properties 6,140.47        -          -        19,064.70 6,328.96         -            -                              18,453.97                 
+6,140.47        -          -        19,064.70 6,328.96         -            -                              18,453.97                 
+Financial liabilities, at amortised cost
+Borrowings 3,982.41        -          -        3,982.41   5,015.74         -            -                              5,015.74                   
+Trade payables 57.94             -          -        57.94        36.33              -            -                              36.33                        
+Other financial liabilities 828.81           -          -        828.81      852.35            -            -                              852.35                      
+4,869.16        -          -        4,869.16   5,904.42         -            -                              5,904.42                   
+30 Financial risk management objectives and policies
+A. Market risk
+i. Interest rate risk
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Increase in interest rate by 100 basis points 31.38                          47.64                        
+Decrease in interest rate by 100 basis points (31.38)                         (47.64)                      
+ii. Foreign currency risk
+As at 31 December 2025 (Audited)
+Carrying 
+value
+Fair value Carrying 
+value
+As at  31 March 2025  (Audited)
+Fair value
+The management assessed that the carrying values of cash and cash equivalents, trade receivables, trade payables and other financial assets and liabilities approximate
+their fair values largely due to their short-term maturities.
+Refer note 4 for method and assumptions used to estimate fair value of investment properties.
+These are classified as Level-3 fair value in the fair value hierarchy due to the use of unobservable inputs as explained above. There have been no transfers between levels
+during the period / year.
+The Company’s principal financial liabilities comprise loans and borrowings, trade and other payables. The main purpose of these financial liabilities is to finance the
+Company’s real estate operations. The Company’s principal financial assets include investments, trade and other receivables, cash and cash equivalents, land advances and 
+refundable deposits that derive directly from its operations.
+The Company is exposed to market risk, credit risk and liquidity risk. The Company’s senior management oversees the management of these risks. The senior
+management ensures that the Company’s financial risk activities are governed by appropriate policies and procedures and that financial risks are identified, measured and
+managed in accordance with the Company’s policies and risk objectives. It is the Company’s policy that no trading in derivatives for speculative purposes may be
+undertaken. The Board of Directors reviews and agrees policies for managing each of these risks, which are summarised below.
+Market risk is the risk that the fair value of future cash flows of a financial instrument will fluctuate because of changes in market prices. Market risk comprises three
+types of risk: interest rate risk, currency risk and other price risk, such as equity price risk and commodity risk. Financial instruments affected by market risk include
+borrowings and payables. The sensitivity analyses in the following sections relate to balance sheet date. The sensitivity analysis have been prepared on the basis that the
+amount of net debt, the ratio of fixed to floating interest rates of the debt.
+The analysis exclude the impact of movement in market variables on the carrying values of provisions.
+The following assumptions have been made in calculating the sensitivity analysis:
+1. The sensitivity of the relevant profit or loss item is the effect of the assumed changes in respective market risks. This is based on the financial assets and financial
+liabilities held as at the balance sheet date.
+The fair value of financial assets and liabilities is included at the amount at which the instrument could be exchanged in a current transaction between willing parties, other
+than in a forced or liquidation sale. The following methods and assumptions were used to estimate the fair values:
+(Including unamortised portion of initial 
+indirect cost)
+Interest rate risk is the risk that the fair value or future cash flows of a financial instrument will fluctuate because of changes in market interest rates. The Company’s
+exposure to the risk of changes in market interest rates relates primarily to the Company’s long-term debt obligations with floating interest rates.
+The Company manages its interest rate risk by having a balanced portfolio of fixed and variable rate loans and borrowings. Also refer note 13 for details.
+The following table demonstrates the sensitivity to a reasonably possible change in interest rates on that portion of loans and borrowings affected, after the impact of hedge
+accounting. With all other variables held constant, the Company’s profit before tax is affected through the impact on floating rate borrowings, as follows: 
+Foreign currency risk is the risk that the fair value or future cash flows of an exposure will fluctuate because of changes in foreign exchange rates. The operations of the
+Company is mainly in India. The Company is currently not exposed to the currency risk arising from fluctuation of these foreign currencies and Indian rupee exchange
+rates.
+
+===== PAGE 21 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+30 Financial risk management objectives and policies (continued)
+B. Credit risk
+C. Liquidity risk
+Particulars On demand < 1 year 1 to 5 years > 5 years Total
+As at  31 December 2025  (Audited)
+Borrowings 219.94  728.52      2,720.67         1,358.06   5,027.19                     
+Trade payables -        57.94        -                  -            57.94                          
+Other financial liabilities
+a) Lease deposits -        703.02      -                  -            703.02                        
+b) Others -        125.79      -                  -            125.79                        
+219.94  1,615.27   2,720.67         1,358.06   5,913.94                     
+Particulars On demand < 1 year 1 to 5 years > 5 years Total
+As at  31 March 2025  (Audited)
+Borrowings 910.40  772.94      3,041.69         1,768.90   6,493.93                     
+Trade payables -        36.33        -                  -            36.33                          
+Other financial liabilities
+a) Lease deposits -        -            622.83            -            622.83                        
+b) Others -        316.87      -                  -            316.87                        
+910.40  1,126.14   3,664.52         1,768.90   7,469.96                     
+31 Capital management
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Borrowings 3,982.41                     5,015.74                   
+Less: Cash and bank balances (176.85)                       (175.97)                    
+Total Debt less cash and bank balances (Net Debt) 3,805.56                     4,839.77                   
+Trade payables 57.94                          36.33                        
+Other payables 885.99                        937.62                      
+Net debt 8,555.05                     5,813.72                   
+Total equity 1,280.25                     930.94                      
+Total Capital 1,280.25                     930.94                      
+Total Capital plus net debt 9,835.30                     6,744.66                   
+Gearing ratio 86.98% 86.20%
+No changes were made in the objectives, policies or processes for managing capital.
+The tables below analyse the Company’s financial liabilities into relevant maturity groupings based on their contractual maturities for all financial liabilities.
+Credit risk is the risk of loss that may arise on outstanding financial instruments should a counterparty default on its obligations. The carrying amount of cash and cash
+equivalents, advances, unbilled revenue and trade receivables represent the Company's maximum exposure to credit risk in relation to financial assets. Credit risk arises
+from cash held with banks and financial institutions, as well as credit exposure to clients, including outstanding accounts receivable. The objective of managing
+counterparty credit risk is to prevent losses in financial assets. The Company assesses the credit quality of the counterparties, taking into account their financial position,
+past experience and other factors.
+The Company monitors exposure to credit risk on an ongoing basis with the result that the Company's exposure to bad debts is not significant. At the balance sheet date,
+there is no significant concentration of credit risk. Refer note 8 for ageing of trade receivables.
+Expected credit loss assessment for corporate customers as at the balance sheet date are as follows:
+The Company uses an allowance matrix to measure the expected credit loss of trade receivable from customers. Based on industry practices and the business environment
+in which the entity operates, the management considers the trade receivables for loss allowance under simplified approach. These rates have been adjusted to reflect the
+management's view of economic conditions over the expected lives of the receivables.
+Liquidity risk is the risk that the Company will encounter difficulty in meeting financial obligations due to shortage of funds. The Company's financing activities are
+managed centrally by maintaining an adequate level of cash and cash equivalents to finance the Company's operations.
+For the purpose of the Company’s capital management, capital includes issued equity capital, securities premium and all other equity reserves attributable to the equity
+holders of the Company. The primary objective of the Company’s capital management is to maintain strong credit rating and healthy capital ratios in order to support its
+business and maximise the shareholder value.
+The Company manages its capital structure and makes adjustments in light of changes in economic conditions and the requirements of the financial covenants. To
+maintain or adjust the capital structure, the Company may adjust the dividend payment to shareholders, return capital to shareholders or issue new shares. The Company
+monitors capital using a gearing ratio, which is net debt and other liabilities divided by total capital plus net debt and other liabilities. Debt includes interest bearing loans
+and borrowings and other liabilities includes trade and other payables, net of cash and bank balances comprising cash and cash equivalents, bank balances other than cash
+and cash equivalents, non-current bank balances and other bank balances. Total capital represents total equity.
+In order to achieve this overall objective, the Company's capital management, amongst other things, aims to ensure that it meets financial covenants attached to the interest-
+bearing loans and borrowings that define capital structure requirements.
+
+===== PAGE 22 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+32 Segment information
+(i) Revenues by nature of service
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Income from leasing                          850.87                       750.99 
+Revenue from contract with customers
+Property maintenance services                          202.75                       171.50 
+Other operating revenues                            18.83                           6.66 
+                      1,072.45                       929.15 
+(ii) Revenues by geographical area 
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) India                       1,072.45                       929.15 
+                      1,072.45                       929.15 
+(iii) Non-current assets
+The Company is domiciled in India. All the non-current assets of the Company are located in India.
+(iv) Revenue from major customers
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Major Customer
+- Revenue from operations 1,072.45                     929.15                      
+Percentage to the total revenue 100% 100%
+33 Financial ratios
+(a) Current ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Current assets (A) 103.13                        418.68                      
+Current liabilities (B) 1,635.02                     1,759.39                   
+Current ratio (A/B) 0.06                            0.24                          
+% change from previous year (73.49%)                     
+Reason for variance: Change in ratio is mainly on account of significant decrease in current assets during the period.
+(b) Debt equity ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Total debt (A) 3,982.41                     5,015.74                   
+Shareholder's equity (B) 1,280.25                     930.94                      
+Debt equity ratio (C ) = (A) / (B) 3.11                            5.39                          
+% change from previous year (42.27%)                     
+Reason for variance: Change in ratio is mainly on account of decrease in borrowings during the period.
+(c) Debt service coverage ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax (A) 349.31                        327.54                      
+Add: Non cash operating expenses and finance cost
+      Depreciation and Amortisation expense (B) 90.49                          120.13                      
+      Finance costs (C) 304.43                        449.13                      
+Earnings available for debt services (D) = (A)+(B)+(C ) 744.23                        896.80                      
+Finance cost paid (E) 304.43                        449.13                      
+Repayment of  borrowings (F) 345.63                        574.09                      
+Debt service (G) = (E ) + (F) 650.06                        1,023.22                   
+Debt service coverage ratio (H) = (D ) /(G) 1.14                            0.88                          
+% change from previous year 30.62%                       
+Reason for variance: Change in ratio is mainly on account of decrease in debt service.
+Operating segments are reported in a manner consistent with the internal reporting provided to the Chief Operating Decision Maker. The board of directors of the
+Company assesses the financial performance and position of the Company.
+The Company is engaged in the business of development, management and leasing of office spaces. These operations are monitored as a single segment by the Chief
+Operating Decision Maker, accordingly, these, in the context of Ind AS 108 on Operating Segments Reporting are considered to constitute one segment and hence the
+Company has not made any additional segment disclosures.
+
+===== PAGE 23 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+33 Financial ratios (continued)
+(d) Trade receivables turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Revenue from operations (A) 1,072.45                     1,258.05                   
+Average Trade Receivables (B) = [(opening + closing) /2] 20.98                          72.48                        
+Trade receivables turnover ratio (C) = (A)/(B) 51.12                          17.36                        
+% change from previous year 194.50%                     
+Reason for variance: Change in ratio is mainly on account of decrease in trade receivables.
+(e) Trade payables turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Total expenses* (A) 201.11                        280.23                      
+Average Trade Payables (B) = [(opening + closing) /2] 47.14                          34.91                        
+Trade payables turnover ratio (C) = (A)/(B) 4.27                            8.03                          
+% change from previous year (46.85%)                     
+* Excludes finance cost, depreciation and amortisation expenses
+Reason for variance: Change in ratio is mainly on account of 9 months total expenses as compared to 12 months total expenses for the previous year.
+(f) Net capital turnover ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Revenue from operations (A) 1,072.45                     1,258.05                   
+Average working Capital (B) (1,531.89)                    (1,340.71)                 
+Net capital turnover ratio (C) = (A)/(B) (0.70)                           (0.94)                        
+% change from previous year (25.39%)                     
+Reason for variance: Change in ratio is mainly on account of 9 months revenue from operations as compared to 12 months revenue from operations for the previous year.
+(g) Net profit ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax* (A) 349.31                        327.54                      
+Revenue from operations (B) 1,072.45                     1,258.05                   
+Net profit [%] (C) = (A)/(B)*100 32.57% 26.04%
+% change from previous year 25.10%                       
+* represents total comprehensive income
+Reason for variance: Change in ratio is mainly on account of increase in profit after tax for current period as compared to the previous year.
+(h) Return on capital employed
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax (A) 349.31                        327.54                      
+Adjustments
+        Add: Total tax expense (B) 138.39                        94.14                        
+        Add: Finance costs (C) 304.43                        449.13                      
+Earnings before interest and tax (D) = (A) + (B) + (C) 792.13                        870.81                      
+Total equity (E) 1,280.25                     930.94                      
+Current and Non-current borrowings (F) 3,982.41                     5,015.74                   
+Capital Employed (G) = (E) + (F) 5,262.66                     5,946.68                   
+Return on capital employed [%] (H) = (D) / (G) *100 15.05% 14.64%
+% change from previous year 2.79%                         
+(i) Return on equity ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Net Profit after tax* (A) 349.31                        327.54                      
+Average shareholder’s equity (B) = [(opening + closing) /2] 1,105.60                     2,678.13                   
+Return on equity [%] (C) = (A)/(B ) *100 31.59% 12.23%
+% change from previous year 158.33%                     
+* represents total comprehensive income
+Reason for variance: Change in ratio is mainly on account of decrease in equity compared to previous year.
+(j) Inventory turnover ratio - Not applicable
+(k) Return on investment - Not applicable
+
+===== PAGE 24 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+34 Other statutory information
+(vii) 'The Company has not surrendered or disclosed any transaction, previously unrecorded in the books of account, in the tax assessments under the Income Tax Act,
+1961 as income during the period.
+(viii) The Company has not been declared wilful defaulter by any bank or financial institution or government or any government authority or any other lender.
+(ii) The Company does not have any transactions with companies struck off under section 248 of Companies Act, 2013 or section 560 of Companies Act, 1956.
+(iii) The Company does not have any charges or satisfaction which is yet to be registered with ROC beyond the statutory period.
+(iv) The Company has not traded or invested in Crypto currency or Virtual Currency during the period.
+(v) No funds have been advanced or loaned or invested (either from borrowed funds or share premium or any other sources or kind of funds) by the Company to or in any
+other persons or entities, including foreign entities (“Intermediaries”), with the understanding, whether recorded in writing or otherwise, that the Intermediaries shall,
+whether, directly or indirectly lend or invest in other persons or entities identified in any manner whatsoever by or on behalf of the Company (“Ultimate Beneficiaries”) or
+provide any guarantee, security or the like on behalf of the Ultimate Beneficiaries.
+(vi) No funds have been received by the Company from any persons or entities, including foreign entities (“Funding Parties”), with the understanding, whether recorded
+in writing or otherwise, that the company shall, whether, directly or indirectly, lend or invest in other persons or entities identified in any manner whatsoever by or on
+behalf of the Funding Parties (“Ultimate Beneficiaries”) or provide any guarantee, security or the like on behalf of the Ultimate Beneficiaries.
+(i) There are no proceedings initiated or are pending against the Company for holding any benami property under the Prohibition of Benami Property Transactions Act, 
+1988 and rules made thereunder.
+
+===== PAGE 25 =====
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+36 Standards notified but not yet effective
+As per our report of even date attached
+The new and amended standards that are issued, but not yet effective, up to the date of issuance of the Interim Financial Statements are disclosed below. The
+Company will adopt this new and amended standards, when they become effective.
+Amendments to Ind AS 1 - Classification of Non-current Liabilities with Covenants
+The Ministry of Corporate Affairs notified amendment to Ind AS 1 - Presentation of Financial Statements to specify the requirement that if a covenant breach is
+rectified after the reporting date, the same will be treated as a non-adjusting event and this amendment will be applicable from annual reporting periods beginning on
+or after the 1 April 2026.
+The amendment is not expected to have a material impact on the Interim Financial Statements.

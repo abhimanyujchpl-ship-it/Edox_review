@@ -1,0 +1,48 @@
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+
+export type ModuleOption = {
+  key: string;
+  label: string;
+  to: string;
+  icon: LucideIcon;
+  description: string;
+};
+
+export const MODULE_OPTIONS: ModuleOption[] = [
+  {
+    key: "connectors",
+    label: "Connectors",
+    to: "/module/connectors",
+    icon: Link2,
+    description: "Integration connectors and extractors"
+  },
+  {
+    key: "compliance",
+    label: "Compliance",
+    to: "/module/compliance",
+    icon: ShieldCheck,
+    description: "GST and TDS workflows"
+  },
+  {
+    key: "finance-reporting",
+    label: "Finance Reporting",
+    to: "/module/finance-reporting",
+    icon: Landmark,
+    description: "Financial statements and MIS"
+  },
+  {
+    key: "books-closure",
+    label: "Books Closure",
+    to: "/module/books-closure",
+    icon: FileCheck2,
+    description: "Period close controls"
+  },
+  {
+    key: "books",
+    label: "Books",
+    to: "/module/books",
+    icon: BookOpen,
+    description: "General books module"
+  }
+];

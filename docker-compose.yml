@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tally_stock_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-Sai2.0}
+      POSTGRES_DB: tally_stock_valuation_20260425
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tally_stock_app -d tally_stock_valuation_20260425"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    environment:
+      DATABASE_URL: postgresql://tally_stock_app:${DB_PASSWORD:-Sai2.0}@db:5432/tally_stock_valuation_20260425
+      ALLOWED_ORIGINS: http://localhost:5013,http://127.0.0.1:5013
+      ENVIRONMENT: production
+      LOG_LEVEL: INFO
+      PORT: 8012
+    ports:
+      - "8012:8012"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

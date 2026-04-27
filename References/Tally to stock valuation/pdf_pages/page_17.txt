@@ -1,0 +1,31 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+23 Tax expense
+(a) Income tax recognised in Statement of Profit and Loss
+Particulars  For the nine months 
+ended 31 December 2025 
+(Audited) 
+ For the nine months ended 
+31 December 2024 (Refer 
+note 2) 
+Minimum alternate taxCurrent tax:
+Income tax - current yearCurrent income tax charge                                  136.98 48.90                                       
+Deferred tax:
+Deferred tax expense / (credit)Relating to origination and reversal of temporary differences                                      1.41 8.53                                         
+Deferred tax expense / (credit)Tax expense reported in the statement of profit or loss 138.39                                 57.43                                       
+(b) Reconciliation of tax expense and accounting profit
+Particulars  For the nine months 
+ended 31 December 2025 
+(Audited) 
+ For the nine months ended 
+31 December 2024 (Refer 
+note 2) 
+Profit before tax 487.70                                 313.23                                     
+Applicable tax rate 29.12% 29.12%
+Income tax expense calculated at applicable tax rate 142.02                                 91.21                                       
+Adjustments on account of:
+Tax impact  on account of change in income tax rate -                                          (44.53)                                     
+Others (3.63)                                   10.75                                       
+138.39                                 57.43                                       

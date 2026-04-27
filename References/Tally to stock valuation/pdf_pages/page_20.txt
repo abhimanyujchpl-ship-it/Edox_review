@@ -1,0 +1,73 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+29 Financial instruments
+The carrying value and fair value of the financial assets and liabilities are as follows:
+Particulars
+Level 1 Level 2 Level 3 Level 1 Level 2 Level 3
+Financial assets, at amortised cost
+Trade receivables 15.50             -          -        15.50        26.46              -            -                              26.46                        
+Cash and cash equivalents 7.40               -          -        7.40          15.35              -            -                              15.35                        
+Other financial assets 209.89           -          -        209.89      697.06            -            -                              697.06                      
+232.79           -          -        232.79      738.87            -            -                              738.87                      
+Assets for which fair value disclosed
+Measured at cost
+Investment properties 6,140.47        -          -        19,064.70 6,328.96         -            -                              18,453.97                 
+6,140.47        -          -        19,064.70 6,328.96         -            -                              18,453.97                 
+Financial liabilities, at amortised cost
+Borrowings 3,982.41        -          -        3,982.41   5,015.74         -            -                              5,015.74                   
+Trade payables 57.94             -          -        57.94        36.33              -            -                              36.33                        
+Other financial liabilities 828.81           -          -        828.81      852.35            -            -                              852.35                      
+4,869.16        -          -        4,869.16   5,904.42         -            -                              5,904.42                   
+30 Financial risk management objectives and policies
+A. Market risk
+i. Interest rate risk
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Increase in interest rate by 100 basis points 31.38                          47.64                        
+Decrease in interest rate by 100 basis points (31.38)                         (47.64)                      
+ii. Foreign currency risk
+As at 31 December 2025 (Audited)
+Carrying 
+value
+Fair value Carrying 
+value
+As at  31 March 2025  (Audited)
+Fair value
+The management assessed that the carrying values of cash and cash equivalents, trade receivables, trade payables and other financial assets and liabilities approximate
+their fair values largely due to their short-term maturities.
+Refer note 4 for method and assumptions used to estimate fair value of investment properties.
+These are classified as Level-3 fair value in the fair value hierarchy due to the use of unobservable inputs as explained above. There have been no transfers between levels
+during the period / year.
+The Company’s principal financial liabilities comprise loans and borrowings, trade and other payables. The main purpose of these financial liabilities is to finance the
+Company’s real estate operations. The Company’s principal financial assets include investments, trade and other receivables, cash and cash equivalents, land advances and 
+refundable deposits that derive directly from its operations.
+The Company is exposed to market risk, credit risk and liquidity risk. The Company’s senior management oversees the management of these risks. The senior
+management ensures that the Company’s financial risk activities are governed by appropriate policies and procedures and that financial risks are identified, measured and
+managed in accordance with the Company’s policies and risk objectives. It is the Company’s policy that no trading in derivatives for speculative purposes may be
+undertaken. The Board of Directors reviews and agrees policies for managing each of these risks, which are summarised below.
+Market risk is the risk that the fair value of future cash flows of a financial instrument will fluctuate because of changes in market prices. Market risk comprises three
+types of risk: interest rate risk, currency risk and other price risk, such as equity price risk and commodity risk. Financial instruments affected by market risk include
+borrowings and payables. The sensitivity analyses in the following sections relate to balance sheet date. The sensitivity analysis have been prepared on the basis that the
+amount of net debt, the ratio of fixed to floating interest rates of the debt.
+The analysis exclude the impact of movement in market variables on the carrying values of provisions.
+The following assumptions have been made in calculating the sensitivity analysis:
+1. The sensitivity of the relevant profit or loss item is the effect of the assumed changes in respective market risks. This is based on the financial assets and financial
+liabilities held as at the balance sheet date.
+The fair value of financial assets and liabilities is included at the amount at which the instrument could be exchanged in a current transaction between willing parties, other
+than in a forced or liquidation sale. The following methods and assumptions were used to estimate the fair values:
+(Including unamortised portion of initial 
+indirect cost)
+Interest rate risk is the risk that the fair value or future cash flows of a financial instrument will fluctuate because of changes in market interest rates. The Company’s
+exposure to the risk of changes in market interest rates relates primarily to the Company’s long-term debt obligations with floating interest rates.
+The Company manages its interest rate risk by having a balanced portfolio of fixed and variable rate loans and borrowings. Also refer note 13 for details.
+The following table demonstrates the sensitivity to a reasonably possible change in interest rates on that portion of loans and borrowings affected, after the impact of hedge
+accounting. With all other variables held constant, the Company’s profit before tax is affected through the impact on floating rate borrowings, as follows: 
+Foreign currency risk is the risk that the fair value or future cash flows of an exposure will fluctuate because of changes in foreign exchange rates. The operations of the
+Company is mainly in India. The Company is currently not exposed to the currency risk arising from fluctuation of these foreign currencies and Indian rupee exchange
+rates.

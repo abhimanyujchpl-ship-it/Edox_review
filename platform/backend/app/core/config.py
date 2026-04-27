@@ -1,0 +1,31 @@
+from functools import lru_cache
+from typing import List
+
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
+    SECRET_KEY: str = "dev-only-change-me"
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
+    TALLY_DEFAULT_HOST: str = "localhost"
+    TALLY_DEFAULT_PORT: int = 9000
+    RAW_XML_STORAGE: str = "db"
+    ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
+    ENVIRONMENT: str = "development"
+    LOG_LEVEL: str = "INFO"
+    AGENT_SHARED_TOKEN: str = "change-me-agent-token"
+    AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20
+
+    @property
+    def allowed_origins_list(self) -> List[str]:
+        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    class Config:
+        env_file = ".env"
+
+
+@lru_cache()
+def get_settings() -> Settings:
+    return Settings()

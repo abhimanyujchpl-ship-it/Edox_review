@@ -1,0 +1,86 @@
+Company Name
+CIN: 
+Notes to the interim financial statements for the nine months ended 31 December 2025
+(All amounts are in INR million, unless otherwise stated)
+32 Segment information
+(i) Revenues by nature of service
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Income from leasing                          850.87                       750.99 
+Revenue from contract with customers
+Property maintenance services                          202.75                       171.50 
+Other operating revenues                            18.83                           6.66 
+                      1,072.45                       929.15 
+(ii) Revenues by geographical area 
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) India                       1,072.45                       929.15 
+                      1,072.45                       929.15 
+(iii) Non-current assets
+The Company is domiciled in India. All the non-current assets of the Company are located in India.
+(iv) Revenue from major customers
+Particulars  For the nine months 
+ended 31 December 
+2025 (Audited) 
+ For the nine 
+months ended 31 
+December 2024 
+(Refer note 2) Major Customer
+- Revenue from operations 1,072.45                     929.15                      
+Percentage to the total revenue 100% 100%
+33 Financial ratios
+(a) Current ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Current assets (A) 103.13                        418.68                      
+Current liabilities (B) 1,635.02                     1,759.39                   
+Current ratio (A/B) 0.06                            0.24                          
+% change from previous year (73.49%)                     
+Reason for variance: Change in ratio is mainly on account of significant decrease in current assets during the period.
+(b) Debt equity ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Total debt (A) 3,982.41                     5,015.74                   
+Shareholder's equity (B) 1,280.25                     930.94                      
+Debt equity ratio (C ) = (A) / (B) 3.11                            5.39                          
+% change from previous year (42.27%)                     
+Reason for variance: Change in ratio is mainly on account of decrease in borrowings during the period.
+(c) Debt service coverage ratio
+Particulars  As at
+ 31 December 2025
+ (Audited) 
+ As at
+ 31 March 2025
+ (Audited) 
+Profit after tax (A) 349.31                        327.54                      
+Add: Non cash operating expenses and finance cost
+      Depreciation and Amortisation expense (B) 90.49                          120.13                      
+      Finance costs (C) 304.43                        449.13                      
+Earnings available for debt services (D) = (A)+(B)+(C ) 744.23                        896.80                      
+Finance cost paid (E) 304.43                        449.13                      
+Repayment of  borrowings (F) 345.63                        574.09                      
+Debt service (G) = (E ) + (F) 650.06                        1,023.22                   
+Debt service coverage ratio (H) = (D ) /(G) 1.14                            0.88                          
+% change from previous year 30.62%                       
+Reason for variance: Change in ratio is mainly on account of decrease in debt service.
+Operating segments are reported in a manner consistent with the internal reporting provided to the Chief Operating Decision Maker. The board of directors of the
+Company assesses the financial performance and position of the Company.
+The Company is engaged in the business of development, management and leasing of office spaces. These operations are monitored as a single segment by the Chief
+Operating Decision Maker, accordingly, these, in the context of Ind AS 108 on Operating Segments Reporting are considered to constitute one segment and hence the
+Company has not made any additional segment disclosures.
