@@ -1,71 +1,154 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-type Deductee = {
-  id: number;
+import { useToast } from "../../../contexts/ToastContext";
+import api from "../../../lib/api";
+
+type PersonMaster = {
+  id: string;
   name: string;
-  pan: string;
-  type: string;
+  isSystem: boolean;
+  isActive: boolean;
 };
 
-const PERSON_TYPES = ["Individual/HUF", "Company", "Firm", "Trust", "AOP", "LLP"];
+function toErrorMessage(error: unknown): string {
+  const detail = (error as { response?: { data?: { detail?: string; message?: string } } })?.response?.data;
+  return detail?.detail || detail?.message || "Request failed.";
+}
 
 export default function DeducteesPage() {
-  const [items, setItems] = useState<Deductee[]>([]);
-  const [name, setName] = useState("");
-  const [pan, setPan] = useState("");
-  const [type, setType] = useState(PERSON_TYPES[0]);
+  const toast = useToast();
+  const [items, setItems] = useState<PersonMaster[]>([]);
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const [newName, setNewName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+  const [error, setError] = useState("");
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
-    return items.filter((item) => `${item.name} ${item.pan} ${item.type}`.toLowerCase().includes(q));
+    return items.filter((item) => item.name.toLowerCase().includes(q));
   }, [items, query]);
 
-  const addItem = () => {
-    const trimmedName = name.trim();
-    const trimmedPan = pan.trim().toUpperCase();
-    if (!trimmedName || !trimmedPan) return;
-    setItems((prev) => [...prev, { id: Date.now(), name: trimmedName, pan: trimmedPan, type }]);
-    setName("");
-    setPan("");
-    setType(PERSON_TYPES[0]);
-  };
+  async function loadPersons() {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await api.get<{ persons: PersonMaster[] }>("/compliance/tds/master/persons");
+      setItems(response.data?.persons || []);
+    } catch (err: unknown) {
+      setItems([]);
+      setError(toErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadPersons();
+  }, []);
+
+  async function addPerson() {
+    const name = newName.trim();
+    if (!name || saving) return;
+    setSaving(true);
+    try {
+      await api.post("/compliance/tds/master/persons", { name });
+      setNewName("");
+      toast.success("Deductee added.");
+      await loadPersons();
+    } catch (err: unknown) {
+      toast.error(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveEdit(item: PersonMaster) {
+    const name = editingName.trim();
+    if (!name || saving) return;
+    setSaving(true);
+    try {
+      await api.patch(`/compliance/tds/master/persons/${item.id}`, {
+        name,
+        isActive: item.isActive,
+      });
+      setEditingId(null);
+      setEditingName("");
+      toast.success("Deductee updated.");
+      await loadPersons();
+    } catch (err: unknown) {
+      toast.error(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleActive(item: PersonMaster) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await api.patch(`/compliance/tds/master/persons/${item.id}`, {
+        name: item.name,
+        isActive: !item.isActive,
+      });
+      toast.success(!item.isActive ? "Deductee activated." : "Deductee deactivated.");
+      await loadPersons();
+    } catch (err: unknown) {
+      toast.error(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteItem(item: PersonMaster) {
+    if (item.isSystem) {
+      toast.warning("System master cannot be deleted.");
+      return;
+    }
+    const confirmed = window.confirm(`Delete "${item.name}"?`);
+    if (!confirmed || saving) return;
+    setSaving(true);
+    try {
+      await api.delete(`/compliance/tds/master/persons/${item.id}`);
+      toast.success("Deductee deleted.");
+      await loadPersons();
+    } catch (err: unknown) {
+      toast.error(toErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div className="space-y-4 max-w-6xl">
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <h1 className="text-xl font-bold text-slate-900">Deductees</h1>
-        <p className="text-sm text-slate-600 mt-1">Maintain deductee directory used for section and rate determination.</p>
+        <p className="text-sm text-slate-600 mt-1">Manage deductee master list from the TDS module.</p>
       </div>
 
+      {error && (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid sm:grid-cols-[1fr_auto] gap-3">
           <input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="Deductee name"
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+            placeholder="New deductee name"
             className="h-9 rounded-lg border border-slate-200 px-3 text-sm"
           />
-          <input
-            value={pan}
-            onChange={(event) => setPan(event.target.value)}
-            placeholder="PAN"
-            className="h-9 rounded-lg border border-slate-200 px-3 text-sm uppercase"
-          />
-          <select
-            value={type}
-            onChange={(event) => setType(event.target.value)}
-            className="h-9 rounded-lg border border-slate-200 px-3 text-sm"
+          <button
+            onClick={addPerson}
+            disabled={!newName.trim() || saving}
+            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            {PERSON_TYPES.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
-            ))}
-          </select>
-          <button onClick={addItem} className="h-9 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition">
-            Add Deductee
+            {saving ? "Saving..." : "Add Deductee"}
           </button>
         </div>
 
@@ -82,13 +165,19 @@ export default function DeducteesPage() {
           <thead className="bg-slate-50 text-slate-600">
             <tr>
               <th className="text-left px-4 py-2.5 font-semibold">Name</th>
-              <th className="text-left px-4 py-2.5 font-semibold">PAN</th>
-              <th className="text-left px-4 py-2.5 font-semibold">Type</th>
+              <th className="text-left px-4 py-2.5 font-semibold">Source</th>
+              <th className="text-left px-4 py-2.5 font-semibold">Status</th>
               <th className="text-right px-4 py-2.5 font-semibold">Action</th>
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {loading ? (
+              <tr>
+                <td colSpan={4} className="px-4 py-10 text-center text-slate-400">
+                  Loading deductees...
+                </td>
+              </tr>
+            ) : filtered.length === 0 ? (
               <tr>
                 <td colSpan={4} className="px-4 py-10 text-center text-slate-400">
                   No deductees found.
@@ -97,16 +186,76 @@ export default function DeducteesPage() {
             ) : (
               filtered.map((item) => (
                 <tr key={item.id} className="border-t border-slate-100">
-                  <td className="px-4 py-2.5 text-slate-800">{item.name}</td>
-                  <td className="px-4 py-2.5 text-slate-700 font-medium">{item.pan}</td>
-                  <td className="px-4 py-2.5 text-slate-600">{item.type}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    <button
-                      onClick={() => setItems((prev) => prev.filter((row) => row.id !== item.id))}
-                      className="h-8 px-3 rounded-lg border border-red-200 text-red-600 text-xs font-medium hover:bg-red-50 transition"
+                  <td className="px-4 py-2.5 text-slate-800">
+                    {editingId === item.id ? (
+                      <input
+                        value={editingName}
+                        onChange={(event) => setEditingName(event.target.value)}
+                        className="h-8 w-full max-w-sm rounded-lg border border-slate-200 px-2 text-sm"
+                      />
+                    ) : (
+                      item.name
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-slate-600">{item.isSystem ? "System" : "User"}</td>
+                  <td className="px-4 py-2.5">
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
+                        item.isActive ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"
+                      }`}
                     >
-                      Delete
-                    </button>
+                      {item.isActive ? "Active" : "Inactive"}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-right">
+                    <div className="inline-flex items-center gap-2">
+                      {editingId === item.id ? (
+                        <>
+                          <button
+                            onClick={() => saveEdit(item)}
+                            disabled={!editingName.trim() || saving}
+                            className="h-8 px-3 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 disabled:opacity-60"
+                          >
+                            Save
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingId(null);
+                              setEditingName("");
+                            }}
+                            className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => {
+                              setEditingId(item.id);
+                              setEditingName(item.name);
+                            }}
+                            className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => toggleActive(item)}
+                            disabled={saving}
+                            className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium hover:bg-slate-50 disabled:opacity-60"
+                          >
+                            {item.isActive ? "Deactivate" : "Activate"}
+                          </button>
+                          <button
+                            onClick={() => deleteItem(item)}
+                            disabled={item.isSystem || saving}
+                            className="h-8 px-3 rounded-lg border border-red-200 text-red-600 text-xs font-medium hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))
@@ -117,4 +266,3 @@ export default function DeducteesPage() {
     </div>
   );
 }
-

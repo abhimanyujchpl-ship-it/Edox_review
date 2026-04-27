@@ -3,39 +3,88 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from fastapi import Depends, Request
+from datetime import datetime, timezone
+
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from app.core.auth_utils import hash_session_token
+from app.core.database import get_db
+from app.models.user import UserSession
 
 
 @dataclass
 class LocalAuthUser:
-    id: int = 1
-    username: str = "sai"
-    email: str = "sai@local.app"
-    full_name: str = "Sai User"
-    role: str = "super_admin"
-    is_active: bool = True
+    id: int
+    username: str
+    email: str
+    full_name: str
+    role: str
+    is_active: bool
+    phone: str | None = None
 
 
-def get_current_user(request: Request) -> LocalAuthUser:
-    """Local-mode auth shim for module APIs that expect authenticated users."""
-    username = (request.headers.get("X-User-Name") or "sai").strip() or "sai"
-    role = (request.headers.get("X-User-Role") or "super_admin").strip() or "super_admin"
-    email = (request.headers.get("X-User-Email") or f"{username}@local.app").strip()
-    full_name = (request.headers.get("X-User-Full-Name") or username.title()).strip()
+def _extract_bearer_token(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization")
+    if not auth_header:
+        return None
+    parts = auth_header.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAuthUser:
+    token = _extract_bearer_token(request)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    session = (
+        db.query(UserSession)
+        .filter(UserSession.token_hash == hash_session_token(token))
+        .filter(UserSession.revoked_at.is_(None))
+        .filter(UserSession.expires_at > now_utc)
+        .first()
+    )
+
+    if not session or not session.user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session",
+        )
+
+    user = session.user
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive",
+        )
+
     return LocalAuthUser(
-        id=1,
-        username=username,
-        email=email,
-        full_name=full_name,
-        role=role,
-        is_active=True,
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+        is_active=user.is_active,
+        phone=user.phone,
     )
 
 
 def require_roles(*roles: str) -> Callable:
-    """Role guard shim; allows local users while preserving dependency contract."""
+    normalized_roles = {role.strip().lower() for role in roles if role.strip()}
 
     def _dependency(user: LocalAuthUser = Depends(get_current_user)) -> LocalAuthUser:
+        if normalized_roles and user.role.strip().lower() not in normalized_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Insufficient permissions",
+            )
         return user
 
     return _dependency

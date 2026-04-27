@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     AGENT_SHARED_TOKEN: str = "change-me-agent-token"
     AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20
+    COMPLIANCE_TDS_BASE_URL: str = "http://127.0.0.1:3001/api"
+    COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 120.0
+    COMPLIANCE_TDS_GATEWAY_TOKEN: str = "change-me-tds-gateway-token"
 
     @property
     def allowed_origins_list(self) -> List[str]:

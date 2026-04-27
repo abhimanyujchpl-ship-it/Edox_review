@@ -28,6 +28,8 @@
 
 ## Run
 - Frontend: `cd platform/frontend && npm run dev`
-- Backend: `cd platform/backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8014 --reload`
+- Backend: `cd platform/backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8016 --reload`
+- Start both backends (Platform + TDS): `powershell -ExecutionPolicy Bypass -File .\start-backends.ps1`
+- Stop both backends: `powershell -ExecutionPolicy Bypass -File .\stop-backends.ps1`
 - Docker: from repo root use `docker compose up -d`
 

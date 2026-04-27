@@ -78,7 +78,7 @@ export default function SignupPage() {
             <Database className="w-7 h-7 text-white" />
           </div>
           <h1 className="text-xl font-bold text-slate-800">Create Account</h1>
-          <p className="text-sm text-slate-500 mt-1">Set up a local user for this app</p>
+          <p className="text-sm text-slate-500 mt-1">Create a global user for this platform</p>
         </div>
 
         {error && (

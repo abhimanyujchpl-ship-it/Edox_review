@@ -3,11 +3,12 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from sqlalchemy import text
+from sqlalchemy import func, text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.api import companies, reports, sync_api
+from app.api import auth, companies, reports, sync_api
+from app.core.auth_utils import hash_password
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.limiter import limiter
@@ -26,8 +27,10 @@ from app.models import (  # noqa: F401
     system_setting,
     tenancy,
     trial_balance,
+    user,
     voucher,
 )
+from app.models.user import GlobalUser
 from app.modules.finance_reporting.api import (
     adjustments,
     analytics_api,
@@ -43,6 +46,7 @@ from app.modules.finance_reporting.api import (
     trial_balance as trial_balance_api,
     validation_api,
 )
+from app.modules.compliance.api import tds_proxy
 
 settings = get_settings()
 
@@ -73,6 +77,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.include_router(companies.router)
+app.include_router(auth.router)
 app.include_router(sync_api.router)
 app.include_router(reports.router)
 app.include_router(financials.router)
@@ -88,12 +93,43 @@ app.include_router(analytics_api.router)
 app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
+app.include_router(tds_proxy.router)
 
 
 @app.on_event("startup")
 def apply_schema_migrations() -> None:
     """Add new columns to existing tables without breaking running instances."""
     migrations = [
+        """
+        CREATE TABLE IF NOT EXISTS global_users (
+            id SERIAL PRIMARY KEY,
+            username VARCHAR(120) NOT NULL UNIQUE,
+            email VARCHAR(255) NOT NULL UNIQUE,
+            phone VARCHAR(40),
+            full_name VARCHAR(255) NOT NULL,
+            role VARCHAR(50) NOT NULL DEFAULT 'admin',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            password_hash VARCHAR(255) NOT NULL,
+            last_login_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_username_ci ON global_users (lower(username))",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_email_ci ON global_users (lower(email))",
+        """
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            token_hash VARCHAR(128) NOT NULL UNIQUE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            revoked_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_user_sessions_expires_at ON user_sessions (expires_at)",
         """
         CREATE TABLE IF NOT EXISTS sync_offline_sources (
             id SERIAL PRIMARY KEY,
@@ -282,6 +318,60 @@ def apply_schema_migrations() -> None:
 
 
 @app.on_event("startup")
+def seed_default_global_users() -> None:
+    defaults = [
+        {
+            "username": "admin",
+            "email": "admin@local.app",
+            "phone": "+91-9000000001",
+            "full_name": "Admin User",
+            "password": "admin123",
+            "role": "admin",
+        },
+        {
+            "username": "sai",
+            "email": "sai@local.app",
+            "phone": "+91-9000000002",
+            "full_name": "Sai User",
+            "password": "Sai2.0",
+            "role": "admin",
+        },
+    ]
+
+    db = SessionLocal()
+    try:
+        for item in defaults:
+            existing = (
+                db.query(GlobalUser)
+                .filter(
+                    (func.lower(GlobalUser.username) == item["username"].lower())
+                    | (func.lower(GlobalUser.email) == item["email"].lower())
+                )
+                .first()
+            )
+            if existing:
+                continue
+
+            db.add(
+                GlobalUser(
+                    username=item["username"],
+                    email=item["email"],
+                    phone=item["phone"],
+                    full_name=item["full_name"],
+                    role=item["role"],
+                    is_active=True,
+                    password_hash=hash_password(item["password"]),
+                )
+            )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("Default global user seeding skipped: %s", exc)
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
 def cleanup_orphaned_sync_runs() -> None:
     """Mark stale running/queued sync rows as failed after restart."""
     db = SessionLocal()
@@ -337,7 +427,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",
-        port=8014,
+        port=8016,
         reload=settings.ENVIRONMENT == "development",
     )
 

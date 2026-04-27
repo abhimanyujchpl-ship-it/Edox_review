@@ -74,7 +74,7 @@ export default function ForgotPasswordPage() {
             <Database className="w-7 h-7 text-white" />
           </div>
           <h1 className="text-xl font-bold text-slate-800">Reset Password</h1>
-          <p className="text-sm text-slate-500 mt-1">Update your local account password</p>
+          <p className="text-sm text-slate-500 mt-1">Update your platform account password</p>
         </div>
 
         {error && (

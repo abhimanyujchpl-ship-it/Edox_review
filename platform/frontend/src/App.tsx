@@ -12,10 +12,18 @@ import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import ComplianceFeaturePage from "./modules/compliance/pages/ComplianceFeaturePage";
 import DeducteesPage from "./modules/compliance/pages/DeducteesPage";
 import MasterDataPage from "./modules/compliance/pages/MasterDataPage";
+import TdsAccountingPage from "./modules/compliance/pages/TdsAccountingPage";
+import TdsAdminPage from "./modules/compliance/pages/TdsAdminPage";
+import TdsBooksPage from "./modules/compliance/pages/TdsBooksPage";
+import TdsChallanPage from "./modules/compliance/pages/TdsChallanPage";
+import TdsComputePage from "./modules/compliance/pages/TdsComputePage";
 import TdsDashboardPage from "./modules/compliance/pages/TdsDashboardPage";
+import TdsRecoPage from "./modules/compliance/pages/TdsRecoPage";
+import TdsResultsPage from "./modules/compliance/pages/TdsResultsPage";
+import TdsRulesPage from "./modules/compliance/pages/TdsRulesPage";
+import TdsTracesPage from "./modules/compliance/pages/TdsTracesPage";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -72,8 +80,6 @@ function AppRoutes() {
   }
 
   const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
-  const complianceIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "compliance")?.icon || connectorsIcon;
-  const financeIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "finance-reporting")?.icon || connectorsIcon;
   const closureIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books-closure")?.icon || connectorsIcon;
   const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
 
@@ -126,104 +132,15 @@ function AppRoutes() {
         <Route path="masters/overview" element={<MasterDataPage />} />
         <Route path="masters/deductees" element={<DeducteesPage />} />
         <Route path="tds/dashboard" element={<TdsDashboardPage />} />
-        <Route
-          path="tds/reco"
-          element={
-            <ComplianceFeaturePage
-              title="TDS Reconciliation"
-              summary="Run reconciliation for books vs TDS records and track mismatches."
-              points={[
-                "Upload books payloads",
-                "Section-wise and party-wise reconciliation",
-                "Variance flags with tolerance handling",
-              ]}
-            />
-          }
-        />
-        <Route
-          path="tds/results"
-          element={
-            <ComplianceFeaturePage
-              title="TDS Results"
-              summary="Review finalized reconciliation output and exception summaries."
-              points={["Matched vs unmatched buckets", "Export-ready summaries", "Follow-up workflow hooks"]}
-            />
-          }
-        />
-        <Route
-          path="tds/rules"
-          element={
-            <ComplianceFeaturePage
-              title="TDS Rules"
-              summary="Manage default/manual/AI assisted rule orchestration."
-              points={[
-                "Applicability and rate determination",
-                "Lower deduction and missing PAN behavior",
-                "Rule versioning and simulation",
-              ]}
-            />
-          }
-        />
-        <Route
-          path="tds/compute"
-          element={
-            <ComplianceFeaturePage
-              title="TDS Computation"
-              summary="Compute expected TDS by transaction and PAN-level logic."
-              points={["Rule-driven computation", "Exception tagging", "Computation run audit trail"]}
-            />
-          }
-        />
-        <Route
-          path="tds/traces"
-          element={
-            <ComplianceFeaturePage
-              title="TRACES"
-              summary="Import and process TRACES files for reconciliation and reporting."
-              points={["TRACES parsing", "Consolidated comparison views", "Download and export support"]}
-            />
-          }
-        />
-        <Route
-          path="tds/challan"
-          element={
-            <ComplianceFeaturePage
-              title="Challan"
-              summary="Manage challan master, utilization and portal payment history mapping."
-              points={["Challan ledger mapping", "Utilized/unutilized visibility", "Payment history reconciliation"]}
-            />
-          }
-        />
-        <Route
-          path="tds/books"
-          element={
-            <ComplianceFeaturePage
-              title="Books Data"
-              summary="Connector-side books extraction views relevant for TDS workflows."
-              points={["Books sync status", "Voucher and ledger datasets", "TDS payable traceability"]}
-            />
-          }
-        />
-        <Route
-          path="tds/accounting"
-          element={
-            <ComplianceFeaturePage
-              title="Standard Accounting"
-              summary="Accounting-side review for journals and trial summaries linked to TDS."
-              points={["GL review", "Accounting linkage checks", "Working-paper support"]}
-            />
-          }
-        />
-        <Route
-          path="tds/admin"
-          element={
-            <ComplianceFeaturePage
-              title="Administration"
-              summary="Workspace/client/user controls and module configuration."
-              points={["User and role controls", "Workspace-level settings", "Client-level module configuration"]}
-            />
-          }
-        />
+        <Route path="tds/reco" element={<TdsRecoPage />} />
+        <Route path="tds/results" element={<TdsResultsPage />} />
+        <Route path="tds/rules" element={<TdsRulesPage />} />
+        <Route path="tds/compute" element={<TdsComputePage />} />
+        <Route path="tds/traces" element={<TdsTracesPage />} />
+        <Route path="tds/challan" element={<TdsChallanPage />} />
+        <Route path="tds/books" element={<TdsBooksPage />} />
+        <Route path="tds/accounting" element={<TdsAccountingPage />} />
+        <Route path="tds/admin" element={<TdsAdminPage />} />
       </Route>
 
       <Route

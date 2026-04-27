@@ -20,5 +20,9 @@ venv/
 **/.dotnet/
 **/*.tsbuildinfo
 
+# Local runtime helpers
+.runtime/
+platform/backend/_auth_test.db
+
 # Nested repository (keep out of parent repo history)
 References/TDS/TDS/
