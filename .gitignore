@@ -25,4 +25,4 @@ venv/
 platform/backend/_auth_test.db
 
 # TDS reference runtime/cache
-References/TDS/TDS/.npm-cache/
+modules/compliance_tds/.npm-cache/

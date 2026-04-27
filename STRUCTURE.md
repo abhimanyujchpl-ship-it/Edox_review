@@ -4,6 +4,7 @@
 - Global platform frontend: `platform/frontend`
 - Global platform backend: `platform/backend`
 - Module-specific connector assets: `modules/connectors`
+- Module-specific TDS assets: `modules/compliance_tds`
 
 ## Frontend
 - Global auth/module launcher remains in `platform/frontend/src`.

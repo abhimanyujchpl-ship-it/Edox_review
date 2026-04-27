@@ -87,7 +87,7 @@ $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
-$tdsDir = Join-Path $repoRoot "References\TDS\TDS\backend"
+$tdsDir = Join-Path $repoRoot "modules\compliance_tds\backend"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $platformDir)) {
