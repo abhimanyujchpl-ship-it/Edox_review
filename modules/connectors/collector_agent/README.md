@@ -17,7 +17,7 @@ Output: `dist\TallyCollector.exe`
 
 ## Config
 Set environment variables if needed:
-- `BACKEND_BASE_URL` (default: `http://127.0.0.1:8012/api`)
+- `BACKEND_BASE_URL` (default: `http://127.0.0.1:8014/api`)
 - `TALLY_HOST` (default: `localhost`)
 - `TALLY_PORT` (default: `9000`)
 - `AGENT_ID` (default: machine name)
@@ -28,3 +28,5 @@ Set environment variables if needed:
 - Pulls vouchers from Tally in 7-day chunks to reduce Tally freeze risk on high volume.
 - Pushes in checkpoint batches (250 vouchers).
 - Sends heartbeat and updates progress visible in Sync tab and tray window.
+
+

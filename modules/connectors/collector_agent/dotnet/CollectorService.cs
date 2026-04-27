@@ -18,7 +18,7 @@ internal sealed class CollectorService : IDisposable
     public CollectorState State { get; } = new();
     public event Action? StateChanged;
 
-    private readonly string _backendBaseUrl = (Environment.GetEnvironmentVariable("BACKEND_BASE_URL") ?? "http://127.0.0.1:8012/api").TrimEnd('/');
+    private readonly string _backendBaseUrl = (Environment.GetEnvironmentVariable("BACKEND_BASE_URL") ?? "http://127.0.0.1:8014/api").TrimEnd('/');
     private readonly string _tallyHost = Environment.GetEnvironmentVariable("TALLY_HOST") ?? "localhost";
     private readonly int _tallyPort = ParseInt("TALLY_PORT", 9000);
     private readonly string _agentId = Environment.GetEnvironmentVariable("AGENT_ID") ?? $"{Environment.MachineName}-collector";
@@ -539,3 +539,5 @@ internal sealed class CollectorService : IDisposable
         public int TotalFailed { get; set; }
     }
 }
+
+

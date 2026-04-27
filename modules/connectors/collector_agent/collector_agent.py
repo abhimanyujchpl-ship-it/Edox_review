@@ -31,7 +31,7 @@ except Exception:
     pystray = None
     Image = None
 
-BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8012/api").rstrip("/")
+BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8014/api").rstrip("/")
 TALLY_HOST = os.getenv("TALLY_HOST", "localhost")
 TALLY_PORT = int(os.getenv("TALLY_PORT", "9000"))
 AGENT_ID = os.getenv("AGENT_ID", f"{socket.gethostname()}-collector")
@@ -946,3 +946,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+

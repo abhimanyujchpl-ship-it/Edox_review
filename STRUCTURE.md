@@ -28,5 +28,6 @@
 
 ## Run
 - Frontend: `cd platform/frontend && npm run dev`
-- Backend: `cd platform/backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8012 --reload`
+- Backend: `cd platform/backend && python -m uvicorn app.main:app --host 127.0.0.1 --port 8014 --reload`
 - Docker: from repo root use `docker compose up -d`
+
