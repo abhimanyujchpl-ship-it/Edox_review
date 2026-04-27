@@ -1,11 +1,13 @@
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
+    DATABASE_POOL_SIZE: int = 3
+    DATABASE_MAX_OVERFLOW: int = 2
     SECRET_KEY: str = "dev-only-change-me"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
@@ -13,6 +15,7 @@ class Settings(BaseSettings):
     TALLY_DEFAULT_PORT: int = 9000
     RAW_XML_STORAGE: str = "db"
     ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
+    ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
     ENVIRONMENT: str = "development"
     LOG_LEVEL: str = "INFO"
     AGENT_SHARED_TOKEN: str = "change-me-agent-token"
@@ -24,6 +27,11 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def allowed_origin_regex(self) -> Optional[str]:
+        value = self.ALLOWED_ORIGIN_REGEX.strip()
+        return value or None
 
     class Config:
         env_file = ".env"

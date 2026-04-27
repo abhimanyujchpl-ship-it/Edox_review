@@ -346,7 +346,7 @@ export default function SyncPage() {
             <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-1 flex items-center gap-2">
               <span>Use local collector app for offline_only strategy.</span>
               <a
-                href={`${(import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8014/api")}/sync/collector/download`}
+                href={`${(import.meta.env.VITE_API_BASE_URL || "/api")}/sync/collector/download`}
                 target="_blank"
                 rel="noreferrer"
                 className="underline font-medium"
