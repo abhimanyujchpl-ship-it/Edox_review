@@ -24,6 +24,22 @@ import TdsRecoPage from "./modules/compliance/pages/TdsRecoPage";
 import TdsResultsPage from "./modules/compliance/pages/TdsResultsPage";
 import TdsRulesPage from "./modules/compliance/pages/TdsRulesPage";
 import TdsTracesPage from "./modules/compliance/pages/TdsTracesPage";
+import {
+  GstBooksPurchasesPage,
+  GstBooksSalesPage,
+  GstClientsPage,
+  GstDashboardPage,
+  GstEinvoicePage,
+  GstGstr1Page,
+  GstGstr2bPage,
+  GstGstr3bPage,
+  GstLedgersPage,
+  GstReconciliationPage,
+  GstReportsPage,
+  GstSettingsPage,
+  GstTaggingPage,
+  GstUploadsPage,
+} from "./modules/compliance/pages/GstPages";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -141,6 +157,20 @@ function AppRoutes() {
         <Route path="tds/books" element={<TdsBooksPage />} />
         <Route path="tds/accounting" element={<TdsAccountingPage />} />
         <Route path="tds/admin" element={<TdsAdminPage />} />
+        <Route path="gst/dashboard" element={<GstDashboardPage />} />
+        <Route path="gst/clients" element={<GstClientsPage />} />
+        <Route path="gst/gstr1" element={<GstGstr1Page />} />
+        <Route path="gst/gstr2b" element={<GstGstr2bPage />} />
+        <Route path="gst/gstr3b" element={<GstGstr3bPage />} />
+        <Route path="gst/einvoice" element={<GstEinvoicePage />} />
+        <Route path="gst/books-sales" element={<GstBooksSalesPage />} />
+        <Route path="gst/books-purchases" element={<GstBooksPurchasesPage />} />
+        <Route path="gst/reconciliation" element={<GstReconciliationPage />} />
+        <Route path="gst/reports" element={<GstReportsPage />} />
+        <Route path="gst/tagging" element={<GstTaggingPage />} />
+        <Route path="gst/uploads" element={<GstUploadsPage />} />
+        <Route path="gst/ledgers" element={<GstLedgersPage />} />
+        <Route path="gst/settings" element={<GstSettingsPage />} />
       </Route>
 
       <Route
