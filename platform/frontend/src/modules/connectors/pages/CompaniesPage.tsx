@@ -176,42 +176,76 @@ export default function CompaniesPage() {
     window.dispatchEvent(new Event(ENTITIES_UPDATED_EVENT));
   }
 
+  async function getWithRetry<T>(url: string, attempts = 2): Promise<T> {
+    let lastError: unknown = null;
+    for (let i = 0; i < attempts; i += 1) {
+      try {
+        const response = await api.get<T>(url);
+        return response.data;
+      } catch (error) {
+        lastError = error;
+        if (i < attempts - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 300));
+        }
+      }
+    }
+    throw lastError;
+  }
+
+  function getApiErrorDetail(error: unknown, fallback: string): string {
+    const err = error as {
+      response?: { status?: number; data?: { detail?: string } };
+      message?: string;
+    };
+    const detail = err?.response?.data?.detail;
+    const status = err?.response?.status;
+    if (typeof detail === "string" && detail.trim()) return detail;
+    if (typeof status === "number") return `${fallback} (HTTP ${status})`;
+    return err?.message || fallback;
+  }
+
   async function loadBaseData() {
     setLoading(true);
     setGlobalError("");
-    try {
-      const [licenseRes, groupsRes, entitiesRes] = await Promise.all([
-        api.get<License>("/companies/license"),
-        api.get<Group[]>("/companies/groups"),
-        api.get<Entity[]>("/companies")
-      ]);
+    const [licenseResult, groupsResult, entitiesResult] = await Promise.allSettled([
+      getWithRetry<License>("/companies/license"),
+      getWithRetry<Group[]>("/companies/groups"),
+      getWithRetry<Entity[]>("/companies"),
+    ]);
 
-      const nextGroups = groupsRes.data || [];
-      const nextEntities = entitiesRes.data || [];
-
-      setLicense(licenseRes.data);
+    if (licenseResult.status === "fulfilled") {
+      setLicense(licenseResult.value);
+    }
+    if (groupsResult.status === "fulfilled") {
+      const nextGroups = groupsResult.value || [];
       setGroups(nextGroups);
-      setEntities(nextEntities);
-
       if (nextGroups.length > 0 && !nextGroups.some((group) => group.id === entityForm.group_id)) {
         setEntityForm((prev) => ({ ...prev, group_id: nextGroups[0].id }));
       }
-
+    }
+    if (entitiesResult.status === "fulfilled") {
+      const nextEntities = entitiesResult.value || [];
+      setEntities(nextEntities);
       if (selectedEntityId && !nextEntities.some((entity) => entity.id === selectedEntityId)) {
         setSelectedEntityId(null);
         setBranches([]);
       }
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to load tenancy data.";
-      setGlobalError(detail);
-      setLicense(null);
-      setGroups([]);
-      setEntities([]);
-    } finally {
-      setLoading(false);
     }
+
+    const errors: string[] = [];
+    if (licenseResult.status === "rejected") {
+      errors.push(getApiErrorDetail(licenseResult.reason, "License request failed"));
+    }
+    if (groupsResult.status === "rejected") {
+      errors.push(getApiErrorDetail(groupsResult.reason, "Groups request failed"));
+    }
+    if (entitiesResult.status === "rejected") {
+      errors.push(getApiErrorDetail(entitiesResult.reason, "Entities request failed"));
+    }
+    if (errors.length > 0) {
+      setGlobalError(errors.join(" | "));
+    }
+    setLoading(false);
   }
 
   async function loadBranches(entityId: number) {

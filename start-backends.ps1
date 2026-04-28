@@ -176,7 +176,7 @@ $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "pyth
 Write-Host "Starting platform backend from $platformDir ..."
 $platformProc = Start-Process `
     -FilePath $pythonCommand `
-    -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort", "--reload") `
+    -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
     -WorkingDirectory $platformDir `
     -WindowStyle Hidden `
     -RedirectStandardOutput $platformOutLog `
