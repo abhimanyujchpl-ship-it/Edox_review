@@ -9,6 +9,7 @@ import SignupPage from "./pages/SignupPage";
 import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
+import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
@@ -256,6 +257,18 @@ function AppRoutes() {
         }
       >
         <Route index element={<ModuleComingSoonPage moduleLabel="Books Closure" />} />
+      </Route>
+
+      <Route
+        path="/module/tracker"
+        element={
+          <ProtectedRoute>
+            <TrackerModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters" replace />} />
+        <Route path="masters" element={<CompaniesPage />} />
       </Route>
 
       <Route
