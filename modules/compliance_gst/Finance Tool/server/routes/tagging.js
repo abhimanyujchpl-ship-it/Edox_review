@@ -1,0 +1,1867 @@
+const express = require('express');
+const pool = require('../config/database');
+const authMiddleware = require('../middleware/auth');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+// Helper to verify client access
+const verifyAccess = async (clientId, userId) => {
+  const result = await pool.query(
+    `SELECT c.id FROM clients c
+     JOIN workspace_members wm ON c.workspace_id = wm.workspace_id
+     WHERE c.id = $1 AND wm.user_id = $2`,
+    [clientId, userId]
+  );
+  return result.rows.length > 0;
+};
+
+// Levenshtein distance for fuzzy matching
+const levenshtein = (a, b) => {
+  if (!a || !b) return Math.max(a?.length || 0, b?.length || 0);
+  const matrix = [];
+  for (let i = 0; i <= b.length; i++) matrix[i] = [i];
+  for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+  for (let i = 1; i <= b.length; i++) {
+    for (let j = 1; j <= a.length; j++) {
+      matrix[i][j] = b[i-1] === a[j-1] 
+        ? matrix[i-1][j-1]
+        : Math.min(matrix[i-1][j-1] + 1, matrix[i][j-1] + 1, matrix[i-1][j] + 1);
+    }
+  }
+  return matrix[b.length][a.length];
+};
+
+// Calculate similarity percentage
+const similarity = (a, b) => {
+  if (!a && !b) return 100;
+  if (!a || !b) return 0;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0) return 100;
+  return ((maxLen - levenshtein(a.toString().toUpperCase(), b.toString().toUpperCase())) / maxLen) * 100;
+};
+
+// Helper to append period filters to queries
+const appendPeriodFilters = (query, params, returnPeriod, startDate, endDate, prefix = '') => {
+  const col = prefix ? `${prefix}.return_period` : 'return_period';
+  let nextQuery = query;
+  if (returnPeriod) {
+    params.push(returnPeriod);
+    nextQuery += ` AND ${col} = $${params.length}`;
+  }
+  if (startDate) {
+    params.push(startDate);
+    nextQuery += ` AND to_date(${col}, 'MMYYYY') >= date_trunc('month', $${params.length}::date)`;
+  }
+  if (endDate) {
+    params.push(endDate);
+    nextQuery += ` AND to_date(${col}, 'MMYYYY') <= date_trunc('month', $${params.length}::date)`;
+  }
+  return nextQuery;
+};
+
+// ============================================================
+// GSTR-1 TO BOOKS TAGGING
+// ============================================================
+
+// Auto-tag GSTR-1 to Books Sales
+router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Build queries
+    let gstr1Query = `SELECT g.* FROM gstr1_data g
+       LEFT JOIN gstr1_books_tags t ON g.id = t.gstr1_id
+       WHERE g.client_id = $1 AND g.financial_year_id = $2
+       AND t.id IS NULL`;
+    const gstr1Params = [clientId, financialYearId];
+    gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date, 'g');
+
+    let booksQuery = `SELECT b.* FROM books_sales b
+       LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
+       WHERE b.client_id = $1 AND b.financial_year_id = $2
+       AND t.id IS NULL`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+
+    // Run both queries and fingerprint check in parallel
+    const [gstr1, books, hasFingerprints] = await Promise.all([
+      pool.query(gstr1Query, gstr1Params),
+      pool.query(booksQuery, booksParams),
+      pool.query(`
+        SELECT EXISTS(
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'gstr1_data' AND column_name = 'fingerprint'
+        ) as has_fingerprint
+      `)
+    ]);
+
+    const exactMatches = [];
+    const partialMatches = [];
+    const usedGstr1 = new Set();
+    const usedBooks = new Set();
+
+    // First pass: 100% exact matches on invoice number + GSTIN
+    for (const g of gstr1.rows) {
+      if (usedGstr1.has(g.id)) continue;
+      
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+        
+        const invMatch = g.invoice_number?.toUpperCase().trim() === b.invoice_number?.toUpperCase().trim();
+        const gstinMatch = (g.receiver_gstin || g.party_gstin)?.toUpperCase() === b.customer_gstin?.toUpperCase();
+        
+        if (invMatch && gstinMatch) {
+          exactMatches.push({
+            gstr1_id: g.id,
+            books_sales_id: b.id,
+            match_type: 'exact',
+            match_score: 100,
+            match_fields: { invoice_number: true, gstin: true }
+          });
+          usedGstr1.add(g.id);
+          usedBooks.add(b.id);
+          break;
+        }
+      }
+    }
+
+    // Second pass: 80%+ fuzzy matches
+    for (const g of gstr1.rows) {
+      if (usedGstr1.has(g.id)) continue;
+      
+      let bestMatch = null;
+      let bestScore = 0;
+      
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+        
+        const invSim = similarity(g.invoice_number, b.invoice_number);
+        const gstinSim = similarity(g.receiver_gstin || g.party_gstin, b.customer_gstin);
+        const amountDiff = Math.abs((g.taxable_value || 0) - (b.taxable_value || 0));
+        const amountSim = g.taxable_value > 0 ? Math.max(0, 100 - (amountDiff / g.taxable_value * 100)) : 0;
+        
+        // Weighted score
+        const score = (invSim * 0.5) + (gstinSim * 0.3) + (amountSim * 0.2);
+        
+        if (score >= 80 && score > bestScore) {
+          bestScore = score;
+          bestMatch = {
+            gstr1_id: g.id,
+            books_sales_id: b.id,
+            match_type: 'partial',
+            match_score: Math.round(score * 100) / 100,
+            match_fields: { 
+              invoice_number: invSim >= 80, 
+              gstin: gstinSim >= 80, 
+              amount: amountSim >= 90 
+            }
+          };
+        }
+      }
+      
+      if (bestMatch) {
+        partialMatches.push(bestMatch);
+        usedGstr1.add(g.id);
+        usedBooks.add(bestMatch.books_sales_id);
+      }
+    }
+
+    const useFingerprints = hasFingerprints.rows[0]?.has_fingerprint;
+
+    // Batch insert all matches for better performance
+    const allMatches = [...exactMatches.map(m => ({ ...m, is_confirmed: true })), ...partialMatches.map(m => ({ ...m, is_confirmed: false }))];
+    
+    if (allMatches.length > 0) {
+      // Build batch insert query
+      const batchSize = 100;
+      for (let i = 0; i < allMatches.length; i += batchSize) {
+        const batch = allMatches.slice(i, i + batchSize);
+        const values = batch.map((_, idx) => {
+          const offset = idx * 8;
+          return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8})`;
+        }).join(', ');
+        
+        const params = batch.flatMap(m => [
+          clientId, financialYearId, m.gstr1_id, m.books_sales_id,
+          m.match_type, m.match_score, JSON.stringify(m.match_fields), m.is_confirmed
+        ]);
+        
+        await pool.query(
+          `INSERT INTO gstr1_books_tags 
+           (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, match_fields, is_confirmed)
+           VALUES ${values}
+           ON CONFLICT (gstr1_id, books_sales_id) DO NOTHING`,
+          params
+        );
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        exactMatches: exactMatches.length,
+        partialMatches: partialMatches.length,
+        totalProcessed: gstr1.rows.length,
+        unmatched: gstr1.rows.length - exactMatches.length - partialMatches.length,
+      }
+    });
+  } catch (error) {
+    console.error('Auto-tag GSTR1-Books error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagging summary for GSTR-1 to Books
+router.get('/gstr1-books/summary/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Build queries with period filters
+    let gstr1Query = `SELECT COUNT(*) FROM gstr1_data WHERE client_id = $1 AND financial_year_id = $2`;
+    const gstr1Params = [clientId, financialYearId];
+    gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date);
+    const gstr1Count = await pool.query(gstr1Query, gstr1Params);
+
+    let booksQuery = `SELECT COUNT(*) FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    const booksCount = await pool.query(booksQuery, booksParams);
+
+    let taggedQuery = `
+      SELECT 
+         COUNT(*) FILTER (WHERE t.match_type = 'exact' AND t.is_confirmed) as exact_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND t.is_confirmed) as partial_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND NOT t.is_confirmed) as pending_confirmation,
+         COUNT(*) FILTER (WHERE t.match_type = 'manual') as manual_tagged
+       FROM gstr1_books_tags t
+       JOIN gstr1_data g ON g.id = t.gstr1_id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2`;
+    const taggedParams = [clientId, financialYearId];
+    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'g');
+    const taggedCount = await pool.query(taggedQuery, taggedParams);
+
+    const stats = taggedCount.rows[0];
+    const totalTagged = parseInt(stats.exact_confirmed || 0) + parseInt(stats.partial_confirmed || 0) + parseInt(stats.manual_tagged || 0);
+
+    res.json({
+      success: true,
+      data: {
+        gstr1Total: parseInt(gstr1Count.rows[0].count),
+        booksTotal: parseInt(booksCount.rows[0].count),
+        exactConfirmed: parseInt(stats.exact_confirmed || 0),
+        partialConfirmed: parseInt(stats.partial_confirmed || 0),
+        pendingConfirmation: parseInt(stats.pending_confirmation || 0),
+        manualTagged: parseInt(stats.manual_tagged || 0),
+        totalTagged,
+        unmatchedGstr1: parseInt(gstr1Count.rows[0].count) - totalTagged,
+        unmatchedBooks: parseInt(booksCount.rows[0].count) - totalTagged,
+      }
+    });
+  } catch (error) {
+    console.error('Get tagging summary error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get pending confirmations (80% matches)
+router.get('/gstr1-books/pending/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const result = await pool.query(
+      `SELECT t.*, 
+              g.invoice_number as gstr1_invoice, g.invoice_date as gstr1_date, 
+              g.receiver_gstin as gstr1_gstin, g.receiver_name as gstr1_party,
+              g.taxable_value as gstr1_taxable, g.igst as gstr1_igst, g.cgst as gstr1_cgst, g.sgst as gstr1_sgst,
+              b.invoice_number as books_invoice, b.invoice_date as books_date,
+              b.customer_gstin as books_gstin, b.customer_name as books_party,
+              b.taxable_value as books_taxable, b.igst as books_igst, b.cgst as books_cgst, b.sgst as books_sgst
+       FROM gstr1_books_tags t
+       JOIN gstr1_data g ON t.gstr1_id = g.id
+       JOIN books_sales b ON t.books_sales_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND NOT t.is_confirmed
+       ORDER BY t.match_score DESC`,
+      [clientId, financialYearId]
+    );
+
+    res.json({ success: true, data: { pendingTags: result.rows } });
+  } catch (error) {
+    console.error('Get pending tags error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Confirm or reject a tag
+router.patch('/gstr1-books/:tagId/confirm', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+    const { confirm } = req.body;
+
+    const tag = await pool.query('SELECT * FROM gstr1_books_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (confirm) {
+      await pool.query(
+        'UPDATE gstr1_books_tags SET is_confirmed = true WHERE id = $1',
+        [tagId]
+      );
+    } else {
+      // Delete the tag if rejected
+      await pool.query('DELETE FROM gstr1_books_tags WHERE id = $1', [tagId]);
+    }
+
+    res.json({ success: true, message: confirm ? 'Tag confirmed.' : 'Tag removed.' });
+  } catch (error) {
+    console.error('Confirm tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Manual tag
+router.post('/gstr1-books/manual', async (req, res) => {
+  try {
+    const { clientId, financialYearId, gstr1Id, booksSalesId, notes } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query(
+      `INSERT INTO gstr1_books_tags 
+       (client_id, financial_year_id, gstr1_id, books_sales_id, match_type, match_score, is_confirmed, tagged_by, notes)
+       VALUES ($1, $2, $3, $4, 'manual', 100, true, $5, $6)
+       ON CONFLICT (gstr1_id, books_sales_id) DO UPDATE SET is_confirmed = true, notes = $6`,
+      [clientId, financialYearId, gstr1Id, booksSalesId, req.user.id, notes]
+    );
+
+    res.json({ success: true, message: 'Manual tag created.' });
+  } catch (error) {
+    console.error('Manual tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Untag
+router.delete('/gstr1-books/:tagId', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+
+    const tag = await pool.query('SELECT * FROM gstr1_books_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query('DELETE FROM gstr1_books_tags WHERE id = $1', [tagId]);
+
+    res.json({ success: true, message: 'Tag removed.' });
+  } catch (error) {
+    console.error('Untag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get untagged records for manual tagging
+router.get('/gstr1-books/untagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, source, returnPeriod, start_date, end_date } = req.query; // source: 'gstr1' or 'books'
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (source === 'gstr1') {
+      let query = `SELECT g.* FROM gstr1_data g
+         LEFT JOIN gstr1_books_tags t ON g.id = t.gstr1_id
+         WHERE g.client_id = $1 AND g.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+      query += ` ORDER BY g.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    } else {
+      let query = `SELECT b.* FROM books_sales b
+         LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
+         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query += ` ORDER BY b.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    }
+  } catch (error) {
+    console.error('Get untagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Restore tags after data re-import using fingerprints
+router.post('/gstr1-books/restore-tags/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Find orphaned tags (where the linked record no longer exists)
+    // and try to restore them by matching fingerprints to new records
+    const restoreResult = await pool.query(`
+      WITH orphaned_tags AS (
+        SELECT t.id, t.gstr1_fingerprint, t.books_fingerprint, t.match_type, t.match_score, t.match_fields, t.is_confirmed, t.notes
+        FROM gstr1_books_tags t
+        LEFT JOIN gstr1_data g ON t.gstr1_id = g.id
+        LEFT JOIN books_sales b ON t.books_sales_id = b.id
+        WHERE t.client_id = $1 AND t.financial_year_id = $2
+        AND t.gstr1_fingerprint IS NOT NULL AND t.books_fingerprint IS NOT NULL
+        AND (g.id IS NULL OR b.id IS NULL)
+      ),
+      new_matches AS (
+        SELECT 
+          o.id as old_tag_id,
+          g.id as new_gstr1_id, 
+          b.id as new_books_id,
+          o.match_type, o.match_score, o.match_fields, o.is_confirmed, o.notes
+        FROM orphaned_tags o
+        JOIN gstr1_data g ON g.fingerprint = o.gstr1_fingerprint AND g.client_id = $1
+        JOIN books_sales b ON b.fingerprint = o.books_fingerprint AND b.client_id = $1
+        WHERE g.financial_year_id = $2 AND b.financial_year_id = $2
+      )
+      UPDATE gstr1_books_tags t
+      SET gstr1_id = nm.new_gstr1_id, books_sales_id = nm.new_books_id
+      FROM new_matches nm
+      WHERE t.id = nm.old_tag_id
+      RETURNING t.id
+    `, [clientId, financialYearId]);
+
+    res.json({
+      success: true,
+      data: {
+        restoredTags: restoreResult.rowCount,
+      }
+    });
+  } catch (error) {
+    console.error('Restore tags error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagged records with optional match type filter
+router.get('/gstr1-books/tagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, matchType, returnPeriod, start_date, end_date } = req.query; // matchType: 'exact', 'partial', 'manual'
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let query = `SELECT 
+        t.id,
+        t.match_type,
+        t.match_score,
+        t.match_fields,
+        t.is_confirmed,
+        g.invoice_number as gstr1_invoice,
+        g.invoice_date as gstr1_date,
+        g.receiver_gstin as gstr1_gstin,
+        g.receiver_name as gstr1_party,
+        g.taxable_value as gstr1_taxable,
+        g.igst as gstr1_igst,
+        g.cgst as gstr1_cgst,
+        g.sgst as gstr1_sgst,
+        b.invoice_number as books_invoice,
+        b.invoice_date as books_date,
+        b.customer_gstin as books_gstin,
+        b.customer_name as books_party,
+        b.taxable_value as books_taxable,
+        b.igst as books_igst,
+        b.cgst as books_cgst,
+        b.sgst as books_sgst
+       FROM gstr1_books_tags t
+       JOIN gstr1_data g ON t.gstr1_id = g.id
+       JOIN books_sales b ON t.books_sales_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2
+       AND t.is_confirmed = true`;
+    const params = [clientId, financialYearId];
+    
+    query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+    
+    if (matchType) {
+      params.push(matchType);
+      query += ` AND t.match_type = $${params.length}`;
+    }
+    query += ` ORDER BY g.invoice_date DESC`;
+
+    const result = await pool.query(query, params);
+
+    res.json({ success: true, data: { records: result.rows } });
+  } catch (error) {
+    console.error('Get tagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get all transactions with tagging status
+router.get('/gstr1-books/all/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Build period condition for both parts of the UNION
+    let periodCondition = '';
+    let booksPeriodCondition = '';
+    const periodParams = [];
+    let idx = 2; // $1=clientId, $2=financialYearId
+
+    // Validate date inputs if provided
+    const parseIsoDate = (d) => {
+      if (!d) return null;
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+      return m ? d : null;
+    };
+    const startDateSafe = parseIsoDate(start_date);
+    const endDateSafe = parseIsoDate(end_date);
+
+    if ((start_date && !startDateSafe) || (end_date && !endDateSafe)) {
+      return res.status(400).json({ success: false, message: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    if (startDateSafe && endDateSafe) {
+      // Use invoice dates when a date range is provided
+      periodCondition = ` AND g.invoice_date::date BETWEEN to_date($${++idx}, 'YYYY-MM-DD') AND to_date($${++idx}, 'YYYY-MM-DD')`;
+      periodParams.push(startDateSafe, endDateSafe);
+
+      // books_sales uses book_date (not book_voucher_date which is only in books_purchases)
+      booksPeriodCondition = ` AND COALESCE(b.book_date, b.invoice_date)::date BETWEEN to_date($${idx - 1}, 'YYYY-MM-DD') AND to_date($${idx}, 'YYYY-MM-DD')`;
+    } else {
+      // Fallback to return_period filters
+      if (returnPeriod) {
+        periodCondition = ` AND g.return_period = $${++idx}`;
+        periodParams.push(returnPeriod);
+      }
+      if (start_date) {
+        periodCondition += ` AND to_date(g.return_period, 'MMYYYY') >= to_date($${++idx}, 'MMYYYY')`;
+        periodParams.push(start_date);
+      }
+      if (end_date) {
+        periodCondition += ` AND to_date(g.return_period, 'MMYYYY') <= to_date($${++idx}, 'MMYYYY')`;
+        periodParams.push(end_date);
+      }
+      booksPeriodCondition = periodCondition.replace(/g\./g, 'b.');
+    }
+
+    // Get all GSTR-1 records + Books-only records (missing in GSTR-1)
+    const result = await pool.query(
+      `SELECT * FROM (
+        SELECT 
+          g.id::text as id,
+          g.id as gstr1_id,
+          b.id as books_id,
+          t.id as tag_id,
+          COALESCE(t.match_type, 'untagged') as match_type,
+          t.match_score,
+          t.is_confirmed,
+          g.invoice_number as gstr1_invoice,
+          g.invoice_date as gstr1_date,
+          g.receiver_gstin as gstr1_gstin,
+          g.receiver_name as gstr1_party,
+          g.taxable_value as gstr1_taxable,
+          g.igst as gstr1_igst,
+          g.cgst as gstr1_cgst,
+          g.sgst as gstr1_sgst,
+          g.cess as gstr1_cess,
+          g.return_period,
+          b.invoice_number as books_invoice,
+          b.invoice_date as books_date,
+          b.customer_gstin as books_gstin,
+          b.customer_name as books_party,
+          b.taxable_value as books_taxable,
+          b.igst as books_igst,
+          b.cgst as books_cgst,
+          b.sgst as books_sgst,
+          b.cess as books_cess,
+          CASE 
+            WHEN t.is_confirmed = true THEN 'Tagged'
+            WHEN t.is_confirmed = false THEN 'Pending'
+            ELSE 'Untagged'
+          END as status,
+          'gstr1' as source
+        FROM gstr1_data g
+        LEFT JOIN gstr1_books_tags t ON g.id = t.gstr1_id
+        LEFT JOIN books_sales b ON t.books_sales_id = b.id
+        WHERE g.client_id = $1 AND g.financial_year_id = $2${periodCondition}
+        
+        UNION ALL
+        
+        SELECT 
+          ('B-' || b.id)::text as id,
+          NULL as gstr1_id,
+          b.id as books_id,
+          NULL as tag_id,
+          'untagged' as match_type,
+          NULL as match_score,
+          NULL as is_confirmed,
+          NULL as gstr1_invoice,
+          NULL as gstr1_date,
+          NULL as gstr1_gstin,
+          NULL as gstr1_party,
+          NULL as gstr1_taxable,
+          NULL as gstr1_igst,
+          NULL as gstr1_cgst,
+          NULL as gstr1_sgst,
+          NULL as gstr1_cess,
+          b.return_period,
+          b.invoice_number as books_invoice,
+          b.invoice_date as books_date,
+          b.customer_gstin as books_gstin,
+          b.customer_name as books_party,
+          b.taxable_value as books_taxable,
+          b.igst as books_igst,
+          b.cgst as books_cgst,
+          b.sgst as books_sgst,
+          b.cess as books_cess,
+          'Untagged' as status,
+          'books' as source
+        FROM books_sales b
+        LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
+        WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL${booksPeriodCondition}
+      ) x
+      ORDER BY COALESCE(gstr1_date, books_date) DESC NULLS LAST`,
+      [clientId, financialYearId, ...periodParams]
+    );
+
+    res.json({ success: true, data: { records: result.rows } });
+  } catch (error) {
+    console.error('Get all transactions error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// ============================================================
+// E-INVOICE TO BOOKS TAGGING
+// ============================================================
+
+// Auto-tag E-Invoice to Books Sales
+router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Get untagged E-Invoice records
+    let einvoiceQuery = `SELECT e.* FROM e_invoice_data e
+       LEFT JOIN einvoice_books_tags t ON e.id = t.einvoice_id
+       WHERE e.client_id = $1 AND e.financial_year_id = $2
+       AND t.id IS NULL`;
+    const einvoiceParams = [clientId, financialYearId];
+    einvoiceQuery = appendPeriodFilters(einvoiceQuery, einvoiceParams, returnPeriod, start_date, end_date, 'e');
+    const einvoice = await pool.query(einvoiceQuery, einvoiceParams);
+
+    // Get untagged Books Sales records
+    let booksQuery = `SELECT b.* FROM books_sales b
+       LEFT JOIN einvoice_books_tags t ON b.id = t.books_sales_id
+       WHERE b.client_id = $1 AND b.financial_year_id = $2
+       AND t.id IS NULL`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+    const books = await pool.query(booksQuery, booksParams);
+
+    const exactMatches = [];
+    const partialMatches = [];
+    const usedEinvoice = new Set();
+    const usedBooks = new Set();
+
+    // First pass: 100% exact matches on invoice number + GSTIN
+    for (const e of einvoice.rows) {
+      if (usedEinvoice.has(e.id)) continue;
+
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+
+        const invMatch = e.invoice_number?.toUpperCase().trim() === b.invoice_number?.toUpperCase().trim();
+        const gstinMatch = e.receiver_gstin?.toUpperCase() === b.customer_gstin?.toUpperCase();
+
+        if (invMatch && gstinMatch) {
+          exactMatches.push({
+            einvoice_id: e.id,
+            books_sales_id: b.id,
+            match_type: 'exact',
+            match_score: 100,
+            match_fields: { invoice_number: true, gstin: true }
+          });
+          usedEinvoice.add(e.id);
+          usedBooks.add(b.id);
+          break;
+        }
+      }
+    }
+
+    // Second pass: 80%+ fuzzy matches
+    for (const e of einvoice.rows) {
+      if (usedEinvoice.has(e.id)) continue;
+
+      let bestMatch = null;
+      let bestScore = 0;
+
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+
+        const invSim = similarity(e.invoice_number, b.invoice_number);
+        const gstinSim = similarity(e.receiver_gstin, b.customer_gstin);
+        const amountDiff = Math.abs((e.taxable_value || 0) - (b.taxable_value || 0));
+        const amountSim = e.taxable_value > 0 ? Math.max(0, 100 - (amountDiff / e.taxable_value * 100)) : 0;
+
+        const score = (invSim * 0.5) + (gstinSim * 0.3) + (amountSim * 0.2);
+
+        if (score >= 80 && score > bestScore) {
+          bestScore = score;
+          bestMatch = {
+            einvoice_id: e.id,
+            books_sales_id: b.id,
+            match_type: 'partial',
+            match_score: Math.round(score * 100) / 100,
+            match_fields: {
+              invoice_number: invSim >= 80,
+              gstin: gstinSim >= 80,
+              amount: amountSim >= 90
+            }
+          };
+        }
+      }
+
+      if (bestMatch) {
+        partialMatches.push(bestMatch);
+        usedEinvoice.add(e.id);
+        usedBooks.add(bestMatch.books_sales_id);
+      }
+    }
+
+    const hasFingerprints = await pool.query(`
+      SELECT EXISTS(
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name = 'e_invoice_data' AND column_name = 'fingerprint'
+      ) as has_fingerprint
+    `);
+    const useFingerprints = hasFingerprints.rows[0]?.has_fingerprint;
+
+    for (const match of exactMatches) {
+      if (useFingerprints) {
+        await pool.query(
+          `INSERT INTO einvoice_books_tags 
+           (client_id, financial_year_id, einvoice_id, books_sales_id, match_type, match_score, match_fields, is_confirmed, tagged_by, einvoice_fingerprint, books_fingerprint)
+           SELECT $1, $2, $3, $4, $5, $6, $7, true, $8, e.fingerprint, b.fingerprint
+           FROM e_invoice_data e, books_sales b
+           WHERE e.id = $3 AND b.id = $4
+           ON CONFLICT (einvoice_id, books_sales_id) DO NOTHING`,
+          [clientId, financialYearId, match.einvoice_id, match.books_sales_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO einvoice_books_tags 
+           (client_id, financial_year_id, einvoice_id, books_sales_id, match_type, match_score, match_fields, is_confirmed, tagged_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8)
+           ON CONFLICT (einvoice_id, books_sales_id) DO NOTHING`,
+          [clientId, financialYearId, match.einvoice_id, match.books_sales_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      }
+    }
+
+    for (const match of partialMatches) {
+      if (useFingerprints) {
+        await pool.query(
+          `INSERT INTO einvoice_books_tags 
+           (client_id, financial_year_id, einvoice_id, books_sales_id, match_type, match_score, match_fields, is_confirmed, tagged_by, einvoice_fingerprint, books_fingerprint)
+           SELECT $1, $2, $3, $4, $5, $6, $7, false, $8, e.fingerprint, b.fingerprint
+           FROM e_invoice_data e, books_sales b
+           WHERE e.id = $3 AND b.id = $4
+           ON CONFLICT (einvoice_id, books_sales_id) DO NOTHING`,
+          [clientId, financialYearId, match.einvoice_id, match.books_sales_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO einvoice_books_tags 
+           (client_id, financial_year_id, einvoice_id, books_sales_id, match_type, match_score, match_fields, is_confirmed, tagged_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
+           ON CONFLICT (einvoice_id, books_sales_id) DO NOTHING`,
+          [clientId, financialYearId, match.einvoice_id, match.books_sales_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        exactMatches: exactMatches.length,
+        partialMatches: partialMatches.length,
+        totalProcessed: einvoice.rows.length,
+        unmatched: einvoice.rows.length - exactMatches.length - partialMatches.length,
+      }
+    });
+  } catch (error) {
+    console.error('Auto-tag E-Invoice-Books error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagging summary for E-Invoice to Books
+router.get('/einvoice-books/summary/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let einvoiceQuery = `SELECT COUNT(*) FROM e_invoice_data WHERE client_id = $1 AND financial_year_id = $2`;
+    const einvoiceParams = [clientId, financialYearId];
+    einvoiceQuery = appendPeriodFilters(einvoiceQuery, einvoiceParams, returnPeriod, start_date, end_date);
+    const einvoiceCount = await pool.query(einvoiceQuery, einvoiceParams);
+
+    let booksQuery = `SELECT COUNT(*) FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    const booksCount = await pool.query(booksQuery, booksParams);
+
+    let taggedQuery = `
+      SELECT 
+         COUNT(*) FILTER (WHERE t.match_type = 'exact' AND t.is_confirmed) as exact_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND t.is_confirmed) as partial_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND NOT t.is_confirmed) as pending_confirmation,
+         COUNT(*) FILTER (WHERE t.match_type = 'manual') as manual_tagged
+       FROM einvoice_books_tags t
+       JOIN e_invoice_data e ON e.id = t.einvoice_id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2`;
+    const taggedParams = [clientId, financialYearId];
+    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'e');
+    const taggedCount = await pool.query(taggedQuery, taggedParams);
+
+    const stats = taggedCount.rows[0];
+    const totalTagged = parseInt(stats.exact_confirmed || 0) + parseInt(stats.partial_confirmed || 0) + parseInt(stats.manual_tagged || 0);
+
+    res.json({
+      success: true,
+      data: {
+        einvoiceTotal: parseInt(einvoiceCount.rows[0].count),
+        booksTotal: parseInt(booksCount.rows[0].count),
+        exactConfirmed: parseInt(stats.exact_confirmed || 0),
+        partialConfirmed: parseInt(stats.partial_confirmed || 0),
+        pendingConfirmation: parseInt(stats.pending_confirmation || 0),
+        manualTagged: parseInt(stats.manual_tagged || 0),
+        totalTagged,
+        unmatchedEinvoice: parseInt(einvoiceCount.rows[0].count) - totalTagged,
+        unmatchedBooks: parseInt(booksCount.rows[0].count) - totalTagged,
+      }
+    });
+  } catch (error) {
+    console.error('Get e-invoice tagging summary error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get pending confirmations for E-Invoice
+router.get('/einvoice-books/pending/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const result = await pool.query(
+      `SELECT t.*, 
+              e.invoice_number as einvoice_invoice, e.invoice_date as einvoice_date, 
+              e.receiver_gstin as einvoice_gstin, e.receiver_name as einvoice_party,
+              e.taxable_value as einvoice_taxable, e.igst as einvoice_igst, e.cgst as einvoice_cgst, e.sgst as einvoice_sgst,
+              e.einvoice_status, e.irn,
+              b.invoice_number as books_invoice, b.invoice_date as books_date,
+              b.customer_gstin as books_gstin, b.customer_name as books_party,
+              b.taxable_value as books_taxable, b.igst as books_igst, b.cgst as books_cgst, b.sgst as books_sgst
+       FROM einvoice_books_tags t
+       JOIN e_invoice_data e ON t.einvoice_id = e.id
+       JOIN books_sales b ON t.books_sales_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND NOT t.is_confirmed
+       ORDER BY t.match_score DESC`,
+      [clientId, financialYearId]
+    );
+
+    res.json({ success: true, data: { pendingTags: result.rows } });
+  } catch (error) {
+    console.error('Get e-invoice pending tags error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Confirm or reject a tag
+router.patch('/einvoice-books/:tagId/confirm', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+    const { confirm } = req.body;
+
+    const tag = await pool.query('SELECT * FROM einvoice_books_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (confirm) {
+      await pool.query(
+        'UPDATE einvoice_books_tags SET is_confirmed = true WHERE id = $1',
+        [tagId]
+      );
+    } else {
+      await pool.query('DELETE FROM einvoice_books_tags WHERE id = $1', [tagId]);
+    }
+
+    res.json({ success: true, message: confirm ? 'Tag confirmed.' : 'Tag removed.' });
+  } catch (error) {
+    console.error('Confirm e-invoice tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Manual tag
+router.post('/einvoice-books/manual', async (req, res) => {
+  try {
+    const { clientId, financialYearId, einvoiceId, booksSalesId, notes } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query(
+      `INSERT INTO einvoice_books_tags 
+       (client_id, financial_year_id, einvoice_id, books_sales_id, match_type, match_score, is_confirmed, tagged_by, notes)
+       VALUES ($1, $2, $3, $4, 'manual', 100, true, $5, $6)
+       ON CONFLICT (einvoice_id, books_sales_id) DO UPDATE SET is_confirmed = true, notes = $6`,
+      [clientId, financialYearId, einvoiceId, booksSalesId, req.user.id, notes]
+    );
+
+    res.json({ success: true, message: 'Manual tag created.' });
+  } catch (error) {
+    console.error('Manual e-invoice tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Untag
+router.delete('/einvoice-books/:tagId', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+
+    const tag = await pool.query('SELECT * FROM einvoice_books_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query('DELETE FROM einvoice_books_tags WHERE id = $1', [tagId]);
+
+    res.json({ success: true, message: 'Tag removed.' });
+  } catch (error) {
+    console.error('Untag e-invoice error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get untagged records for manual tagging
+router.get('/einvoice-books/untagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, source, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (source === 'einvoice') {
+      let query = `SELECT e.* FROM e_invoice_data e
+         LEFT JOIN einvoice_books_tags t ON e.id = t.einvoice_id
+         WHERE e.client_id = $1 AND e.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'e');
+      query += ` ORDER BY e.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    } else {
+      let query = `SELECT b.* FROM books_sales b
+         LEFT JOIN einvoice_books_tags t ON b.id = t.books_sales_id
+         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query += ` ORDER BY b.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    }
+  } catch (error) {
+    console.error('Get e-invoice untagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// ============================================================
+// GSTR-2B TO PURCHASES TAGGING (Similar structure)
+// ============================================================
+
+// Auto-tag GSTR-2B to Books Purchases
+router.post('/gstr2b-purchases/auto-tag/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Get untagged GSTR-2B records
+    let gstr2bQuery = `SELECT g.* FROM gstr2b_data g
+       LEFT JOIN gstr2b_purchases_tags t ON g.id = t.gstr2b_id
+       WHERE g.client_id = $1 AND g.financial_year_id = $2
+       AND t.id IS NULL`;
+    const gstr2bParams = [clientId, financialYearId];
+    gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date, 'g');
+    const gstr2b = await pool.query(gstr2bQuery, gstr2bParams);
+
+    // Get untagged Books Purchases records
+    let booksQuery = `SELECT b.* FROM books_purchases b
+       LEFT JOIN gstr2b_purchases_tags t ON b.id = t.books_purchases_id
+       WHERE b.client_id = $1 AND b.financial_year_id = $2
+       AND t.id IS NULL`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+    const books = await pool.query(booksQuery, booksParams);
+
+    const exactMatches = [];
+    const partialMatches = [];
+    const usedGstr2b = new Set();
+    const usedBooks = new Set();
+
+    // First pass: 100% exact matches
+    for (const g of gstr2b.rows) {
+      if (usedGstr2b.has(g.id)) continue;
+      
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+        
+        const invMatch = g.invoice_number?.toUpperCase().trim() === b.invoice_number?.toUpperCase().trim();
+        const gstinMatch = g.supplier_gstin?.toUpperCase() === b.supplier_gstin?.toUpperCase();
+        
+        if (invMatch && gstinMatch) {
+          exactMatches.push({
+            gstr2b_id: g.id,
+            books_purchases_id: b.id,
+            match_type: 'exact',
+            match_score: 100,
+            match_fields: { invoice_number: true, gstin: true }
+          });
+          usedGstr2b.add(g.id);
+          usedBooks.add(b.id);
+          break;
+        }
+      }
+    }
+
+    // Second pass: 80%+ fuzzy matches
+    for (const g of gstr2b.rows) {
+      if (usedGstr2b.has(g.id)) continue;
+      
+      let bestMatch = null;
+      let bestScore = 0;
+      
+      for (const b of books.rows) {
+        if (usedBooks.has(b.id)) continue;
+        
+        const invSim = similarity(g.invoice_number, b.invoice_number);
+        const gstinSim = similarity(g.supplier_gstin, b.supplier_gstin);
+        const amountDiff = Math.abs((g.taxable_value || 0) - (b.taxable_value || 0));
+        const amountSim = g.taxable_value > 0 ? Math.max(0, 100 - (amountDiff / g.taxable_value * 100)) : 0;
+        
+        const score = (invSim * 0.5) + (gstinSim * 0.3) + (amountSim * 0.2);
+        
+        if (score >= 80 && score > bestScore) {
+          bestScore = score;
+          bestMatch = {
+            gstr2b_id: g.id,
+            books_purchases_id: b.id,
+            match_type: 'partial',
+            match_score: Math.round(score * 100) / 100,
+            match_fields: { 
+              invoice_number: invSim >= 80, 
+              gstin: gstinSim >= 80, 
+              amount: amountSim >= 90 
+            }
+          };
+        }
+      }
+      
+      if (bestMatch) {
+        partialMatches.push(bestMatch);
+        usedGstr2b.add(g.id);
+        usedBooks.add(bestMatch.books_purchases_id);
+      }
+    }
+
+    // Check if fingerprint columns exist
+    const hasFingerprints = await pool.query(`
+      SELECT EXISTS(
+        SELECT 1 FROM information_schema.columns 
+        WHERE table_name = 'gstr2b_data' AND column_name = 'fingerprint'
+      ) as has_fingerprint
+    `);
+    const useFingerprints = hasFingerprints.rows[0]?.has_fingerprint;
+
+    // Insert matches with optional fingerprints
+    for (const match of exactMatches) {
+      if (useFingerprints) {
+        await pool.query(
+          `INSERT INTO gstr2b_purchases_tags 
+           (client_id, financial_year_id, gstr2b_id, books_purchases_id, match_type, match_score, match_fields, is_confirmed, tagged_by, gstr2b_fingerprint, books_fingerprint)
+           SELECT $1, $2, $3, $4, $5, $6, $7, true, $8, g.fingerprint, b.fingerprint
+           FROM gstr2b_data g, books_purchases b
+           WHERE g.id = $3 AND b.id = $4
+           ON CONFLICT (gstr2b_id, books_purchases_id) DO NOTHING`,
+          [clientId, financialYearId, match.gstr2b_id, match.books_purchases_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO gstr2b_purchases_tags 
+           (client_id, financial_year_id, gstr2b_id, books_purchases_id, match_type, match_score, match_fields, is_confirmed, tagged_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, true, $8)
+           ON CONFLICT (gstr2b_id, books_purchases_id) DO NOTHING`,
+          [clientId, financialYearId, match.gstr2b_id, match.books_purchases_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      }
+    }
+
+    for (const match of partialMatches) {
+      if (useFingerprints) {
+        await pool.query(
+          `INSERT INTO gstr2b_purchases_tags 
+           (client_id, financial_year_id, gstr2b_id, books_purchases_id, match_type, match_score, match_fields, is_confirmed, tagged_by, gstr2b_fingerprint, books_fingerprint)
+           SELECT $1, $2, $3, $4, $5, $6, $7, false, $8, g.fingerprint, b.fingerprint
+           FROM gstr2b_data g, books_purchases b
+           WHERE g.id = $3 AND b.id = $4
+           ON CONFLICT (gstr2b_id, books_purchases_id) DO NOTHING`,
+          [clientId, financialYearId, match.gstr2b_id, match.books_purchases_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO gstr2b_purchases_tags 
+           (client_id, financial_year_id, gstr2b_id, books_purchases_id, match_type, match_score, match_fields, is_confirmed, tagged_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
+           ON CONFLICT (gstr2b_id, books_purchases_id) DO NOTHING`,
+          [clientId, financialYearId, match.gstr2b_id, match.books_purchases_id, match.match_type, match.match_score, JSON.stringify(match.match_fields), req.user.id]
+        );
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        exactMatches: exactMatches.length,
+        partialMatches: partialMatches.length,
+        totalProcessed: gstr2b.rows.length,
+        unmatched: gstr2b.rows.length - exactMatches.length - partialMatches.length,
+      }
+    });
+  } catch (error) {
+    console.error('Auto-tag GSTR2B-Purchases error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagging summary for GSTR-2B to Purchases
+router.get('/gstr2b-purchases/summary/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Build queries with period filters
+    let gstr2bQuery = `SELECT COUNT(*) FROM gstr2b_data WHERE client_id = $1 AND financial_year_id = $2`;
+    const gstr2bParams = [clientId, financialYearId];
+    gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date);
+    const gstr2bCount = await pool.query(gstr2bQuery, gstr2bParams);
+
+    let booksQuery = `SELECT COUNT(*) FROM books_purchases WHERE client_id = $1 AND financial_year_id = $2`;
+    const booksParams = [clientId, financialYearId];
+    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    const booksCount = await pool.query(booksQuery, booksParams);
+
+    let taggedQuery = `
+      SELECT 
+         COUNT(*) FILTER (WHERE t.match_type = 'exact' AND t.is_confirmed) as exact_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND t.is_confirmed) as partial_confirmed,
+         COUNT(*) FILTER (WHERE t.match_type = 'partial' AND NOT t.is_confirmed) as pending_confirmation,
+         COUNT(*) FILTER (WHERE t.match_type = 'manual') as manual_tagged
+       FROM gstr2b_purchases_tags t
+       JOIN gstr2b_data g ON g.id = t.gstr2b_id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2`;
+    const taggedParams = [clientId, financialYearId];
+    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'g');
+    const taggedCount = await pool.query(taggedQuery, taggedParams);
+
+    const stats = taggedCount.rows[0];
+    const totalTagged = parseInt(stats.exact_confirmed || 0) + parseInt(stats.partial_confirmed || 0) + parseInt(stats.manual_tagged || 0);
+
+    res.json({
+      success: true,
+      data: {
+        gstr2bTotal: parseInt(gstr2bCount.rows[0].count),
+        booksTotal: parseInt(booksCount.rows[0].count),
+        exactConfirmed: parseInt(stats.exact_confirmed || 0),
+        partialConfirmed: parseInt(stats.partial_confirmed || 0),
+        pendingConfirmation: parseInt(stats.pending_confirmation || 0),
+        manualTagged: parseInt(stats.manual_tagged || 0),
+        totalTagged,
+        unmatchedGstr2b: parseInt(gstr2bCount.rows[0].count) - totalTagged,
+        unmatchedBooks: parseInt(booksCount.rows[0].count) - totalTagged,
+      }
+    });
+  } catch (error) {
+    console.error('Get tagging summary error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get pending confirmations for GSTR-2B
+router.get('/gstr2b-purchases/pending/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const result = await pool.query(
+      `SELECT t.*, 
+              g.invoice_number as gstr2b_invoice, g.invoice_date as gstr2b_date, 
+              g.supplier_gstin as gstr2b_gstin, g.supplier_name as gstr2b_party,
+              g.taxable_value as gstr2b_taxable, g.igst as gstr2b_igst, g.cgst as gstr2b_cgst, g.sgst as gstr2b_sgst,
+              b.invoice_number as books_invoice, b.invoice_date as books_date,
+              b.supplier_gstin as books_gstin, b.supplier_name as books_party,
+              b.taxable_value as books_taxable, b.igst as books_igst, b.cgst as books_cgst, b.sgst as books_sgst
+       FROM gstr2b_purchases_tags t
+       JOIN gstr2b_data g ON t.gstr2b_id = g.id
+       JOIN books_purchases b ON t.books_purchases_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND NOT t.is_confirmed
+       ORDER BY t.match_score DESC`,
+      [clientId, financialYearId]
+    );
+
+    res.json({ success: true, data: { pendingTags: result.rows } });
+  } catch (error) {
+    console.error('Get pending tags error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Confirm/reject, manual tag, untag for GSTR-2B (similar to GSTR-1)
+router.patch('/gstr2b-purchases/:tagId/confirm', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+    const { confirm } = req.body;
+
+    const tag = await pool.query('SELECT * FROM gstr2b_purchases_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (confirm) {
+      await pool.query('UPDATE gstr2b_purchases_tags SET is_confirmed = true WHERE id = $1', [tagId]);
+    } else {
+      await pool.query('DELETE FROM gstr2b_purchases_tags WHERE id = $1', [tagId]);
+    }
+
+    res.json({ success: true, message: confirm ? 'Tag confirmed.' : 'Tag removed.' });
+  } catch (error) {
+    console.error('Confirm tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+router.post('/gstr2b-purchases/manual', async (req, res) => {
+  try {
+    const { clientId, financialYearId, gstr2bId, booksPurchasesId, notes } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query(
+      `INSERT INTO gstr2b_purchases_tags 
+       (client_id, financial_year_id, gstr2b_id, books_purchases_id, match_type, match_score, is_confirmed, tagged_by, notes)
+       VALUES ($1, $2, $3, $4, 'manual', 100, true, $5, $6)
+       ON CONFLICT (gstr2b_id, books_purchases_id) DO UPDATE SET is_confirmed = true, notes = $6`,
+      [clientId, financialYearId, gstr2bId, booksPurchasesId, req.user.id, notes]
+    );
+
+    res.json({ success: true, message: 'Manual tag created.' });
+  } catch (error) {
+    console.error('Manual tag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+router.delete('/gstr2b-purchases/:tagId', async (req, res) => {
+  try {
+    const { tagId } = req.params;
+
+    const tag = await pool.query('SELECT * FROM gstr2b_purchases_tags WHERE id = $1', [tagId]);
+    if (tag.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Tag not found.' });
+    }
+
+    if (!await verifyAccess(tag.rows[0].client_id, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    await pool.query('DELETE FROM gstr2b_purchases_tags WHERE id = $1', [tagId]);
+    res.json({ success: true, message: 'Tag removed.' });
+  } catch (error) {
+    console.error('Untag error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+router.get('/gstr2b-purchases/untagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, source, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (source === 'gstr2b') {
+      let query = `SELECT g.* FROM gstr2b_data g
+         LEFT JOIN gstr2b_purchases_tags t ON g.id = t.gstr2b_id
+         WHERE g.client_id = $1 AND g.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+      query += ` ORDER BY g.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    } else {
+      let query = `SELECT b.* FROM books_purchases b
+         LEFT JOIN gstr2b_purchases_tags t ON b.id = t.books_purchases_id
+         WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
+      const params = [clientId, financialYearId];
+      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query += ` ORDER BY b.invoice_date DESC`;
+      const result = await pool.query(query, params);
+      res.json({ success: true, data: { records: result.rows } });
+    }
+  } catch (error) {
+    console.error('Get untagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Restore tags after data re-import using fingerprints
+router.post('/gstr2b-purchases/restore-tags/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId } = req.body;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Find orphaned tags and restore them by matching fingerprints
+    const restoreResult = await pool.query(`
+      WITH orphaned_tags AS (
+        SELECT t.id, t.gstr2b_fingerprint, t.books_fingerprint, t.match_type, t.match_score, t.match_fields, t.is_confirmed, t.notes
+        FROM gstr2b_purchases_tags t
+        LEFT JOIN gstr2b_data g ON t.gstr2b_id = g.id
+        LEFT JOIN books_purchases b ON t.books_purchases_id = b.id
+        WHERE t.client_id = $1 AND t.financial_year_id = $2
+        AND t.gstr2b_fingerprint IS NOT NULL AND t.books_fingerprint IS NOT NULL
+        AND (g.id IS NULL OR b.id IS NULL)
+      ),
+      new_matches AS (
+        SELECT 
+          o.id as old_tag_id,
+          g.id as new_gstr2b_id, 
+          b.id as new_books_id,
+          o.match_type, o.match_score, o.match_fields, o.is_confirmed, o.notes
+        FROM orphaned_tags o
+        JOIN gstr2b_data g ON g.fingerprint = o.gstr2b_fingerprint AND g.client_id = $1
+        JOIN books_purchases b ON b.fingerprint = o.books_fingerprint AND b.client_id = $1
+        WHERE g.financial_year_id = $2 AND b.financial_year_id = $2
+      )
+      UPDATE gstr2b_purchases_tags t
+      SET gstr2b_id = nm.new_gstr2b_id, books_purchases_id = nm.new_books_id
+      FROM new_matches nm
+      WHERE t.id = nm.old_tag_id
+      RETURNING t.id
+    `, [clientId, financialYearId]);
+
+    res.json({
+      success: true,
+      data: {
+        restoredTags: restoreResult.rowCount,
+      }
+    });
+  } catch (error) {
+    console.error('Restore tags error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagged records with optional match type filter
+router.get('/gstr2b-purchases/tagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, matchType, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let query = `SELECT 
+        t.id,
+        t.match_type,
+        t.match_score,
+        t.match_fields,
+        t.is_confirmed,
+        g.invoice_number as gstr2b_invoice,
+        g.invoice_date as gstr2b_date,
+        g.supplier_gstin as gstr2b_gstin,
+        g.supplier_name as gstr2b_party,
+        g.taxable_value as gstr2b_taxable,
+        g.igst as gstr2b_igst,
+        g.cgst as gstr2b_cgst,
+        g.sgst as gstr2b_sgst,
+        b.invoice_number as books_invoice,
+        b.invoice_date as books_date,
+        b.supplier_gstin as books_gstin,
+        b.supplier_name as books_party,
+        b.taxable_value as books_taxable,
+        b.igst as books_igst,
+        b.cgst as books_cgst,
+        b.sgst as books_sgst
+       FROM gstr2b_purchases_tags t
+       JOIN gstr2b_data g ON t.gstr2b_id = g.id
+       JOIN books_purchases b ON t.books_purchases_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2
+       AND t.is_confirmed = true`;
+    const params = [clientId, financialYearId];
+    
+    query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+    
+    if (matchType) {
+      params.push(matchType);
+      query += ` AND t.match_type = $${params.length}`;
+    }
+    query += ` ORDER BY g.invoice_date DESC`;
+
+    const result = await pool.query(query, params);
+
+    res.json({ success: true, data: { records: result.rows } });
+  } catch (error) {
+    console.error('Get tagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get all transactions with tagging status
+router.get('/gstr2b-purchases/all/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    // Build period condition for both parts of the UNION
+    let periodCondition = '';
+    const periodParams = [];
+    let paramOffset = 2; // $1 = clientId, $2 = financialYearId
+
+    if (returnPeriod) {
+      paramOffset++;
+      periodCondition = ` AND g.return_period = $${paramOffset}`;
+      periodParams.push(returnPeriod);
+    }
+    if (start_date) {
+      paramOffset++;
+      periodCondition += ` AND to_date(g.return_period, 'MMYYYY') >= to_date($${paramOffset}, 'MMYYYY')`;
+      periodParams.push(start_date);
+    }
+    if (end_date) {
+      paramOffset++;
+      periodCondition += ` AND to_date(g.return_period, 'MMYYYY') <= to_date($${paramOffset}, 'MMYYYY')`;
+      periodParams.push(end_date);
+    }
+
+    // Build books period condition (reusing same param positions if possible)
+    let booksPeriodCondition = periodCondition.replace(/g\./g, 'b.');
+
+    const result = await pool.query(
+      `SELECT * FROM (
+        SELECT 
+          g.id::text as id,
+          g.id as gstr2b_id,
+          b.id as books_id,
+          t.id as tag_id,
+          COALESCE(t.match_type, 'untagged') as match_type,
+          t.match_score,
+          t.is_confirmed,
+          g.invoice_number as gstr2b_invoice,
+          g.invoice_date as gstr2b_date,
+          g.supplier_gstin as gstr2b_gstin,
+          g.supplier_name as gstr2b_party,
+          g.taxable_value as gstr2b_taxable,
+          g.igst as gstr2b_igst,
+          g.cgst as gstr2b_cgst,
+          g.sgst as gstr2b_sgst,
+          g.cess as gstr2b_cess,
+          g.return_period,
+          b.invoice_number as books_invoice,
+          b.invoice_date as books_date,
+          b.supplier_gstin as books_gstin,
+          b.supplier_name as books_party,
+          b.taxable_value as books_taxable,
+          b.igst as books_igst,
+          b.cgst as books_cgst,
+          b.sgst as books_sgst,
+          b.cess as books_cess,
+          CASE 
+            WHEN t.is_confirmed = true THEN 'Tagged'
+            WHEN t.is_confirmed = false THEN 'Pending'
+            ELSE 'Untagged'
+          END as status,
+          'gstr2b' as source
+        FROM gstr2b_data g
+        LEFT JOIN gstr2b_purchases_tags t ON g.id = t.gstr2b_id
+        LEFT JOIN books_purchases b ON t.books_purchases_id = b.id
+        WHERE g.client_id = $1 AND g.financial_year_id = $2${periodCondition}
+
+        UNION ALL
+
+        SELECT 
+          ('B-' || b.id)::text as id,
+          NULL as gstr2b_id,
+          b.id as books_id,
+          NULL as tag_id,
+          'untagged' as match_type,
+          NULL as match_score,
+          NULL as is_confirmed,
+          NULL as gstr2b_invoice,
+          NULL as gstr2b_date,
+          NULL as gstr2b_gstin,
+          NULL as gstr2b_party,
+          NULL as gstr2b_taxable,
+          NULL as gstr2b_igst,
+          NULL as gstr2b_cgst,
+          NULL as gstr2b_sgst,
+          NULL as gstr2b_cess,
+          b.return_period,
+          b.invoice_number as books_invoice,
+          b.invoice_date as books_date,
+          b.supplier_gstin as books_gstin,
+          b.supplier_name as books_party,
+          b.taxable_value as books_taxable,
+          b.igst as books_igst,
+          b.cgst as books_cgst,
+          b.sgst as books_sgst,
+          b.cess as books_cess,
+          'Untagged' as status,
+          'books' as source
+        FROM books_purchases b
+        LEFT JOIN gstr2b_purchases_tags t ON b.id = t.books_purchases_id
+        WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL${booksPeriodCondition}
+      ) x
+      ORDER BY COALESCE(gstr2b_date, books_date) DESC NULLS LAST`,
+      [clientId, financialYearId, ...periodParams]
+    );
+
+    res.json({ success: true, data: { records: result.rows } });
+  } catch (error) {
+    console.error('Get all transactions error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// ============================================================
+// B2C RECONCILIATION (GSTR-1 B2C vs Books B2C Sales)
+// ============================================================
+
+// Get B2C reconciliation summary
+// B2CS: Aggregated by POS and Rate - compare totals
+// B2CL: Individual invoices - can be matched
+router.get('/b2c/summary/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let periodCondition = '';
+    const params = [clientId, financialYearId];
+
+    if (returnPeriod) {
+      params.push(returnPeriod);
+      periodCondition = ` AND return_period = $${params.length}`;
+    }
+    if (start_date) {
+      params.push(start_date);
+      periodCondition += ` AND to_date(return_period, 'MMYYYY') >= to_date($${params.length}, 'MMYYYY')`;
+    }
+    if (end_date) {
+      params.push(end_date);
+      periodCondition += ` AND to_date(return_period, 'MMYYYY') <= to_date($${params.length}, 'MMYYYY')`;
+    }
+
+    // Get GSTR-1 B2CS totals (aggregated by POS and rate)
+    const b2csGstr = await pool.query(
+      `SELECT 
+        place_of_supply as pos,
+        rate,
+        return_period,
+        SUM(taxable_value) as taxable_value,
+        SUM(igst) as igst,
+        SUM(cgst) as cgst,
+        SUM(sgst) as sgst,
+        SUM(cess) as cess
+      FROM gstr1_data 
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CS'${periodCondition}
+      GROUP BY place_of_supply, rate, return_period
+      ORDER BY return_period, place_of_supply, rate`,
+      params
+    );
+
+    // Get GSTR-1 B2CL (individual invoices)
+    const b2clGstr = await pool.query(
+      `SELECT * FROM gstr1_data 
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CL'${periodCondition}
+      ORDER BY invoice_date DESC`,
+      params
+    );
+
+    // Get Books B2C sales (where GSTIN is empty or B2C flag)
+    // Assuming B2C transactions have no GSTIN or customer_gstin is empty/NA
+    const b2cBooks = await pool.query(
+      `SELECT 
+        place_of_supply as pos,
+        rate,
+        return_period,
+        SUM(taxable_value) as taxable_value,
+        SUM(igst) as igst,
+        SUM(cgst) as cgst,
+        SUM(sgst) as sgst,
+        SUM(cess) as cess,
+        COUNT(*) as invoice_count
+      FROM books_sales 
+      WHERE client_id = $1 AND financial_year_id = $2 
+        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')${periodCondition}
+      GROUP BY place_of_supply, rate, return_period
+      ORDER BY return_period, place_of_supply, rate`,
+      params
+    );
+
+    // Calculate totals
+    const gstrB2csTotal = b2csGstr.rows.reduce((acc, r) => ({
+      taxable: acc.taxable + parseFloat(r.taxable_value || 0),
+      tax: acc.tax + parseFloat(r.igst || 0) + parseFloat(r.cgst || 0) + parseFloat(r.sgst || 0),
+    }), { taxable: 0, tax: 0 });
+
+    const gstrB2clTotal = b2clGstr.rows.reduce((acc, r) => ({
+      taxable: acc.taxable + parseFloat(r.taxable_value || 0),
+      tax: acc.tax + parseFloat(r.igst || 0) + parseFloat(r.cgst || 0) + parseFloat(r.sgst || 0),
+    }), { taxable: 0, tax: 0 });
+
+    const booksTotal = b2cBooks.rows.reduce((acc, r) => ({
+      taxable: acc.taxable + parseFloat(r.taxable_value || 0),
+      tax: acc.tax + parseFloat(r.igst || 0) + parseFloat(r.cgst || 0) + parseFloat(r.sgst || 0),
+      invoices: acc.invoices + parseInt(r.invoice_count || 0),
+    }), { taxable: 0, tax: 0, invoices: 0 });
+
+    res.json({
+      success: true,
+      data: {
+        b2cs: {
+          gstr1: b2csGstr.rows,
+          gstr1Total: gstrB2csTotal,
+        },
+        b2cl: {
+          gstr1: b2clGstr.rows,
+          gstr1Total: gstrB2clTotal,
+        },
+        books: {
+          aggregated: b2cBooks.rows,
+          total: booksTotal,
+        },
+        variance: {
+          taxable: (gstrB2csTotal.taxable + gstrB2clTotal.taxable) - booksTotal.taxable,
+          tax: (gstrB2csTotal.tax + gstrB2clTotal.tax) - booksTotal.tax,
+        }
+      }
+    });
+  } catch (error) {
+    console.error('B2C summary error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get detailed B2C comparison by POS
+router.get('/b2c/detailed/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, returnPeriod } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const params = [clientId, financialYearId];
+    let periodCondition = '';
+    if (returnPeriod) {
+      params.push(returnPeriod);
+      periodCondition = ` AND return_period = $${params.length}`;
+    }
+
+    // Get GSTR-1 B2CS by POS
+    const gstrByPos = await pool.query(
+      `SELECT 
+        place_of_supply as pos,
+        SUM(taxable_value) as gstr1_taxable,
+        SUM(igst) as gstr1_igst,
+        SUM(cgst) as gstr1_cgst,
+        SUM(sgst) as gstr1_sgst
+      FROM gstr1_data 
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type IN ('B2CS', 'B2CL')${periodCondition}
+      GROUP BY place_of_supply`,
+      params
+    );
+
+    // Get Books B2C by POS
+    const booksByPos = await pool.query(
+      `SELECT 
+        place_of_supply as pos,
+        SUM(taxable_value) as books_taxable,
+        SUM(igst) as books_igst,
+        SUM(cgst) as books_cgst,
+        SUM(sgst) as books_sgst,
+        COUNT(*) as invoice_count
+      FROM books_sales 
+      WHERE client_id = $1 AND financial_year_id = $2 
+        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')${periodCondition}
+      GROUP BY place_of_supply`,
+      params
+    );
+
+    // Merge data by POS
+    const posMap = new Map();
+    
+    gstrByPos.rows.forEach(r => {
+      posMap.set(r.pos, {
+        pos: r.pos,
+        gstr1_taxable: parseFloat(r.gstr1_taxable || 0),
+        gstr1_igst: parseFloat(r.gstr1_igst || 0),
+        gstr1_cgst: parseFloat(r.gstr1_cgst || 0),
+        gstr1_sgst: parseFloat(r.gstr1_sgst || 0),
+        books_taxable: 0,
+        books_igst: 0,
+        books_cgst: 0,
+        books_sgst: 0,
+        books_count: 0,
+      });
+    });
+
+    booksByPos.rows.forEach(r => {
+      const existing = posMap.get(r.pos) || {
+        pos: r.pos,
+        gstr1_taxable: 0, gstr1_igst: 0, gstr1_cgst: 0, gstr1_sgst: 0,
+        books_taxable: 0, books_igst: 0, books_cgst: 0, books_sgst: 0, books_count: 0,
+      };
+      existing.books_taxable = parseFloat(r.books_taxable || 0);
+      existing.books_igst = parseFloat(r.books_igst || 0);
+      existing.books_cgst = parseFloat(r.books_cgst || 0);
+      existing.books_sgst = parseFloat(r.books_sgst || 0);
+      existing.books_count = parseInt(r.invoice_count || 0);
+      posMap.set(r.pos, existing);
+    });
+
+    // Calculate differences
+    const records = Array.from(posMap.values()).map(r => ({
+      ...r,
+      diff_taxable: r.gstr1_taxable - r.books_taxable,
+      diff_igst: r.gstr1_igst - r.books_igst,
+      diff_cgst: r.gstr1_cgst - r.books_cgst,
+      diff_sgst: r.gstr1_sgst - r.books_sgst,
+      diff_total: (r.gstr1_taxable + r.gstr1_igst + r.gstr1_cgst + r.gstr1_sgst) 
+                - (r.books_taxable + r.books_igst + r.books_cgst + r.books_sgst),
+      status: Math.abs(r.gstr1_taxable - r.books_taxable) < 1 ? 'matched' : 'variance',
+    }));
+
+    res.json({ success: true, data: { records } });
+  } catch (error) {
+    console.error('B2C detailed error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+module.exports = router;

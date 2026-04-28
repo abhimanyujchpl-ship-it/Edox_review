@@ -47,6 +47,7 @@ from app.modules.finance_reporting.api import (
     validation_api,
 )
 from app.modules.compliance.api import tds_proxy
+from app.modules.compliance.api import gst_proxy
 
 settings = get_settings()
 
@@ -94,6 +95,7 @@ app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
 app.include_router(tds_proxy.router)
+app.include_router(gst_proxy.router)
 
 
 @app.on_event("startup")
