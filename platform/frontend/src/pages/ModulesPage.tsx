@@ -38,6 +38,13 @@ const MODULE_ROWS: ModuleRow[] = [
     remarks: "Top-level module scaffold ready"
   },
   {
+    module: "Tracker",
+    slug: "tracker",
+    submodules: "Masters (planned)",
+    status: "Scaffolded",
+    remarks: "Top-level module scaffold ready"
+  },
+  {
     module: "Banking",
     slug: "banking",
     submodules: "Reconciliation, payout controls (planned)",
