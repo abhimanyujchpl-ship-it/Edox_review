@@ -324,7 +324,7 @@ export function UploadPage() {
         <CardContent sx={{ p: 3, display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
           <Box sx={{ flex: 1, minWidth: 220 }}>
             <Typography variant="h5" sx={{ fontWeight: 900, letterSpacing: -0.5, lineHeight: 1.2 }}>
-              PAN-wise Reconciliation
+              TDS Reconciliation
             </Typography>
            
           </Box>

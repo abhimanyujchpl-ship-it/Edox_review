@@ -25,12 +25,12 @@ export type AppModule = {
 export const MODULES: AppModule[] = [
   {
     id: "tds",
-    title: "TDS Reconciliation",
+    title: "TDS",
     basePath: "/m/tds",
     icon: DashboardOutlinedIcon,
-    description: "Run reconciliation and review variances.",
+    description: "Overview, consolidation, masters, computation, reconciliation, approvals, and reporting.",
     group: "Core",
-    keywords: ["tds", "reconciliation", "variance", "results", "tolerance", "26as", "books", "conso"]
+    keywords: ["tds", "overview", "reconciliation", "variance", "results", "masters", "challan", "ledger", "approval"]
   },
   {
     id: "master",

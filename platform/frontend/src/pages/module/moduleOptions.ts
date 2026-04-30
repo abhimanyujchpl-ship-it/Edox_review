@@ -22,7 +22,7 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     label: "Compliance",
     to: "/module/compliance",
     icon: ShieldCheck,
-    description: "GST and TDS workflows"
+    description: "TDS and GST workflows"
   },
   {
     key: "finance-reporting",

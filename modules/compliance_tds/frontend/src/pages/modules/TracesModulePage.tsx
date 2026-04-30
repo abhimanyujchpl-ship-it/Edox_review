@@ -717,7 +717,7 @@ export function TracesModulePage() {
 
   const handleFilePick = (file: File | null) => {
     setSelectedFile(file);
-    setMessage(file ? `Selected ${file.name}. Click Convert to map the TRACES data.` : "No file selected.");
+    setMessage(file ? `Selected ${file.name}. Click Convert to preview the data.` : "No file selected.");
     setError(null);
     setParsed(null);
     setExistingRecordId(null);
@@ -803,7 +803,7 @@ export function TracesModulePage() {
       const bytes = new Uint8Array(await selectedFile.arrayBuffer());
       if (looksBinary(bytes)) {
         setParsed(null);
-        setError("The file looks binary or compressed. Please upload a readable TRACES .tds text file.");
+        setError("The file looks binary or compressed. Please upload a readable .tds text file.");
         return;
   }
 
@@ -903,7 +903,7 @@ export function TracesModulePage() {
         );
       }
       setDuplicateDialogOpen(false);
-      setMessage(data.mode === "append" ? "Appended to saved TRACES data." : "TRACES data saved successfully.");
+      setMessage(data.mode === "append" ? "Appended to saved data." : "Data saved successfully.");
     } catch (cause) {
       const messageText = cause instanceof Error ? cause.message : "Save failed";
       if (messageText.toLowerCase().includes("session expired")) {
@@ -991,7 +991,7 @@ useEffect(() => {
           setExistingRecordId(data.record.id);
           setSubModule("savedData");
           setActiveTab("overview");
-          setMessage(`Loaded saved TRACES data for ${financialYear} ${quarter}.`);
+          setMessage(`Loaded saved data for ${financialYear} ${quarter}.`);
           setError(null);
         } else {
           setExistingRecordId(null);
@@ -1063,7 +1063,7 @@ useEffect(() => {
           >
             <Stack spacing={0.7} sx={{ maxWidth: 920 }}>
               <Chip
-                label="TRACES"
+                label="TDS"
                 sx={{
                   width: "fit-content",
                   bgcolor: "rgba(255,255,255,0.16)",
@@ -1074,7 +1074,7 @@ useEffect(() => {
                 }}
               />
               <Typography variant="h4" sx={{ fontWeight: 900, letterSpacing: -0.35, fontSize: { xs: "1.35rem", md: "1.75rem" } }}>
-                {subModule === "launcher" ? "TRACES Sub-Modules" : subModule === "savedData" ? "Saved Data Viewer" : ".tds Converter"}
+                {subModule === "launcher" ? "TDS Sub-Modules" : subModule === "savedData" ? "Saved Data Viewer" : ".tds Converter"}
               </Typography>
               <Stack direction="row" spacing={0.9} sx={{ flexWrap: "wrap" }}>
                 <Button
@@ -1172,7 +1172,7 @@ useEffect(() => {
       {subModule === "launcher" ? (
         <GlassCard>
           <CardContent sx={{ p: { xs: 1.6, md: 2 } }}>
-            <Typography sx={{ fontWeight: 950, fontSize: "1.08rem", mb: 1.3 }}>Launch a TRACES sub-module</Typography>
+            <Typography sx={{ fontWeight: 950, fontSize: "1.08rem", mb: 1.3 }}>Launch a TDS sub-module</Typography>
             <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" }, gap: 1.2 }}>
               <Paper
                 variant="outlined"
@@ -1310,7 +1310,7 @@ useEffect(() => {
               <Stack spacing={1.5}>
                 <Typography sx={{ fontWeight: 950 }}>Upload .tds file</Typography>
                 <Typography variant="body2" sx={{ color: "text.secondary", maxWidth: 760 }}>
-                  Drag and drop a TRACES `.tds` file here, or browse from your computer. Once selected, convert to preview the data and save it to the client database.
+                  Drag and drop a `.tds` file here, or browse from your computer. Once selected, convert to preview the data and save it to the client database.
                 </Typography>
 
                 <input ref={inputRef} hidden type="file" accept=".tds,.txt" onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)} />
@@ -1417,7 +1417,7 @@ useEffect(() => {
             }}
           >
             <Stack direction={{ xs: "column", md: "row" }} spacing={0.9} sx={{ mb: 0.9, alignItems: { md: "center" }, justifyContent: "space-between" }}>
-              <Typography sx={{ fontWeight: 950, fontSize: "1.08rem" }}>TRACES Workspace View</Typography>
+              <Typography sx={{ fontWeight: 950, fontSize: "1.08rem" }}>TDS Workspace View</Typography>
               <Stack direction="row" spacing={0.7} sx={{ flexWrap: "wrap", pb: 1 }}>
                 {([
                   { key: "overview" as const, label: "Overview", icon: <InsightsRoundedIcon sx={{ fontSize: 16 }} /> },
@@ -1716,7 +1716,7 @@ useEffect(() => {
         <DialogTitle>Saved data already exists</DialogTitle>
         <DialogContent>
           <Typography>
-            This client already has TRACES data for the selected FY, AY, quarter, and return type. Choose whether to overwrite the existing data or append this file to it.
+            This client already has saved data for the selected FY, AY, quarter, and return type. Choose whether to overwrite the existing data or append this file to it.
           </Typography>
         </DialogContent>
         <DialogActions>

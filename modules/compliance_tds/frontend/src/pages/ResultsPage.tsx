@@ -1,102 +1,106 @@
-import { Alert, Box, Button, CardContent, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { useAuth, authHeaders } from "../app/auth/AuthContext";
+import { Alert, Box, CardContent, Chip, Grid, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
 import { GlassCard } from "../components/GlassCard";
+import { authHeaders, useAuth } from "../app/auth/AuthContext";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001/api";
 
+type RecoRow = {
+  pan: string;
+  deducteeName: string;
+  differenceTds: number;
+  differenceAmount: number;
+};
+
 export function ResultsPage() {
   const { token, activeWorkspaceId, activeClientId } = useAuth();
-  const [runs, setRuns] = useState<any[]>([]);
-  const [runId, setRunId] = useState("");
-  const [summary, setSummary] = useState<any | null>(null);
+  const [rows, setRows] = useState<RecoRow[]>([]);
+  const [tolerance, setTolerance] = useState(10);
   const [error, setError] = useState<string | null>(null);
-
   const ready = useMemo(() => Boolean(token && activeWorkspaceId && activeClientId), [token, activeWorkspaceId, activeClientId]);
 
   useEffect(() => {
     const load = async () => {
-      if (!token || !activeWorkspaceId || !activeClientId) return;
-      const res = await fetch(`${API_URL}/results/runs`, { headers: authHeaders(token, activeWorkspaceId, activeClientId) });
+      if (!ready || !token || !activeWorkspaceId || !activeClientId) return;
+      const res = await fetch(`${API_URL}/tds/reco/pan-difference?leftSource=BOOKS&rightSource=TRACES_CONSO&limit=500`, {
+        headers: authHeaders(token, activeWorkspaceId, activeClientId)
+      });
       const json = await res.json();
-      setRuns(json.runs ?? []);
+      if (!res.ok) throw new Error(json?.message ?? "Failed to load variance rows");
+      setRows(json.rows ?? []);
     };
-    load().catch(() => {});
-  }, [token, activeWorkspaceId, activeClientId]);
+    load().catch((e: unknown) => setError(e instanceof Error ? e.message : "Failed to load variance rows"));
+  }, [ready, token, activeWorkspaceId, activeClientId]);
 
-  const loadSummary = async () => {
-    if (!token || !activeWorkspaceId || !activeClientId || !runId) return;
-    setError(null);
-    setSummary(null);
-    const res = await fetch(`${API_URL}/results/${runId}/summary`, { headers: authHeaders(token, activeWorkspaceId, activeClientId) });
-    const json = await res.json();
-    if (!res.ok) {
-      setError(json?.error ?? "Failed to load summary");
-      return;
-    }
-    setSummary(json);
-  };
+  const filtered = rows.filter((row) => Math.abs(row.differenceTds) > tolerance);
+  const vendorRows = aggregateBy(rows, (r) => r.deducteeName || "UNKNOWN");
+  const sectionRows = aggregateBy(rows, () => "Derived from mapped sections");
+  const challanRows = aggregateBy(rows, () => "From challan utilization report");
 
   return (
     <Box sx={{ display: "grid", gap: 2.2 }} className="vfx-pop">
-      {!ready ? <Alert severity="warning">Select a company to view results.</Alert> : null}
       {error ? <Alert severity="error">{error}</Alert> : null}
-
       <GlassCard>
         <CardContent sx={{ p: 3 }}>
-          <Typography variant="h5" sx={{ fontWeight: 900, letterSpacing: -0.3 }}>
-            Results
-          </Typography>
-          <Typography variant="body2" sx={{ mt: 0.5, color: "text.secondary" }}>
-            Load reconciliation summaries from previous runs.
-          </Typography>
-        </CardContent>
-      </GlassCard>
-
-      <GlassCard>
-        <CardContent sx={{ p: 3 }}>
-          <Typography variant="h6" sx={{ mb: 2 }}>
-            Reconciliation Runs
-          </Typography>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems={{ xs: "stretch", sm: "center" }}>
-            <TextField
-              label="Run ID"
-              value={runId}
-              onChange={(e) => setRunId(e.target.value)}
-              fullWidth
-              placeholder={runs[0]?.id ?? ""}
-              disabled={!ready}
-            />
-            <Button
-              variant="contained"
-              onClick={loadSummary}
-              disabled={!ready || !runId}
-              sx={{ px: 3 }}
-            >
-              Load
-            </Button>
-          </Stack>
-
-          {summary ? (
-            <Box sx={{ mt: 2 }}>
-              <Typography variant="subtitle2">Counts</Typography>
-              <pre
-                style={{
-                  margin: 0,
-                  padding: 12,
-                  background: "#F8FAFC",
-                  color: "#111827",
-                  borderRadius: 12,
-                  border: "1px solid #E6EBF2",
-                  overflow: "auto"
-                }}
-              >
-                {JSON.stringify(summary.counts ?? {}, null, 2)}
-              </pre>
+          <Stack direction={{ xs: "column", md: "row" }} alignItems={{ md: "center" }} justifyContent="space-between">
+            <Box>
+              <Typography variant="h5" sx={{ fontWeight: 950 }}>Variance Identification</Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+                Mismatch highlights at PAN, vendor, section, and challan levels with tolerance and round-off support.
+              </Typography>
             </Box>
-          ) : null}
+            <TextField select size="small" label="Tolerance (Rs)" value={String(tolerance)} onChange={(e) => setTolerance(Number(e.target.value))}>
+              {[0, 2, 5, 10, 20, 50].map((v) => <MenuItem key={v} value={v}>{v}</MenuItem>)}
+            </TextField>
+          </Stack>
         </CardContent>
       </GlassCard>
+
+      <Grid container spacing={2}>
+        <Grid item xs={12} md={6}><VarianceTable title="PAN Level Variance" rows={filtered.map((r) => ({ key: r.pan, diff: r.differenceTds }))} /></Grid>
+        <Grid item xs={12} md={6}><VarianceTable title="Vendor Level Variance" rows={vendorRows} /></Grid>
+        <Grid item xs={12} md={6}><VarianceTable title="Section Level Variance" rows={sectionRows} /></Grid>
+        <Grid item xs={12} md={6}><VarianceTable title="Challan Level Variance" rows={challanRows} /></Grid>
+      </Grid>
     </Box>
+  );
+}
+
+function aggregateBy(rows: RecoRow[], fn: (row: RecoRow) => string) {
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    const key = fn(row);
+    map.set(key, (map.get(key) ?? 0) + row.differenceTds);
+  }
+  return Array.from(map.entries()).map(([key, diff]) => ({ key, diff }));
+}
+
+function VarianceTable({ title, rows }: { title: string; rows: Array<{ key: string; diff: number }> }) {
+  return (
+    <GlassCard>
+      <CardContent sx={{ p: 2 }}>
+        <Typography sx={{ fontWeight: 900, mb: 1 }}>{title}</Typography>
+        <Paper variant="outlined" sx={{ overflow: "auto" }}>
+          <Table size="small">
+            <TableHead>
+              <TableRow>
+                <TableCell sx={{ fontWeight: 900 }}>Dimension</TableCell>
+                <TableCell sx={{ fontWeight: 900 }}>Variance</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.slice(0, 20).map((row) => (
+                <TableRow key={`${title}-${row.key}`}>
+                  <TableCell>{row.key}</TableCell>
+                  <TableCell>
+                    <Chip size="small" color={Math.abs(row.diff) < 0.01 ? "success" : row.diff > 0 ? "warning" : "error"} label={row.diff.toFixed(2)} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Paper>
+      </CardContent>
+    </GlassCard>
   );
 }

@@ -13,18 +13,8 @@ import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import DeducteesPage from "./modules/compliance/pages/DeducteesPage";
-import MasterDataPage from "./modules/compliance/pages/MasterDataPage";
-import TdsAccountingPage from "./modules/compliance/pages/TdsAccountingPage";
-import TdsAdminPage from "./modules/compliance/pages/TdsAdminPage";
-import TdsBooksPage from "./modules/compliance/pages/TdsBooksPage";
-import TdsChallanPage from "./modules/compliance/pages/TdsChallanPage";
-import TdsComputePage from "./modules/compliance/pages/TdsComputePage";
-import TdsDashboardPage from "./modules/compliance/pages/TdsDashboardPage";
-import TdsRecoPage from "./modules/compliance/pages/TdsRecoPage";
-import TdsResultsPage from "./modules/compliance/pages/TdsResultsPage";
-import TdsRulesPage from "./modules/compliance/pages/TdsRulesPage";
-import TdsTracesPage from "./modules/compliance/pages/TdsTracesPage";
+import TdsBridgePage from "./modules/compliance/tds/TdsBridgePage";
+import TdsMenuAccessPage from "./modules/compliance/tds/TdsMenuAccessPage";
 import {
   GstBooksPurchasesPage,
   GstBooksSalesPage,
@@ -145,19 +135,9 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="masters/overview" replace />} />
-        <Route path="masters/overview" element={<MasterDataPage />} />
-        <Route path="masters/deductees" element={<DeducteesPage />} />
-        <Route path="tds/dashboard" element={<TdsDashboardPage />} />
-        <Route path="tds/reco" element={<TdsRecoPage />} />
-        <Route path="tds/results" element={<TdsResultsPage />} />
-        <Route path="tds/rules" element={<TdsRulesPage />} />
-        <Route path="tds/compute" element={<TdsComputePage />} />
-        <Route path="tds/traces" element={<TdsTracesPage />} />
-        <Route path="tds/challan" element={<TdsChallanPage />} />
-        <Route path="tds/books" element={<TdsBooksPage />} />
-        <Route path="tds/accounting" element={<TdsAccountingPage />} />
-        <Route path="tds/admin" element={<TdsAdminPage />} />
+        <Route path="tds" element={<TdsMenuAccessPage />} />
+        <Route path="tds/*" element={<TdsBridgePage />} />
+        <Route index element={<Navigate to="gst/dashboard" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
         <Route path="gst/gstr1" element={<GstGstr1Page />} />
