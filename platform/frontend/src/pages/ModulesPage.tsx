@@ -19,7 +19,7 @@ const MODULE_ROWS: ModuleRow[] = [
   {
     module: "Compliance",
     slug: "compliance",
-    submodules: "GST, TDS Payables, TDS Receivables",
+    submodules: "TDS, GST workflows",
     status: "Scaffolded",
     remarks: "Top-level module scaffold ready"
   },
@@ -34,6 +34,13 @@ const MODULE_ROWS: ModuleRow[] = [
     module: "Books Closure",
     slug: "books-closure",
     submodules: "Period close workflows (planned)",
+    status: "Scaffolded",
+    remarks: "Top-level module scaffold ready"
+  },
+  {
+    module: "Tracker",
+    slug: "tracker",
+    submodules: "Masters (planned)",
     status: "Scaffolded",
     remarks: "Top-level module scaffold ready"
   },
@@ -56,7 +63,7 @@ export default function ModulesPage() {
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <ModuleStat icon={Link2} title="Connectors" subtitle="Integration Layer" />
-        <ModuleStat icon={ShieldCheck} title="Compliance" subtitle="GST / TDS" />
+        <ModuleStat icon={ShieldCheck} title="Compliance" subtitle="TDS / GST" />
         <ModuleStat icon={Landmark} title="Finance Reporting" subtitle="Financial Statements" />
         <ModuleStat icon={PiggyBank} title="Banking" subtitle="Payments & Reco" />
       </div>

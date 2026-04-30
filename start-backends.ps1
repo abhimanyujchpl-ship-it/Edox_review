@@ -2,10 +2,13 @@ param(
     [string]$BindHost = "127.0.0.1",
     [int]$PlatformPort = 8016,
     [int]$TdsPort = 3001,
+    [int]$GstPort = 5002,
     [int]$StartupTimeoutSeconds = 60,
     [bool]$StopExisting = $true,
     [ValidateSet("start", "dev")]
-    [string]$TdsMode = "start"
+    [string]$TdsMode = "start",
+    [ValidateSet("start", "dev")]
+    [string]$GstMode = "start"
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,9 +88,11 @@ $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
+$gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
 $tdsDir = Join-Path $repoRoot "modules\compliance_tds\backend"
+$gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $platformDir)) {
@@ -96,20 +101,29 @@ if (-not (Test-Path $platformDir)) {
 if (-not (Test-Path $tdsDir)) {
     throw "TDS backend path missing: $tdsDir"
 }
+$hasGstBackend = Test-Path $gstDir
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 if ($StopExisting) {
     Stop-PortProcessIfRunning -Port $TdsPort -Reason "TDS backend restart"
+    if ($hasGstBackend) {
+        Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
+    }
     Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
 }
 
 Assert-PortFree -Port $TdsPort -Label "TDS backend"
+if ($hasGstBackend) {
+    Assert-PortFree -Port $GstPort -Label "GST backend"
+}
 Assert-PortFree -Port $PlatformPort -Label "Platform backend"
 
 $tdsOutLog = Join-Path $logsDir "tds_backend.out.log"
 $tdsErrLog = Join-Path $logsDir "tds_backend.err.log"
+$gstOutLog = Join-Path $logsDir "gst_backend.out.log"
+$gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
 
@@ -140,6 +154,23 @@ $tdsProc = Start-Process `
 Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
 (@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
 
+if ($hasGstBackend) {
+    Write-Host "Starting GST backend from $gstDir ..."
+    $gstProc = Start-Process `
+        -FilePath $(if ($GstMode -eq "dev") { "npm.cmd" } else { "node" }) `
+        -ArgumentList $(if ($GstMode -eq "dev") { @("run", "dev") } else { @("index.js") }) `
+        -WorkingDirectory $gstDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $gstOutLog `
+        -RedirectStandardError $gstErrLog `
+        -PassThru
+
+    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend"
+    (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
+} else {
+    Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
+}
+
 $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
 
 Write-Host "Starting platform backend from $platformDir ..."
@@ -158,14 +189,24 @@ Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "P
 Write-Host ""
 Write-Host "Backends are running:"
 Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
+if ($hasGstBackend) {
+    Write-Host "- GST backend:      http://$BindHost`:$GstPort"
+}
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
 Write-Host "- $tdsPidFile"
+if ($hasGstBackend) {
+    Write-Host "- $gstPidFile"
+}
 Write-Host "- $platformPidFile"
 Write-Host ""
 Write-Host "Logs:"
 Write-Host "- $tdsOutLog"
 Write-Host "- $tdsErrLog"
+if ($hasGstBackend) {
+    Write-Host "- $gstOutLog"
+    Write-Host "- $gstErrLog"
+}
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"

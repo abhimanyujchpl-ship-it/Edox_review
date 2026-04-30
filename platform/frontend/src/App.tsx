@@ -9,21 +9,28 @@ import SignupPage from "./pages/SignupPage";
 import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
+import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import DeducteesPage from "./modules/compliance/pages/DeducteesPage";
-import MasterDataPage from "./modules/compliance/pages/MasterDataPage";
-import TdsAccountingPage from "./modules/compliance/pages/TdsAccountingPage";
-import TdsAdminPage from "./modules/compliance/pages/TdsAdminPage";
-import TdsBooksPage from "./modules/compliance/pages/TdsBooksPage";
-import TdsChallanPage from "./modules/compliance/pages/TdsChallanPage";
-import TdsComputePage from "./modules/compliance/pages/TdsComputePage";
-import TdsDashboardPage from "./modules/compliance/pages/TdsDashboardPage";
-import TdsRecoPage from "./modules/compliance/pages/TdsRecoPage";
-import TdsResultsPage from "./modules/compliance/pages/TdsResultsPage";
-import TdsRulesPage from "./modules/compliance/pages/TdsRulesPage";
-import TdsTracesPage from "./modules/compliance/pages/TdsTracesPage";
+import TdsBridgePage from "./modules/compliance/tds/TdsBridgePage";
+import TdsMenuAccessPage from "./modules/compliance/tds/TdsMenuAccessPage";
+import {
+  GstBooksPurchasesPage,
+  GstBooksSalesPage,
+  GstClientsPage,
+  GstDashboardPage,
+  GstEinvoicePage,
+  GstGstr1Page,
+  GstGstr2bPage,
+  GstGstr3bPage,
+  GstLedgersPage,
+  GstReconciliationPage,
+  GstReportsPage,
+  GstSettingsPage,
+  GstTaggingPage,
+  GstUploadsPage,
+} from "./modules/compliance/pages/GstPages";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -128,19 +135,23 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="masters/overview" replace />} />
-        <Route path="masters/overview" element={<MasterDataPage />} />
-        <Route path="masters/deductees" element={<DeducteesPage />} />
-        <Route path="tds/dashboard" element={<TdsDashboardPage />} />
-        <Route path="tds/reco" element={<TdsRecoPage />} />
-        <Route path="tds/results" element={<TdsResultsPage />} />
-        <Route path="tds/rules" element={<TdsRulesPage />} />
-        <Route path="tds/compute" element={<TdsComputePage />} />
-        <Route path="tds/traces" element={<TdsTracesPage />} />
-        <Route path="tds/challan" element={<TdsChallanPage />} />
-        <Route path="tds/books" element={<TdsBooksPage />} />
-        <Route path="tds/accounting" element={<TdsAccountingPage />} />
-        <Route path="tds/admin" element={<TdsAdminPage />} />
+        <Route path="tds" element={<TdsMenuAccessPage />} />
+        <Route path="tds/*" element={<TdsBridgePage />} />
+        <Route index element={<Navigate to="gst/dashboard" replace />} />
+        <Route path="gst/dashboard" element={<GstDashboardPage />} />
+        <Route path="gst/clients" element={<GstClientsPage />} />
+        <Route path="gst/gstr1" element={<GstGstr1Page />} />
+        <Route path="gst/gstr2b" element={<GstGstr2bPage />} />
+        <Route path="gst/gstr3b" element={<GstGstr3bPage />} />
+        <Route path="gst/einvoice" element={<GstEinvoicePage />} />
+        <Route path="gst/books-sales" element={<GstBooksSalesPage />} />
+        <Route path="gst/books-purchases" element={<GstBooksPurchasesPage />} />
+        <Route path="gst/reconciliation" element={<GstReconciliationPage />} />
+        <Route path="gst/reports" element={<GstReportsPage />} />
+        <Route path="gst/tagging" element={<GstTaggingPage />} />
+        <Route path="gst/uploads" element={<GstUploadsPage />} />
+        <Route path="gst/ledgers" element={<GstLedgersPage />} />
+        <Route path="gst/settings" element={<GstSettingsPage />} />
       </Route>
 
       <Route
@@ -226,6 +237,18 @@ function AppRoutes() {
         }
       >
         <Route index element={<ModuleComingSoonPage moduleLabel="Books Closure" />} />
+      </Route>
+
+      <Route
+        path="/module/tracker"
+        element={
+          <ProtectedRoute>
+            <TrackerModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters" replace />} />
+        <Route path="masters" element={<CompaniesPage />} />
       </Route>
 
       <Route

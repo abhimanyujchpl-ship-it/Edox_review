@@ -37,7 +37,7 @@ export function Sidebar({
   const { mode } = useThemeMode();
   const isDark = mode === "dark";
   const darkSidebarGradient = "linear-gradient(180deg, rgba(0,0,0,0.98) 0%, rgba(4,6,10,0.97) 52%, rgba(10,12,18,0.96) 100%)";
-  const lightSidebarGradient = "linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(243,248,255,0.9) 52%, rgba(224,235,248,0.88) 100%)";
+  const lightSidebarGradient = "linear-gradient(180deg, #e8eef7 0%, #e4ebf6 100%)";
   const location = useLocation();
   const { openModule } = useModuleTabs();
   const { favoritesSet, toggleFavorite } = useModulePrefs();

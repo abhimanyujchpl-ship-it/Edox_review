@@ -1,4 +1,4 @@
-import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2 } from "lucide-react";
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -22,7 +22,7 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     label: "Compliance",
     to: "/module/compliance",
     icon: ShieldCheck,
-    description: "GST and TDS workflows"
+    description: "TDS and GST workflows"
   },
   {
     key: "finance-reporting",
@@ -37,6 +37,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/books-closure",
     icon: FileCheck2,
     description: "Period close controls"
+  },
+  {
+    key: "tracker",
+    label: "Tracker",
+    to: "/module/tracker",
+    icon: ClipboardList,
+    description: "Masters and tracking workflows"
   },
   {
     key: "books",

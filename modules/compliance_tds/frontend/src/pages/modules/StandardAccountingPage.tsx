@@ -1,85 +1,95 @@
-import AccountBalanceOutlinedIcon from "@mui/icons-material/AccountBalanceOutlined";
-import AssignmentTurnedInOutlinedIcon from "@mui/icons-material/AssignmentTurnedInOutlined";
-import ArticleOutlinedIcon from "@mui/icons-material/ArticleOutlined";
-import BalanceOutlinedIcon from "@mui/icons-material/BalanceOutlined";
-import { Box, Button, CardContent, Chip, Grid, List, ListItem, ListItemText, Stack, Typography } from "@mui/material";
+import { useEffect, useMemo, useState } from "react";
+import { Alert, Box, CardContent, Chip, Grid, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography } from "@mui/material";
 import { GlassCard } from "../../components/GlassCard";
+import { authHeaders, useAuth } from "../../app/auth/AuthContext";
 
-const cards = [
-  { title: "General Ledger", value: "Chart + posting review", icon: AccountBalanceOutlinedIcon, tone: "rgba(29,78,216,0.08)" },
-  { title: "Trial Balance", value: "Debit / credit balance", icon: BalanceOutlinedIcon, tone: "rgba(16,185,129,0.10)" },
-  { title: "Journal Queue", value: "Pending and approved entries", icon: ArticleOutlinedIcon, tone: "rgba(245,158,11,0.12)" },
-  { title: "Period Close", value: "Month-end checkpoints", icon: AssignmentTurnedInOutlinedIcon, tone: "rgba(168,85,247,0.10)" }
-];
+const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3001/api";
 
-const checks = ["Import opening balances", "Map ledgers to groups", "Review unmatched journals", "Lock period after approval"];
+type LedgerRow = {
+  id: string;
+  entryType: "Deduction" | "Payment" | "Transfer" | "Opening/Closing";
+  voucherNo: string | null;
+  vendorName: string | null;
+  pan: string | null;
+  section: string;
+  tdsPayable: number;
+  amountPaid: number;
+};
 
 export function StandardAccountingPage() {
+  const { token, activeWorkspaceId, activeClientId } = useAuth();
+  const [rows, setRows] = useState<LedgerRow[]>([]);
+  const [summary, setSummary] = useState<Record<string, number>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const ready = useMemo(() => Boolean(token && activeWorkspaceId && activeClientId), [token, activeWorkspaceId, activeClientId]);
+
+  useEffect(() => {
+    const load = async () => {
+      if (!ready || !token || !activeWorkspaceId || !activeClientId) return;
+      const res = await fetch(`${API_URL}/tds-insights/ledger-reconciliation`, { headers: authHeaders(token, activeWorkspaceId, activeClientId) });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message ?? "Failed to load ledger reconciliation");
+      setRows(json.rows ?? []);
+      setSummary(json.summary ?? {});
+    };
+    load().catch((e: unknown) => setErr(e instanceof Error ? e.message : "Failed to load ledger reconciliation"));
+  }, [ready, token, activeWorkspaceId, activeClientId]);
+
   return (
     <Box className="vfx-pop" sx={{ display: "grid", gap: 2.2 }}>
+      {err ? <Alert severity="error">{err}</Alert> : null}
       <GlassCard>
         <CardContent sx={{ p: 3 }}>
-          <Stack direction="row" spacing={1.6} alignItems="center" sx={{ mb: 1.2, flexWrap: "wrap" }}>
-            <Chip label="Core Module" color="primary" variant="outlined" />
-            <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 900, letterSpacing: 1.1 }}>
-              STANDARD ACCOUNTING
-            </Typography>
-          </Stack>
-          <Typography variant="h4" sx={{ fontWeight: 950, letterSpacing: -0.7 }}>
-            Standard Accounting
+          <Typography variant="h5" sx={{ fontWeight: 950 }}>Ledger Reconciliation</Typography>
+          <Typography variant="body2" sx={{ mt: 0.5, color: "text.secondary" }}>
+            Reconcile payable ledger entries into Deduction, Payment, Transfer and Opening/Closing classes.
           </Typography>
-          <Typography variant="body2" sx={{ mt: 0.8, color: "text.secondary", maxWidth: 780 }}>
-            Manage chart of accounts, journals, balances, and period close controls from the same modular shell as TDS.
-          </Typography>
-          <Stack direction="row" spacing={1.2} sx={{ mt: 2, flexWrap: "wrap" }}>
-            <Button variant="contained">Open Ledger</Button>
-            <Button variant="outlined">Import Trial Balance</Button>
-          </Stack>
         </CardContent>
       </GlassCard>
 
       <Grid container spacing={2}>
-        {cards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <Grid item xs={12} sm={6} lg={3} key={card.title}>
-              <GlassCard sx={{ height: "100%" }}>
-                <CardContent sx={{ p: 2.5 }}>
-                  <Box
-                    sx={{
-                      width: 42,
-                      height: 42,
-                      borderRadius: 2,
-                      display: "grid",
-                      placeItems: "center",
-                      bgcolor: card.tone,
-                      color: "primary.main",
-                      mb: 1.2
-                    }}
-                  >
-                    <Icon fontSize="small" />
-                  </Box>
-                  <Typography sx={{ fontWeight: 900 }}>{card.title}</Typography>
-                  <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-                    {card.value}
-                  </Typography>
-                </CardContent>
-              </GlassCard>
-            </Grid>
-          );
-        })}
+        {["Deduction", "Payment", "Transfer", "Opening/Closing"].map((key) => (
+          <Grid item xs={12} sm={6} md={3} key={key}>
+            <GlassCard>
+              <CardContent sx={{ p: 2.5 }}>
+                <Typography sx={{ fontWeight: 900 }}>{key}</Typography>
+                <Typography variant="h5" sx={{ mt: 1, fontWeight: 950 }}>{Number(summary[key] ?? 0).toFixed(2)}</Typography>
+              </CardContent>
+            </GlassCard>
+          </Grid>
+        ))}
       </Grid>
 
       <GlassCard>
-        <CardContent sx={{ p: 3 }}>
-          <Typography sx={{ fontWeight: 900, mb: 1.2 }}>Accounting readiness</Typography>
-          <List disablePadding>
-            {checks.map((item) => (
-              <ListItem key={item} disableGutters sx={{ py: 0.6 }}>
-                <ListItemText primary={item} primaryTypographyProps={{ fontWeight: 700 }} />
-              </ListItem>
-            ))}
-          </List>
+        <CardContent sx={{ p: 2 }}>
+          <Paper variant="outlined" sx={{ overflow: "auto" }}>
+            <Table size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 900 }}>Type</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>Voucher</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>Vendor</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>PAN</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>Section</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>TDS Payable</TableCell>
+                  <TableCell sx={{ fontWeight: 900 }}>Amount Paid</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {rows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell><Chip size="small" label={row.entryType} /></TableCell>
+                    <TableCell>{row.voucherNo || "-"}</TableCell>
+                    <TableCell>{row.vendorName || "-"}</TableCell>
+                    <TableCell>{row.pan || "-"}</TableCell>
+                    <TableCell>{row.section}</TableCell>
+                    <TableCell>{row.tdsPayable.toFixed(2)}</TableCell>
+                    <TableCell>{row.amountPaid.toFixed(2)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Paper>
         </CardContent>
       </GlassCard>
     </Box>

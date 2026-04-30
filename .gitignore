@@ -26,3 +26,9 @@ platform/backend/_auth_test.db
 
 # TDS reference runtime/cache
 modules/compliance_tds/.npm-cache/
+
+# GST sidecar runtime/cache
+modules/compliance_gst/**/.git/
+modules/compliance_gst/**/node_modules/
+modules/compliance_gst/**/uploads/
+modules/compliance_gst/**/.npm-cache/

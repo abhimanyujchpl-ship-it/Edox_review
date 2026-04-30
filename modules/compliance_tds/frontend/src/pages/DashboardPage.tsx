@@ -267,7 +267,7 @@ export function DashboardPage() {
           <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ xs: "stretch", md: "center" }} justifyContent="space-between">
             <Box>
               <Typography variant="h4" sx={{ fontWeight: 950, letterSpacing: -0.7 }}>
-                TDS Reconciliation
+                TDS Overview
               </Typography>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.6, flexWrap: "wrap" }}>
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>

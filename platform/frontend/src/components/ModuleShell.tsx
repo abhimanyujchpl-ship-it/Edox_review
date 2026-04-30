@@ -346,8 +346,8 @@ export default function ModuleShell({
       </aside>
 
       {showSecondaryAside && (
-        <aside className="w-60 border-r border-slate-200 bg-white flex flex-col">
-          <div className="h-14 border-b border-slate-100 px-3 flex items-center">
+        <aside className="w-60 border-r border-slate-200 bg-slate-100 flex flex-col">
+          <div className="h-14 border-b border-slate-200 px-3 flex items-center bg-slate-100">
             <div>
               <p className="text-sm font-bold text-slate-900 whitespace-nowrap">{moduleLabel}</p>
               <p className="text-[10px] text-slate-500 whitespace-nowrap">{activePrimary?.label || appSubtitle}</p>

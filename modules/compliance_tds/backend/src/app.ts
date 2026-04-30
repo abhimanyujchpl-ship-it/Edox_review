@@ -16,6 +16,7 @@ import { challansRouter } from "./routes/challans.js";
 import { tallyRouter } from "./routes/tally.js";
 import { tracesConverterRouter } from "./routes/tracesConverter.js";
 import { tdsTemplateRouter } from "./routes/tdsTemplate.js";
+import { tdsInsightsRouter } from "./routes/tdsInsights.js";
 
 export function createApp() {
   const app = express();
@@ -44,6 +45,7 @@ export function createApp() {
   app.use("/api/traces-converter", tracesConverterRouter);
   app.use("/api/tally", tallyRouter);
   app.use("/api/tds-template", tdsTemplateRouter);
+  app.use("/api/tds-insights", tdsInsightsRouter);
   app.use("/api/logs", logsRouter);
 
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
