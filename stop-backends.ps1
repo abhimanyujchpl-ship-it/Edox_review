@@ -1,6 +1,7 @@
 param(
     [int]$PlatformPort = 8016,
-    [int]$TdsPort = 3001
+    [int]$TdsPort = 3001,
+    [int]$TrackerPort = 5101
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,12 +86,15 @@ $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
+$trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
 
 Stop-ByPidFile -PidFile $tdsPidFile -Label "TDS backend"
+Stop-ByPidFile -PidFile $trackerPidFile -Label "Tracker backend"
 Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $TdsPort -Label "TDS backend"
+Stop-ByPort -Port $TrackerPort -Label "Tracker backend"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
 
 Write-Host "Stop complete."

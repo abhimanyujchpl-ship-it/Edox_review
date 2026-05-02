@@ -10,6 +10,15 @@ import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
 import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
+import TrackerRentPage from "./modules/tracker/TrackerRentPage";
+import TrackerDashboardPage from "./modules/tracker/TrackerDashboardPage";
+import TrackerInsurancePage from "./modules/tracker/TrackerInsurancePage";
+import TrackerPrepaidExpensesPage from "./modules/tracker/TrackerPrepaidExpensesPage";
+import TrackerLoansPage from "./modules/tracker/TrackerLoansPage";
+import TrackerInvestmentsPage from "./modules/tracker/TrackerInvestmentsPage";
+import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
+import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
+import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
@@ -267,8 +276,58 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="masters" replace />} />
-        <Route path="masters" element={<CompaniesPage />} />
+        <Route index element={<Navigate to="masters/dashboard" replace />} />
+        <Route path="masters" element={<Navigate to="/module/tracker/masters/dashboard" replace />} />
+        <Route path="masters/dashboard" element={<TrackerDashboardPage />} />
+        <Route path="masters/rent/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/insurance/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/prepaid-expenses/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/loans/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/investments/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/deposits/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/share-capital/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/provisions/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/rent" element={<Navigate to="/module/tracker/masters/rent/view-table-records" replace />} />
+        <Route path="masters/rent/create-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/import-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/view-table-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/export-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/upload-batch" element={<TrackerRentPage />} />
+        <Route path="masters/insurance/create-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/view-table-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/import-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/export-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/upload-batch" element={<TrackerInsurancePage />} />
+        <Route path="masters/prepaid-expenses/create-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/view-table-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/import-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/export-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/upload-batch" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/loans/create-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/view-table-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/import-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/export-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/upload-batch" element={<TrackerLoansPage />} />
+        <Route path="masters/investments/create-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/view-table-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/import-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/export-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/upload-batch" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/deposits/create-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/view-table-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/import-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/export-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/upload-batch" element={<TrackerDepositsPage />} />
+        <Route path="masters/share-capital/create-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/view-table-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/import-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/export-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/upload-batch" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/provisions/create-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/view-table-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/import-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/export-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/upload-batch" element={<TrackerProvisionsPage />} />
       </Route>
 
       <Route
