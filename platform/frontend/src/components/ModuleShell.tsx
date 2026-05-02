@@ -23,6 +23,7 @@ export type SecondaryNavItem = {
   to: string;
   label: string;
   icon: LucideIcon;
+  children?: SecondaryNavItem[];
 };
 
 export type PrimaryNavItem = {
@@ -63,6 +64,11 @@ function getStoredCompanyId(): number | null {
 
 function pathMatches(pathname: string, to: string) {
   return pathname === to || pathname.startsWith(`${to}/`);
+}
+
+function pathEquals(pathname: string, to: string) {
+  const norm = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
+  return norm(pathname) === norm(to);
 }
 
 function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]) {
@@ -248,26 +254,31 @@ export default function ModuleShell({
     setHoverFlyoutArrowTop(Math.max(16, targetCenter - nextTop - 7));
   }
 
-  function renderSecondaryNav(items: SecondaryNavItem[], compact = false) {
+  function renderSecondaryNav(items: SecondaryNavItem[], compact = false, level = 0) {
     return items.map((item) => {
-      const isActive = pathMatches(location.pathname, item.to);
+      const isActive = pathEquals(location.pathname, item.to);
+      const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
       return (
-        <NavLink key={item.to} to={item.to} onClick={() => setHoverPrimaryKey(null)}>
-          <div
-            className={cn(
-              "mb-1.5 transition-colors flex items-center",
-              compact ? "h-8 px-2.5 gap-2 rounded-full" : "h-9 px-2.5 gap-2.5 rounded-lg",
-              compact && isActive && "bg-slate-200 text-slate-900",
-              compact && !isActive && "text-slate-700 hover:bg-slate-200/70 hover:text-slate-900",
-              !compact && isActive && "bg-slate-900 text-white",
-              !compact && !isActive && "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            )}
-            title={item.label}
-          >
-            <item.icon className="w-4 h-4 flex-shrink-0" />
-            <span className={cn("text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
-          </div>
-        </NavLink>
+        <div key={item.to}>
+          <NavLink to={item.to} onClick={() => setHoverPrimaryKey(null)}>
+            <div
+              className={cn(
+                "mb-1.5 transition-colors flex items-center",
+                compact ? "h-8 px-2.5 gap-2 rounded-full" : "h-9 px-2.5 gap-2.5 rounded-lg",
+                level > 0 && (compact ? "ml-3" : "ml-4"),
+                compact && isActive && "bg-slate-200 text-slate-900",
+                compact && !isActive && "text-slate-700 hover:bg-slate-200/70 hover:text-slate-900",
+                !compact && isActive && "bg-slate-900 text-white",
+                !compact && !isActive && "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              )}
+              title={item.label}
+            >
+              <item.icon className="w-4 h-4 flex-shrink-0" />
+              <span className={cn("text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
+            </div>
+          </NavLink>
+          {showChildren ? renderSecondaryNav(item.children || [], compact, level + 1) : null}
+        </div>
       );
     });
   }
@@ -307,7 +318,7 @@ export default function ModuleShell({
               title={item.label}
             >
               <item.icon className="w-3.5 h-3.5 flex-shrink-0" />
-              <span className="text-[9px] font-medium leading-none max-w-[52px] truncate">{item.label}</span>
+              <span className="text-[9px] font-medium leading-tight max-w-[52px] whitespace-normal text-center break-words">{item.label}</span>
             </button>
           ))}
         </nav>

@@ -3,6 +3,7 @@ param(
     [int]$PlatformPort = 8016,
     [int]$TdsPort = 3001,
     [int]$GstPort = 5002,
+    [int]$TrackerPort = 5101,
     [int]$StartupTimeoutSeconds = 60,
     [bool]$StopExisting = $true,
     [ValidateSet("start", "dev")]
@@ -83,16 +84,35 @@ function Wait-ForPort {
     throw "$Name did not start on port $Port within $TimeoutSeconds seconds."
 }
 
+function Get-EnvValueFromFile {
+    param(
+        [string]$FilePath,
+        [string]$Key
+    )
+    if (-not (Test-Path $FilePath)) { return $null }
+    $line = Get-Content -Path $FilePath | Where-Object {
+        ($_ -match "^\s*$Key\s*=") -and -not ($_ -match "^\s*#")
+    } | Select-Object -First 1
+    if (-not $line) { return $null }
+    $value = ($line -replace "^\s*$Key\s*=\s*", "").Trim()
+    if ($value.StartsWith("'") -and $value.EndsWith("'")) { return $value.Trim("'") }
+    if ($value.StartsWith('"') -and $value.EndsWith('"')) { return $value.Trim('"') }
+    return $value
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
 $gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
+$trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
 
 $platformDir = Join-Path $repoRoot "platform\backend"
 $tdsDir = Join-Path $repoRoot "modules\compliance_tds\backend"
 $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
+$trackerDir = Join-Path $repoRoot "modules\tracker\backend"
+$platformEnvFile = Join-Path $platformDir ".env"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $platformDir)) {
@@ -102,6 +122,7 @@ if (-not (Test-Path $tdsDir)) {
     throw "TDS backend path missing: $tdsDir"
 }
 $hasGstBackend = Test-Path $gstDir
+$hasTrackerBackend = Test-Path $trackerDir
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
@@ -111,12 +132,18 @@ if ($StopExisting) {
     if ($hasGstBackend) {
         Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
     }
+    if ($hasTrackerBackend) {
+        Stop-PortProcessIfRunning -Port $TrackerPort -Reason "Tracker backend restart"
+    }
     Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
 }
 
 Assert-PortFree -Port $TdsPort -Label "TDS backend"
 if ($hasGstBackend) {
     Assert-PortFree -Port $GstPort -Label "GST backend"
+}
+if ($hasTrackerBackend) {
+    Assert-PortFree -Port $TrackerPort -Label "Tracker backend"
 }
 Assert-PortFree -Port $PlatformPort -Label "Platform backend"
 
@@ -126,6 +153,8 @@ $gstOutLog = Join-Path $logsDir "gst_backend.out.log"
 $gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
+$trackerOutLog = Join-Path $logsDir "tracker_backend.out.log"
+$trackerErrLog = Join-Path $logsDir "tracker_backend.err.log"
 
 Write-Host "Starting TDS backend from $tdsDir ..."
 
@@ -171,6 +200,38 @@ if ($hasGstBackend) {
     Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
 }
 
+if ($hasTrackerBackend) {
+    $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
+        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
+    }
+    $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
+    if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
+        $trackerGatewayToken = "change-me-tracker-gateway-token"
+    }
+
+    Write-Host "Starting Tracker backend from $trackerDir ..."
+    $escapedDb = $trackerDbUrl.Replace("'", "''")
+    $escapedToken = $trackerGatewayToken.Replace("'", "''")
+    $trackerProc = Start-Process `
+        -FilePath "powershell" `
+        -ArgumentList @(
+            "-NoProfile",
+            "-Command",
+            "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
+        ) `
+        -WorkingDirectory $trackerDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $trackerOutLog `
+        -RedirectStandardError $trackerErrLog `
+        -PassThru
+
+    Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend"
+    (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
+} else {
+    Write-Warning "Tracker backend path not found, skipping Tracker startup: $trackerDir"
+}
+
 $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
 
 Write-Host "Starting platform backend from $platformDir ..."
@@ -192,12 +253,18 @@ Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
+if ($hasTrackerBackend) {
+    Write-Host "- Tracker backend:  http://$BindHost`:$TrackerPort"
+}
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
 Write-Host "- $tdsPidFile"
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
+}
+if ($hasTrackerBackend) {
+    Write-Host "- $trackerPidFile"
 }
 Write-Host "- $platformPidFile"
 Write-Host ""
@@ -207,6 +274,10 @@ Write-Host "- $tdsErrLog"
 if ($hasGstBackend) {
     Write-Host "- $gstOutLog"
     Write-Host "- $gstErrLog"
+}
+if ($hasTrackerBackend) {
+    Write-Host "- $trackerOutLog"
+    Write-Host "- $trackerErrLog"
 }
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"
