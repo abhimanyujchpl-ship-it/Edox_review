@@ -15,6 +15,14 @@ $ErrorActionPreference = "Stop"
 
 function Get-PidsByPort {
     param([int]$Port)
+    $connections = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPort -eq $Port }
+
+    if ($connections) {
+        return ($connections | Select-Object -ExpandProperty OwningProcess -Unique)
+    }
+
+    # Fallback for older environments where Get-NetTCPConnection is unavailable.
     $pids = @()
     $lines = netstat -ano -p tcp | Select-String "LISTENING"
     foreach ($line in $lines) {
@@ -64,6 +72,24 @@ function Assert-PortFree {
     }
 }
 
+function Wait-ForPortFree {
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds,
+        [string]$Name
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-PidsByPort -Port $Port).Count -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    throw "$Name port $Port did not clear within $TimeoutSeconds seconds."
+}
+
 function Wait-ForPort {
     param(
         [int]$Port,
@@ -94,27 +120,38 @@ $platformDir = Join-Path $repoRoot "platform\backend"
 $tdsDir = Join-Path $repoRoot "modules\compliance_tds\backend"
 $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
+$tdsPackageJson = Join-Path $tdsDir "package.json"
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
 }
-if (-not (Test-Path $tdsDir)) {
-    throw "TDS backend path missing: $tdsDir"
-}
 $hasGstBackend = Test-Path $gstDir
+$hasTdsBackend = (Test-Path $tdsDir) -and (Test-Path $tdsPackageJson)
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 if ($StopExisting) {
-    Stop-PortProcessIfRunning -Port $TdsPort -Reason "TDS backend restart"
+    if ($hasTdsBackend) {
+        Stop-PortProcessIfRunning -Port $TdsPort -Reason "TDS backend restart"
+    }
     if ($hasGstBackend) {
         Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
     }
     Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
+
+    if ($hasTdsBackend) {
+        Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Name "TDS backend"
+    }
+    if ($hasGstBackend) {
+        Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Name "GST backend"
+    }
+    Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
 }
 
-Assert-PortFree -Port $TdsPort -Label "TDS backend"
+if ($hasTdsBackend) {
+    Assert-PortFree -Port $TdsPort -Label "TDS backend"
+}
 if ($hasGstBackend) {
     Assert-PortFree -Port $GstPort -Label "GST backend"
 }
@@ -127,35 +164,43 @@ $gstErrLog = Join-Path $logsDir "gst_backend.err.log"
 $platformOutLog = Join-Path $logsDir "platform_backend.out.log"
 $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
 
-Write-Host "Starting TDS backend from $tdsDir ..."
+if ($hasTdsBackend) {
+    Write-Host "Starting TDS backend from $tdsDir ..."
 
-if ($TdsMode -eq "start") {
-    Write-Host "Building TDS backend (npm run build) ..."
-    Push-Location $tdsDir
-    try {
-        & npm.cmd run build
-        if ($LASTEXITCODE -ne 0) {
-            throw "TDS build failed with exit code $LASTEXITCODE"
+    if ($TdsMode -eq "start") {
+        Write-Host "Building TDS backend (npm run build) ..."
+        Push-Location $tdsDir
+        try {
+            & npm.cmd run build
+            if ($LASTEXITCODE -ne 0) {
+                throw "TDS build failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Pop-Location
         }
-    } finally {
-        Pop-Location
     }
+
+    $tdsProc = Start-Process `
+        -FilePath $(if ($TdsMode -eq "dev") { "npm.cmd" } else { "node" }) `
+        -ArgumentList $(if ($TdsMode -eq "dev") { @("run", "dev") } else { @("dist/src/server.js") }) `
+        -WorkingDirectory $tdsDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $tdsOutLog `
+        -RedirectStandardError $tdsErrLog `
+        -PassThru
+
+    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
+    (@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
+} else {
+    Write-Warning "No standalone TDS backend package found, skipping TDS startup. TDS routes are served by the platform backend."
 }
-
-$tdsProc = Start-Process `
-    -FilePath $(if ($TdsMode -eq "dev") { "npm.cmd" } else { "node" }) `
-    -ArgumentList $(if ($TdsMode -eq "dev") { @("run", "dev") } else { @("dist/src/server.js") }) `
-    -WorkingDirectory $tdsDir `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $tdsOutLog `
-    -RedirectStandardError $tdsErrLog `
-    -PassThru
-
-Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
-(@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
 
 if ($hasGstBackend) {
     Write-Host "Starting GST backend from $gstDir ..."
+    $previousDisableRedis = $env:DISABLE_REDIS
+    $previousDisableBullmq = $env:DISABLE_BULLMQ
+    $env:DISABLE_REDIS = "1"
+    $env:DISABLE_BULLMQ = "1"
     $gstProc = Start-Process `
         -FilePath $(if ($GstMode -eq "dev") { "npm.cmd" } else { "node" }) `
         -ArgumentList $(if ($GstMode -eq "dev") { @("run", "dev") } else { @("index.js") }) `
@@ -167,6 +212,16 @@ if ($hasGstBackend) {
 
     Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend"
     (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
+    if ($null -eq $previousDisableRedis) {
+        Remove-Item Env:DISABLE_REDIS -ErrorAction SilentlyContinue
+    } else {
+        $env:DISABLE_REDIS = $previousDisableRedis
+    }
+    if ($null -eq $previousDisableBullmq) {
+        Remove-Item Env:DISABLE_BULLMQ -ErrorAction SilentlyContinue
+    } else {
+        $env:DISABLE_BULLMQ = $previousDisableBullmq
+    }
 } else {
     Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
 }
@@ -188,22 +243,28 @@ Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "P
 
 Write-Host ""
 Write-Host "Backends are running:"
-Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
+if ($hasTdsBackend) {
+    Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
+}
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
-Write-Host "- $tdsPidFile"
+if ($hasTdsBackend) {
+    Write-Host "- $tdsPidFile"
+}
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
 }
 Write-Host "- $platformPidFile"
 Write-Host ""
 Write-Host "Logs:"
-Write-Host "- $tdsOutLog"
-Write-Host "- $tdsErrLog"
+if ($hasTdsBackend) {
+    Write-Host "- $tdsOutLog"
+    Write-Host "- $tdsErrLog"
+}
 if ($hasGstBackend) {
     Write-Host "- $gstOutLog"
     Write-Host "- $gstErrLog"

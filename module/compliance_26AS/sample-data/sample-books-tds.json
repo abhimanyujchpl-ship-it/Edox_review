@@ -1,0 +1,19 @@
+[
+  {
+    "clientId": "c1",
+    "clientYearId": "y1",
+    "pan": "ALPFP1234M",
+    "tan": "MUMA12345B",
+    "deductorName": "North Retail Ltd",
+    "section": "194C",
+    "amountPaidCredited": 450000,
+    "tdsDeducted": 44000,
+    "tdsDeposited": 44000,
+    "date": "2025-07-05",
+    "quarter": "Q2",
+    "certificateNumber": "F16A-7782",
+    "financialYear": "2025-26",
+    "assessmentYear": "2026-27",
+    "sourceDocumentId": "dbk-1"
+  }
+]

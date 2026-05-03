@@ -13,8 +13,6 @@ import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import TdsBridgePage from "./modules/compliance/tds/TdsBridgePage";
-import TdsMenuAccessPage from "./modules/compliance/tds/TdsMenuAccessPage";
 import {
   GstBooksPurchasesPage,
   GstBooksSalesPage,
@@ -28,9 +26,12 @@ import {
   GstReconciliationPage,
   GstReportsPage,
   GstSettingsPage,
+  GstTab26asPage,
   GstTaggingPage,
   GstUploadsPage,
 } from "./modules/compliance/pages/GstPages";
+import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
+import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -130,13 +131,14 @@ function AppRoutes() {
       <Route
         path="/module/compliance"
         element={
-          <ProtectedRoute>
-            <ComplianceModuleLayout />
-          </ProtectedRoute>
-        }
+        <ProtectedRoute>
+          <ComplianceModuleLayout />
+        </ProtectedRoute>
+      }
       >
-        <Route path="tds" element={<TdsMenuAccessPage />} />
-        <Route path="tds/*" element={<TdsBridgePage />} />
+        <Route path="tds" element={<Navigate to="landing" replace />} />
+        <Route path="tds/workbench" element={<Navigate to="/module/compliance/tds/landing" replace />} />
+        <Route path="tds/*" element={<TdsModulePage />} />
         <Route index element={<Navigate to="gst/dashboard" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
@@ -152,6 +154,21 @@ function AppRoutes() {
         <Route path="gst/uploads" element={<GstUploadsPage />} />
         <Route path="gst/ledgers" element={<GstLedgersPage />} />
         <Route path="gst/settings" element={<GstSettingsPage />} />
+        <Route path="gst/26as" element={<GstTab26asPage />} />
+        <Route path="26as" element={<Navigate to="tax-hub" replace />} />
+        <Route path="26as/tax-hub" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/client-vault" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/portal-sync" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/data-dock" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/match-engine" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/gap-finder" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/tax-impact" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/action-desk" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/report-studio" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/review-flow" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/client-room" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/control-panel" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/*" element={<TaxLens26ASBridgePage />} />
       </Route>
 
       <Route

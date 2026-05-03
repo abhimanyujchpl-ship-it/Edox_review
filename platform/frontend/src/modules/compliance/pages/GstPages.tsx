@@ -4873,3 +4873,13 @@ export function GstSettingsPage() {
     </div>
   );
 }
+
+export function GstTab26asPage() {
+  return (
+    <DatasetPage
+      title="26AS"
+      subtitle="Annual Information Statement — TDS/TCS credits and tax deducted at source."
+      endpoint="26as"
+    />
+  );
+}

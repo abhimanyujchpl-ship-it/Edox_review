@@ -7,6 +7,14 @@ $ErrorActionPreference = "Stop"
 
 function Get-PidsByPort {
     param([int]$Port)
+    $connections = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPort -eq $Port }
+
+    if ($connections) {
+        return ($connections | Select-Object -ExpandProperty OwningProcess -Unique)
+    }
+
+    # Fallback for older environments where Get-NetTCPConnection is unavailable.
     $pids = @()
     $lines = netstat -ano -p tcp | Select-String "LISTENING"
     foreach ($line in $lines) {
@@ -81,6 +89,24 @@ function Stop-ByPort {
     }
 }
 
+function Wait-ForPortFree {
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds,
+        [string]$Label
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-PidsByPort -Port $Port).Count -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    throw "$Label port $Port is still in use after waiting $TimeoutSeconds seconds."
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
@@ -92,5 +118,8 @@ Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $TdsPort -Label "TDS backend"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
+
+Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Label "TDS backend"
+Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"
 
 Write-Host "Stop complete."
