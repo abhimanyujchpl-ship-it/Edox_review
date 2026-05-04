@@ -28,7 +28,6 @@ export default function TaxLens26ASBridgePage() {
   const slugToScreen: Record<string, string> = {
     "tax-hub": "Tax Hub Dashboard",
     "client-vault": "Tax Hub Dashboard",
-    "portal-sync": "Portal Sync",
     "data-dock": "Data Dock Upload",
     "match-engine": "Match Engine",
     "gap-finder": "Gap Finder List",

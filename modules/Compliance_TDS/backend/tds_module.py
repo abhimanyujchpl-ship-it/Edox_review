@@ -1,24 +1,28 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from csv import DictReader
+from csv import DictReader, writer as csv_writer
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha1
 from io import BytesIO, StringIO
+import logging
 import re
+import zipfile
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Boolean, DateTime, Integer, JSON, Numeric, String, Text
 from sqlalchemy.orm import Mapped, Session, mapped_column
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from app.core.database import Base, get_db
 from app.core.security import LocalAuthUser, get_current_user
 
 router = APIRouter(prefix="/api/compliance/tds", tags=["Compliance - TDS"])
+logger = logging.getLogger(__name__)
 
 
 class TdsRecord(Base):
@@ -63,6 +67,43 @@ class TdsUploadErrorLog(Base):
     error_code: Mapped[str] = mapped_column(String(64), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     row_data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ComplianceTracesFile(Base):
+    __tablename__ = "compliance_traces_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    client_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    tan: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="")
+    financial_year: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    assessment_year: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    quarter: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    return_type: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="")
+    raw_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ComplianceTracesDeductee(Base):
+    __tablename__ = "compliance_traces_deductees"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    traces_file_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    client_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    tan: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="")
+    financial_year: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    quarter: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    return_type: Mapped[str] = mapped_column(String(32), index=True, nullable=False, default="")
+    challan_no: Mapped[str] = mapped_column(String(64), index=True, nullable=False, default="")
+    pan: Mapped[str] = mapped_column(String(16), index=True, nullable=False, default="")
+    deductee_name: Mapped[str] = mapped_column(String(180), nullable=False, default="")
+    section: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    booking_date: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    transaction_date: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    deduction_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    traces_tds: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -288,6 +329,28 @@ class SectionBulkAssignRequest(BaseModel):
 class IngestionCommitRequest(BaseModel):
     upload_id: str = Field(min_length=8, max_length=64)
     rows: list[dict[str, Any]] = Field(default_factory=list)
+    mode: Literal["prompt", "overwrite", "append"] = "prompt"
+
+
+class TracesSaveRequest(BaseModel):
+    upload_id: str = Field(default="", max_length=80)
+    structured_data: dict[str, Any] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    meta: dict[str, Any] = Field(default_factory=dict)
+    mode: Literal["prompt", "overwrite", "append"] = "prompt"
+
+
+class TracesExportRequest(BaseModel):
+    structured_data: dict[str, Any] | None = None
+    format: Literal["xlsx", "csv", "pdf"] = "xlsx"
+    fy: str = ""
+    ay: str = ""
+    quarter: str = ""
+    return_type: str = ""
+
+
+class TransactionDeleteRequest(BaseModel):
+    record_keys: list[str] = Field(default_factory=list)
 
 
 class ChallanMergeRequest(BaseModel):
@@ -342,6 +405,34 @@ class BatchComputeRequest(BaseModel):
     tolerance: float = Field(default=1.0, ge=0)
     round_off: float = Field(default=0.0, ge=0)
 
+
+class DeducteeRowInput(BaseModel):
+    id: int | None = None
+    name: str = Field(min_length=1, max_length=180)
+    pan: str = Field(min_length=10, max_length=16)
+    residential_status: str = Field(default="Resident", min_length=1, max_length=64)
+    person_status: str = Field(default="Individual", min_length=1, max_length=64)
+    pan_validity_status: str = Field(default="pending", min_length=1, max_length=32)
+    last_pan_validation_date: str | None = Field(default=None, max_length=32)
+
+
+class DeducteeValidateRequest(BaseModel):
+    entity_id: int
+    rows: list[DeducteeRowInput] = Field(default_factory=list)
+
+
+class DeducteeUploadPreviewRequest(BaseModel):
+    entity_id: int
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DeducteeBatchSaveRequest(BaseModel):
+    entity_id: int
+    create: list[DeducteeRowInput] = Field(default_factory=list)
+    update: list[DeducteeRowInput] = Field(default_factory=list)
+    delete: list[dict[str, Any]] = Field(default_factory=list)
+    client_version: str | None = None
+
 PAN_REGEX = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 MASTER_TYPES: dict[str, str] = {
     "vendor": "vendor_master",
@@ -357,6 +448,13 @@ def _company_scope(company_id: int | None) -> int:
     if not company_id or company_id <= 0:
         raise HTTPException(status_code=400, detail="Missing company_id")
     return company_id
+
+
+def _resolve_entity_scope(company_id: int | None, entity_id: int | None) -> int:
+    cid = _company_scope(company_id)
+    if entity_id is not None and int(entity_id) != int(cid):
+        raise HTTPException(status_code=403, detail="Entity mismatch for current company scope")
+    return cid
 
 
 def _serialize_record(row: TdsRecord) -> dict[str, Any]:
@@ -927,26 +1025,62 @@ def _validate_master_payload(
         )
 
     elif area == "deductee":
-        vendor_key = str(normalized.get("vendor_key") or normalized.get("vendor_code") or "").strip()
+        deductee_id = str(normalized.get("deductee_id") or "").strip()
+        deductee_name = str(normalized.get("deductee_name") or normalized.get("name") or "").strip()
         pan = _normalize_pan(normalized.get("pan"))
-        pan_status = str(normalized.get("pan_status") or "pending").strip().lower()
-        if not vendor_key:
-            raise HTTPException(status_code=400, detail="Linked vendor is required")
-        if not _find_record(db, company_id, "vendor_master", vendor_key):
-            raise HTTPException(status_code=400, detail="Linked vendor does not exist")
+        residential_status = str(normalized.get("residential_status") or "Resident").strip()
+        person_status = str(normalized.get("person_status") or "").strip()
+        pan_status = str(normalized.get("pan_status") or normalized.get("pan_validity_status") or "pending").strip().lower()
+        pan_validation_date_raw = normalized.get("pan_validation_date") or normalized.get("last_pan_validation_date") or ""
+        pan_validation_date = str(pan_validation_date_raw).strip()
+        vendor_key = str(normalized.get("vendor_key") or normalized.get("vendor_code") or "").strip()
+
+        if not deductee_name:
+            raise HTTPException(status_code=400, detail="Deductee name is required")
         if not pan or not _is_valid_pan(pan):
             raise HTTPException(status_code=400, detail="Valid PAN is required")
         if pan_status not in {"validated", "invalid", "pending"}:
             raise HTTPException(status_code=400, detail="PAN status must be validated, invalid, or pending")
+        if pan_validation_date:
+            _parse_date(pan_validation_date, "Last PAN validation date")
+        if vendor_key and not _find_record(db, company_id, "vendor_master", vendor_key):
+            raise HTTPException(status_code=400, detail="Linked vendor does not exist")
+
+        if not deductee_id:
+            deductee_id = f"DED-{pan}"
+        duplicate = _find_record(db, company_id, "deductee_master", deductee_id)
+        if duplicate and (not existing or duplicate.id != existing.id):
+            raise HTTPException(status_code=409, detail="Deductee ID already exists")
+        pan_duplicate = (
+            db.query(TdsRecord)
+            .filter(TdsRecord.company_id == company_id, TdsRecord.record_type == "deductee_master")
+            .all()
+        )
+        for row in pan_duplicate:
+            if existing and row.id == existing.id:
+                continue
+            row_pan = _normalize_pan((row.payload or {}).get("pan"))
+            if row_pan and row_pan == pan:
+                raise HTTPException(status_code=409, detail="PAN already mapped to another deductee")
+
         normalized.update(
             {
-                "vendor_key": vendor_key,
+                "deductee_id": deductee_id,
+                "deductee_name": deductee_name,
+                "name": deductee_name,
                 "pan": pan,
-                "pan_as_per_traces": _normalize_pan(normalized.get("pan_as_per_traces") or pan),
+                "residential_status": residential_status,
+                "person_status": person_status,
                 "pan_status": pan_status,
+                "pan_validity_status": pan_status,
+                "pan_validation_date": pan_validation_date,
+                "last_pan_validation_date": pan_validation_date,
+                "pan_as_per_traces": _normalize_pan(normalized.get("pan_as_per_traces") or pan),
                 "reconciliation_pan_mapping": bool(normalized.get("reconciliation_pan_mapping", True)),
             }
         )
+        if vendor_key:
+            normalized["vendor_key"] = vendor_key
 
     elif area == "applicability":
         section_code = str(normalized.get("section_code") or record_key).strip().upper()
@@ -1024,9 +1158,92 @@ def _validate_master_payload(
     return normalized
 
 
+def _deductee_record_key_from_payload(payload: dict[str, Any], fallback: str = "") -> str:
+    pan = _normalize_pan(payload.get("pan"))
+    if pan and _is_valid_pan(pan):
+        return f"DED-{pan}"
+    return str(fallback or "").strip()
+
+
+def _normalize_deductee_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload or {})
+    pan = _normalize_pan(normalized.get("pan"))
+    name = str(normalized.get("name") or normalized.get("deductee_name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+    if not pan or not _is_valid_pan(pan):
+        raise HTTPException(status_code=400, detail="Valid PAN is required")
+    pan_status = str(normalized.get("pan_validity_status") or normalized.get("pan_status") or "pending").strip().lower()
+    if pan_status not in {"validated", "invalid", "pending"}:
+        raise HTTPException(status_code=400, detail="PAN validity status must be validated, invalid, or pending")
+    last_pan_validation_date = str(normalized.get("last_pan_validation_date") or normalized.get("pan_validation_date") or "").strip()
+    if last_pan_validation_date:
+        _parse_date(last_pan_validation_date, "Last PAN validation date")
+    residential_status = str(normalized.get("residential_status") or "Resident").strip()
+    person_status = str(normalized.get("person_status") or "Individual").strip()
+    deductee_id = f"DED-{pan}"
+    return {
+        "deductee_id": deductee_id,
+        "deductee_name": name,
+        "name": name,
+        "pan": pan,
+        "residential_status": residential_status,
+        "person_status": person_status,
+        "pan_validity_status": pan_status,
+        "pan_status": pan_status,
+        "last_pan_validation_date": last_pan_validation_date,
+        "pan_validation_date": last_pan_validation_date,
+    }
+
+
+def _serialize_deductee_row(row: TdsRecord) -> dict[str, Any]:
+    payload = row.payload or {}
+    return {
+        "id": row.id,
+        "record_key": row.record_key,
+        "entity_id": row.company_id,
+        "name": str(payload.get("name") or payload.get("deductee_name") or ""),
+        "pan": _normalize_pan(payload.get("pan")),
+        "residential_status": str(payload.get("residential_status") or ""),
+        "person_status": str(payload.get("person_status") or ""),
+        "pan_validity_status": str(payload.get("pan_validity_status") or payload.get("pan_status") or ""),
+        "last_pan_validation_date": str(payload.get("last_pan_validation_date") or payload.get("pan_validation_date") or ""),
+        "status": row.status,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "created_by": str(payload.get("created_by") or "system"),
+        "updated_by": str(payload.get("updated_by") or "system"),
+    }
+
+
 def _parse_file_rows(file_name: str, raw: bytes) -> list[dict[str, Any]]:
     lower_name = file_name.lower()
-    if lower_name.endswith(".csv") or lower_name.endswith(".tds"):
+    if lower_name.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(BytesIO(raw)) as zf:
+                names = [n for n in zf.namelist() if not n.endswith("/")]
+                preferred = [n for n in names if n.lower().endswith(".tds")]
+                fallback = [n for n in names if n.lower().endswith(".txt") or n.lower().endswith(".csv")]
+                pick = (preferred or fallback or [None])[0]
+                if not pick:
+                    raise HTTPException(status_code=400, detail="ZIP does not contain a supported TRACES file (.tds/.txt/.csv)")
+                inner_raw = zf.read(pick)
+                if pick.lower().endswith(".tds") or pick.lower().endswith(".txt"):
+                    text = inner_raw.decode("utf-8", errors="ignore")
+                    parsed = _parse_traces_tds_rows(text)
+                    return parsed.get("preview_rows", [])
+                text = inner_raw.decode("utf-8", errors="ignore")
+                sample = text.splitlines()[0] if text.splitlines() else ""
+                delimiter = "|" if sample.count("|") > sample.count(",") else ","
+                reader = DictReader(StringIO(text), delimiter=delimiter)
+                return [dict(row) for row in reader]
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=400, detail="Invalid ZIP file") from exc
+    if lower_name.endswith(".tds"):
+        text = raw.decode("utf-8", errors="ignore")
+        parsed = _parse_traces_tds_rows(text)
+        return parsed.get("preview_rows", [])
+    if lower_name.endswith(".csv"):
         text = raw.decode("utf-8", errors="ignore")
         sample = text.splitlines()[0] if text.splitlines() else ""
         delimiter = "|" if sample.count("|") > sample.count(",") else ","
@@ -1051,9 +1268,294 @@ def _parse_file_rows(file_name: str, raw: bytes) -> list[dict[str, Any]]:
     raise HTTPException(status_code=400, detail="Unsupported file type. Use CSV, Excel, or .tds")
 
 
+def _parse_traces_payload(file_name: str, raw: bytes) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    lower_name = file_name.lower()
+    if lower_name.endswith(".tds") or lower_name.endswith(".txt"):
+        text = raw.decode("utf-8", errors="ignore")
+        parsed = _parse_traces_tds_rows(text)
+        structured = {
+            "file_header": parsed.get("file_header", {}),
+            "batch_header": parsed.get("batch_header", {}),
+            "challans": parsed.get("challans", []),
+            "summary": parsed.get("summary", {}),
+            "warnings": parsed.get("warnings", []),
+            "detected_sample": parsed.get("detected_sample", []),
+        }
+        return parsed.get("preview_rows", []), structured
+    if lower_name.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(BytesIO(raw)) as zf:
+                names = [n for n in zf.namelist() if not n.endswith("/")]
+                target = next((n for n in names if n.lower().endswith(".tds")), None) or next((n for n in names if n.lower().endswith(".txt")), None)
+                if not target:
+                    rows = _parse_file_rows(file_name, raw)
+                    return rows, {"file_header": {}, "batch_header": {}, "challans": [], "summary": {}, "warnings": []}
+                text = zf.read(target).decode("utf-8", errors="ignore")
+                parsed = _parse_traces_tds_rows(text)
+                structured = {
+                    "file_header": parsed.get("file_header", {}),
+                    "batch_header": parsed.get("batch_header", {}),
+                    "challans": parsed.get("challans", []),
+                    "summary": parsed.get("summary", {}),
+                    "warnings": parsed.get("warnings", []),
+                    "detected_sample": parsed.get("detected_sample", []),
+                }
+                return parsed.get("preview_rows", []), structured
+        except zipfile.BadZipFile:
+            rows = _parse_file_rows(file_name, raw)
+            return rows, {"file_header": {}, "batch_header": {}, "challans": [], "summary": {}, "warnings": []}
+    rows = _parse_file_rows(file_name, raw)
+    return rows, {"file_header": {}, "batch_header": {}, "challans": [], "summary": {}, "warnings": []}
+
+
 def _row_hash(parts: list[Any]) -> str:
     raw = "|".join(str(x or "").strip().lower() for x in parts)
     return sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def clean_value(value: Any) -> str | None:
+    value = str(value or "").replace("\ufeff", "").strip().strip('"').strip("'")
+    if value == "":
+        return None
+    return value
+
+
+def clean_number(value: Any) -> float:
+    value = clean_value(value)
+    if value is None:
+        return 0.0
+    try:
+        return float(str(value).replace(",", "").lstrip("0") or "0")
+    except Exception:
+        return 0.0
+
+
+def clean_date(value: Any) -> str | None:
+    value = clean_value(value)
+    if not value:
+        return None
+    if len(value) == 8 and value.isdigit():
+        return f"{value[0:2]}-{value[2:4]}-{value[4:8]}"
+    return value
+
+
+def detect_record_type(fields: list[Any]) -> str | None:
+    if len(fields) > 1:
+        value = str(fields[1] or "").replace("\ufeff", "").strip().upper()
+        if value in {"FH", "BH", "CD", "DD"}:
+            return value
+    for value in fields[:8]:
+        v = str(value or "").replace("\ufeff", "").strip().upper()
+        if v in {"FH", "BH", "CD", "DD"}:
+            return v
+    return None
+
+
+def _parse_traces_tds_rows(text: str) -> dict[str, Any]:
+    if not text or not text.strip():
+        raise HTTPException(status_code=400, detail="Uploaded TRACES file is empty.")
+
+    lines = text.splitlines()
+
+    file_header: dict[str, Any] = {}
+    batch_header: dict[str, Any] = {}
+    challans: list[dict[str, Any]] = []
+    preview_rows: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    detected_types: list[str] = []
+    current_challan: dict[str, Any] | None = None
+
+    summary = {
+        "total_lines": len(lines),
+        "detected_fh": 0,
+        "detected_bh": 0,
+        "detected_cd": 0,
+        "detected_dd": 0,
+        "total_challans": 0,
+        "total_deductees": 0,
+        "total_tax_amount": 0.0,
+        "warnings": warnings,
+    }
+
+    for row_number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+
+        fields = [field.strip() for field in line.rstrip("\n").split("^")]
+        if len(fields) > 1 and str(fields[1]).strip().upper().startswith("CD("):
+            continue
+
+        record_type = detect_record_type(fields)
+        if not record_type:
+            if len(fields) > 1:
+                warnings.append({
+                    "row_number": row_number,
+                    "message": "Unknown TRACES record type",
+                    "sample": line[:120],
+                })
+            continue
+
+        detected_types.append(record_type)
+
+        if record_type == "FH":
+            summary["detected_fh"] += 1
+            file_header = {
+                "line_no": clean_value(fields[0]) if len(fields) > 0 else None,
+                "record_type": "FH",
+                "file_type": clean_value(fields[2]) if len(fields) > 2 else None,
+                "upload_type": clean_value(fields[3]) if len(fields) > 3 else None,
+                "date": clean_date(fields[4]) if len(fields) > 4 else None,
+                "raw": fields,
+            }
+        elif record_type == "BH":
+            summary["detected_bh"] += 1
+            batch_header = {
+                "line_no": clean_value(fields[0]) if len(fields) > 0 else None,
+                "record_type": "BH",
+                "return_type": clean_value(fields[4]) if len(fields) > 4 else None,
+                "tan": clean_value(fields[12]) if len(fields) > 12 else None,
+                "pan": clean_value(fields[14]) if len(fields) > 14 else None,
+                "assessment_year": clean_value(fields[15]) if len(fields) > 15 else None,
+                "financial_year": clean_value(fields[16]) if len(fields) > 16 else None,
+                "quarter": clean_value(fields[17]) if len(fields) > 17 else None,
+                "deductor_name": clean_value(fields[18]) if len(fields) > 18 else None,
+                "email": clean_value(fields[27]) if len(fields) > 27 else None,
+                "mobile": clean_value(fields[29]) if len(fields) > 29 else None,
+                "responsible_person": clean_value(fields[32]) if len(fields) > 32 else None,
+                "responsible_person_designation": clean_value(fields[33]) if len(fields) > 33 else None,
+                "raw": fields,
+            }
+        elif record_type == "CD":
+            summary["detected_cd"] += 1
+            current_challan = {
+                "line_no": clean_value(fields[0]) if len(fields) > 0 else None,
+                "record_type": "CD",
+                "batch_no": clean_value(fields[2]) if len(fields) > 2 else None,
+                "challan_serial_index": clean_value(fields[3]) if len(fields) > 3 else None,
+                "deductee_count": clean_number(fields[4]) if len(fields) > 4 else 0,
+                "challan_no": clean_value(fields[11]) if len(fields) > 11 else None,
+                "bsr_code": clean_value(fields[15]) if len(fields) > 15 else None,
+                "challan_date": clean_date(fields[17]) if len(fields) > 17 else None,
+                "tds_amount": clean_number(fields[21]) if len(fields) > 21 else 0.0,
+                "surcharge": clean_number(fields[22]) if len(fields) > 22 else 0.0,
+                "cess": clean_number(fields[23]) if len(fields) > 23 else 0.0,
+                "interest": clean_number(fields[24]) if len(fields) > 24 else 0.0,
+                "fee": clean_number(fields[25]) if len(fields) > 25 else 0.0,
+                "total_tax_deposit": clean_number(fields[28]) if len(fields) > 28 else 0.0,
+                "raw": fields,
+                "deductees": [],
+            }
+            challans.append(current_challan)
+        elif record_type == "DD":
+            summary["detected_dd"] += 1
+            if current_challan is None:
+                warnings.append({
+                    "row_number": row_number,
+                    "message": "DD record found before any CD challan record",
+                })
+                continue
+            deductee = {
+                "line_no": clean_value(fields[0]) if len(fields) > 0 else None,
+                "record_type": "DD",
+                "batch_no": clean_value(fields[2]) if len(fields) > 2 else None,
+                "challan_serial_index": clean_value(fields[3]) if len(fields) > 3 else None,
+                "deductee_serial_no": clean_value(fields[4]) if len(fields) > 4 else None,
+                "deductee_code": clean_value(fields[7]) if len(fields) > 7 else None,
+                "pan": clean_value(fields[9]) if len(fields) > 9 else None,
+                "deductee_name": clean_value(fields[12]) if len(fields) > 12 else None,
+                "tds_amount": clean_number(fields[13]) if len(fields) > 13 else 0.0,
+                "surcharge": clean_number(fields[14]) if len(fields) > 14 else 0.0,
+                "cess": clean_number(fields[15]) if len(fields) > 15 else 0.0,
+                "total_tax_deducted": clean_number(fields[16]) if len(fields) > 16 else 0.0,
+                "total_tax_deposited": clean_number(fields[18]) if len(fields) > 18 else 0.0,
+                "payment_amount": clean_number(fields[21]) if len(fields) > 21 else 0.0,
+                "payment_date": clean_date(fields[22]) if len(fields) > 22 else None,
+                "deduction_date": clean_date(fields[23]) if len(fields) > 23 else None,
+                "deposit_date": clean_date(fields[24]) if len(fields) > 24 else None,
+                "rate": clean_number(fields[25]) if len(fields) > 25 else 0.0,
+                "section_code": clean_value(fields[33]) if len(fields) > 33 else None,
+                "raw": fields,
+            }
+            current_challan["deductees"].append(deductee)
+            preview_rows.append({
+                "tan": batch_header.get("tan"),
+                "financial_year": batch_header.get("financial_year"),
+                "assessment_year": batch_header.get("assessment_year"),
+                "quarter": batch_header.get("quarter"),
+                "return_type": batch_header.get("return_type"),
+                "deductor_name": batch_header.get("deductor_name"),
+                "challan_no": current_challan.get("challan_no"),
+                "bsr_code": current_challan.get("bsr_code"),
+                "challan_date": current_challan.get("challan_date"),
+                "deductee_pan": deductee.get("pan"),
+                "deductee_name": deductee.get("deductee_name"),
+                "section_code": deductee.get("section_code"),
+                "payment_amount": deductee.get("payment_amount"),
+                "tds_amount": deductee.get("tds_amount"),
+                "total_tax_deducted": deductee.get("total_tax_deducted"),
+                "total_tax_deposited": deductee.get("total_tax_deposited"),
+                "payment_date": deductee.get("payment_date"),
+                "deduction_date": deductee.get("deduction_date"),
+                "deposit_date": deductee.get("deposit_date"),
+                "rate": deductee.get("rate"),
+            })
+
+    summary["total_challans"] = len(challans)
+    summary["total_deductees"] = sum(len(challan["deductees"]) for challan in challans)
+    summary["total_tax_amount"] = round(sum(row.get("total_tax_deducted") or 0 for row in preview_rows), 2)
+
+    logger.info("TRACES parse summary: %s", summary)
+    logger.info("First detected TRACES record types: %s", detected_types[:10])
+
+    if summary["detected_cd"] == 0 and summary["detected_dd"] == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid TRACES records found. This file may be encrypted, invalid, or not a raw NSDL/TRACES .tds text file.",
+        )
+
+    return {
+        "file_header": file_header,
+        "batch_header": batch_header,
+        "challans": challans,
+        "preview_rows": preview_rows,
+        "summary": summary,
+        "warnings": warnings,
+        "detected_sample": detected_types[:10],
+    }
+
+
+def _flatten_traces(structured_json: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    batch_header = structured_json.get("batch_header") or {}
+    for idx, challan_item in enumerate(structured_json.get("challans") or [], start=1):
+        challan_details = challan_item.get("challan_details") or challan_item
+        deductees = challan_item.get("deductees") or []
+        for d_idx, deductee in enumerate(deductees, start=1):
+            pan = _normalize_pan(deductee.get("pan") or deductee.get("deductee_pan"))
+            challan_no = str(challan_details.get("challan_no") or f"CHALLAN-{idx}")
+            rows.append(
+                {
+                    "record_type": "DD",
+                    "record_key": f"{challan_no}-{pan or 'NOPAN'}-{d_idx}",
+                    "pan": pan,
+                    "deductee_name": deductee.get("deductee_name"),
+                    "section": deductee.get("section") or deductee.get("section_code"),
+                    "transaction_date": deductee.get("transaction_date") or deductee.get("deduction_date"),
+                    "deduction_amount": _safe_float(deductee.get("payment_amount"), _safe_float(deductee.get("deduction_amount"))),
+                    "traces_tds": _safe_float(deductee.get("total_tax_deducted"), _safe_float(deductee.get("tds_amount"))),
+                    "challan_no": challan_details.get("challan_no"),
+                    "booking_date": challan_details.get("challan_date") or challan_details.get("booking_date"),
+                    "bsr_code": challan_details.get("bsr_code"),
+                    "challan_serial_no": challan_details.get("challan_serial_no") or challan_details.get("challan_serial_index"),
+                    "batch_tan": challan_details.get("batch_tan") or batch_header.get("tan"),
+                    "deductor_name": challan_details.get("deductor_name") or batch_header.get("deductor_name"),
+                    "financial_year": batch_header.get("financial_year"),
+                    "assessment_year": batch_header.get("assessment_year"),
+                    "quarter": batch_header.get("quarter"),
+                    "return_type": batch_header.get("return_type"),
+                }
+            )
+    return rows
 
 
 def _classify_ledger_entry(payload: dict[str, Any]) -> str:
@@ -1076,6 +1578,26 @@ def _classify_ledger_entry(payload: dict[str, Any]) -> str:
     if "adjust" in text or "reversal" in text:
         return "adjustment"
     return "others"
+
+
+def _parse_flexible_date(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d%m%Y"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _fy_from_date(value: Any) -> str:
+    d = _parse_flexible_date(value)
+    if not d:
+        return ""
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start}-{str(start + 1)[-2:]}"
 
 
 def _parse_ledger_date(raw: Any) -> datetime | None:
@@ -1415,12 +1937,18 @@ def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, An
 
     for index, row in enumerate(rows, start=2):
         payload = {str(k).strip(): v for k, v in row.items()}
-        voucher_no = str(payload.get("voucher_no") or payload.get("id") or "").strip()
-        vendor_code = str(payload.get("vendor_code") or payload.get("vendor_pan") or "").strip()
-        expense_category = str(payload.get("expense_category") or "").strip()
-        section = str(payload.get("section") or payload.get("tds_section") or "").strip()
-        amount = _safe_float(payload.get("amount"))
-        books_tds = _safe_float(payload.get("books_tds") or payload.get("tds_amount"))
+        def pick(*keys: str) -> Any:
+            for key in keys:
+                if key in payload and payload.get(key) not in (None, ""):
+                    return payload.get(key)
+            return None
+
+        voucher_no = str(pick("voucher_no", "vch no", "Invoice no", "invoice no", "id") or "").strip()
+        vendor_code = str(pick("vendor_code", "Party PAN", "party pan", "vendor_pan") or "").strip()
+        expense_category = str(pick("expense_category", "Expense A/cs Classification", "expense a/cs classification") or "").strip()
+        section = str(pick("section", "tds_section", "Party - Head Classification", "party - head classification") or "").strip()
+        amount = _safe_float(pick("amount", "taxable value", "Taxable Value"))
+        books_tds = _safe_float(pick("books_tds", "TDS Payable amount", "TDS Receivable amount", "tds_amount"))
         mapped_section = category_to_section.get(_normalize_key(expense_category), "")
         final_section = section or mapped_section
         record_key = voucher_no or f"TXN-{index}"
@@ -1440,8 +1968,27 @@ def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, An
 
         normalized = {
             **payload,
+            "accounting_date": str(pick("accounting_date", "Accounting date") or ""),
+            "vch_typ": str(pick("vch_typ", "Vch typ") or ""),
             "record_key": record_key,
             "voucher_no": voucher_no or record_key,
+            "invoice_date": str(pick("invoice_date", "Invoice date") or ""),
+            "invoice_no": str(pick("invoice_no", "Invoice no") or ""),
+            "party_name": str(pick("party_name", "Party name") or ""),
+            "party_pan": str(pick("party_pan", "Party PAN", "vendor_pan") or ""),
+            "party_tan": str(pick("party_tan", "Party TAN") or ""),
+            "party_acs_classification": str(pick("party_acs_classification", "Party A/cs Classification") or ""),
+            "party_head_classification": str(pick("party_head_classification", "Party - Head Classification") or ""),
+            "books_ledger_name": str(pick("books_ledger_name", "Books Ledger Name") or ""),
+            "expense_acs_classification": str(pick("expense_acs_classification", "Expense A/cs Classification") or ""),
+            "expense_head_classification": str(pick("expense_head_classification", "Expense - Head Classification") or ""),
+            "taxable_value": amount,
+            "gst_amount": _safe_float(pick("gst_amount", "gst amount")),
+            "other": _safe_float(pick("other", "Other")),
+            "total_invoice_amount": _safe_float(pick("total_invoice_amount", "Total invoice amount")),
+            "tds_payable_amount": _safe_float(pick("tds_payable_amount", "TDS Payable amount")),
+            "tds_receivable_amount": _safe_float(pick("tds_receivable_amount", "TDS Receivable amount")),
+            "narration": str(pick("narration", "Narration") or ""),
             "vendor_code": vendor_code,
             "expense_category": expense_category,
             "section": final_section,
@@ -1508,11 +2055,31 @@ def _validate_ledger(db: Session, company_id: int, rows: list[dict[str, Any]]) -
     return {"preview_rows": preview, "errors": errors, "ignored_rows": ignored}
 
 
-def _validate_traces(db: Session, company_id: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _is_valid_ddmmyyyy_or_dash(value: Any) -> bool:
+    raw = str(value or "").strip()
+    if not raw:
+        return False
+    for fmt in ("%d-%m-%Y", "%Y-%m-%d", "%d%m%Y"):
+        try:
+            datetime.strptime(raw, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def _validate_traces(
+    db: Session,
+    company_id: int,
+    rows: list[dict[str, Any]],
+    structured_data: dict[str, Any] | None = None,
+    upload_id: str = "",
+) -> dict[str, Any]:
     allowed_sections = {r.record_key for r in _list_records(db, company_id, "applicability_master")}
     existing_keys = {r.record_key for r in _list_records(db, company_id, "traces")}
     preview: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = list((structured_data or {}).get("warnings") or [])
     seen: set[str] = set()
 
     for index, row in enumerate(rows, start=2):
@@ -1527,8 +2094,23 @@ def _validate_traces(db: Session, company_id: int, rows: list[dict[str, Any]]) -
 
         if not pan:
             row_errors.append(("MISSING_PAN", "PAN is required for PAN-wise mapping"))
+        elif not PAN_REGEX.match(pan):
+            row_errors.append(("INVALID_PAN", "PAN format is invalid"))
         if not section or (allowed_sections and section not in allowed_sections):
             row_errors.append(("INVALID_SECTION", "Section code is invalid"))
+        bsr_code = str(payload.get("bsr_code") or "").strip()
+        serial = str(payload.get("challan_serial_no") or "").strip()
+        if bsr_code and len(re.sub(r"[^0-9]", "", bsr_code)) != 7:
+            row_errors.append(("INVALID_BSR_CODE", "BSR code must be 7 digits"))
+        if serial and not re.fullmatch(r"\d+", serial):
+            row_errors.append(("INVALID_CHALLAN_SERIAL", "Challan serial must be numeric"))
+        if payload.get("transaction_date") and not _is_valid_ddmmyyyy_or_dash(payload.get("transaction_date")):
+            row_errors.append(("INVALID_TRANSACTION_DATE", "Transaction date is invalid"))
+        if payload.get("booking_date") and not _is_valid_ddmmyyyy_or_dash(payload.get("booking_date")):
+            row_errors.append(("INVALID_BOOKING_DATE", "Booking date is invalid"))
+        traces_tds = _safe_float(payload.get("traces_tds"), deduction)
+        if traces_tds > deduction and deduction > 0:
+            warnings.append({"row_number": index, "message": "TDS amount is greater than deduction amount"})
         if dup_hash in seen or record_key in existing_keys:
             row_errors.append(("DUPLICATE", "Duplicate TRACES row detected"))
         seen.add(dup_hash)
@@ -1540,14 +2122,212 @@ def _validate_traces(db: Session, company_id: int, rows: list[dict[str, Any]]) -
             "section": section,
             "deduction_amount": deduction,
             "challan_no": challan,
-            "traces_tds": _safe_float(payload.get("traces_tds"), deduction),
+            "traces_tds": traces_tds,
             "status": "invalid" if row_errors else "valid",
         }
         preview.append(normalized)
         for code, msg in row_errors:
             errors.append({"row_number": index, "error_code": code, "message": msg, "row_data": normalized})
 
-    return {"preview_rows": preview, "errors": errors}
+    summary = dict((structured_data or {}).get("summary") or {})
+    if not summary:
+        summary = {
+            "total_challans": len({str(x.get("challan_no") or "").strip() for x in preview if str(x.get("challan_no") or "").strip()}),
+            "total_deductees": len(preview),
+            "total_tax_amount": round(sum(_safe_float(x.get("traces_tds"), _safe_float(x.get("total_tax_deducted"))) for x in preview), 2),
+        }
+    return {
+        "preview_rows": preview,
+        "structured_data": structured_data or {
+            "file_header": {},
+            "batch_header": {},
+            "challans": [],
+            "summary": summary,
+            "warnings": warnings,
+        },
+        "summary": summary,
+        "errors": errors,
+        "warnings": warnings,
+        "upload_id": upload_id,
+    }
+
+
+def _structured_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    challan_map: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        challan_no = str(row.get("challan_no") or "UNMAPPED")
+        if challan_no not in challan_map:
+            challan_map[challan_no] = {
+                "challan_details": {
+                    "challan_no": challan_no,
+                    "booking_date": row.get("booking_date"),
+                    "batch_tan": row.get("batch_tan"),
+                    "deductor_name": row.get("deductor_name"),
+                    "bsr_code": row.get("bsr_code"),
+                    "challan_serial_no": row.get("challan_serial_no"),
+                },
+                "deductees": [],
+            }
+        challan_map[challan_no]["deductees"].append(
+            {
+                "deductee_name": row.get("deductee_name"),
+                "pan": row.get("pan"),
+                "section": row.get("section"),
+                "transaction_date": row.get("transaction_date"),
+                "deduction_amount": row.get("deduction_amount"),
+                "traces_tds": row.get("traces_tds"),
+            }
+        )
+    flattened = [dict(r) for r in rows]
+    return {
+        "file_header": {},
+        "batch_header": {"tan": (flattened[0].get("batch_tan") if flattened else "")},
+        "challans": list(challan_map.values()),
+        "summary": {
+            "total_challans": len(challan_map),
+            "total_deductees": len(flattened),
+            "total_tax": round(sum(_safe_float(x.get("traces_tds")) for x in flattened), 2),
+        },
+        "warnings": [],
+    }
+
+
+def _persist_traces_data(
+    db: Session,
+    client_id: int,
+    structured_data: dict[str, Any],
+    summary: dict[str, Any],
+    meta: dict[str, Any],
+) -> ComplianceTracesFile:
+    tan = str(meta.get("tan") or (structured_data.get("batch_header") or {}).get("tan") or "").upper()
+    fy = str(meta.get("fy") or meta.get("financial_year") or "")
+    ay = str(meta.get("ay") or meta.get("assessment_year") or "")
+    quarter = str(meta.get("quarter") or "")
+    return_type = str(meta.get("return_type") or "")
+    row = ComplianceTracesFile(
+        client_id=client_id,
+        tan=tan,
+        financial_year=fy,
+        assessment_year=ay,
+        quarter=quarter,
+        return_type=return_type,
+        raw_json=structured_data or {},
+        summary_json=summary or {},
+    )
+    db.add(row)
+    db.flush()
+
+    flattened = _flatten_traces(structured_data or {})
+    for item in flattened:
+        db.add(
+            ComplianceTracesDeductee(
+                traces_file_id=row.id,
+                client_id=client_id,
+                tan=tan,
+                financial_year=fy,
+                quarter=quarter,
+                return_type=return_type,
+                challan_no=str(item.get("challan_no") or ""),
+                pan=str(item.get("pan") or ""),
+                deductee_name=str(item.get("deductee_name") or ""),
+                section=str(item.get("section") or ""),
+                booking_date=str(item.get("booking_date") or ""),
+                transaction_date=str(item.get("transaction_date") or ""),
+                deduction_amount=_safe_float(item.get("deduction_amount")),
+                traces_tds=_safe_float(item.get("traces_tds")),
+                payload_json=item,
+            )
+        )
+    return row
+
+
+def _escape_pdf_text(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _build_simple_pdf(lines: list[str]) -> bytes:
+    # Minimal single-page PDF with Courier text lines.
+    y = 780
+    content_parts = ["BT /F1 9 Tf 40 800 Td"]
+    for line in lines[:120]:
+        safe = _escape_pdf_text(str(line))
+        content_parts.append(f"0 -12 Td ({safe}) Tj")
+        y -= 12
+        if y < 40:
+            break
+    content_parts.append("ET")
+    content = "\n".join(content_parts).encode("latin-1", errors="ignore")
+
+    objects: list[bytes] = []
+    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objects.append(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>")
+    objects.append(f"<< /Length {len(content)} >>\nstream\n".encode("latin-1") + content + b"\nendstream")
+
+    pdf = b"%PDF-1.4\n"
+    offsets = [0]
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{i} 0 obj\n".encode("latin-1") + obj + b"\nendobj\n"
+
+    xref_pos = len(pdf)
+    pdf += f"xref\n0 {len(objects)+1}\n".encode("latin-1")
+    pdf += b"0000000000 65535 f \n"
+    for off in offsets[1:]:
+        pdf += f"{off:010d} 00000 n \n".encode("latin-1")
+    pdf += f"trailer\n<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    return pdf
+
+
+@router.get("/ingestion/{ingestion_type}/template")
+def download_ingestion_template(
+    ingestion_type: Literal["transactions", "ledger", "traces"],
+    _: LocalAuthUser = Depends(get_current_user)
+) -> StreamingResponse:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Template"
+
+    if ingestion_type == "transactions":
+        headers = [
+            "Accounting date",
+            "Vch typ",
+            "vch no",
+            "Invoice date",
+            "Invoice no",
+            "Party name",
+            "Party PAN",
+            "Party TAN",
+            "Party A/cs Classification",
+            "Party - Head Classification",
+            "Books Ledger Name",
+            "Expense A/cs Classification",
+            "Expense - Head Classification",
+            "taxable value",
+            "gst amount",
+            "other",
+            "Total invoice amount",
+            "TDS Payable amount",
+            "TDS Receivable amount",
+            "narration",
+        ]
+    elif ingestion_type == "ledger":
+        headers = ["reference", "date", "amount", "narration", "voucher_type", "manual_classification", "ignore"]
+    else:  # traces
+        headers = ["pan", "section", "deduction_amount", "challan_no", "booking_date", "traces_tds"]
+
+    ws.append(headers)
+
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=tds_{ingestion_type}_template.xlsx"}
+    )
 
 
 @router.get("/landing")
@@ -1623,15 +2403,17 @@ async def validate_ingestion_file(
     cid = _company_scope(company_id)
     actor = _user_actor(user)
     raw = await file.read()
-    rows = _parse_file_rows(file.filename or "upload.csv", raw)
     upload_id = f"{ingestion_type}-{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}"
 
     if ingestion_type == "transactions":
+        rows = _parse_file_rows(file.filename or "upload.csv", raw)
         result = _validate_transactions(db, cid, rows)
     elif ingestion_type == "ledger":
+        rows = _parse_file_rows(file.filename or "upload.csv", raw)
         result = _validate_ledger(db, cid, rows)
     else:
-        result = _validate_traces(db, cid, rows)
+        rows, structured = _parse_traces_payload(file.filename or "upload.tds", raw)
+        result = _validate_traces(db, cid, rows, structured_data=structured, upload_id=upload_id)
 
     summary = {
         "total_rows": len(result["preview_rows"]),
@@ -1661,9 +2443,464 @@ async def validate_ingestion_file(
         **summary,
         "preview_rows": result["preview_rows"],
         "errors": result["errors"],
+        "structured_data": result.get("structured_data", {}),
+        "summary": result.get("summary", summary),
+        "warnings": result.get("warnings", []),
         "duplicates": result.get("duplicates", []),
         "ignored_rows": result.get("ignored_rows", []),
     }
+
+
+@router.post("/ingestion/traces/parse")
+async def parse_traces_upload(
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    raw = await file.read()
+    rows, structured = _parse_traces_payload(file.filename or "upload.tds", raw)
+    result = _validate_traces(db, cid, rows, structured_data=structured)
+    summary = result.get("summary") or {}
+    summary_out = {
+        "challan_count": int(summary.get("total_challans") or 0),
+        "deductee_count": int(summary.get("total_deductees") or 0),
+        "total_tax": _safe_float(summary.get("total_tax_amount"), _safe_float(summary.get("total_tax"))),
+        **summary,
+    }
+    return {
+        "file_name": file.filename,
+        "summary": summary_out,
+        "structured_data": result.get("structured_data", structured),
+        "warnings": result.get("warnings", []),
+        "preview_rows": result["preview_rows"],
+        "errors": result["errors"],
+        "export_rows": result["preview_rows"],
+    }
+
+
+@router.post("/ingestion/traces/export/xlsx")
+async def export_traces_xlsx(
+    company_id: int,
+    file: UploadFile = File(...),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _company_scope(company_id)
+    raw = await file.read()
+    rows, _structured = _parse_traces_payload(file.filename or "upload.tds", raw)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "TRACES"
+    headers = [
+        "batch_tan",
+        "deductor_name",
+        "challan_no",
+        "booking_date",
+        "deductee_name",
+        "pan",
+        "section",
+        "transaction_date",
+        "deduction_amount",
+        "traces_tds",
+    ]
+    ws.append(headers)
+    for row in rows:
+        ws.append([row.get(x, "") for x in headers])
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    out_name = (file.filename or "traces_upload").rsplit(".", 1)[0] + ".xlsx"
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={out_name}"},
+    )
+
+
+@router.post("/ingestion/traces/export/csv")
+async def export_traces_csv(
+    company_id: int,
+    file: UploadFile = File(...),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _company_scope(company_id)
+    raw = await file.read()
+    rows, _structured = _parse_traces_payload(file.filename or "upload.tds", raw)
+    headers = [
+        "batch_tan",
+        "deductor_name",
+        "challan_no",
+        "booking_date",
+        "deductee_name",
+        "pan",
+        "section",
+        "transaction_date",
+        "deduction_amount",
+        "traces_tds",
+    ]
+    stream = StringIO()
+    csv = csv_writer(stream)
+    csv.writerow(headers)
+    for row in rows:
+        csv.writerow([row.get(x, "") for x in headers])
+    payload = BytesIO(stream.getvalue().encode("utf-8"))
+    payload.seek(0)
+    out_name = (file.filename or "traces_upload").rsplit(".", 1)[0] + ".csv"
+    return StreamingResponse(
+        payload,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={out_name}"},
+    )
+
+
+@router.post("/traces/save")
+def save_parsed_traces(
+    company_id: int,
+    req: TracesSaveRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    structured = req.structured_data or {}
+    summary = req.summary or ((structured.get("summary") or {}) if structured else {})
+    tan = str((req.meta or {}).get("tan") or (structured.get("batch_header") or {}).get("tan") or "").upper()
+    fy = str((req.meta or {}).get("fy") or (req.meta or {}).get("financial_year") or "")
+    ay = str((req.meta or {}).get("ay") or (req.meta or {}).get("assessment_year") or "")
+    quarter = str((req.meta or {}).get("quarter") or "")
+    return_type = str((req.meta or {}).get("return_type") or "")
+
+    existing = (
+        db.query(ComplianceTracesFile)
+        .filter(
+            ComplianceTracesFile.client_id == cid,
+            ComplianceTracesFile.tan == tan,
+            ComplianceTracesFile.financial_year == fy,
+            ComplianceTracesFile.assessment_year == ay,
+            ComplianceTracesFile.quarter == quarter,
+            ComplianceTracesFile.return_type == return_type,
+        )
+        .order_by(ComplianceTracesFile.created_at.desc(), ComplianceTracesFile.id.desc())
+        .all()
+    )
+
+    if existing and req.mode == "prompt":
+        return {
+            "detail": "Existing data found for selected entity/FY/AY/Quarter/Return Type",
+            "conflict": True,
+            "existing_count": len(existing),
+            "actions": ["overwrite", "append"],
+        }
+
+    if existing and req.mode == "overwrite":
+        existing_ids = [x.id for x in existing]
+        db.query(ComplianceTracesDeductee).filter(
+            ComplianceTracesDeductee.client_id == cid,
+            ComplianceTracesDeductee.traces_file_id.in_(existing_ids),
+        ).delete(synchronize_session=False)
+        db.query(ComplianceTracesFile).filter(
+            ComplianceTracesFile.client_id == cid,
+            ComplianceTracesFile.id.in_(existing_ids),
+        ).delete(synchronize_session=False)
+        db.flush()
+
+    row = _persist_traces_data(
+        db,
+        cid,
+        structured,
+        summary,
+        {
+            "tan": tan,
+            "financial_year": fy,
+            "assessment_year": ay,
+            "quarter": quarter,
+            "return_type": return_type,
+        },
+    )
+    db.commit()
+    return {"detail": "TRACES saved", "id": row.id, "summary": row.summary_json, "conflict": False}
+
+
+@router.get("/traces/saved/latest")
+def get_latest_saved_traces(
+    company_id: int,
+    fy: str = "",
+    ay: str = "",
+    quarter: str = "",
+    type: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    q = db.query(ComplianceTracesFile).filter(ComplianceTracesFile.client_id == cid)
+    if fy:
+        q = q.filter(ComplianceTracesFile.financial_year == fy)
+    if ay:
+        q = q.filter(ComplianceTracesFile.assessment_year == ay)
+    if quarter:
+        q = q.filter(ComplianceTracesFile.quarter == quarter)
+    if type:
+        q = q.filter(ComplianceTracesFile.return_type == type)
+    rows_found = q.order_by(ComplianceTracesFile.created_at.desc(), ComplianceTracesFile.id.desc()).all()
+    if not rows_found:
+        return {"found": False, "structured_data": {}, "summary": {}, "rows": []}
+    file_ids = [x.id for x in rows_found]
+    deductees = db.query(ComplianceTracesDeductee).filter(
+        ComplianceTracesDeductee.client_id == cid,
+        ComplianceTracesDeductee.traces_file_id.in_(file_ids),
+    ).order_by(ComplianceTracesDeductee.id.asc()).all()
+    newest = rows_found[0]
+    merged_challans: list[dict[str, Any]] = []
+    for file_row in rows_found:
+        raw = file_row.raw_json or {}
+        ch = raw.get("challans") or []
+        if isinstance(ch, list):
+            for item in ch:
+                c = dict(item or {})
+                c["financial_year"] = file_row.financial_year or ""
+                c["assessment_year"] = file_row.assessment_year or ""
+                c["quarter"] = file_row.quarter or ""
+                c["return_type"] = file_row.return_type or ""
+                if isinstance(c.get("deductees"), list):
+                    tagged_deductees = []
+                    for d in c.get("deductees") or []:
+                        dd = dict(d or {})
+                        dd["financial_year"] = file_row.financial_year or ""
+                        dd["assessment_year"] = file_row.assessment_year or ""
+                        dd["quarter"] = file_row.quarter or ""
+                        dd["return_type"] = file_row.return_type or ""
+                        tagged_deductees.append(dd)
+                    c["deductees"] = tagged_deductees
+                merged_challans.append(c)
+    total_challans = sum(int((x.summary_json or {}).get("total_challans") or 0) for x in rows_found)
+    total_deductees = len(deductees)
+    total_tax_amount = round(sum(_safe_float((x.payload_json or {}).get("total_tax_deducted"), _safe_float((x.payload_json or {}).get("tds_amount"))) for x in deductees), 2)
+    return {
+        "found": True,
+        "id": newest.id,
+        "structured_data": {
+            "file_header": (newest.raw_json or {}).get("file_header", {}),
+            "batch_header": (newest.raw_json or {}).get("batch_header", {}),
+            "challans": merged_challans,
+            "summary": {"total_challans": total_challans, "total_deductees": total_deductees, "total_tax_amount": total_tax_amount},
+            "warnings": [],
+        },
+        "summary": {"total_challans": total_challans, "total_deductees": total_deductees, "total_tax_amount": total_tax_amount},
+        "meta": {
+            "tan": newest.tan,
+            "fy": newest.financial_year,
+            "ay": newest.assessment_year,
+            "quarter": newest.quarter,
+            "return_type": newest.return_type,
+            "created_at": newest.created_at.isoformat() if newest.created_at else None,
+            "file_count": len(rows_found),
+        },
+        "rows": [x.payload_json or {} for x in deductees],
+    }
+
+
+@router.get("/traces/saved/options")
+def get_saved_traces_options(
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    rows = (
+        db.query(ComplianceTracesFile)
+        .filter(ComplianceTracesFile.client_id == cid)
+        .order_by(ComplianceTracesFile.created_at.desc(), ComplianceTracesFile.id.desc())
+        .all()
+    )
+    fy = sorted({str(r.financial_year or "").strip() for r in rows if str(r.financial_year or "").strip()})
+    ay = sorted({str(r.assessment_year or "").strip() for r in rows if str(r.assessment_year or "").strip()})
+    quarter = sorted({str(r.quarter or "").strip() for r in rows if str(r.quarter or "").strip()})
+    return_type = sorted({str(r.return_type or "").strip() for r in rows if str(r.return_type or "").strip()})
+    return {"fy": fy, "ay": ay, "quarter": quarter, "return_type": return_type}
+
+
+@router.post("/traces/export")
+def export_saved_traces(
+    company_id: int,
+    req: TracesExportRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    cid = _company_scope(company_id)
+    structured = req.structured_data
+    if not structured:
+        q = db.query(ComplianceTracesFile).filter(ComplianceTracesFile.client_id == cid)
+        if req.fy:
+            q = q.filter(ComplianceTracesFile.financial_year == req.fy)
+        if req.ay:
+            q = q.filter(ComplianceTracesFile.assessment_year == req.ay)
+        if req.quarter:
+            q = q.filter(ComplianceTracesFile.quarter == req.quarter)
+        if req.return_type:
+            q = q.filter(ComplianceTracesFile.return_type == req.return_type)
+        files = q.order_by(ComplianceTracesFile.created_at.desc(), ComplianceTracesFile.id.desc()).all()
+        if not files:
+            raise HTTPException(status_code=404, detail="No saved TRACES data found for selected filters")
+        file_ids = [x.id for x in files]
+        dd_rows = db.query(ComplianceTracesDeductee).filter(
+            ComplianceTracesDeductee.client_id == cid,
+            ComplianceTracesDeductee.traces_file_id.in_(file_ids),
+        ).order_by(ComplianceTracesDeductee.id.asc()).all()
+        rows = [x.payload_json or {} for x in dd_rows]
+        structured = files[0].raw_json or {}
+    else:
+        rows = _flatten_traces(structured or {})
+    headers = [
+        "batch_tan",
+        "deductor_name",
+        "challan_no",
+        "booking_date",
+        "deductee_name",
+        "pan",
+        "section",
+        "transaction_date",
+        "deduction_amount",
+        "traces_tds",
+    ]
+    if req.format == "csv":
+        stream = StringIO()
+        csv = csv_writer(stream)
+        csv.writerow(headers)
+        for row in rows:
+            csv.writerow([row.get(x, "") for x in headers])
+        payload = BytesIO(stream.getvalue().encode("utf-8"))
+        payload.seek(0)
+        return StreamingResponse(payload, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=traces_export.csv"})
+    if req.format == "pdf":
+        text_lines = [
+            "TRACES Summary",
+            f"Rows: {len(rows)}",
+            "",
+            "Columns: batch_tan, deductor_name, challan_no, booking_date, deductee_name, pan, section, transaction_date, deduction_amount, traces_tds",
+            "",
+        ]
+        for r in rows[:2000]:
+            text_lines.append(
+                f"{r.get('batch_tan','')} | {r.get('deductor_name','')} | {r.get('challan_no','')} | {r.get('booking_date','')} | {r.get('deductee_name','')} | {r.get('pan','')} | {r.get('section','')} | {r.get('transaction_date','')} | {r.get('deduction_amount','')} | {r.get('traces_tds','')}"
+            )
+        content = _build_simple_pdf(text_lines)
+        return StreamingResponse(BytesIO(content), media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=traces_export.pdf"})
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "TRACES"
+    ws.append(headers)
+    for row in rows:
+        ws.append([row.get(x, "") for x in headers])
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=traces_export.xlsx"},
+    )
+
+
+@router.delete("/traces/saved")
+def delete_saved_traces(
+    company_id: int,
+    fy: str = "",
+    ay: str = "",
+    quarter: str = "",
+    return_type: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    q = db.query(ComplianceTracesFile).filter(ComplianceTracesFile.client_id == cid)
+    if fy:
+        q = q.filter(ComplianceTracesFile.financial_year == fy)
+    if ay:
+        q = q.filter(ComplianceTracesFile.assessment_year == ay)
+    if quarter:
+        q = q.filter(ComplianceTracesFile.quarter == quarter)
+    if return_type:
+        q = q.filter(ComplianceTracesFile.return_type == return_type)
+    rows = q.all()
+    if not rows:
+        return {"deleted": 0, "detail": "No data found for selected filters"}
+    ids = [x.id for x in rows]
+    dd_deleted = db.query(ComplianceTracesDeductee).filter(
+        ComplianceTracesDeductee.client_id == cid,
+        ComplianceTracesDeductee.traces_file_id.in_(ids),
+    ).delete(synchronize_session=False)
+    files_deleted = db.query(ComplianceTracesFile).filter(
+        ComplianceTracesFile.client_id == cid,
+        ComplianceTracesFile.id.in_(ids),
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"deleted_files": files_deleted, "deleted_rows": dd_deleted}
+
+
+@router.get("/ingestion/transactions/saved/options")
+def get_saved_transaction_options(
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    rows = _list_records(db, cid, "transaction")
+    fy_set: set[str] = set()
+    for row in rows:
+        p = row.payload or {}
+        for dt in (p.get("accounting_date"), p.get("invoice_date")):
+            fy = _fy_from_date(dt)
+            if fy:
+                fy_set.add(fy)
+    return {"fy": sorted(fy_set)}
+
+
+@router.get("/ingestion/transactions/saved")
+def load_saved_transactions(
+    company_id: int,
+    fy: str = "",
+    basis: Literal["accounting", "invoice", "both"] = "both",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    rows = _list_records(db, cid, "transaction")
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        p = dict(row.payload or {})
+        acc_fy = _fy_from_date(p.get("accounting_date"))
+        inv_fy = _fy_from_date(p.get("invoice_date"))
+        p["accounting_fy"] = acc_fy
+        p["invoice_fy"] = inv_fy
+        if fy:
+            if basis == "accounting" and acc_fy != fy:
+                continue
+            if basis == "invoice" and inv_fy != fy:
+                continue
+            if basis == "both" and not (acc_fy == fy or inv_fy == fy):
+                continue
+        out.append(p)
+    return {"found": len(out) > 0, "rows": out, "count": len(out), "filters": {"fy": fy or "ALL", "basis": basis}}
+
+
+@router.delete("/ingestion/transactions/saved")
+def delete_saved_transactions(
+    company_id: int,
+    req: TransactionDeleteRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    keys = [str(k).strip() for k in req.record_keys if str(k).strip()]
+    if not keys:
+        return {"deleted": 0, "detail": "No record keys provided"}
+    deleted = db.query(TdsRecord).filter(
+        TdsRecord.company_id == cid,
+        TdsRecord.record_type == "transaction",
+        TdsRecord.record_key.in_(keys),
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"deleted": deleted}
 
 
 @router.post("/ingestion/{ingestion_type}/commit")
@@ -1684,7 +2921,9 @@ def commit_ingestion_rows(
     skipped = 0
     challan_auto_created = 0
     challan_auto_updated = 0
+    committed_rows: list[dict[str, Any]] = []
     actor = _user_actor(user)
+    duplicates_info: list[dict[str, Any]] = []
 
     for row in req.rows:
         status = str(row.get("status") or "valid")
@@ -1714,8 +2953,35 @@ def commit_ingestion_rows(
         key = str(row.get("record_key") or row.get("voucher_no") or row.get("challan_no") or f"{record_type}-{inserted + skipped + 1}")
         existing = _find_record(db, cid, record_type, key)
         if existing:
-            skipped += 1
-            continue
+            if ingestion_type == "transactions" and req.mode == "prompt":
+                existing_payload = dict(existing.payload or {})
+                incoming_payload = dict(row or {})
+                changed_fields: list[str] = []
+                for fld in set(existing_payload.keys()) | set(incoming_payload.keys()):
+                    if str(existing_payload.get(fld, "")) != str(incoming_payload.get(fld, "")):
+                        changed_fields.append(str(fld))
+                duplicates_info.append(
+                    {
+                        "record_key": key,
+                        "existing_data": existing_payload,
+                        "new_data": incoming_payload,
+                        "changed_fields": sorted(changed_fields),
+                    }
+                )
+                skipped += 1
+                continue
+            if ingestion_type == "transactions" and req.mode == "overwrite":
+                existing.payload = row
+                existing.amount = _safe_float(row.get("amount"), _safe_float(row.get("deduction_amount")))
+                existing.updated_at = datetime.utcnow()
+                inserted += 1
+                continue
+            if ingestion_type == "transactions" and req.mode == "append":
+                key = f"{key}-APPEND-{datetime.utcnow().strftime('%H%M%S%f')}"
+                existing = None
+            else:
+                skipped += 1
+                continue
         _upsert_record(
             db,
             cid,
@@ -1733,7 +2999,27 @@ def commit_ingestion_rows(
                 challan_auto_created += 1
             elif result == "updated":
                 challan_auto_updated += 1
+            committed_rows.append(row)
         inserted += 1
+
+    traces_file_id: int | None = None
+    if ingestion_type == "traces" and committed_rows:
+        structured = _structured_from_rows(committed_rows)
+        summary_structured = structured.get("summary") or {}
+        traces_row = _persist_traces_data(
+            db,
+            cid,
+            structured,
+            summary_structured,
+            {
+                "tan": (structured.get("batch_header") or {}).get("tan"),
+                "financial_year": "",
+                "assessment_year": "",
+                "quarter": "",
+                "return_type": "",
+            },
+        )
+        traces_file_id = traces_row.id
 
     summary = {
         "inserted": inserted,
@@ -1741,7 +3027,16 @@ def commit_ingestion_rows(
         "committed_rows": inserted + skipped,
         "challan_auto_created": challan_auto_created,
         "challan_auto_updated": challan_auto_updated,
+        "traces_file_id": traces_file_id,
     }
+    if ingestion_type == "transactions" and req.mode == "prompt" and duplicates_info:
+        db.rollback()
+        return {
+            "conflict": True,
+            "message": "Duplicate transaction records found",
+            "duplicates_count": len(duplicates_info),
+            "duplicates": duplicates_info[:200],
+        }
     _log_upload(db, cid, req.upload_id, ingestion_type, ingestion_type, "committed", summary)
     _log_audit_event(
         db,
@@ -1808,14 +3103,19 @@ def save_master_record(
     cid = _company_scope(company_id)
     actor = _user_actor(user)
     record_type = _master_type_or_404(area)
-    existing = _find_record(db, cid, record_type, req.record_key)
-    validated_payload = _validate_master_payload(db, cid, area, req.record_key, req.payload, existing)
+    requested_key = req.record_key
+    if area == "deductee":
+        requested_key = _deductee_record_key_from_payload(req.payload or {}, req.record_key)
+        if not requested_key:
+            raise HTTPException(status_code=400, detail="Valid PAN is required to generate Deductee ID")
+    existing = _find_record(db, cid, record_type, requested_key)
+    validated_payload = _validate_master_payload(db, cid, area, requested_key, req.payload, existing)
     row = _upsert_record(
         db,
         cid,
         TdsUpsert(
             record_type=record_type,
-            record_key=req.record_key,
+            record_key=requested_key,
             payload=validated_payload,
             status=req.status,
         ),
@@ -1828,7 +3128,7 @@ def save_master_record(
         actor=actor,
         module="masters",
         entity_type=record_type,
-        entity_key=req.record_key,
+        entity_key=requested_key,
         status="saved",
         details={"area": area},
         before_values=(existing.payload or {}) if existing else {},
@@ -1855,6 +3155,8 @@ def preview_master_upload(
         key = str(row.get("record_key") or row.get("code") or row.get("id") or f"{area}-{index}").strip()
         payload = dict(row)
         payload.pop("record_key", None)
+        if area == "deductee":
+            key = _deductee_record_key_from_payload(payload, key)
         try:
             normalized = _validate_master_payload(db, cid, area, key, payload)
             preview_rows.append({"record_key": key, "status": "valid", "payload": normalized})
@@ -1892,6 +3194,8 @@ def commit_master_upload(
             continue
         key = str(row.get("record_key") or "").strip()
         payload = dict(row.get("payload") or {})
+        if area == "deductee":
+            key = _deductee_record_key_from_payload(payload, key)
         if not key:
             skipped += 1
             continue
@@ -1919,6 +3223,275 @@ def commit_master_upload(
     )
     db.commit()
     return {"detail": "Upload committed", "inserted": inserted, "updated": updated, "skipped": skipped}
+
+
+@router.get("/masters/deductee/template")
+def download_deductee_template(
+    company_id: int,
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _company_scope(company_id)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "DeducteeMaster"
+    ws.append(
+        [
+            "name",
+            "pan",
+            "residential_status",
+            "person_status",
+            "pan_validity_status",
+            "last_pan_validation_date",
+        ]
+    )
+    ws.append(["Example Deductee", "ABCDE1234F", "Resident", "Individual", "validated", "2026-04-01"])
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=tds_deductee_template.xlsx"},
+    )
+
+
+@router.post("/masters/deductee/upload-file")
+async def upload_deductee_file(
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    raw = await file.read()
+    rows = _parse_file_rows(file.filename or "deductee_upload.xlsx", raw)
+    inserted = 0
+    updated = 0
+    skipped = 0
+    errors: list[dict[str, Any]] = []
+
+    for index, source_row in enumerate(rows, start=2):
+        payload = dict(source_row or {})
+        key = _deductee_record_key_from_payload(payload, "")
+        if not key:
+            skipped += 1
+            errors.append({"row_number": index, "message": "Valid PAN is required"})
+            continue
+        existing = _find_record(db, cid, "deductee_master", key)
+        try:
+            normalized = _validate_master_payload(db, cid, "deductee", key, payload, existing)
+        except HTTPException as exc:
+            skipped += 1
+            errors.append({"row_number": index, "message": str(exc.detail)})
+            continue
+        _upsert_record(db, cid, TdsUpsert(record_type="deductee_master", record_key=key, payload=normalized, status="active"))
+        if existing:
+            updated += 1
+        else:
+            inserted += 1
+
+    _log_audit_event(
+        db,
+        cid,
+        event_type="master_upload_commit",
+        actor=actor,
+        module="masters",
+        entity_type="deductee_master",
+        entity_key="deductee-file-upload",
+        status="committed",
+        details={"inserted": inserted, "updated": updated, "skipped": skipped, "file_name": file.filename or ""},
+    )
+    db.commit()
+    return {"detail": "Deductee upload processed", "inserted": inserted, "updated": updated, "skipped": skipped, "errors": errors}
+
+
+@router.get("/deductees")
+def list_deductees(
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    rows = _list_records(db, eid, "deductee_master")
+    active_rows = [row for row in rows if str(row.status or "").lower() != "deleted"]
+    latest = max([row.updated_at for row in active_rows if row.updated_at], default=None)
+    return {
+        "entity_id": eid,
+        "count": len(active_rows),
+        "snapshot_version": latest.isoformat() if latest else "",
+        "rows": [_serialize_deductee_row(row) for row in active_rows],
+    }
+
+
+@router.post("/deductees/validate")
+def validate_deductees(
+    req: DeducteeValidateRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    errors: list[dict[str, Any]] = []
+    seen_pans: dict[str, int] = {}
+    for idx, row in enumerate(req.rows, start=1):
+        payload = row.model_dump()
+        try:
+            normalized = _normalize_deductee_payload(payload)
+            pan = normalized["pan"]
+            if pan in seen_pans:
+                errors.append({"row": idx, "field": "pan", "reason": f"Duplicate PAN in payload (first row {seen_pans[pan]})"})
+            else:
+                seen_pans[pan] = idx
+        except HTTPException as exc:
+            errors.append({"row": idx, "field": "row", "reason": str(exc.detail)})
+    db_rows = _list_records(db, eid, "deductee_master")
+    existing_pans = {_normalize_pan((x.payload or {}).get("pan")): x.record_key for x in db_rows if str(x.status or "").lower() != "deleted"}
+    for idx, row in enumerate(req.rows, start=1):
+        pan = _normalize_pan(row.pan)
+        if pan and pan in existing_pans and (not row.id):
+            errors.append({"row": idx, "field": "pan", "reason": "PAN already exists for this entity"})
+    return {"entity_id": eid, "valid": len(errors) == 0, "errors": errors}
+
+
+@router.post("/deductees/upload-preview")
+async def upload_deductees_preview(
+    entity_id: int,
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    raw = await file.read()
+    parsed_rows = _parse_file_rows(file.filename or "deductee_upload.xlsx", raw)
+    preview_rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    seen_pans: set[str] = set()
+    for idx, source_row in enumerate(parsed_rows, start=2):
+        try:
+            normalized = _normalize_deductee_payload(source_row)
+            pan = normalized["pan"]
+            if pan in seen_pans:
+                errors.append({"row_number": idx, "error_code": "DUPLICATE_PAN", "message": "Duplicate PAN in upload", "row_data": source_row})
+                preview_rows.append({"row_number": idx, "status": "invalid", "errors": ["Duplicate PAN in upload"], "payload": source_row})
+                continue
+            seen_pans.add(pan)
+            preview_rows.append({"row_number": idx, "status": "valid", "errors": [], "payload": normalized})
+        except HTTPException as exc:
+            errors.append({"row_number": idx, "error_code": "VALIDATION", "message": str(exc.detail), "row_data": source_row})
+            preview_rows.append({"row_number": idx, "status": "invalid", "errors": [str(exc.detail)], "payload": source_row})
+    return {
+        "entity_id": eid,
+        "file_name": file.filename or "",
+        "total_rows": len(preview_rows),
+        "valid_rows": sum(1 for x in preview_rows if x["status"] == "valid"),
+        "invalid_rows": sum(1 for x in preview_rows if x["status"] == "invalid"),
+        "preview_rows": preview_rows,
+        "errors": errors,
+    }
+
+
+@router.post("/deductees/batch-save")
+def batch_save_deductees(
+    req: DeducteeBatchSaveRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    existing_rows = _list_records(db, eid, "deductee_master")
+    existing_by_id = {row.id: row for row in existing_rows}
+    active_rows = [row for row in existing_rows if str(row.status or "").lower() != "deleted"]
+    latest = max([row.updated_at for row in active_rows if row.updated_at], default=None)
+    server_version = latest.isoformat() if latest else ""
+    if req.client_version is not None and str(req.client_version or "") != server_version:
+        raise HTTPException(status_code=409, detail="Data changed on server. Refresh before saving.")
+
+    requested_pans: dict[str, str] = {}
+    def ensure_no_duplicate_pan(pan: str, tag: str) -> None:
+        key = _normalize_pan(pan)
+        if key in requested_pans:
+            raise HTTPException(status_code=409, detail=f"Duplicate PAN in save payload: {key}")
+        requested_pans[key] = tag
+
+    created = 0
+    updated = 0
+    deleted = 0
+    failed: list[dict[str, Any]] = []
+
+    for item in req.create:
+        try:
+            normalized = _normalize_deductee_payload(item.model_dump())
+            ensure_no_duplicate_pan(normalized["pan"], f"create:{normalized['deductee_id']}")
+            exists_pan = db.query(TdsRecord).filter(TdsRecord.company_id == eid, TdsRecord.record_type == "deductee_master").all()
+            if any(_normalize_pan((r.payload or {}).get("pan")) == normalized["pan"] and str(r.status or "").lower() != "deleted" for r in exists_pan):
+                raise HTTPException(status_code=409, detail=f"PAN already exists: {normalized['pan']}")
+            row = _upsert_record(db, eid, TdsUpsert(record_type="deductee_master", record_key=normalized["deductee_id"], payload={**normalized, "created_by": actor, "updated_by": actor}, status="active"))
+            _log_audit_event(db, eid, "deductee_create", actor, "deductees", "deductee_master", row.record_key, "created", {"entity_id": eid}, {}, normalized)
+            created += 1
+        except HTTPException as exc:
+            failed.append({"operation": "create", "pan": item.pan, "reason": str(exc.detail)})
+
+    for item in req.update:
+        try:
+            if not item.id or item.id not in existing_by_id:
+                raise HTTPException(status_code=404, detail="Deductee row not found for update")
+            row = existing_by_id[item.id]
+            if str(row.status or "").lower() == "deleted":
+                raise HTTPException(status_code=409, detail="Cannot update deleted row")
+            normalized = _normalize_deductee_payload(item.model_dump())
+            ensure_no_duplicate_pan(normalized["pan"], f"update:{row.record_key}")
+            clash = db.query(TdsRecord).filter(TdsRecord.company_id == eid, TdsRecord.record_type == "deductee_master").all()
+            for r in clash:
+                if r.id == row.id or str(r.status or "").lower() == "deleted":
+                    continue
+                if _normalize_pan((r.payload or {}).get("pan")) == normalized["pan"]:
+                    raise HTTPException(status_code=409, detail=f"PAN already exists: {normalized['pan']}")
+            before = dict(row.payload or {})
+            row.record_key = normalized["deductee_id"]
+            row.payload = {**before, **normalized, "updated_by": actor}
+            row.status = "active"
+            row.updated_at = datetime.utcnow()
+            _log_audit_event(db, eid, "deductee_update", actor, "deductees", "deductee_master", row.record_key, "updated", {"entity_id": eid}, before, row.payload)
+            updated += 1
+        except HTTPException as exc:
+            failed.append({"operation": "update", "id": item.id, "reason": str(exc.detail)})
+
+    for item in req.delete:
+        try:
+            row_id = int(item.get("id") or 0)
+            if not row_id or row_id not in existing_by_id:
+                raise HTTPException(status_code=404, detail="Deductee row not found for delete")
+            row = existing_by_id[row_id]
+            before = dict(row.payload or {})
+            row.status = "deleted"
+            row.payload = {**before, "deleted_by": actor, "deleted_at": datetime.utcnow().isoformat()}
+            row.updated_at = datetime.utcnow()
+            _log_audit_event(db, eid, "deductee_delete", actor, "deductees", "deductee_master", row.record_key, "deleted", {"entity_id": eid}, before, row.payload)
+            deleted += 1
+        except HTTPException as exc:
+            failed.append({"operation": "delete", "id": item.get("id"), "reason": str(exc.detail)})
+
+    if failed:
+        db.rollback()
+        return {"ok": False, "entity_id": eid, "created": 0, "updated": 0, "deleted": 0, "failed": failed}
+
+    db.commit()
+    fresh = [row for row in _list_records(db, eid, "deductee_master") if str(row.status or "").lower() != "deleted"]
+    latest_after = max([row.updated_at for row in fresh if row.updated_at], default=None)
+    return {
+        "ok": True,
+        "entity_id": eid,
+        "created": created,
+        "updated": updated,
+        "deleted": deleted,
+        "failed": [],
+        "snapshot_version": latest_after.isoformat() if latest_after else "",
+        "rows": [_serialize_deductee_row(row) for row in fresh],
+    }
 
 
 @router.post("/records/upsert")

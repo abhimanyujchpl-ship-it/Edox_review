@@ -88,6 +88,15 @@ body {
   max-width: 100%;
   font-size: 11.5px;
 }
+.quick-row textarea, textarea {
+  border: 1px solid #c9dbf3;
+  border-radius: 12px;
+  background: #fff;
+  padding: 7px 9px;
+  min-width: 220px;
+  max-width: 100%;
+  font-size: 11.5px;
+}
 .quick-row > * { max-width: 100%; }
 .quick-row p { margin: 0; }
 .quick-row input:focus, .quick-row select:focus {
@@ -110,11 +119,64 @@ body {
 table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 11px; }
 th, td { padding: 7px 8px; border-bottom: 1px solid #eef4fc; text-align: left; white-space: nowrap; }
 thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: sticky; top: 0; z-index: 1; }
+.row-error td { background: #fff1f2; color: #881337; }
 .badge { border-radius: 999px; padding: 2px 7px; font-size: 10px; }
 .badge.ok { background: #daf6e6; color: #115c32; }
 .badge.warn { background: #ffe7bf; color: #8d4b00; }
 .badge.risk { background: #ffd8d8; color: #8a0f0f; }
 .badge.info { background: #dcecff; color: #0e4a9e; }
+.progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #e5eefb;
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb, #06b6d4);
+  transition: width .4s ease;
+}
+.risk-chip {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  border: 1px solid #dbe7fb;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: #f8fbff;
+}
+.kanban-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.kanban-col {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+.kanban-card {
+  border: 1px solid #dbe7fb;
+  border-radius: 12px;
+  padding: 8px;
+  background: #f8fbff;
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.kanban-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(34, 78, 168, .15);
+}
+.section-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #dbe7fb;
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: #f8fbff;
+}
 .panel { display: grid; gap: 7px; }
 .preview-section { width: 100%; max-width: 100%; overflow: hidden; }
 .part-tabs { display: flex; gap: 10px; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
@@ -386,6 +448,7 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
   .portal-sync-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .portal-filters-grid { grid-template-columns: 1fr 1fr; }
   .data-dock-two-cards { grid-template-columns: 1fr; }
+  .kanban-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .main { padding: 6px; }
@@ -404,4 +467,5 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
   .dd-upload-row .dd-convert-btn {
     justify-self: start;
   }
+  .kanban-grid { grid-template-columns: 1fr; }
 }

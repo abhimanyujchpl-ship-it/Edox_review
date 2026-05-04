@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 
@@ -30,6 +30,26 @@ type DeductorForm = {
   authorizedDesignation: string;
   authorizedEmail: string;
   authorizedMobile: string;
+};
+type DeducteeForm = {
+  name: string;
+  pan: string;
+  residentialStatus: string;
+  personStatus: string;
+  panValidityStatus: "validated" | "invalid" | "pending";
+  lastPanValidationDate: string;
+};
+type DeducteeRowStatus = "New" | "Modified" | "Duplicate" | "Deleted" | "Saved";
+type DeducteeWorkingRow = {
+  local_id: string;
+  id?: number;
+  name: string;
+  pan: string;
+  residential_status: string;
+  person_status: string;
+  pan_validity_status: "validated" | "invalid" | "pending";
+  last_pan_validation_date: string;
+  marked_deleted?: boolean;
 };
 
 type ApplicabilityRule = {
@@ -601,6 +621,8 @@ export default function MastersConfigPage() {
                 </button>
               </div>
             </div>
+          ) : active === "deductee" ? (
+            <DeducteeManagementPanel />
           ) : active === "person" ? (
             <div className="rounded-xl border border-slate-200 bg-white p-3">
               <p className="mb-2 text-xs font-semibold text-slate-700">Person Types by Residential Status</p>
@@ -817,6 +839,382 @@ export default function MastersConfigPage() {
           )}
         </div>
       </PageCard>
+    </div>
+  );
+}
+
+function getSelectedEntityContext() {
+  const id = Number(localStorage.getItem("selected_company_id") || "0");
+  const name = localStorage.getItem("selected_company_name") || "Selected Entity";
+  return { entityId: Number.isFinite(id) && id > 0 ? id : 0, entityName: name };
+}
+
+function mapServerDeducteeToWorking(row: any): DeducteeWorkingRow {
+  return {
+    local_id: `db-${row.id}`,
+    id: row.id,
+    name: String(row.name || ""),
+    pan: String(row.pan || ""),
+    residential_status: String(row.residential_status || "Resident"),
+    person_status: String(row.person_status || "Individual"),
+    pan_validity_status: (String(row.pan_validity_status || "pending").toLowerCase() as "validated" | "invalid" | "pending"),
+    last_pan_validation_date: String(row.last_pan_validation_date || ""),
+    marked_deleted: false,
+  };
+}
+
+function DeducteeManagementPanel() {
+  const [entity, setEntity] = useState(getSelectedEntityContext());
+  const [snapshotVersion, setSnapshotVersion] = useState("");
+  const [snapshotRows, setSnapshotRows] = useState<DeducteeWorkingRow[]>([]);
+  const [gridRows, setGridRows] = useState<DeducteeWorkingRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [toast, setToast] = useState("");
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [resFilter, setResFilter] = useState("");
+  const [personFilter, setPersonFilter] = useState("");
+  const [panStatusFilter, setPanStatusFilter] = useState("");
+  const [sortBy, setSortBy] = useState<keyof DeducteeWorkingRow>("name");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [draft, setDraft] = useState<DeducteeForm>({ name: "", pan: "", residentialStatus: "Resident", personStatus: "Individual", panValidityStatus: "pending", lastPanValidationDate: "" });
+  const [showSummary, setShowSummary] = useState(false);
+  const [uploadPreview, setUploadPreview] = useState<any | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  const snapshotById = useMemo(() => Object.fromEntries(snapshotRows.filter((x) => x.id).map((x) => [x.id as number, x])), [snapshotRows]);
+  const rowStatusMap = useMemo<Record<string, DeducteeRowStatus>>(() => {
+    const result: Record<string, DeducteeRowStatus> = {};
+    const panCount: Record<string, number> = {};
+    gridRows.filter((x) => !x.marked_deleted).forEach((x) => {
+      const pan = String(x.pan || "").toUpperCase();
+      if (pan) panCount[pan] = (panCount[pan] || 0) + 1;
+    });
+    for (const row of gridRows) {
+      const pan = String(row.pan || "").toUpperCase();
+      if (row.marked_deleted) result[row.local_id] = "Deleted";
+      else if (pan && (panCount[pan] || 0) > 1) result[row.local_id] = "Duplicate";
+      else if (!row.id) result[row.local_id] = "New";
+      else {
+        const snap = snapshotById[row.id];
+        const same = snap
+          && snap.name === row.name
+          && snap.pan === row.pan
+          && snap.residential_status === row.residential_status
+          && snap.person_status === row.person_status
+          && snap.pan_validity_status === row.pan_validity_status
+          && (snap.last_pan_validation_date || "") === (row.last_pan_validation_date || "");
+        result[row.local_id] = same ? "Saved" : "Modified";
+      }
+    }
+    return result;
+  }, [gridRows, snapshotById]);
+  const unsavedCount = useMemo(() => gridRows.filter((x) => rowStatusMap[x.local_id] !== "Saved").length, [gridRows, rowStatusMap]);
+
+  async function loadFromDb(nextEntityId = entity.entityId) {
+    if (!nextEntityId) return;
+    setLoading(true);
+    setError("");
+    try {
+      try {
+        const res = await tdsApi.listDeductees(nextEntityId);
+        const normalized = (res.rows || []).map(mapServerDeducteeToWorking);
+        setSnapshotRows(normalized);
+        setGridRows(normalized.map((x) => ({ ...x, local_id: `${x.local_id}` })));
+        setSnapshotVersion(String(res.snapshot_version || ""));
+      } catch (inner: any) {
+        const detail = inner?.response?.data?.detail || inner?.message || "";
+        if (String(detail).toLowerCase().includes("not found")) {
+          const legacy = await tdsApi.listMaster("deductee");
+          const normalized = (legacy.rows || [])
+            .filter((r: any) => String(r.status || "").toLowerCase() !== "deleted")
+            .map((r: any) =>
+              mapServerDeducteeToWorking({
+                id: r.id,
+                name: String(r.payload?.name || r.payload?.deductee_name || ""),
+                pan: String(r.payload?.pan || ""),
+                residential_status: String(r.payload?.residential_status || "Resident"),
+                person_status: String(r.payload?.person_status || "Individual"),
+                pan_validity_status: String(r.payload?.pan_validity_status || r.payload?.pan_status || "pending"),
+                last_pan_validation_date: String(r.payload?.last_pan_validation_date || r.payload?.pan_validation_date || ""),
+              }),
+            );
+          setSnapshotRows(normalized);
+          setGridRows(normalized);
+          setSnapshotVersion("");
+          setToast("Using legacy deductee API fallback. Backend restart/update needed for new /deductees APIs.");
+        } else {
+          throw inner;
+        }
+      }
+      setSelected({});
+      setPage(1);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || "Unable to load deductees");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { loadFromDb(); }, [entity.entityId]);
+  useEffect(() => {
+    const onBeforeUnload = (ev: BeforeUnloadEvent) => {
+      if (unsavedCount > 0) {
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [unsavedCount]);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = getSelectedEntityContext();
+      if (next.entityId !== entity.entityId) {
+        if (unsavedCount > 0 && !window.confirm("You have unsaved deductee changes. Discard and switch entity?")) {
+          localStorage.setItem("selected_company_id", String(entity.entityId));
+          localStorage.setItem("selected_company_name", entity.entityName);
+          window.dispatchEvent(new Event("storage"));
+          return;
+        }
+        setEntity(next);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [entity, unsavedCount]);
+
+  function setRow(localId: string, patch: Partial<DeducteeWorkingRow>) {
+    setGridRows((prev) => prev.map((x) => (x.local_id === localId ? { ...x, ...patch } : x)));
+  }
+
+  function addDeductee() {
+    setToast("");
+    setError("");
+    const pan = draft.pan.trim().toUpperCase();
+    if (!draft.name.trim()) return setError("Name is required");
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) return setError("Valid PAN is required");
+    const duplicate = gridRows.some((x) => !x.marked_deleted && String(x.pan).toUpperCase() === pan);
+    if (duplicate) return setError("Duplicate PAN in grid");
+    const local = `new-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
+    setGridRows((prev) => [{ local_id: local, name: draft.name.trim(), pan, residential_status: draft.residentialStatus, person_status: draft.personStatus, pan_validity_status: draft.panValidityStatus, last_pan_validation_date: draft.lastPanValidationDate, marked_deleted: false }, ...prev]);
+    setDraft({ name: "", pan: "", residentialStatus: "Resident", personStatus: "Individual", panValidityStatus: "pending", lastPanValidationDate: "" });
+    setToast("Deductee staged. Click Save Records to commit.");
+  }
+
+  function deleteSelectedRows() {
+    const keys = Object.keys(selected).filter((k) => selected[k]);
+    if (!keys.length) return;
+    setGridRows((prev) =>
+      prev
+        .map((row) => (keys.includes(row.local_id) ? (row.id ? { ...row, marked_deleted: true } : null) : row))
+        .filter(Boolean) as DeducteeWorkingRow[],
+    );
+    setSelected({});
+  }
+
+  function parseDiff() {
+    const creates = gridRows.filter((x) => rowStatusMap[x.local_id] === "New");
+    const updates = gridRows.filter((x) => rowStatusMap[x.local_id] === "Modified");
+    const deletes = gridRows.filter((x) => rowStatusMap[x.local_id] === "Deleted");
+    const duplicates = gridRows.filter((x) => rowStatusMap[x.local_id] === "Duplicate");
+    const invalid = gridRows.filter((x) => !x.marked_deleted && (!x.name.trim() || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(x.pan).toUpperCase())));
+    return { creates, updates, deletes, duplicates, invalid };
+  }
+
+  async function saveRecords() {
+    const diff = parseDiff();
+    if (diff.duplicates.length || diff.invalid.length) {
+      setShowSummary(true);
+      return;
+    }
+    const payload = {
+      create: diff.creates.map((x) => ({ name: x.name, pan: x.pan, residential_status: x.residential_status, person_status: x.person_status, pan_validity_status: x.pan_validity_status, last_pan_validation_date: x.last_pan_validation_date || "" })),
+      update: diff.updates.map((x) => ({ id: x.id, name: x.name, pan: x.pan, residential_status: x.residential_status, person_status: x.person_status, pan_validity_status: x.pan_validity_status, last_pan_validation_date: x.last_pan_validation_date || "" })),
+      delete: diff.deletes.map((x) => ({ id: x.id })),
+      client_version: snapshotVersion,
+    };
+    try {
+      setLoading(true);
+      const res = await tdsApi.batchSaveDeductees(entity.entityId, payload);
+      if (!res.ok) throw new Error((res.failed || []).map((x: any) => x.reason).join("; ") || "Batch save failed");
+      setToast(`Saved. Created: ${res.created}, Updated: ${res.updated}, Deleted: ${res.deleted}`);
+      const normalized = (res.rows || []).map(mapServerDeducteeToWorking);
+      setSnapshotRows(normalized);
+      setGridRows(normalized);
+      setSnapshotVersion(String(res.snapshot_version || ""));
+      setShowSummary(false);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e?.message || "Save failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleExcelPreview(file: File | null) {
+    if (!file) return;
+    try {
+      const preview = await tdsApi.previewDeducteeUpload(entity.entityId, file);
+      setUploadPreview(preview);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || "Upload preview failed");
+    } finally {
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+    }
+  }
+
+  function applyUploadRows() {
+    if (!uploadPreview) return;
+    const valid = (uploadPreview.preview_rows || []).filter((x: any) => x.status === "valid").map((x: any) => x.payload);
+    const incoming: DeducteeWorkingRow[] = valid.map((x: any) => ({ local_id: `upl-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`, name: String(x.name || x.deductee_name || ""), pan: String(x.pan || "").toUpperCase(), residential_status: String(x.residential_status || "Resident"), person_status: String(x.person_status || "Individual"), pan_validity_status: String(x.pan_validity_status || "pending") as "validated" | "invalid" | "pending", last_pan_validation_date: String(x.last_pan_validation_date || ""), marked_deleted: false }));
+    setGridRows((prev) => [...incoming, ...prev]);
+    setUploadPreview(null);
+    setToast(`Staged ${incoming.length} uploaded rows`);
+  }
+
+  async function downloadTemplate() {
+    const blob = await tdsApi.downloadDeducteeTemplate();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "tds_deductee_template.xlsx";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let data = [...gridRows];
+    if (q) data = data.filter((x) => x.name.toLowerCase().includes(q) || x.pan.toLowerCase().includes(q));
+    if (resFilter) data = data.filter((x) => x.residential_status === resFilter);
+    if (personFilter) data = data.filter((x) => x.person_status === personFilter);
+    if (panStatusFilter) data = data.filter((x) => x.pan_validity_status === panStatusFilter);
+    data.sort((a, b) => {
+      const av = String(a[sortBy] ?? "");
+      const bv = String(b[sortBy] ?? "");
+      return sortDir === "asc" ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+    return data;
+  }, [gridRows, search, resFilter, personFilter, panStatusFilter, sortBy, sortDir]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const pageRows = filtered.slice((page - 1) * pageSize, page * pageSize);
+
+  const diff = parseDiff();
+  return (
+    <div className="space-y-3">
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold text-slate-900">Deductee Management</h3>
+          <span className="rounded-full border border-slate-300 px-3 py-1 text-xs text-slate-700">Entity: {entity.entityName} (ID: {entity.entityId || "-"})</span>
+          <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-800">Unsaved changes: {unsavedCount}</span>
+        </div>
+        {error ? <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{error}</div> : null}
+        {toast ? <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-700">{toast}</div> : null}
+        <div className="grid gap-2 md:grid-cols-3">
+          <Input value={draft.name} onChange={(v) => setDraft((p) => ({ ...p, name: v }))} placeholder="Name *" />
+          <input
+            value={draft.pan}
+            onChange={(e) => setDraft((p) => ({ ...p, pan: e.target.value.toUpperCase() }))}
+            onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }}
+            placeholder="PAN *"
+            className={fieldBaseClasses()}
+            aria-label="PAN"
+          />
+          <Select value={draft.residentialStatus} onChange={(v) => setDraft((p) => ({ ...p, residentialStatus: v }))} placeholder="Residential Status" options={["Resident", "Non-Resident"]} />
+          <Select value={draft.personStatus} onChange={(v) => setDraft((p) => ({ ...p, personStatus: v }))} placeholder="Person Status" options={["Individual", "Company", "Firm", "HUF", "AOP", "Trust", "Others"]} />
+          <Select value={draft.panValidityStatus} onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))} placeholder="PAN Validity Status" options={["validated", "invalid", "pending"]} />
+          <input aria-label="Last PAN Validation Date" type="date" value={draft.lastPanValidationDate} onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }} className={fieldBaseClasses()} />
+        </div>
+        <div className="mt-3">
+          <button onClick={addDeductee} className="w-full rounded-xl bg-blue-700 px-5 py-3 text-sm font-bold text-white shadow">
+            Add Deductee
+          </button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button onClick={addDeductee} className="rounded-full bg-blue-700 px-5 py-2 text-xs font-bold text-white shadow">Add Deductee</button>
+          <input ref={uploadInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => handleExcelPreview(e.target.files?.[0] || null)} />
+          <button onClick={() => uploadInputRef.current?.click()} className="rounded-full border border-cyan-300 bg-cyan-50 px-4 py-2 text-xs font-semibold text-cyan-800">Upload Excel</button>
+          <button onClick={downloadTemplate} className="rounded-full border border-indigo-300 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-800">Download Template</button>
+          <button onClick={() => { if (unsavedCount > 0 && !window.confirm("Discard unsaved changes and refresh from DB?")) return; loadFromDb(); }} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Refresh</button>
+          <button disabled={!unsavedCount || loading} onClick={() => setShowSummary(true)} className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save Records</button>
+          <button onClick={deleteSelectedRows} className="rounded-full border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-800">Delete Selected</button>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="mb-2 grid gap-2 md:grid-cols-6">
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search Name/PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+          <select value={resFilter} onChange={(e) => setResFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All Residential</option><option>Resident</option><option>Non-Resident</option></select>
+          <input value={personFilter} onChange={(e) => setPersonFilter(e.target.value)} placeholder="Person Status" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+          <select value={panStatusFilter} onChange={(e) => setPanStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All PAN Status</option><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select>
+          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as keyof DeducteeWorkingRow)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="name">Sort: Name</option><option value="pan">Sort: PAN</option><option value="person_status">Sort: Person</option></select>
+          <select value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="asc">Asc</option><option value="desc">Desc</option></select>
+        </div>
+        <div className="overflow-auto rounded-xl border border-slate-200">
+          <table className="min-w-full text-xs">
+            <thead><tr className="bg-slate-50 text-left text-slate-600"><th className="px-2 py-2"><input aria-label="Select all rows" type="checkbox" checked={pageRows.length > 0 && pageRows.every((x) => selected[x.local_id])} onChange={(e) => setSelected((prev) => Object.fromEntries(pageRows.map((x) => [x.local_id, e.target.checked])))} /></th><th className="px-2 py-2">Name</th><th className="px-2 py-2">PAN</th><th className="px-2 py-2">Residential</th><th className="px-2 py-2">Person</th><th className="px-2 py-2">PAN Validity</th><th className="px-2 py-2">Validation Date</th><th className="px-2 py-2">Status</th><th className="px-2 py-2">Action</th></tr></thead>
+            <tbody>
+              {pageRows.map((row) => (
+                <tr key={row.local_id} className={`border-t border-slate-100 ${row.marked_deleted ? "opacity-50" : ""}`}>
+                  <td className="px-2 py-2"><input aria-label={`Select ${row.pan}`} type="checkbox" checked={!!selected[row.local_id]} onChange={(e) => setSelected((p) => ({ ...p, [row.local_id]: e.target.checked }))} /></td>
+                  <td className="px-2 py-2"><input value={row.name} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { name: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1" /></td>
+                  <td className="px-2 py-2"><input value={row.pan} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1" /></td>
+                  <td className="px-2 py-2"><select value={row.residential_status} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1"><option>Resident</option><option>Non-Resident</option></select></td>
+                  <td className="px-2 py-2"><input value={row.person_status} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { person_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1" /></td>
+                  <td className="px-2 py-2"><select value={row.pan_validity_status} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { pan_validity_status: e.target.value as "validated" | "invalid" | "pending" })} className="w-full rounded border border-slate-300 px-2 py-1"><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select></td>
+                  <td className="px-2 py-2"><input type="date" value={row.last_pan_validation_date || ""} disabled={!!row.marked_deleted} onChange={(e) => setRow(row.local_id, { last_pan_validation_date: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1" /></td>
+                  <td className="px-2 py-2"><span className="rounded-full border border-slate-300 px-2 py-0.5">{rowStatusMap[row.local_id]}</span></td>
+                  <td className="px-2 py-2"><button onClick={() => setGridRows((prev) => prev.map((x) => x.local_id === row.local_id ? (x.id ? { ...x, marked_deleted: !x.marked_deleted } : { ...x, marked_deleted: true }) : x).filter((x) => !(x.marked_deleted && !x.id)))} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-rose-700">{row.marked_deleted ? "Undo" : "Delete"}</button></td>
+                </tr>
+              ))}
+              {!pageRows.length ? <tr><td colSpan={9} className="px-2 py-4 text-center text-slate-500">No rows</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
+          <div>Page {page}/{totalPages}</div>
+          <div className="flex gap-2"><button onClick={() => setPage((p) => Math.max(1, p - 1))} className="rounded border px-2 py-1">Prev</button><button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="rounded border px-2 py-1">Next</button><select value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }} className="rounded border px-2 py-1"><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></div>
+        </div>
+      </div>
+
+      {uploadPreview ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-sm font-semibold text-slate-800">Upload Preview: valid {uploadPreview.valid_rows} / invalid {uploadPreview.invalid_rows}</p>
+          {!!uploadPreview.errors?.length && <div className="mt-2 rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{uploadPreview.errors.slice(0, 10).map((x: any) => `Row ${x.row_number}: ${x.message}`).join(" | ")}</div>}
+          <div className="mt-3 flex gap-2">
+            <button onClick={applyUploadRows} className="rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white">Add Valid Rows To Grid</button>
+            <button onClick={() => setUploadPreview(null)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Close Preview</button>
+          </div>
+        </div>
+      ) : null}
+
+      {showSummary ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-auto rounded-xl bg-white p-4">
+            <h4 className="text-base font-semibold text-slate-900">Save Summary</h4>
+            <p className="text-xs text-slate-600">Entity ID: {entity.entityId}</p>
+            <div className="mt-2 grid gap-2 md:grid-cols-5 text-xs">
+              <div className="rounded border p-2">New: {diff.creates.length}</div>
+              <div className="rounded border p-2">Modified: {diff.updates.length}</div>
+              <div className="rounded border p-2">Deleted: {diff.deletes.length}</div>
+              <div className="rounded border p-2">Duplicates: {diff.duplicates.length}</div>
+              <div className="rounded border p-2">Invalid: {diff.invalid.length}</div>
+            </div>
+            <div className="mt-3 text-xs text-slate-700 space-y-1">
+              <p>Newly Added: {diff.creates.map((x) => `${x.name} (${x.pan})`).join(", ") || "-"}</p>
+              <p>Modified: {diff.updates.map((x) => `${x.name} (${x.pan})`).join(", ") || "-"}</p>
+              <p>Deleted: {diff.deletes.map((x) => `${x.name} (${x.pan})`).join(", ") || "-"}</p>
+              <p>Duplicates: {diff.duplicates.map((x) => `${x.name} (${x.pan})`).join(", ") || "-"}</p>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button onClick={() => setShowSummary(false)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+              <button disabled={diff.duplicates.length > 0 || diff.invalid.length > 0} onClick={saveRecords} className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Confirm Save</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

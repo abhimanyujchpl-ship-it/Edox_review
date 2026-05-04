@@ -1,5 +1,18 @@
 import { db, createEntity, pushAudit } from '../store/db.js';
-import { scoreMatch, classifyStatus, riskFromStatus } from '../utils/matching.js';
+import {
+  blockCandidates,
+  buildGapRecord,
+  buildMatchExplanation,
+  classifyStatus,
+  compareCandidates,
+  createRuleConfig,
+  normalize26ASForMatch,
+  normalizeBooksForMatch,
+  riskFromStatus,
+  scoreGroupedRecords,
+  scoreMatch,
+  summarizeRun
+} from '../utils/matching.js';
 import { standardizeRecord, validateRecord } from '../utils/validation.js';
 
 const FORM26AS_STATUSES = [
@@ -44,6 +57,69 @@ function parseForm26ASRawText(rawText) {
       remarks: parts[9] || ''
     };
   });
+}
+
+function getReconciliationSets(clientId, clientYearId, config) {
+  const byScope = (item) => {
+    const sameClient = String(item.clientId || '') === String(clientId || '');
+    if (!clientYearId) return sameClient;
+    return sameClient && String(item.clientYearId || '') === String(clientYearId || '');
+  };
+
+  const set26Modern = db.form26ASData.filter((x) => {
+    const sameClient = String(x.client_id || x.clientId || '') === String(clientId || '');
+    if (!clientYearId) return sameClient;
+    return sameClient && String(x.client_year_id || x.clientYearId || '') === String(clientYearId || '');
+  }).map((row) => normalize26ASForMatch(row, config));
+
+  const setBooksModern = db.booksDataEntries
+    .filter((x) => byScope({ clientId: x.clientId, clientYearId: x.clientYearId }))
+    .map((row) => normalizeBooksForMatch(row, config));
+
+  const set26Legacy = db.form26asRecords.filter((x) => byScope(x)).map((row) => normalize26ASForMatch(row, config));
+  const setBooksLegacy = db.booksRecords.filter((x) => byScope(x)).map((row) => normalizeBooksForMatch(row, config));
+
+  const set26 = set26Modern.length ? set26Modern : set26Legacy;
+  const setBooks = setBooksModern.length ? setBooksModern : setBooksLegacy;
+  return { set26, setBooks };
+}
+
+function resolveRuleConfig(clientId, clientYearId, inputConfig) {
+  const explicitPreset = inputConfig?.preset && ['Strict', 'Balanced', 'Flexible'].includes(inputConfig.preset) ? inputConfig.preset : null;
+  const scoped = db.reconciliationRuleConfigs.find((item) =>
+    String(item.clientId || '') === String(clientId || '')
+      && String(item.clientYearId || '') === String(clientYearId || '')
+      && item.active !== false
+  );
+  const base = scoped?.config || {};
+  const merged = createRuleConfig({
+    ...(explicitPreset ? { preset: explicitPreset } : {}),
+    ...base,
+    ...(inputConfig || {})
+  });
+  return merged;
+}
+
+function tieBreakReason(best, secondBest) {
+  if (!best || !secondBest) return 'Single best candidate';
+  const delta = Number((best.scoreResult.confidence - secondBest.scoreResult.confidence).toFixed(2));
+  if (delta > 0.5) return `Higher confidence by ${delta}%`;
+  if (best.breakdown.tanScore > secondBest.breakdown.tanScore) return 'Exact TAN match preferred';
+  if (best.breakdown.panScore > secondBest.breakdown.panScore) return 'Exact PAN match preferred';
+  if (best.breakdown.tdsDelta < secondBest.breakdown.tdsDelta) return 'Closer TDS amount preferred';
+  if (best.breakdown.amountDelta < secondBest.breakdown.amountDelta) return 'Closer gross amount preferred';
+  return 'Deterministic tie-break applied';
+}
+
+function detectPossibleDuplicate(rows) {
+  const seen = new Set();
+  const duplicates = new Set();
+  rows.forEach((row) => {
+    const key = `${row.pan}|${row.tan}|${row.section}|${row.date}|${row.grossAmount}|${row.tdsAmount}`;
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  });
+  return duplicates;
 }
 
 export const service = {
@@ -135,89 +211,541 @@ export const service = {
     pushAudit(actorId, 'IMPORT_DATA', 'ImportBatch', 'bulk', null, { count26AS: made26.length, countBooks: madeBooks.length, errors });
     return { made26, madeBooks, errors, batch };
   },
-  runReconciliation: ({ clientId, clientYearId, initiatedBy, tolerance = 10, dateRangeDays = 30 }) => {
-    const run = createEntity({ clientId, clientYearId, initiatedBy, status: 'Running', matchedCount: 0, mismatchCount: 0 });
+  runReconciliation: ({ clientId, clientYearId, initiatedBy, config = {}, preset }) => {
+    const ruleConfig = resolveRuleConfig(clientId, clientYearId, { ...(config || {}), ...(preset ? { preset } : {}) });
+    const run = createEntity({
+      clientId,
+      clientYearId,
+      initiatedBy,
+      status: 'Running',
+      stage: 'Normalizing',
+      progress: 5,
+      matchedCount: 0,
+      mismatchCount: 0,
+      partialCount: 0,
+      needsReviewCount: 0,
+      ruleConfig
+    });
     db.reconciliationRuns.push(run);
+    pushAudit(initiatedBy, 'RECONCILIATION_RUN_CREATED', 'ReconciliationRun', run.id, null, run, {
+      reconciliationRunId: run.id, clientId, clientYearId
+    });
 
-    const set26 = db.form26asRecords.filter((r) => r.clientId === clientId && r.clientYearId === clientYearId);
-    const setBooks = db.booksRecords.filter((r) => r.clientId === clientId && r.clientYearId === clientYearId);
+    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, ruleConfig);
+    run.total26Rows = set26.length;
+    run.totalBooksRows = setBooks.length;
+    run.stage = 'Blocking';
+    run.progress = 20;
+
+    const used26 = new Set();
+    const usedBooks = new Set();
+    const matches = [];
+    const gaps = [];
+
+    const duplicates26 = detectPossibleDuplicate(set26);
+    const duplicatesBooks = detectPossibleDuplicate(setBooks);
+
+    run.stage = 'Scoring';
+    run.progress = 35;
+
+    function makeCombination(rows, size) {
+      const out = [];
+      function walk(start, path) {
+        if (path.length === size) {
+          out.push([...path]);
+          return;
+        }
+        for (let i = start; i < rows.length; i += 1) {
+          path.push(rows[i]);
+          walk(i + 1, path);
+          path.pop();
+        }
+      }
+      walk(0, []);
+      return out;
+    }
 
     for (const a of set26) {
-      let best = null;
-      let bestScore = 0;
-      for (const b of setBooks) {
-        const s = scoreMatch(a, b, tolerance, dateRangeDays);
-        if (s > bestScore) {
-          best = b;
-          bestScore = s;
+      if (used26.has(a.id)) continue;
+      const candidateRows = blockCandidates(a, setBooks.filter((b) => !usedBooks.has(b.id)), ruleConfig);
+      const scored = candidateRows.map((b) => {
+        const scoreResult = scoreMatch(a, b, ruleConfig);
+        return {
+          book: b,
+          scoreResult,
+          breakdown: scoreResult.breakdown,
+          ambiguity: candidateRows.length
+        };
+      });
+      scored.sort((left, right) => {
+        if (right.scoreResult.confidence !== left.scoreResult.confidence) return right.scoreResult.confidence - left.scoreResult.confidence;
+        return compareCandidates(left, right);
+      });
+
+      let best = scored[0] || null;
+      let groupedSelection = null;
+
+      if (ruleConfig.enableGroupedMatching && (!best || best.scoreResult.confidence < ruleConfig.partialThreshold)) {
+        const groupedCandidates = candidateRows.slice(0, 6);
+        const comboSizes = [2, 3];
+        for (const size of comboSizes) {
+          if (groupedCandidates.length < size) continue;
+          const combos = makeCombination(groupedCandidates, size);
+          for (const combo of combos) {
+            const grouped = scoreGroupedRecords([a], combo, ruleConfig);
+            if (!groupedSelection || grouped.score.confidence > groupedSelection.score.score.confidence) {
+              groupedSelection = { combo, score: grouped };
+            }
+          }
         }
       }
 
-      const status = classifyStatus(bestScore, a, best);
-      const match = createEntity({
-        runId: run.id,
-        form26asRecordId: a.id,
-        booksRecordId: best?.id,
-        confidence: bestScore,
-        matchingType: bestScore >= 85 ? 'Exact match' : bestScore >= 60 ? 'Partial match' : 'Needs manual match',
-        status,
-        trace: `PAN:${a.pan} TAN:${a.tan} SECTION:${a.section}`
-      });
-      db.matchResults.push(match);
-
-      if (status === 'Matched') run.matchedCount += 1;
-      else {
-        run.mismatchCount += 1;
-        const absGap = Math.abs((a.tdsDeducted || 0) - (best?.tdsDeducted || 0));
-        db.mismatches.push(createEntity({
+      const useGrouped = !!(groupedSelection && groupedSelection.score.score.confidence >= ruleConfig.partialThreshold && (!best || groupedSelection.score.score.confidence > best.scoreResult.confidence));
+      if (useGrouped) {
+        const groupedStatus = groupedSelection.score.score.confidence >= ruleConfig.matchThreshold ? 'Matched' : 'Partial';
+        groupedSelection.combo.forEach((book) => usedBooks.add(book.id));
+        used26.add(a.id);
+        const tieReason = 'Grouped amount/TDS alignment';
+        const match = createEntity({
           runId: run.id,
-          type: status,
+          form26asRecordId: a.id,
+          booksRecordId: groupedSelection.combo[0].id,
+          form26asRecordIds: [a.id],
+          booksRecordIds: groupedSelection.combo.map((x) => x.id),
+          matchType: 'One-to-Many',
+          status: groupedStatus,
+          confidence: groupedSelection.score.score.confidence,
+          finalScore: groupedSelection.score.score.finalScore,
+          scoreBreakdown: groupedSelection.score.score.breakdown,
+          matchReasonCodes: groupedSelection.score.score.reasonCodes,
+          explanation: buildMatchExplanation('One-to-Many', groupedSelection.score.score, tieReason),
+          tieBreakReason: tieReason,
+          amountDelta: Number(Math.abs(groupedSelection.score.sum26Gross - groupedSelection.score.sumBooksGross).toFixed(2)),
+          tdsDelta: Number(Math.abs(groupedSelection.score.sum26Tds - groupedSelection.score.sumBooksTds).toFixed(2)),
+          dateDeltaDays: groupedSelection.score.score.breakdown.dateDeltaDays
+        });
+        matches.push(match);
+        db.matchResults.push(match);
+        pushAudit(initiatedBy, 'MATCH_CREATED', 'MatchResult', match.id, null, match, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
+        pushAudit(initiatedBy, 'MATCH_SCORE_CALCULATED', 'MatchResult', match.id, null, match.scoreBreakdown, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
+        continue;
+      }
+
+      if (best) {
+        const status = classifyStatus(best.scoreResult, a, best.book, ruleConfig);
+        const secondBest = scored[1] || null;
+        const tieReason = tieBreakReason(best, secondBest);
+        const match = createEntity({
+          runId: run.id,
+          form26asRecordId: a.id,
+          booksRecordId: best.book.id,
+          form26asRecordIds: [a.id],
+          booksRecordIds: [best.book.id],
+          matchType: 'One-to-One',
           status,
-          riskLevel: riskFromStatus(status, absGap),
-          description: `${status} detected for ${a.deductorName}`,
-          reviewed: false,
-          ignored: false
-        }));
+          confidence: best.scoreResult.confidence,
+          finalScore: best.scoreResult.finalScore,
+          scoreBreakdown: best.scoreResult.breakdown,
+          matchReasonCodes: best.scoreResult.reasonCodes,
+          explanation: buildMatchExplanation('One-to-One', best.scoreResult, tieReason),
+          tieBreakReason: tieReason,
+          amountDelta: best.scoreResult.breakdown.amountDelta,
+          tdsDelta: best.scoreResult.breakdown.tdsDelta,
+          dateDeltaDays: best.scoreResult.breakdown.dateDeltaDays
+        });
+        matches.push(match);
+        db.matchResults.push(match);
+        if (status === 'Matched' || status === 'Partial') {
+          used26.add(a.id);
+          usedBooks.add(best.book.id);
+        }
+        pushAudit(initiatedBy, 'MATCH_CREATED', 'MatchResult', match.id, null, match, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
+        pushAudit(initiatedBy, 'MATCH_SCORE_CALCULATED', 'MatchResult', match.id, null, match.scoreBreakdown, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
       }
     }
 
+    run.stage = 'Group Matching';
+    run.progress = 55;
+
+    if (ruleConfig.enableGroupedMatching) {
+      const remainingBooks = setBooks.filter((b) => !usedBooks.has(b.id));
+      for (const book of remainingBooks) {
+        const remaining26 = set26.filter((row) => !used26.has(row.id));
+        const compatible = remaining26
+          .map((row) => ({ row, score: scoreMatch(row, book, ruleConfig) }))
+          .filter((item) => item.score.confidence >= ruleConfig.partialThreshold * 0.6)
+          .sort((a, b) => b.score.confidence - a.score.confidence)
+          .slice(0, 5)
+          .map((x) => x.row);
+        if (compatible.length < 2) continue;
+        const combos = [...makeCombination(compatible, 2), ...makeCombination(compatible, 3)];
+        let bestGroup = null;
+        for (const combo of combos) {
+          const grouped = scoreGroupedRecords(combo, [book], ruleConfig);
+          if (!bestGroup || grouped.score.confidence > bestGroup.score.score.confidence) {
+            bestGroup = { combo, score: grouped };
+          }
+        }
+        if (!bestGroup || bestGroup.score.score.confidence < ruleConfig.partialThreshold) continue;
+        const status = bestGroup.score.score.confidence >= ruleConfig.matchThreshold ? 'Matched' : 'Partial';
+        bestGroup.combo.forEach((row) => used26.add(row.id));
+        usedBooks.add(book.id);
+        const match = createEntity({
+          runId: run.id,
+          form26asRecordId: bestGroup.combo[0].id,
+          booksRecordId: book.id,
+          form26asRecordIds: bestGroup.combo.map((x) => x.id),
+          booksRecordIds: [book.id],
+          matchType: 'Many-to-One',
+          status,
+          confidence: bestGroup.score.score.confidence,
+          finalScore: bestGroup.score.score.finalScore,
+          scoreBreakdown: bestGroup.score.score.breakdown,
+          matchReasonCodes: bestGroup.score.score.reasonCodes,
+          explanation: buildMatchExplanation('Many-to-One', bestGroup.score.score, 'Grouped amount/TDS alignment'),
+          tieBreakReason: 'Grouped amount/TDS alignment',
+          amountDelta: Number(Math.abs(bestGroup.score.sum26Gross - bestGroup.score.sumBooksGross).toFixed(2)),
+          tdsDelta: Number(Math.abs(bestGroup.score.sum26Tds - bestGroup.score.sumBooksTds).toFixed(2)),
+          dateDeltaDays: bestGroup.score.score.breakdown.dateDeltaDays
+        });
+        matches.push(match);
+        db.matchResults.push(match);
+        pushAudit(initiatedBy, 'MATCH_CREATED', 'MatchResult', match.id, null, match, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
+        pushAudit(initiatedBy, 'MATCH_SCORE_CALCULATED', 'MatchResult', match.id, null, match.scoreBreakdown, {
+          reconciliationRunId: run.id, clientId, clientYearId
+        });
+      }
+    }
+
+    run.stage = 'Gap Classification';
+    run.progress = 75;
+
+    const unmatched26 = set26.filter((a) => !used26.has(a.id));
+    const unmatchedBooks = setBooks.filter((b) => !usedBooks.has(b.id));
+    const matchesNeedingReview = matches.filter((m) => !['Matched', 'Partial'].includes(m.status));
+
+    for (const match of matchesNeedingReview) {
+      const aRows = set26.filter((row) => (match.form26asRecordIds || []).includes(row.id));
+      const bRows = setBooks.filter((row) => (match.booksRecordIds || []).includes(row.id));
+      const risk = riskFromStatus(match.status, Math.abs(match.tdsDelta || 0));
+      gaps.push(createEntity(buildGapRecord({
+        runId: run.id,
+        status: match.status === 'Needs Review' && match.confidence < 35 ? 'Low Confidence Match' : match.status,
+        riskLevel: risk,
+        description: match.explanation,
+        aRows,
+        bRows,
+        scoreResult: {
+          breakdown: match.scoreBreakdown,
+          confidence: match.confidence,
+          reasonCodes: match.matchReasonCodes
+        },
+        suggestedAction: 'Review score breakdown and either confirm or override match'
+      })));
+    }
+
+    unmatched26.forEach((row) => {
+      const gapType = duplicates26.has(`${row.pan}|${row.tan}|${row.section}|${row.date}|${row.grossAmount}|${row.tdsAmount}`) ? 'Duplicate Entry' : 'Missing Books';
+      gaps.push(createEntity(buildGapRecord({
+        runId: run.id,
+        status: gapType,
+        riskLevel: riskFromStatus(gapType, Math.abs(row.tdsAmount || 0)),
+        description: `${gapType} for ${row.name || row.id}`,
+        aRows: [row],
+        bRows: [],
+        scoreResult: null,
+        suggestedAction: gapType === 'Duplicate Entry' ? 'Verify duplicate and keep only valid entry' : 'Upload or map missing Books entry'
+      })));
+    });
+
+    unmatchedBooks.forEach((row) => {
+      const gapType = duplicatesBooks.has(`${row.pan}|${row.tan}|${row.section}|${row.date}|${row.grossAmount}|${row.tdsAmount}`) ? 'Duplicate Entry' : 'Missing 26AS';
+      gaps.push(createEntity(buildGapRecord({
+        runId: run.id,
+        status: gapType,
+        riskLevel: riskFromStatus(gapType, Math.abs(row.tdsAmount || 0)),
+        description: `${gapType} for ${row.name || row.id}`,
+        aRows: [],
+        bRows: [row],
+        scoreResult: null,
+        suggestedAction: gapType === 'Duplicate Entry' ? 'Verify duplicate and keep only valid entry' : 'Validate 26AS import/source sync for missing counterpart'
+      })));
+    });
+
+    db.mismatches.push(...gaps);
+    gaps.forEach((gap) => {
+      pushAudit(initiatedBy, 'MISMATCH_CREATED', 'Mismatch', gap.id, null, gap, {
+        reconciliationRunId: run.id, clientId, clientYearId
+      });
+    });
+
+    const summary = summarizeRun({
+      matches,
+      mismatches: gaps,
+      total26: set26.length,
+      totalBooks: setBooks.length
+    });
+    run.matchedCount = summary.matchedCount;
+    run.partialCount = summary.partialCount;
+    run.needsReviewCount = summary.needsReviewCount;
+    run.mismatchCount = gaps.length;
+    run.missingBooksCount = summary.missingBooksCount;
+    run.missing26ASCount = summary.missing26ASCount;
+    run.groupedMatchCount = summary.groupedMatchCount;
+    run.totalMismatchValue = summary.totalMismatchValue;
+    run.matchPercentage = summary.matchPercentage;
+
+    run.stage = 'Tax Impact';
+    run.progress = 90;
+    const taxImpact = service.computeTaxImpact({ clientId, clientYearId, runId: run.id, initiatedBy });
+    run.taxImpactSummaryId = taxImpact.id;
+
+    run.stage = 'Report Ready';
+    run.progress = 100;
     run.status = 'Completed';
     run.updatedAt = new Date().toISOString();
-    pushAudit(initiatedBy, 'RUN_RECON', 'ReconciliationRun', run.id, null, run);
+    pushAudit(initiatedBy, 'RUN_RECON', 'ReconciliationRun', run.id, null, run, {
+      reconciliationRunId: run.id, clientId, clientYearId
+    });
     return run;
   },
-  computeTaxImpact: ({ clientId, clientYearId }) => {
-    const rows26 = db.form26asRecords.filter((x) => x.clientId === clientId && x.clientYearId === clientYearId);
-    const rowsBooks = db.booksRecords.filter((x) => x.clientId === clientId && x.clientYearId === clientYearId);
+  computeTaxImpact: ({ clientId, clientYearId, runId, initiatedBy = 'system' }) => {
+    const ruleConfig = resolveRuleConfig(clientId, clientYearId, {});
+    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, ruleConfig);
+    const run = runId
+      ? db.reconciliationRuns.find((item) => item.id === runId)
+      : [...db.reconciliationRuns].reverse().find((item) =>
+        String(item.clientId || '') === String(clientId || '')
+          && String(item.clientYearId || '') === String(clientYearId || '')
+      );
+    const scopedMatches = run ? db.matchResults.filter((item) => item.runId === run.id) : [];
+    const scopedGaps = run ? db.mismatches.filter((item) => item.runId === run.id) : [];
+    const by26Id = new Map(set26.map((row) => [row.id, row]));
+    const byBooksId = new Map(setBooks.map((row) => [row.id, row]));
 
-    const total26AS = rows26.reduce((a, b) => a + (b.tdsDeducted || 0), 0);
-    const totalBooks = rowsBooks.reduce((a, b) => a + (b.tdsDeducted || 0), 0);
-    const blockedTds = Math.max(0, total26AS - totalBooks);
-    const claimableTds = Math.min(total26AS, totalBooks);
-    const nonClaimableTds = blockedTds;
-    const incomeMismatchValue = Math.abs(total26AS - totalBooks);
-    const riskScore = incomeMismatchValue > 100000 ? 90 : incomeMismatchValue > 25000 ? 70 : incomeMismatchValue > 5000 ? 40 : 20;
+    const total26AS = set26.reduce((sum, row) => sum + (row.tdsAmount || 0), 0);
+    const totalBooks = setBooks.reduce((sum, row) => sum + (row.tdsAmount || 0), 0);
+
+    const rowLevel = [];
+    let claimableTds = 0;
+    let blockedTds = 0;
+
+    scopedMatches.forEach((match) => {
+      const aRows = (match.form26asRecordIds || (match.form26asRecordId ? [match.form26asRecordId] : [])).map((id) => by26Id.get(id)).filter(Boolean);
+      const bRows = (match.booksRecordIds || (match.booksRecordId ? [match.booksRecordId] : [])).map((id) => byBooksId.get(id)).filter(Boolean);
+      const aTds = aRows.reduce((sum, row) => sum + (row.tdsAmount || 0), 0);
+      const bTds = bRows.reduce((sum, row) => sum + (row.tdsAmount || 0), 0);
+      const claimable = ['Matched', 'Partial'].includes(match.status) ? Math.min(aTds, bTds) : 0;
+      const blocked = Math.max(0, aTds - claimable);
+      claimableTds += claimable;
+      blockedTds += blocked;
+      rowLevel.push({
+        runId: run?.id || null,
+        matchId: match.id,
+        status: match.status,
+        gapType: ['Matched', 'Partial'].includes(match.status) ? 'Aligned' : match.status,
+        linked26ASRows: aRows.map((row) => row.id),
+        linkedBooksRows: bRows.map((row) => row.id),
+        row26Tds: Number(aTds.toFixed(2)),
+        rowBooksTds: Number(bTds.toFixed(2)),
+        claimableTds: Number(claimable.toFixed(2)),
+        blockedTds: Number(blocked.toFixed(2)),
+        blockedReason: blocked > 0 ? `Unmatched/under-matched TDS for status ${match.status}` : 'Fully claimable'
+      });
+    });
+
+    scopedGaps.forEach((gap) => {
+      if (!gap.linked26ASRows?.length) return;
+      const aTds = (gap.linked26ASRows || []).map((id) => by26Id.get(id)).filter(Boolean).reduce((sum, row) => sum + (row.tdsAmount || 0), 0);
+      if (!aTds) return;
+      blockedTds += aTds;
+      rowLevel.push({
+        runId: run?.id || null,
+        matchId: null,
+        status: 'Gap',
+        gapType: gap.gapType || gap.type || 'Needs Review',
+        linked26ASRows: gap.linked26ASRows || [],
+        linkedBooksRows: gap.linkedBooksRows || [],
+        row26Tds: Number(aTds.toFixed(2)),
+        rowBooksTds: 0,
+        claimableTds: 0,
+        blockedTds: Number(aTds.toFixed(2)),
+        blockedReason: gap.rootCause || 'Gap unresolved'
+      });
+    });
+
+    const gapTypeImpact = {};
+    scopedGaps.forEach((gap) => {
+      const key = gap.gapType || gap.type || 'Needs Review';
+      if (!gapTypeImpact[key]) gapTypeImpact[key] = { gapType: key, financialImpact: 0, tdsImpact: 0, count: 0 };
+      gapTypeImpact[key].financialImpact += Number(gap.financialImpact || 0);
+      gapTypeImpact[key].tdsImpact += Number(gap.tdsImpact || 0);
+      gapTypeImpact[key].count += 1;
+    });
+
+    const deductorWise = {};
+    const sectionWise = {};
+    rowLevel.forEach((item) => {
+      if (!item.blockedTds) return;
+      const sourceRows = (item.linked26ASRows || []).map((id) => by26Id.get(id)).filter(Boolean);
+      sourceRows.forEach((row) => {
+        const name = row.name || '-';
+        const sec = row.section || '-';
+        deductorWise[name] = Number((Number(deductorWise[name] || 0) + (item.blockedTds / Math.max(sourceRows.length, 1))).toFixed(2));
+        sectionWise[sec] = Number((Number(sectionWise[sec] || 0) + (item.blockedTds / Math.max(sourceRows.length, 1))).toFixed(2));
+      });
+    });
+
+    const mismatchValue = Math.abs(total26AS - totalBooks);
+    const blockedRatio = total26AS > 0 ? (blockedTds / total26AS) : 0;
+    const riskScore = Math.min(100, Number((blockedRatio * 100 * 0.55 + (mismatchValue > 0 ? Math.min(45, mismatchValue / 2500) : 0)).toFixed(2)));
     const riskLevel = riskScore >= 85 ? 'Critical' : riskScore >= 65 ? 'High' : riskScore >= 35 ? 'Medium' : 'Low';
+    const riskDrivers = [
+      { driver: 'Blocked TDS Ratio', value: Number((blockedRatio * 100).toFixed(2)), weight: 0.55 },
+      { driver: 'Mismatch Value', value: Number(mismatchValue.toFixed(2)), weight: 0.45 },
+      { driver: 'Open Gap Count', value: scopedGaps.filter((gap) => (gap.workflowStatus || gap.status) !== 'Resolved').length, weight: 0.25 }
+    ];
 
     const item = createEntity({
       clientId,
       clientYearId,
-      total26AS,
-      totalBooks,
-      claimableTds,
-      nonClaimableTds,
-      blockedTds,
-      incomeMismatchValue,
-      refundImpact: claimableTds * 0.12,
-      demandRisk: blockedTds * 0.2,
-      noticeRisk: riskScore,
-      underClaimRisk: blockedTds * 0.15,
-      overClaimRisk: Math.max(0, totalBooks - total26AS) * 0.1,
+      reconciliationRunId: run?.id || null,
+      total26AS: Number(total26AS.toFixed(2)),
+      totalBooks: Number(totalBooks.toFixed(2)),
+      claimableTds: Number(claimableTds.toFixed(2)),
+      blockedTds: Number(blockedTds.toFixed(2)),
+      nonClaimableTds: Number(blockedTds.toFixed(2)),
+      incomeMismatchValue: Number(mismatchValue.toFixed(2)),
+      rowLevelClaimableTDS: rowLevel.map((row) => ({
+        matchId: row.matchId,
+        claimableTds: row.claimableTds
+      })),
+      rowLevelBlockedTDS: rowLevel.map((row) => ({
+        matchId: row.matchId,
+        blockedTds: row.blockedTds,
+        blockedReason: row.blockedReason
+      })),
+      gapTypeImpact: Object.values(gapTypeImpact),
+      deductorWiseBlockedTDS: Object.entries(deductorWise).map(([name, value]) => ({ deductor: name, blockedTds: value })),
+      sectionWiseBlockedTDS: Object.entries(sectionWise).map(([section, value]) => ({ section, blockedTds: value })),
+      riskDrivers,
+      riskScoreExplanation: `Risk score ${riskScore} derived from blocked ratio and mismatch value`,
       clientRiskScore: riskScore,
-      riskLevel
+      riskLevel,
+      traceRows: rowLevel
     });
     db.taxImpactSummaries.push(item);
+    pushAudit(initiatedBy, 'TAX_IMPACT_CALCULATED', 'TaxImpactSummary', item.id, null, item, {
+      reconciliationRunId: run?.id || null, clientId, clientYearId
+    });
     return item;
+  },
+  listReconciliationRuns: ({ clientId, clientYearId } = {}) => {
+    return [...db.reconciliationRuns]
+      .filter((run) => !clientId || String(run.clientId || '') === String(clientId))
+      .filter((run) => !clientYearId || String(run.clientYearId || '') === String(clientYearId))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  },
+  getReconciliationResults: (runId) => {
+    const run = db.reconciliationRuns.find((item) => item.id === runId);
+    if (!run) throw new Error('Reconciliation run not found');
+    const matches = db.matchResults.filter((item) => item.runId === runId);
+    const mismatches = db.mismatches.filter((item) => item.runId === runId);
+    return { run, matches, mismatches };
+  },
+  getReconciliationMetrics: (runId) => {
+    const run = db.reconciliationRuns.find((item) => item.id === runId);
+    if (!run) throw new Error('Reconciliation run not found');
+    const matches = db.matchResults.filter((item) => item.runId === runId);
+    const mismatches = db.mismatches.filter((item) => item.runId === runId);
+    const summary = summarizeRun({
+      matches,
+      mismatches,
+      total26: Number(run.total26Rows || 0),
+      totalBooks: Number(run.totalBooksRows || 0)
+    });
+    const taxImpact = run.taxImpactSummaryId ? db.taxImpactSummaries.find((item) => item.id === run.taxImpactSummaryId) : null;
+    return { ...summary, run, taxImpact };
+  },
+  saveRuleConfig: ({ clientId, clientYearId, config, active = true, actorId = 'system' }) => {
+    const normalized = createRuleConfig(config || {});
+    const existing = db.reconciliationRuleConfigs.find((item) =>
+      String(item.clientId || '') === String(clientId || '')
+        && String(item.clientYearId || '') === String(clientYearId || '')
+    );
+    if (existing) {
+      const before = { ...existing };
+      existing.config = normalized;
+      existing.active = active;
+      existing.updatedAt = new Date().toISOString();
+      pushAudit(actorId, 'RULE_CONFIG_UPDATED', 'ReconciliationRuleConfig', existing.id, before, existing, {
+        clientId, clientYearId
+      });
+      return existing;
+    }
+    const created = createEntity({ clientId, clientYearId, config: normalized, active });
+    db.reconciliationRuleConfigs.push(created);
+    pushAudit(actorId, 'RULE_CONFIG_CREATED', 'ReconciliationRuleConfig', created.id, null, created, {
+      clientId, clientYearId
+    });
+    return created;
+  },
+  listRuleConfigs: () => db.reconciliationRuleConfigs,
+  getRuleConfig: ({ clientId, clientYearId }) => {
+    return resolveRuleConfig(clientId, clientYearId, {});
+  },
+  saveFieldMapping: ({ clientId, clientYearId, mapping, actorId = 'system' }) => {
+    const defaultMapping = {
+      panToPartyPan: 'pan -> party_pan',
+      tanToPartyTan: 'tan -> party_tan',
+      sectionToBooksSection: 'section_code -> section/classification',
+      deductorToParty: 'deductor_name -> party_name',
+      grossToInvoiceAmount: 'amount_paid_or_credited -> total_invoice_amount',
+      tdsToPayableReceivable: 'tds_deducted -> tds_payable_amount/tds_receivable_amount',
+      dateToAccountingInvoiceDate: 'transaction_date -> accounting_date/invoice_date'
+    };
+    const payload = { ...defaultMapping, ...(mapping || {}) };
+    const existing = db.fieldMappings.find((item) =>
+      String(item.clientId || '') === String(clientId || '')
+        && String(item.clientYearId || '') === String(clientYearId || '')
+    );
+    if (existing) {
+      const before = { ...existing };
+      existing.mapping = payload;
+      existing.updatedAt = new Date().toISOString();
+      pushAudit(actorId, 'FIELD_MAPPING_UPDATED', 'FieldMapping', existing.id, before, existing, { clientId, clientYearId });
+      return existing;
+    }
+    const created = createEntity({ clientId, clientYearId, mapping: payload });
+    db.fieldMappings.push(created);
+    pushAudit(actorId, 'FIELD_MAPPING_CREATED', 'FieldMapping', created.id, null, created, { clientId, clientYearId });
+    return created;
+  },
+  getFieldMapping: ({ clientId, clientYearId }) => {
+    const existing = db.fieldMappings.find((item) =>
+      String(item.clientId || '') === String(clientId || '')
+        && String(item.clientYearId || '') === String(clientYearId || '')
+    );
+    if (existing) return existing.mapping;
+    return {
+      panToPartyPan: 'pan -> party_pan',
+      tanToPartyTan: 'tan -> party_tan',
+      sectionToBooksSection: 'section_code -> section/classification',
+      deductorToParty: 'deductor_name -> party_name',
+      grossToInvoiceAmount: 'amount_paid_or_credited -> total_invoice_amount',
+      tdsToPayableReceivable: 'tds_deducted -> tds_payable_amount/tds_receivable_amount',
+      dateToAccountingInvoiceDate: 'transaction_date -> accounting_date/invoice_date'
+    };
   },
   createForm26ASSyncSession: (input, actorId = 'system') => {
     const sourceType = input.portalType === 'TRACES' ? 'TRACES Portal' : 'Income Tax Portal';

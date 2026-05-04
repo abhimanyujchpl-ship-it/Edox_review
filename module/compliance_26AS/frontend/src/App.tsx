@@ -3,11 +3,20 @@ import { Card } from './components/Ui';
 import { screenRegistry } from './pages/screens';
 
 const modules = [
-  'Tax Hub','Portal Sync','Data Dock','Match Engine','Gap Finder','Tax Impact','Action Desk','Report Studio','Review Flow','Control Panel'
+  'Tax Hub','Data Dock','Match Engine','Gap Finder','Tax Impact','Action Desk','Report Studio','Review Flow','Control Panel'
+];
+const primaryNavScreens = [
+  'Match Engine',
+  'Gap Finder List',
+  'Tax Impact',
+  'Action Desk',
+  'Report Studio',
+  'Review Flow',
+  'Control Panel Settings'
 ];
 
 export function App() {
-  const [current, setCurrent] = useState('Tax Hub Dashboard');
+  const [current, setCurrent] = useState('Match Engine');
   const Screen = useMemo(() => screenRegistry[current], [current]);
 
   return (
@@ -19,7 +28,7 @@ export function App() {
           {modules.map((m) => <div key={m} className="module-chip">{m}</div>)}
         </div>
         <div className="nav">
-          {Object.keys(screenRegistry).map((name) => (
+          {primaryNavScreens.map((name) => (
             <button key={name} onClick={() => setCurrent(name)} className={current === name ? 'active' : ''}>{name}</button>
           ))}
         </div>
@@ -28,7 +37,7 @@ export function App() {
         <div className="hero">
           <h2>{current}</h2>
           <Card title="Quick Actions">
-            <div className="quick-row"><button>Run Match</button><button>Sync 26AS</button><button>Export Report</button></div>
+            <div className="quick-row"><button>Run Match</button><button>Export Report</button></div>
           </Card>
         </div>
         <Screen />

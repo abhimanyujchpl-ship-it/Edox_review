@@ -38,7 +38,12 @@ export const db = {
   form26ASSyncHistory: [],
   form26ASSyncSessions: [],
   portalCredentialVault: [],
-  portalAutomationRuns: []
+  portalAutomationRuns: [],
+  booksDataEntries: [],
+  booksUploadDrafts: [],
+  reconciliationRuleConfigs: [],
+  fieldMappings: [],
+  reportArtifacts: []
 };
 
 export const uid = () => crypto.randomUUID();
@@ -48,6 +53,19 @@ export function createEntity(payload) {
   return { id: uid(), createdAt: now(), updatedAt: now(), ...payload };
 }
 
-export function pushAudit(actorId, action, entityName, entityId, before, after) {
-  db.auditLogs.push(createEntity({ actorId: actorId || 'system', action, entityName, entityId, before, after }));
+export function pushAudit(actorId, action, entityName, entityId, before, after, meta = {}) {
+  db.auditLogs.push(createEntity({
+    actorId: actorId || 'system',
+    userId: actorId || 'system',
+    action,
+    entityName,
+    entityType: entityName,
+    entityId,
+    before,
+    after,
+    timestamp: now(),
+    reconciliationRunId: meta.reconciliationRunId || null,
+    clientId: meta.clientId || null,
+    clientYearId: meta.clientYearId || null
+  }));
 }

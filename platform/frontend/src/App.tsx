@@ -158,7 +158,6 @@ function AppRoutes() {
         <Route path="26as" element={<Navigate to="tax-hub" replace />} />
         <Route path="26as/tax-hub" element={<TaxLens26ASBridgePage />} />
         <Route path="26as/client-vault" element={<TaxLens26ASBridgePage />} />
-        <Route path="26as/portal-sync" element={<TaxLens26ASBridgePage />} />
         <Route path="26as/data-dock" element={<TaxLens26ASBridgePage />} />
         <Route path="26as/match-engine" element={<TaxLens26ASBridgePage />} />
         <Route path="26as/gap-finder" element={<TaxLens26ASBridgePage />} />

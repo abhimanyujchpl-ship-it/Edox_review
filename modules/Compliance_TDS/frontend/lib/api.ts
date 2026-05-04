@@ -182,11 +182,72 @@ export const tdsApi = {
     });
     return response.data;
   },
+  parseTracesFile: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/ingestion/traces/parse", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      })
+    ).data;
+  },
+  exportTracesXlsx: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/ingestion/traces/export/xlsx", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+        responseType: "blob",
+      })
+    ).data;
+  },
+  exportTracesCsv: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/ingestion/traces/export/csv", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+        responseType: "blob",
+      })
+    ).data;
+  },
+  saveParsedTraces: async (payload: {
+    upload_id?: string;
+    structured_data: Record<string, unknown>;
+    summary: Record<string, unknown>;
+    meta: { fy?: string; ay?: string; quarter?: string; return_type?: string; tan?: string };
+  }) => (await api.post("/compliance/tds/traces/save", payload)).data,
+  getLatestSavedTraces: async (params?: { fy?: string; ay?: string; quarter?: string; type?: string }) =>
+    (await api.get("/compliance/tds/traces/saved/latest", { params })).data,
+  getSavedTracesOptions: async () => (await api.get("/compliance/tds/traces/saved/options")).data,
+  exportTracesFromSaved: async (payload: {
+    structured_data?: Record<string, unknown>;
+    format: "xlsx" | "csv" | "pdf";
+    fy?: string;
+    ay?: string;
+    quarter?: string;
+    return_type?: string;
+  }) =>
+    (
+      await api.post("/compliance/tds/traces/export", payload, {
+        responseType: "blob",
+      })
+    ).data,
+  deleteSavedTraces: async (params: { fy: string; ay: string; quarter: string; return_type: string }) =>
+    (await api.delete("/compliance/tds/traces/saved", { params })).data,
+  getSavedTransactionOptions: async () => (await api.get("/compliance/tds/ingestion/transactions/saved/options")).data,
+  loadSavedTransactions: async (params?: { fy?: string; basis?: "accounting" | "invoice" | "both" }) =>
+    (await api.get("/compliance/tds/ingestion/transactions/saved", { params })).data,
+  deleteSavedTransactions: async (record_keys: string[]) =>
+    (await api.delete("/compliance/tds/ingestion/transactions/saved", { data: { record_keys } })).data,
   commitIngestion: async (
     ingestion_type: "transactions" | "ledger" | "traces",
     upload_id: string,
     rows: Record<string, unknown>[],
-  ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/commit`, { upload_id, rows })).data,
+    mode: "prompt" | "overwrite" | "append" = "prompt",
+  ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/commit`, { upload_id, rows, mode })).data,
+  downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces") =>
+    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/template`, { responseType: "blob" })).data,
   listIgnoredLedger: async () => (await api.get("/compliance/tds/ingestion/ledger/ignored")).data,
   listMaster: async (area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction", params?: { q?: string; status?: string }) =>
     (await api.get(`/compliance/tds/masters/${area}`, { params })).data,
@@ -204,6 +265,17 @@ export const tdsApi = {
     area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction",
     rows: Record<string, unknown>[],
   ) => (await api.post(`/compliance/tds/masters/${area}/upload-commit`, { rows })).data,
+  downloadDeducteeTemplate: async () =>
+    (await api.get("/compliance/tds/masters/deductee/template", { responseType: "blob" })).data,
+  uploadDeducteeFile: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/masters/deductee/upload-file", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+      })
+    ).data;
+  },
   runSystemValidation: async (module: string, stage: string, records: Record<string, unknown>[] = []) =>
     (await api.post("/compliance/tds/system-controls/validate", { module, stage, records })).data,
   validationErrors: async (params?: {
@@ -248,4 +320,37 @@ export const tdsApi = {
   }) => (await api.post("/compliance/tds/system-controls/exclusions/rules", payload)).data,
   applyExclusionOverride: async (record_key: string, include_record: boolean, reason: string) =>
     (await api.post("/compliance/tds/system-controls/exclusions/override", { record_key, include_record, reason })).data,
+  listDeductees: async (entity_id: number) =>
+    (await api.get("/compliance/tds/deductees", { params: { entity_id } })).data,
+  validateDeductees: async (
+    entity_id: number,
+    rows: Array<{
+      id?: number;
+      name: string;
+      pan: string;
+      residential_status: string;
+      person_status: string;
+      pan_validity_status: string;
+      last_pan_validation_date?: string;
+    }>,
+  ) => (await api.post("/compliance/tds/deductees/validate", { entity_id, rows })).data,
+  previewDeducteeUpload: async (entity_id: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/deductees/upload-preview", form, {
+        params: { entity_id },
+        headers: { "Content-Type": "multipart/form-data" },
+      })
+    ).data;
+  },
+  batchSaveDeductees: async (
+    entity_id: number,
+    payload: {
+      create: Array<Record<string, unknown>>;
+      update: Array<Record<string, unknown>>;
+      delete: Array<Record<string, unknown>>;
+      client_version?: string;
+    },
+  ) => (await api.post("/compliance/tds/deductees/batch-save", { entity_id, ...payload })).data,
 };

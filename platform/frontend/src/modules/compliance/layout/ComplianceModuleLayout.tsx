@@ -62,7 +62,6 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     icon: FileText,
     items: [
       { to: "/module/compliance/26as/tax-hub", label: "Tax Hub", icon: LayoutGrid },
-      { to: "/module/compliance/26as/portal-sync", label: "Portal Sync", icon: ReceiptIndianRupee },
       { to: "/module/compliance/26as/data-dock", label: "Data Dock", icon: BookOpen },
       { to: "/module/compliance/26as/match-engine", label: "Match Engine", icon: BookCheck },
       { to: "/module/compliance/26as/gap-finder", label: "Gap Finder", icon: Gavel },

@@ -14,13 +14,13 @@ export function Badge(props: { label: string; kind?: 'ok' | 'warn' | 'risk' | 'i
   return <span className={`badge ${props.kind || 'info'}`}>{props.label}</span>;
 }
 
-export function GridTable(props: { columns: string[]; rows: Array<Record<string, string | number>> }) {
+export function GridTable(props: { columns: string[]; rows: Array<Record<string, any>> }) {
   return (
     <div className="table-wrap table-scroll">
       <table>
         <thead><tr>{props.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
         <tbody>
-          {props.rows.map((r, i) => <tr key={i}>{props.columns.map((c) => <td key={c}>{r[c]}</td>)}</tr>)}
+          {props.rows.map((r, i) => <tr key={i} className={r.__rowClass || ''}>{props.columns.map((c) => <td key={c}>{r[c]}</td>)}</tr>)}
         </tbody>
       </table>
     </div>
