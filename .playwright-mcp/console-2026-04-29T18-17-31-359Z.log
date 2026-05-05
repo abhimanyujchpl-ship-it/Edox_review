@@ -1,0 +1,7 @@
+[     412ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 1080425ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[ 1080434ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/reports/compliance/undefined?financialYearId=undefined:0
+[ 1092982ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[ 1092992ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/reports/compliance/undefined?financialYearId=undefined:0
+[ 1122444ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[ 1122601ms] [ERROR] Failed to load resource: the server responded with a status of 500 (Internal Server Error) @ http://127.0.0.1:5013/api/compliance/gst/reports/compliance/undefined?financialYearId=undefined&company_id=4&_ts=1777487773804:0
