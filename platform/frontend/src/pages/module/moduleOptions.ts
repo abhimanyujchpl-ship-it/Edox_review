@@ -1,4 +1,4 @@
-import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList } from "lucide-react";
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -11,6 +11,13 @@ export type ModuleOption = {
 
 export const MODULE_OPTIONS: ModuleOption[] = [
   {
+    key: "admin",
+    label: "Admin",
+    to: "/module/admin",
+    icon: UserCog,
+    description: "User, masters, and license administration"
+  },
+  {
     key: "connectors",
     label: "Connectors",
     to: "/module/connectors",
@@ -22,7 +29,7 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     label: "Compliance",
     to: "/module/compliance",
     icon: ShieldCheck,
-    description: "GST and TDS workflows"
+    description: "Compliance and GST workflows"
   },
   {
     key: "finance-reporting",

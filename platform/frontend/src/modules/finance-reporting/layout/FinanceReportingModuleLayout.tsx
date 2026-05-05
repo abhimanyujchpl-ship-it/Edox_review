@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Landmark,
   LayoutGrid,
+  Table2,
   MapPinned,
   NotebookTabs,
   Search,
@@ -58,6 +59,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     icon: Wrench,
     items: [
       { to: "/module/finance-reporting/financials/trial-balance", label: "Trial Balance", icon: Calculator },
+      { to: "/module/finance-reporting/financials/cost-centres", label: "Cost Centres", icon: Table2 },
       { to: "/module/finance-reporting/financials/adjustments", label: "Adjustments", icon: ClipboardCheck },
       { to: "/module/finance-reporting/financials/mapping", label: "Mapping", icon: MapPinned },
       { to: "/module/finance-reporting/financials/schedules", label: "Schedules", icon: FileSpreadsheet },
@@ -74,7 +76,7 @@ export default function FinanceReportingModuleLayout() {
   return (
     <CompanyProvider>
       <ModuleShell
-        appTitle="EDOX SaaS"
+        appTitle="Edox"
         appSubtitle="Finance Reporting"
         moduleLabel="Finance Reporting"
         appIcon={financeIcon}

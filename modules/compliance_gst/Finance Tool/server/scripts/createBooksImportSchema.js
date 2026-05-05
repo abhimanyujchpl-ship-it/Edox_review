@@ -341,6 +341,8 @@ async function createBooksImportSchema() {
         id SERIAL PRIMARY KEY,
         batch_id INTEGER REFERENCES books_import_batches(id) ON DELETE CASCADE,
         user_id INTEGER REFERENCES users(id),
+        client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+        workspace_id INTEGER REFERENCES workspaces(id) ON DELETE SET NULL,
         
         action VARCHAR(50) NOT NULL,
         entity_type VARCHAR(30), -- 'staging_sales', 'staging_purchases', 'books_sales', 'books_purchases'
@@ -361,6 +363,33 @@ async function createBooksImportSchema() {
     await pool.query(`
       CREATE INDEX IF NOT EXISTS idx_audit_log_batch 
       ON books_import_audit_log(batch_id, created_at DESC);
+    `);
+    await pool.query(`
+      ALTER TABLE books_import_audit_log
+      ADD COLUMN IF NOT EXISTS client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL;
+    `);
+    await pool.query(`
+      ALTER TABLE books_import_audit_log
+      ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspaces(id) ON DELETE SET NULL;
+    `);
+    await pool.query(`
+      UPDATE books_import_audit_log al
+      SET client_id = b.client_id
+      FROM books_import_batches b
+      WHERE al.batch_id = b.id
+        AND al.client_id IS NULL;
+    `);
+    await pool.query(`
+      UPDATE books_import_audit_log al
+      SET workspace_id = c.workspace_id
+      FROM books_import_batches b
+      LEFT JOIN clients c ON c.id = b.client_id
+      WHERE al.batch_id = b.id
+        AND al.workspace_id IS NULL;
+    `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_audit_log_client_workspace
+      ON books_import_audit_log(client_id, workspace_id, created_at DESC);
     `);
 
     console.log('\n🎉 Books Import Schema created successfully!');

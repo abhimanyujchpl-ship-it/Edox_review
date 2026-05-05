@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
     DATABASE_POOL_SIZE: int = 3
     DATABASE_MAX_OVERFLOW: int = 2
+    DATABASE_POOL_TIMEOUT_SECONDS: int = 30
+    DATABASE_POOL_RECYCLE_SECONDS: int = 1800
     SECRET_KEY: str = "dev-only-change-me"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
@@ -20,6 +22,7 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     AGENT_SHARED_TOKEN: str = "change-me-agent-token"
     AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20
+    COLLECTOR_PUBLIC_API_BASE_URL: str = ""
     COMPLIANCE_TDS_BASE_URL: str = "http://127.0.0.1:3001/api"
     COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 120.0
     COMPLIANCE_TDS_GATEWAY_TOKEN: str = "change-me-tds-gateway-token"

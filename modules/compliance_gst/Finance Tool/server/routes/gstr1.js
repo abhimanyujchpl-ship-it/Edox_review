@@ -180,8 +180,9 @@ const parseGSTR1Json = (jsonData) => {
           
           records.push({
             invoice_type: 'B2B',
+            supplier_gstin: filerGstin,
             receiver_gstin: receiverGstin,
-            receiver_name: '', // Not available in JSON, will need lookup
+            receiver_name: receiverGstin || '',
             invoice_number: inv.inum || '',
             invoice_date: parseGSTDate(inv.idt),
             invoice_value: parseFloat(inv.val || 0),
@@ -205,6 +206,7 @@ const parseGSTR1Json = (jsonData) => {
     jsonData.b2cs.forEach((item) => {
       records.push({
         invoice_type: 'B2CS',
+        supplier_gstin: filerGstin,
         receiver_gstin: '',
         receiver_name: 'B2C Consumers',
         invoice_number: '',
@@ -242,6 +244,7 @@ const parseGSTR1Json = (jsonData) => {
           
           records.push({
             invoice_type: 'B2CL',
+            supplier_gstin: filerGstin,
             receiver_gstin: '',
             receiver_name: 'B2C Large Consumer',
             invoice_number: inv.inum || '',
@@ -285,8 +288,9 @@ const parseGSTR1Json = (jsonData) => {
           
           records.push({
             invoice_type: note.ntty === 'C' ? 'CDNR-C' : 'CDNR-D',
+            supplier_gstin: filerGstin,
             receiver_gstin: receiverGstin,
-            receiver_name: '',
+            receiver_name: receiverGstin || '',
             invoice_number: note.nt_num || '',
             invoice_date: parseGSTDate(note.nt_dt),
             invoice_value: parseFloat(note.val || 0),
@@ -322,6 +326,7 @@ const parseGSTR1Json = (jsonData) => {
       
       records.push({
         invoice_type: note.ntty === 'C' ? 'CDNUR-C' : 'CDNUR-D',
+        supplier_gstin: filerGstin,
         receiver_gstin: '',
         receiver_name: 'Unregistered',
         invoice_number: note.nt_num || '',
@@ -358,6 +363,7 @@ const parseGSTR1Json = (jsonData) => {
           
           records.push({
             invoice_type: 'EXP',
+            supplier_gstin: filerGstin,
             receiver_gstin: '',
             receiver_name: 'Export',
             invoice_number: inv.inum || '',
@@ -385,7 +391,14 @@ const parseGSTR1Json = (jsonData) => {
 const normalizeGSTR1B2B = (data) => {
   return data.map((row) => ({
     receiver_gstin: row['GSTIN/UIN of Recipient'] || row['GSTIN'] || row['gstin'] || '',
-    receiver_name: row['Receiver Name'] || row['Trade/Legal Name'] || row['Party Name'] || '',
+    receiver_name:
+      row['Receiver Name'] ||
+      row['Trade/Legal Name'] ||
+      row['Party Name'] ||
+      row['GSTIN/UIN of Recipient'] ||
+      row['GSTIN'] ||
+      row['gstin'] ||
+      '',
     invoice_number: row['Invoice Number'] || row['Invoice No'] || row['Inv No'] || '',
     invoice_date: row['Invoice Date'] || row['Inv Date'] || '',
     invoice_value: parseFloat(row['Invoice Value'] || row['Total Value'] || 0),
@@ -419,7 +432,7 @@ const normalizeGSTR1B2C = (data) => {
 const normalizeGSTR1CDNR = (data) => {
   return data.map((row) => ({
     receiver_gstin: row['GSTIN/UIN of Recipient'] || row['GSTIN'] || '',
-    receiver_name: row['Receiver Name'] || '',
+    receiver_name: row['Receiver Name'] || row['GSTIN/UIN of Recipient'] || row['GSTIN'] || '',
     invoice_number: row['Note Number'] || row['Credit/Debit Note No'] || '',
     invoice_date: row['Note Date'] || '',
     invoice_value: parseFloat(row['Note Value'] || 0),
@@ -439,13 +452,28 @@ router.get('/client/:clientId', async (req, res) => {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
 
-    const periodDateExpr = `COALESCE(to_date(return_period, 'MMYYYY'), invoice_date)`;
-    let query = `SELECT * FROM gstr1_data WHERE client_id = $1`;
+    const periodDateExpr = `COALESCE(to_date(g.return_period, 'MMYYYY'), g.invoice_date)`;
+    let query = `SELECT
+        g.*,
+        COALESCE(NULLIF(g.supplier_gstin, ''), NULLIF(cg.gstin, ''), NULLIF(c.gstin, '')) AS supplier_gstin_fallback,
+        COALESCE(
+          NULLIF(g.receiver_name, ''),
+          NULLIF(g.raw_data->>'receiver_name', ''),
+          NULLIF(g.raw_data->>'cname', ''),
+          NULLIF(g.raw_data->>'party_name', ''),
+          NULLIF(g.receiver_gstin, ''),
+          NULLIF(g.party_gstin, ''),
+          'Unregistered'
+        ) AS receiver_name_fallback
+      FROM gstr1_data g
+      LEFT JOIN client_gstins cg ON cg.id = g.gstin_id
+      LEFT JOIN clients c ON c.id = g.client_id
+      WHERE g.client_id = $1`;
     const params = [clientId];
 
     if (returnPeriod) {
       params.push(returnPeriod);
-      query += ` AND return_period = $${params.length}`;
+      query += ` AND g.return_period = $${params.length}`;
     }
 
     if (start_date) {
@@ -460,13 +488,13 @@ router.get('/client/:clientId', async (req, res) => {
 
     if (financialYearId) {
       params.push(financialYearId);
-      query += ` AND (financial_year_id = $${params.length} OR financial_year_id IS NULL)`;
+      query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
     }
 
     query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST, invoice_date DESC`;
 
     // Build summary query with same filters
-    let summaryQuery = `SELECT 
+    let summaryQuery = `SELECT
         invoice_type,
         COUNT(*) as count,
         SUM(taxable_value) as total_taxable,
@@ -474,13 +502,13 @@ router.get('/client/:clientId', async (req, res) => {
         SUM(cgst) as total_cgst,
         SUM(sgst) as total_sgst,
         SUM(cess) as total_cess
-       FROM gstr1_data 
-       WHERE client_id = $1`;
+       FROM gstr1_data g
+       WHERE g.client_id = $1`;
     const summaryParams = [clientId];
 
     if (returnPeriod) {
       summaryParams.push(returnPeriod);
-      summaryQuery += ` AND return_period = $${summaryParams.length}`;
+      summaryQuery += ` AND g.return_period = $${summaryParams.length}`;
     }
 
     if (start_date) {
@@ -495,7 +523,7 @@ router.get('/client/:clientId', async (req, res) => {
 
     if (financialYearId) {
       summaryParams.push(financialYearId);
-      summaryQuery += ` AND (financial_year_id = $${summaryParams.length} OR financial_year_id IS NULL)`;
+      summaryQuery += ` AND (g.financial_year_id = $${summaryParams.length} OR g.financial_year_id IS NULL)`;
     }
 
     summaryQuery += ` GROUP BY invoice_type`;
@@ -506,12 +534,29 @@ router.get('/client/:clientId', async (req, res) => {
       pool.query(summaryQuery, summaryParams)
     ]);
 
+    const records = data.rows.map((row) => {
+      const supplierGstin =
+        (typeof row.supplier_gstin === 'string' && row.supplier_gstin.trim()) ? row.supplier_gstin :
+        (typeof row.supplier_gstin_fallback === 'string' && row.supplier_gstin_fallback.trim()) ? row.supplier_gstin_fallback :
+        null;
+      const receiverName =
+        (typeof row.receiver_name === 'string' && row.receiver_name.trim()) ? row.receiver_name :
+        (typeof row.receiver_name_fallback === 'string' && row.receiver_name_fallback.trim()) ? row.receiver_name_fallback :
+        null;
+      const { supplier_gstin_fallback, receiver_name_fallback, ...rest } = row;
+      return {
+        ...rest,
+        supplier_gstin: supplierGstin,
+        receiver_name: receiverName,
+      };
+    });
+
     res.json({
       success: true,
       data: {
-        records: data.rows,
+        records,
         summary: summary.rows,
-        total: data.rowCount,
+        total: records.length,
       },
     });
   } catch (error) {

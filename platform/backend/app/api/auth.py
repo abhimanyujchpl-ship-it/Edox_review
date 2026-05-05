@@ -14,9 +14,11 @@ from app.core.auth_utils import (
     verify_password,
 )
 from app.core.database import get_db
+from app.core.license_access import list_user_workspaces, resolve_requested_workspace_id
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.user import GlobalUser, UserSession
 from app.schemas.auth import (
+    AccessibleLicenseOut,
     AuthUserOut,
     LoginRequest,
     LoginResponse,
@@ -36,8 +38,33 @@ def _normalize_username(value: str) -> str:
     return (value or "").strip()
 
 
-def _serialize_user(user: GlobalUser) -> AuthUserOut:
-    return AuthUserOut.model_validate(user)
+def _serialize_user(db: Session, user: GlobalUser, request: Request | None = None) -> AuthUserOut:
+    workspaces = list_user_workspaces(db, user.id)
+    workspace_ids = {workspace.id for workspace in workspaces}
+    requested_workspace_id = resolve_requested_workspace_id(request) if request else None
+    active_license_id = requested_workspace_id if requested_workspace_id in workspace_ids else None
+    if active_license_id is None and workspaces:
+        active_license_id = workspaces[0].id
+
+    accessible_licenses = [
+        AccessibleLicenseOut(
+            id=workspace.id,
+            license_name=workspace.license_name,
+            owner_username=workspace.owner_username,
+        )
+        for workspace in workspaces
+    ]
+
+    base = AuthUserOut.model_validate(user)
+    return base.model_copy(
+        update={
+            "has_license_access": bool(workspaces),
+            "license_count": len(workspaces),
+            "primary_license_name": workspaces[0].license_name if workspaces else None,
+            "active_license_id": active_license_id,
+            "accessible_licenses": accessible_licenses,
+        }
+    )
 
 
 def _create_session(db: Session, user: GlobalUser) -> tuple[str, datetime]:
@@ -95,16 +122,20 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
-        user=_serialize_user(user),
+        user=_serialize_user(db, user),
     )
 
 
 @router.get("/me", response_model=AuthUserOut)
-def me(current_user: LocalAuthUser = Depends(get_current_user), db: Session = Depends(get_db)) -> AuthUserOut:
+def me(
+    request: Request,
+    current_user: LocalAuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AuthUserOut:
     user = db.query(GlobalUser).filter(GlobalUser.id == current_user.id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return _serialize_user(user)
+    return _serialize_user(db, user, request=request)
 
 
 @router.post("/register", response_model=LoginResponse)
@@ -152,7 +183,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
-        user=_serialize_user(user),
+        user=_serialize_user(db, user),
     )
 
 

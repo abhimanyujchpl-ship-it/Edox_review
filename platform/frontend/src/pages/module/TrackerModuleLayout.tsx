@@ -100,7 +100,7 @@ export default function TrackerModuleLayout() {
 
   return (
     <ModuleShell
-      appTitle="EDOX SaaS"
+      appTitle="Edox"
       appSubtitle="Tracker"
       moduleLabel="Tracker"
       appIcon={trackerIcon}

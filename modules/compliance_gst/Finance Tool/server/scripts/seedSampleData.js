@@ -1,6 +1,17 @@
 const pool = require('../config/database');
 const bcrypt = require('bcryptjs');
 
+if (process.env.ALLOW_GST_SAMPLE_SEED !== 'true') {
+  console.error(
+    'Blocked sample seed run. Set ALLOW_GST_SAMPLE_SEED=true explicitly to run this script.'
+  );
+  process.exit(1);
+}
+if (String(process.env.NODE_ENV || '').toLowerCase() === 'production') {
+  console.error('Blocked sample seed run in production environment.');
+  process.exit(1);
+}
+
 async function seedSampleData() {
   console.log('🌱 Starting sample data seeding...\n');
 

@@ -5,7 +5,9 @@ param(
     [int]$GstPort = 5002,
     [int]$TrackerPort = 5101,
     [int]$StartupTimeoutSeconds = 60,
+    [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
+    [switch]$Watch,
     [ValidateSet("start", "dev")]
     [string]$TdsMode = "start",
     [ValidateSet("start", "dev")]
@@ -16,6 +18,14 @@ $ErrorActionPreference = "Stop"
 
 function Get-PidsByPort {
     param([int]$Port)
+    $connections = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPort -eq $Port }
+
+    if ($connections) {
+        return ($connections | Select-Object -ExpandProperty OwningProcess -Unique)
+    }
+
+    # Fallback for older environments where Get-NetTCPConnection is unavailable.
     $pids = @()
     $lines = netstat -ano -p tcp | Select-String "LISTENING"
     foreach ($line in $lines) {
@@ -65,6 +75,24 @@ function Assert-PortFree {
     }
 }
 
+function Wait-ForPortFree {
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds,
+        [string]$Name
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-PidsByPort -Port $Port).Count -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    throw "$Name port $Port did not clear within $TimeoutSeconds seconds."
+}
+
 function Wait-ForPort {
     param(
         [int]$Port,
@@ -100,6 +128,89 @@ function Get-EnvValueFromFile {
     return $value
 }
 
+function Read-DotEnvFile {
+    param([string]$Path)
+
+    $values = @{}
+    if (-not (Test-Path $Path)) {
+        return $values
+    }
+
+    foreach ($rawLine in Get-Content $Path) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith("#")) { continue }
+
+        $idx = $line.IndexOf("=")
+        if ($idx -lt 1) { continue }
+
+        $key = $line.Substring(0, $idx).Trim()
+        if (-not $key) { continue }
+
+        $value = $line.Substring($idx + 1).Trim()
+        if (
+            ($value.StartsWith('"') -and $value.EndsWith('"')) -or
+            ($value.StartsWith("'") -and $value.EndsWith("'"))
+        ) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+
+        $values[$key] = $value
+    }
+
+    return $values
+}
+
+function Invoke-WithProcessEnv {
+    param(
+        [hashtable]$Variables,
+        [scriptblock]$Action
+    )
+
+    $originalValues = @{}
+    foreach ($key in $Variables.Keys) {
+        $originalValues[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+        $value = $Variables[$key]
+        if ($null -eq $value -or $value -eq "") {
+            [Environment]::SetEnvironmentVariable($key, $null, "Process")
+        } else {
+            [Environment]::SetEnvironmentVariable($key, [string]$value, "Process")
+        }
+    }
+
+    try {
+        & $Action
+    } finally {
+        foreach ($key in $originalValues.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $originalValues[$key], "Process")
+        }
+    }
+}
+
+function Invoke-StepWithRetry {
+    param(
+        [scriptblock]$Action,
+        [string]$StepName,
+        [string]$FailureMessage,
+        [int]$MaxAttempts = 2,
+        [int]$RetryDelaySeconds = 2
+    )
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        & $Action
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+
+        if ($attempt -lt $MaxAttempts) {
+            Write-Warning "$StepName failed with exit code $LASTEXITCODE (attempt $attempt/$MaxAttempts). Retrying in $RetryDelaySeconds second(s)..."
+            Start-Sleep -Seconds $RetryDelaySeconds
+            continue
+        }
+
+        throw "$FailureMessage with exit code $LASTEXITCODE"
+    }
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
@@ -114,21 +225,24 @@ $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
 $trackerDir = Join-Path $repoRoot "modules\tracker\backend"
 $platformEnvFile = Join-Path $platformDir ".env"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
+$tdsPackageJson = Join-Path $tdsDir "package.json"
+$platformEnvPath = Join-Path $platformDir ".env"
+$platformEnv = Read-DotEnvFile -Path $platformEnvPath
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
 }
-if (-not (Test-Path $tdsDir)) {
-    throw "TDS backend path missing: $tdsDir"
-}
 $hasGstBackend = Test-Path $gstDir
 $hasTrackerBackend = Test-Path $trackerDir
+$hasTdsBackend = (Test-Path $tdsDir) -and (Test-Path $tdsPackageJson)
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
 
 if ($StopExisting) {
-    Stop-PortProcessIfRunning -Port $TdsPort -Reason "TDS backend restart"
+    if ($hasTdsBackend) {
+        Stop-PortProcessIfRunning -Port $TdsPort -Reason "TDS backend restart"
+    }
     if ($hasGstBackend) {
         Stop-PortProcessIfRunning -Port $GstPort -Reason "GST backend restart"
     }
@@ -136,9 +250,19 @@ if ($StopExisting) {
         Stop-PortProcessIfRunning -Port $TrackerPort -Reason "Tracker backend restart"
     }
     Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
+
+    if ($hasTdsBackend) {
+        Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Name "TDS backend"
+    }
+    if ($hasGstBackend) {
+        Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Name "GST backend"
+    }
+    Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
 }
 
-Assert-PortFree -Port $TdsPort -Label "TDS backend"
+if ($hasTdsBackend) {
+    Assert-PortFree -Port $TdsPort -Label "TDS backend"
+}
 if ($hasGstBackend) {
     Assert-PortFree -Port $GstPort -Label "GST backend"
 }
@@ -156,35 +280,54 @@ $platformErrLog = Join-Path $logsDir "platform_backend.err.log"
 $trackerOutLog = Join-Path $logsDir "tracker_backend.out.log"
 $trackerErrLog = Join-Path $logsDir "tracker_backend.err.log"
 
-Write-Host "Starting TDS backend from $tdsDir ..."
+if ($hasTdsBackend) {
+    Write-Host "Starting TDS backend from $tdsDir ..."
 
-if ($TdsMode -eq "start") {
-    Write-Host "Building TDS backend (npm run build) ..."
-    Push-Location $tdsDir
-    try {
-        & npm.cmd run build
-        if ($LASTEXITCODE -ne 0) {
-            throw "TDS build failed with exit code $LASTEXITCODE"
+    if ($TdsMode -eq "start") {
+        Write-Host "Generating Prisma client for TDS backend (npm run prisma:generate) ..."
+        Push-Location $tdsDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "TDS prisma generate" `
+                -FailureMessage "TDS prisma generate failed" `
+                -Action { & npm.cmd run prisma:generate }
+        } finally {
+            Pop-Location
         }
-    } finally {
-        Pop-Location
+
+        Write-Host "Building TDS backend (npm run build) ..."
+        Push-Location $tdsDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "TDS build" `
+                -FailureMessage "TDS build failed" `
+                -Action { & npm.cmd run build }
+        } finally {
+            Pop-Location
+        }
     }
+
+    $tdsProc = Start-Process `
+        -FilePath $(if ($TdsMode -eq "dev") { "npm.cmd" } else { "node" }) `
+        -ArgumentList $(if ($TdsMode -eq "dev") { @("run", "dev") } else { @("dist/src/server.js") }) `
+        -WorkingDirectory $tdsDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $tdsOutLog `
+        -RedirectStandardError $tdsErrLog `
+        -PassThru
+
+    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
+    (@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
+} else {
+    Write-Warning "No standalone TDS backend package found, skipping TDS startup. TDS routes are served by the platform backend."
 }
-
-$tdsProc = Start-Process `
-    -FilePath $(if ($TdsMode -eq "dev") { "npm.cmd" } else { "node" }) `
-    -ArgumentList $(if ($TdsMode -eq "dev") { @("run", "dev") } else { @("dist/src/server.js") }) `
-    -WorkingDirectory $tdsDir `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $tdsOutLog `
-    -RedirectStandardError $tdsErrLog `
-    -PassThru
-
-Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
-(@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
 
 if ($hasGstBackend) {
     Write-Host "Starting GST backend from $gstDir ..."
+    $previousDisableRedis = $env:DISABLE_REDIS
+    $previousDisableBullmq = $env:DISABLE_BULLMQ
+    $env:DISABLE_REDIS = "1"
+    $env:DISABLE_BULLMQ = "1"
     $gstProc = Start-Process `
         -FilePath $(if ($GstMode -eq "dev") { "npm.cmd" } else { "node" }) `
         -ArgumentList $(if ($GstMode -eq "dev") { @("run", "dev") } else { @("index.js") }) `
@@ -196,6 +339,16 @@ if ($hasGstBackend) {
 
     Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend"
     (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
+    if ($null -eq $previousDisableRedis) {
+        Remove-Item Env:DISABLE_REDIS -ErrorAction SilentlyContinue
+    } else {
+        $env:DISABLE_REDIS = $previousDisableRedis
+    }
+    if ($null -eq $previousDisableBullmq) {
+        Remove-Item Env:DISABLE_BULLMQ -ErrorAction SilentlyContinue
+    } else {
+        $env:DISABLE_BULLMQ = $previousDisableBullmq
+    }
 } else {
     Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
 }
@@ -249,7 +402,9 @@ Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "P
 
 Write-Host ""
 Write-Host "Backends are running:"
-Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
+if ($hasTdsBackend) {
+    Write-Host "- TDS backend:      http://$BindHost`:$TdsPort"
+}
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
@@ -259,7 +414,9 @@ if ($hasTrackerBackend) {
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
 Write-Host ""
 Write-Host "PID files:"
-Write-Host "- $tdsPidFile"
+if ($hasTdsBackend) {
+    Write-Host "- $tdsPidFile"
+}
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
 }
@@ -269,8 +426,10 @@ if ($hasTrackerBackend) {
 Write-Host "- $platformPidFile"
 Write-Host ""
 Write-Host "Logs:"
-Write-Host "- $tdsOutLog"
-Write-Host "- $tdsErrLog"
+if ($hasTdsBackend) {
+    Write-Host "- $tdsOutLog"
+    Write-Host "- $tdsErrLog"
+}
 if ($hasGstBackend) {
     Write-Host "- $gstOutLog"
     Write-Host "- $gstErrLog"
@@ -281,3 +440,31 @@ if ($hasTrackerBackend) {
 }
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"
+Write-Host ""
+Write-Host "Note: start-backends.ps1 launches services in background and returns to prompt."
+Write-Host "Use .\\stop-backends.ps1 to stop them."
+
+if ($Watch) {
+    if ($WatchIntervalSeconds -lt 1) {
+        $WatchIntervalSeconds = 1
+    }
+    Write-Host ""
+    Write-Host "Watching backend status every $WatchIntervalSeconds second(s). Press Ctrl+C to stop watching."
+    while ($true) {
+        $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+        $gstUp = $true
+        if ($hasGstBackend) {
+            $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
+        }
+        $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
+
+        $statusLine = "[{0}] TDS:{1} GST:{2} Platform:{3}" -f `
+            (Get-Date -Format "HH:mm:ss"), `
+            $(if ($tdsUp) { "UP" } else { "DOWN" }), `
+            $(if ($gstUp) { "UP" } else { "DOWN" }), `
+            $(if ($platformUp) { "UP" } else { "DOWN" })
+        Write-Host $statusLine
+
+        Start-Sleep -Seconds $WatchIntervalSeconds
+    }
+}
