@@ -26,8 +26,8 @@ export default function AuthShell({ title, description, badge, children, footer 
           "linear-gradient(135deg, #f5fbfa 0%, #eef6f6 45%, #f6f8ff 100%)",
       }}
     >
-      <div className="w-full max-w-6xl rounded-3xl border border-slate-200/70 bg-white/90 shadow-[0_30px_80px_-35px_rgba(15,23,42,0.35)] backdrop-blur-sm overflow-hidden">
-        <div className="grid lg:grid-cols-[1.1fr_1fr]">
+      <div className="w-full max-w-5xl rounded-3xl border border-slate-200/70 bg-white/90 shadow-[0_30px_80px_-35px_rgba(15,23,42,0.35)] backdrop-blur-sm overflow-hidden">
+        <div className="grid lg:grid-cols-[1fr_1fr]">
           <aside className="hidden lg:flex p-10 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 text-slate-100 flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-teal-300/35 bg-teal-300/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-teal-200">
@@ -49,18 +49,20 @@ export default function AuthShell({ title, description, badge, children, footer 
             </div>
           </aside>
 
-          <section className="p-6 sm:p-8 lg:p-10">
-            <div className="mb-6">
-              <p className="inline-flex rounded-full bg-teal-50 text-teal-700 border border-teal-200 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide">
-                {badge}
-              </p>
-              <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-slate-900">{title}</h1>
-              <p className="mt-2 text-sm text-slate-600">{description}</p>
+          <section className="p-6 sm:p-8 lg:p-10 lg:flex lg:justify-center">
+            <div className="w-full max-w-md">
+              <div className="mb-6">
+                <p className="inline-flex rounded-full bg-teal-50 text-teal-700 border border-teal-200 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide">
+                  {badge}
+                </p>
+                <h1 className="mt-3 text-2xl sm:text-3xl font-bold text-slate-900">{title}</h1>
+                <p className="mt-2 text-sm text-slate-600">{description}</p>
+              </div>
+
+              {children}
+
+              {footer && <div className="mt-6 border-t border-slate-100 pt-4">{footer}</div>}
             </div>
-
-            {children}
-
-            {footer && <div className="mt-6 border-t border-slate-100 pt-4">{footer}</div>}
           </section>
         </div>
       </div>
