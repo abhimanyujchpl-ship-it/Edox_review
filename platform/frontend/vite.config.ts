@@ -4,8 +4,12 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  resolve: {
+    // Ensure linked module source under ../../modules uses the app's dependency copies.
+    dedupe: ["react", "react-dom", "react-router-dom", "lucide-react", "xlsx"],
+  },
   optimizeDeps: {
-    include: ["react-router", "react-router-dom", "cookie"],
+    include: ["react-router", "react-router-dom", "cookie", "xlsx"],
   },
   build: {
     commonjsOptions: {
@@ -17,7 +21,7 @@ export default defineConfig({
     port: 5013,
     strictPort: true,
     fs: {
-      allow: ["..", "../../modules/Compliance_TDS", "../../module/compliance_26AS"]
+      allow: ["..", "../../modules/Compliance_TDS", "../../module/compliance_26AS", "../../modules/tracker"]
     },
     proxy: {
       "/api": {
