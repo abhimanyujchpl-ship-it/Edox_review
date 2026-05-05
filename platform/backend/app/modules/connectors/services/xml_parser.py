@@ -24,10 +24,13 @@ def _decimal(el, tag: str) -> Optional[Decimal]:
     if not val:
         return None
     val = val.replace(",", "")
-    # Tally sometimes puts negative sign or Dr/Cr
-    val = re.sub(r"[^\d.\-]", "", val)
+    # Parse only the first numeric token to avoid accidental concatenation when
+    # a field contains multiple unit expressions (for example "10 Nos = 9.875 Kg").
+    m = re.search(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)", val)
+    if not m:
+        return None
     try:
-        return Decimal(val)
+        return Decimal(m.group(0))
     except (InvalidOperation, ValueError):
         return None
 
@@ -42,9 +45,11 @@ def _decimal_any(el, tags: list[str]) -> Optional[Decimal]:
         if not val:
             continue
         val = val.replace(",", "")
-        val = re.sub(r"[^\d.\-]", "", val)
+        m = re.search(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)", val)
+        if not m:
+            continue
         try:
-            return Decimal(val)
+            return Decimal(m.group(0))
         except (InvalidOperation, ValueError):
             continue
     return None
@@ -75,23 +80,71 @@ def _text_list(el, list_tag: str) -> str:
 
 
 def _collect_inventory_entry_nodes(v) -> tuple[list[tuple[Any, str]], str]:
+    # Prefer explicit direction-bearing lists when available.
+    # Some Tally exports can expose multiple list flavors for the same voucher;
+    # selecting one source family prevents accidental mirror double counting.
+    in_nodes = list(v.iter("INVENTORYENTRIESIN.LIST"))
+    out_nodes = list(v.iter("INVENTORYENTRIESOUT.LIST"))
+    all_in_nodes = list(v.iter("ALLINVENTORYENTRIESIN.LIST"))
+    all_out_nodes = list(v.iter("ALLINVENTORYENTRIESOUT.LIST"))
+    all_nodes = list(v.iter("ALLINVENTORYENTRIES.LIST"))
+    standard_nodes = list(v.iter("INVENTORYENTRIES.LIST"))
+    inventory_alloc_nodes = list(v.iter("INVENTORYALLOCATIONS.LIST"))
+    stock_item_alloc_nodes = list(v.iter("STOCKITEMALLOCATIONS.LIST"))
+
     tagged_nodes: list[tuple[Any, str]] = []
-    variants = [
-        ("ALLINVENTORYENTRIES.LIST", "all"),
-        ("INVENTORYENTRIES.LIST", "standard"),
-        ("INVENTORYENTRIESOUT.LIST", "out"),
-        ("INVENTORYENTRIESIN.LIST", "in"),
-        ("ALLINVENTORYENTRIESOUT.LIST", "out"),
-        ("ALLINVENTORYENTRIESIN.LIST", "in"),
-    ]
     labels: list[str] = []
-    for tag, direction in variants:
-        nodes = list(v.iter(tag))
-        if not nodes:
-            continue
-        labels.append(tag)
-        tagged_nodes.extend((node, direction) for node in nodes)
-    return tagged_nodes, ", ".join(labels)
+
+    if in_nodes or out_nodes or all_in_nodes or all_out_nodes:
+        if in_nodes:
+            labels.append("INVENTORYENTRIESIN.LIST")
+            tagged_nodes.extend((node, "in") for node in in_nodes)
+        if out_nodes:
+            labels.append("INVENTORYENTRIESOUT.LIST")
+            tagged_nodes.extend((node, "out") for node in out_nodes)
+        if all_in_nodes:
+            labels.append("ALLINVENTORYENTRIESIN.LIST")
+            tagged_nodes.extend((node, "in") for node in all_in_nodes)
+        if all_out_nodes:
+            labels.append("ALLINVENTORYENTRIESOUT.LIST")
+            tagged_nodes.extend((node, "out") for node in all_out_nodes)
+        return tagged_nodes, ", ".join(labels)
+
+    if all_nodes:
+        return [(node, "all") for node in all_nodes], "ALLINVENTORYENTRIES.LIST"
+
+    if standard_nodes:
+        return [(node, "standard") for node in standard_nodes], "INVENTORYENTRIES.LIST"
+
+    # Voucher Register (legacy) exports can emit stock rows under
+    # INVENTORYALLOCATIONS.LIST / STOCKITEMALLOCATIONS.LIST instead of
+    # INVENTORYENTRIES*. Capture them as generic entries so downstream
+    # direction classification can still apply.
+    if inventory_alloc_nodes or stock_item_alloc_nodes:
+        tagged: list[tuple[Any, str]] = []
+        labels: list[str] = []
+        if inventory_alloc_nodes:
+            labels.append("INVENTORYALLOCATIONS.LIST")
+            tagged.extend((node, "all") for node in inventory_alloc_nodes)
+        if stock_item_alloc_nodes:
+            labels.append("STOCKITEMALLOCATIONS.LIST")
+            tagged.extend((node, "all") for node in stock_item_alloc_nodes)
+        return tagged, ", ".join(labels)
+
+    return [], ""
+
+
+def _direction_from_deemed_positive(inv) -> str | None:
+    # Tally emits directional hint even when entries are under ALL*/standard lists.
+    # For inventory rows: Yes => inward, No => outward.
+    raw = (_text(inv, "ISDEEMEDPOSITIVE") or _text(inv, "ISLASTDEEMEDPOSITIVE") or "").strip().lower()
+    if not raw:
+        return None
+    if raw in {"yes", "true", "1"}:
+        return "in"
+    if raw in {"no", "false", "0"}:
+        return "out"
+    return None
 
 
 def _extract_unit_from_qty_text(raw: str) -> str | None:
@@ -731,6 +784,9 @@ def parse_vouchers(xml_text: str) -> List[Dict[str, Any]]:
         inventory_entry_nodes, inv_source_label = _collect_inventory_entry_nodes(v)
 
         for inv, inventory_direction in inventory_entry_nodes:
+            derived_direction = inventory_direction
+            if derived_direction not in {"in", "out"}:
+                derived_direction = _direction_from_deemed_positive(inv) or inventory_direction
             qty_text = (
                 _text(inv, "ACTUALQTY")
                 or _text(inv, "BILLEDQTY")
@@ -779,7 +835,12 @@ def parse_vouchers(xml_text: str) -> List[Dict[str, Any]]:
                     "godown": godown_name or None,
                     "batch_name": batch_name or None,
                     "tracking_number": tracking_no or None,
-                    "extra": {"direction": inventory_direction or None, "source": inv.tag or None},
+                    "extra": {
+                        "direction": derived_direction or None,
+                        "source": inv.tag or None,
+                        "is_deemed_positive": (_text(inv, "ISDEEMEDPOSITIVE") or None),
+                        "is_last_deemed_positive": (_text(inv, "ISLASTDEEMEDPOSITIVE") or None),
+                    },
                 })
             # Extract ACCOUNTINGALLOCATIONS.LIST inside inventory entries
             # These contain the sales/purchase account allocations

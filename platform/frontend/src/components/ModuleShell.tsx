@@ -4,7 +4,7 @@ import { CircleUserRound, LogOut, Mail, Menu, Phone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
-import { useAuth } from "../contexts/AuthContext";
+import { type AccessibleLicense, useAuth } from "../contexts/AuthContext";
 import { cn } from "../lib/utils";
 
 type Company = {
@@ -12,11 +12,6 @@ type Company = {
   display_name: string;
   tally_company_name: string;
   is_active: boolean;
-};
-
-type License = {
-  id: number;
-  license_name: string;
 };
 
 export type SecondaryNavItem = {
@@ -108,7 +103,7 @@ export default function ModuleShell({
   moduleOptions,
   showCompanySelector = false
 }: ModuleShellProps) {
-  const { user, logout } = useAuth();
+  const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -124,7 +119,7 @@ export default function ModuleShell({
   const [loadingCompanies, setLoadingCompanies] = useState(true);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
-  const [licenseName, setLicenseName] = useState("-");
+  const isGstComplianceRoute = location.pathname.startsWith("/module/compliance/gst");
 
   const moduleMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -145,6 +140,21 @@ export default function ModuleShell({
     [companies, selectedCompanyId]
   );
 
+  const accessibleLicenses = useMemo<AccessibleLicense[]>(
+    () => user?.accessible_licenses || [],
+    [user?.accessible_licenses]
+  );
+
+  const selectedLicense = useMemo(() => {
+    if (accessibleLicenses.length === 0) return null;
+    if (selectedLicenseId) {
+      return accessibleLicenses.find((item) => item.id === selectedLicenseId) || accessibleLicenses[0];
+    }
+    return accessibleLicenses[0];
+  }, [accessibleLicenses, selectedLicenseId]);
+
+  const licenseName = selectedLicense?.license_name || user?.primary_license_name || "-";
+
   useEffect(() => {
     setSecondaryPinned(readSecondaryPinnedPreference(user?.id));
   }, [user?.id]);
@@ -161,18 +171,6 @@ export default function ModuleShell({
   }, [activePrimaryKey, location.pathname, primaryItems]);
 
   useEffect(() => {
-    async function loadLicense() {
-      try {
-        const response = await api.get<License>("/companies/license");
-        setLicenseName(response.data?.license_name || "-");
-      } catch {
-        setLicenseName("-");
-      }
-    }
-    loadLicense();
-  }, []);
-
-  useEffect(() => {
     function onPointerDown(event: MouseEvent) {
       if (moduleMenuRef.current && !moduleMenuRef.current.contains(event.target as Node)) {
         setModuleMenuOpen(false);
@@ -185,12 +183,58 @@ export default function ModuleShell({
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, []);
 
+  async function loadGstEntitiesFallback(currentSelection: number | null): Promise<boolean> {
+    try {
+      const response = await api.get("/compliance/gst/platform/entities");
+      const rawEntities = response?.data?.data?.entities;
+      const mapped: Company[] = Array.isArray(rawEntities)
+        ? rawEntities
+            .map((entity: Record<string, unknown>) => {
+              const id = Number(entity?.id);
+              if (!Number.isInteger(id) || id <= 0) return null;
+              const name =
+                String(entity?.name || entity?.display_name || entity?.trade_name || entity?.gstin || "").trim() ||
+                `Entity ${id}`;
+              return {
+                id,
+                display_name: name,
+                tally_company_name: name,
+                is_active: entity?.is_active !== false,
+              } as Company;
+            })
+            .filter((item): item is Company => Boolean(item))
+        : [];
+
+      if (mapped.length === 0) {
+        return false;
+      }
+
+      setCompanies(mapped);
+      const exists = currentSelection ? mapped.some((company) => company.id === currentSelection) : false;
+      if (!exists) {
+        const active = mapped.find((company) => company.is_active);
+        const fallback = active?.id || mapped[0]?.id || null;
+        setSelectedCompanyId(fallback);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function loadCompanies() {
     if (!showCompanySelector) return;
     setLoadingCompanies(true);
     try {
       const response = await api.get<Company[]>("/companies");
       const list = response.data || [];
+      if (list.length === 0 && isGstComplianceRoute) {
+        const fallbackLoaded = await loadGstEntitiesFallback(selectedCompanyId);
+        if (fallbackLoaded) {
+          return;
+        }
+      }
+
       setCompanies(list);
 
       const current = selectedCompanyId;
@@ -201,6 +245,12 @@ export default function ModuleShell({
         setSelectedCompanyId(fallback);
       }
     } catch {
+      if (isGstComplianceRoute) {
+        const fallbackLoaded = await loadGstEntitiesFallback(selectedCompanyId);
+        if (fallbackLoaded) {
+          return;
+        }
+      }
       setCompanies([]);
       setSelectedCompanyId(null);
     } finally {
@@ -211,7 +261,7 @@ export default function ModuleShell({
   useEffect(() => {
     loadCompanies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showCompanySelector]);
+  }, [showCompanySelector, selectedLicenseId, isGstComplianceRoute]);
 
   useEffect(() => {
     if (!showCompanySelector) return;
@@ -455,7 +505,24 @@ export default function ModuleShell({
                       <Phone className="w-3.5 h-3.5" />
                       {user?.phone || "Not set"}
                     </p>
-                    <p>License: {licenseName || "-"}</p>
+                    {accessibleLicenses.length > 1 ? (
+                      <div className="space-y-1">
+                        <p className="text-[10px] uppercase tracking-wide text-slate-400">Current License</p>
+                        <select
+                          value={selectedLicense?.id ?? ""}
+                          onChange={(event) => setSelectedLicenseId(event.target.value ? Number(event.target.value) : null)}
+                          className="w-full h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                        >
+                          {accessibleLicenses.map((license) => (
+                            <option key={license.id} value={license.id}>
+                              {license.license_name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p>License: {licenseName || "-"}</p>
+                    )}
                   </div>
                 </div>
               )}

@@ -601,7 +601,7 @@ export default function Layout() {
           </div>
           {sideOpen && (
             <div className="min-w-0">
-              <span className={cn('font-extrabold text-[13px] tracking-tight block truncate', titleClass)}>Tally Extractor</span>
+              <span className={cn('font-extrabold text-[13px] tracking-tight block truncate', titleClass)}>Edox</span>
               <span className={cn('text-[9px] font-medium', subtitleClass)}>Workspace Navigation</span>
             </div>
           )}

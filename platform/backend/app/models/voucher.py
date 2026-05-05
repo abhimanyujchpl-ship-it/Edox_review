@@ -8,6 +8,13 @@ class VoucherHeader(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    group_id = Column(Integer, ForeignKey("tenant_groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    entity_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    branch_id = Column(Integer, ForeignKey("entity_branches.id", ondelete="SET NULL"), nullable=True, index=True)
+    entity_gstin_id = Column(Integer, ForeignKey("entity_gstins.id", ondelete="SET NULL"), nullable=True, index=True)
+    entity_book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
+    branch_assignment_method = Column(String(50), nullable=True)
+    branch_assignment_confidence = Column(Integer, nullable=True)
     tally_guid = Column(String(255), nullable=True, index=True)
     voucher_number = Column(String(255), nullable=True, index=True)
     voucher_type = Column(String(255), nullable=False, index=True)

@@ -1,6 +1,7 @@
 param(
     [int]$PlatformPort = 8016,
     [int]$TdsPort = 3001,
+    [int]$GstPort = 5002,
     [int]$TrackerPort = 5101
 )
 
@@ -113,17 +114,22 @@ $runtimeDir = Join-Path $repoRoot ".runtime"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
 $trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
+$gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 
 Stop-ByPidFile -PidFile $tdsPidFile -Label "TDS backend"
 Stop-ByPidFile -PidFile $trackerPidFile -Label "Tracker backend"
+Stop-ByPidFile -PidFile $gstPidFile -Label "GST backend"
 Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $TdsPort -Label "TDS backend"
+Stop-ByPort -Port $GstPort -Label "GST backend"
 Stop-ByPort -Port $TrackerPort -Label "Tracker backend"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
 
 Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Label "TDS backend"
+Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Label "GST backend"
+Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "Tracker backend"
 Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"
 
 Write-Host "Stop complete."

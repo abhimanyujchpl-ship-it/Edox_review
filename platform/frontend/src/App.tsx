@@ -4,10 +4,12 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
+import NoLicenseAccessPage from "./pages/NoLicenseAccessPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import SignupPage from "./pages/SignupPage";
 import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
+import AdminModuleLayout from "./pages/module/AdminModuleLayout";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
 import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
 import TrackerRentPage from "./modules/tracker/TrackerRentPage";
@@ -20,6 +22,8 @@ import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
 import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
 import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
+import AdminFinancialYearsPage from "./modules/admin/pages/AdminFinancialYearsPage";
+import AdminLicenseAccessPage from "./modules/admin/pages/AdminLicenseAccessPage";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
 import {
@@ -50,6 +54,7 @@ import BooksReviewPage from "./modules/finance-reporting/app/pages/BooksReviewPa
 import BooksReviewSectionPage from "./modules/finance-reporting/app/pages/BooksReviewSectionPage";
 import CashFlowPage from "./modules/finance-reporting/app/pages/CashFlowPage";
 import ChangesInEquityPage from "./modules/finance-reporting/app/pages/ChangesInEquityPage";
+import CostCentresPage from "./modules/finance-reporting/app/pages/CostCentresPage";
 import DisclosureChecklistPage from "./modules/finance-reporting/app/pages/DisclosureChecklistPage";
 import DocumentsPage from "./modules/finance-reporting/app/pages/DocumentsPage";
 import FinancialsLandingPage from "./modules/finance-reporting/app/pages/FinancialsLandingPage";
@@ -73,13 +78,22 @@ import StockReconciliationPage from "./modules/connectors/pages/StockReconciliat
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute({
+  children,
+  allowWithoutLicense = false,
+}: {
+  children: React.ReactNode;
+  allowWithoutLicense?: boolean;
+}) {
   const { user, loading } = useAuth();
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  if (!allowWithoutLicense && user.has_license_access === false) {
+    return <Navigate to="/no-license" replace />;
   }
   return <>{children}</>;
 }
@@ -102,9 +116,22 @@ function AppRoutes() {
 
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
-      <Route path="/signup" element={user ? <Navigate to="/" replace /> : <SignupPage />} />
-      <Route path="/forgot-password" element={user ? <Navigate to="/" replace /> : <ForgotPasswordPage />} />
+      <Route path="/login" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <LoginPage />} />
+      <Route path="/signup" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <SignupPage />} />
+      <Route path="/forgot-password" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <ForgotPasswordPage />} />
+
+      <Route
+        path="/no-license"
+        element={
+          user?.has_license_access === false ? (
+            <ProtectedRoute allowWithoutLicense>
+              <NoLicenseAccessPage />
+            </ProtectedRoute>
+          ) : (
+            <Navigate to="/" replace />
+          )
+        }
+      />
 
       <Route
         path="/"
@@ -114,6 +141,19 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+
+      <Route
+        path="/module/admin"
+        element={
+          <ProtectedRoute>
+            <AdminModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters/financial-years" replace />} />
+        <Route path="masters/financial-years" element={<AdminFinancialYearsPage />} />
+        <Route path="masters/license-access" element={<AdminLicenseAccessPage />} />
+      </Route>
 
       <Route
         path="/module/connectors"
@@ -200,6 +240,7 @@ function AppRoutes() {
         <Route path="financials/other-notes" element={<AnnexuresPage />} />
         <Route path="financials/annexures" element={<AnnexuresPage />} />
         <Route path="financials/trial-balance" element={<TrialBalancePage />} />
+        <Route path="financials/cost-centres" element={<CostCentresPage />} />
         <Route path="financials/adjustments" element={<AdjustmentsPage />} />
         <Route path="financials/mapping" element={<MappingEnginePage />} />
         <Route path="financials/schedules" element={<SchedulesPage />} />

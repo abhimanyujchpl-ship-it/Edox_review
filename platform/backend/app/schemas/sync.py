@@ -6,6 +6,7 @@ from datetime import datetime, date
 class SyncRunOut(BaseModel):
     id: int
     company_id: int
+    entity_book_id: Optional[int] = None
     sync_type: str
     module: Optional[str] = None
     status: str
@@ -35,6 +36,7 @@ class SyncRunOut(BaseModel):
 
 class SyncTrigger(BaseModel):
     company_id: int
+    entity_book_id: Optional[int] = None
     sync_type: str = "manual"
     module: Optional[str] = None
     date_from: Optional[str] = None
@@ -63,6 +65,10 @@ class AgentJobOut(BaseModel):
     status: str
     date_from: Optional[str] = None
     date_to: Optional[str] = None
+    tally_company_name: Optional[str] = None
+    display_name: Optional[str] = None
+    include_stock: bool = True
+    include_cost_centres: bool = False
 
 
 class AgentBatchIn(BaseModel):
@@ -71,11 +77,87 @@ class AgentBatchIn(BaseModel):
 
 class AgentXmlBatchIn(BaseModel):
     xml_text: str
+    chunk_from: Optional[str] = None
+    chunk_to: Optional[str] = None
+
+
+class CollectorBootstrapOut(BaseModel):
+    api_base_url: str
+    pairing_required: bool
+    has_agent_token: bool
+    pair_start_path: str = "/api/sync/collector/pair/start"
+    pair_poll_path: str = "/api/sync/collector/pair/poll"
+    verify_hint: str = "Use the pair code in Connectors > Sync > Pair Collector."
+    poll_interval_seconds: int = 8
+
+
+class CollectorPairStartIn(BaseModel):
+    agent_id: str
+    collector_version: Optional[str] = None
+    machine_name: Optional[str] = None
+    requested_api_base_url: Optional[str] = None
+
+
+class CollectorPairStartOut(BaseModel):
+    pair_code: str
+    status: str
+    expires_at: datetime
+    poll_interval_seconds: int = 5
+    verify_hint: str = "Enter this code in Connectors > Sync > Pair Collector."
+
+
+class CollectorPairPollIn(BaseModel):
+    pair_code: str
+    agent_id: str
+
+
+class CollectorPairPollOut(BaseModel):
+    status: str
+    expires_at: datetime
+    api_base_url: Optional[str] = None
+    agent_token: Optional[str] = None
+    poll_interval_seconds: int = 5
+    detail: Optional[str] = None
+
+
+class CollectorPairCompleteIn(BaseModel):
+    pair_code: str
+    company_id: Optional[int] = None
+
+
+class CollectorPairCompleteOut(BaseModel):
+    pair_code: str
+    status: str
+    agent_id: str
+    company_id: Optional[int] = None
+    completed_at: datetime
+
+
+class CollectorPairResetIn(BaseModel):
+    company_id: Optional[int] = None
+
+
+class CollectorPairResetOut(BaseModel):
+    revoked_registration_count: int = 0
+    expired_pairing_count: int = 0
+    company_scope_count: int = 0
+
+
+class SyncResumeIn(BaseModel):
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
 
 
 class VoucherHeaderOut(BaseModel):
     id: int
     company_id: int
+    group_id: Optional[int] = None
+    entity_id: Optional[int] = None
+    branch_id: Optional[int] = None
+    entity_gstin_id: Optional[int] = None
+    entity_book_id: Optional[int] = None
+    branch_assignment_method: Optional[str] = None
+    branch_assignment_confidence: Optional[int] = None
     voucher_number: Optional[str] = None
     voucher_type: str
     voucher_date: date

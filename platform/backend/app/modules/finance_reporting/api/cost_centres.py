@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.security import require_roles
 from app.models.financial import FinancialPeriod
 from app.models.masters import CostCentreMaster, CostCategoryMaster
+from app.models.tenancy import EntityBook, EntityBranch, EntityGstin
 from app.models.voucher import VoucherCostAllocation, VoucherHeader, VoucherLedgerLine
 
 router = APIRouter(prefix="/api/cost-centres", tags=["Cost Centres"])
@@ -36,6 +37,58 @@ def _resolve_period_range(
     if not period:
         raise HTTPException(status_code=404, detail="Financial period not found for company")
     return period.start_date, period.end_date
+
+
+def _validate_scope_dimensions(
+    db: Session,
+    *,
+    company_id: int,
+    branch_id: Optional[int],
+    entity_gstin_id: Optional[int],
+    entity_book_id: Optional[int],
+) -> None:
+    if branch_id is not None:
+        branch_exists = (
+            db.query(EntityBranch.id)
+            .filter(EntityBranch.id == branch_id, EntityBranch.entity_id == company_id)
+            .first()
+        )
+        if not branch_exists:
+            raise HTTPException(status_code=400, detail="branch_id does not belong to selected entity")
+
+    if entity_gstin_id is not None:
+        gstin_exists = (
+            db.query(EntityGstin.id)
+            .filter(EntityGstin.id == entity_gstin_id, EntityGstin.entity_id == company_id)
+            .first()
+        )
+        if not gstin_exists:
+            raise HTTPException(status_code=400, detail="entity_gstin_id does not belong to selected entity")
+
+    if entity_book_id is not None:
+        book_exists = (
+            db.query(EntityBook.id)
+            .filter(EntityBook.id == entity_book_id, EntityBook.entity_id == company_id)
+            .first()
+        )
+        if not book_exists:
+            raise HTTPException(status_code=400, detail="entity_book_id does not belong to selected entity")
+
+
+def _apply_voucher_scope_filters(
+    query,
+    *,
+    branch_id: Optional[int],
+    entity_gstin_id: Optional[int],
+    entity_book_id: Optional[int],
+):
+    if branch_id is not None:
+        query = query.filter(VoucherHeader.branch_id == branch_id)
+    if entity_gstin_id is not None:
+        query = query.filter(VoucherHeader.entity_gstin_id == entity_gstin_id)
+    if entity_book_id is not None:
+        query = query.filter(VoucherHeader.entity_book_id == entity_book_id)
+    return query
 
 
 @router.get("/masters")
@@ -187,6 +240,9 @@ def list_cost_centre_allocations(
     period_id: Optional[int] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     cost_centre: Optional[str] = None,
     ledger_name: Optional[str] = None,
     page: int = 1,
@@ -202,6 +258,13 @@ def list_cost_centre_allocations(
         page_size = 1000
 
     date_from, date_to = _resolve_period_range(db, company_id, period_id, date_from, date_to)
+    _validate_scope_dimensions(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     q = (
         db.query(
@@ -220,6 +283,12 @@ def list_cost_centre_allocations(
         )
         .join(VoucherHeader, VoucherHeader.id == VoucherCostAllocation.voucher_id)
         .filter(VoucherCostAllocation.company_id == company_id)
+    )
+    q = _apply_voucher_scope_filters(
+        q,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
 
     if date_from:
@@ -257,6 +326,12 @@ def list_cost_centre_allocations(
         )
         .join(VoucherHeader, VoucherHeader.id == VoucherLedgerLine.voucher_id)
         .filter(VoucherHeader.company_id == company_id)
+    )
+    status_q = _apply_voucher_scope_filters(
+        status_q,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         status_q = status_q.filter(VoucherHeader.voucher_date >= date_from)
@@ -314,10 +389,20 @@ def cost_centre_summary(
     period_id: Optional[int] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
 ):
     date_from, date_to = _resolve_period_range(db, company_id, period_id, date_from, date_to)
+    _validate_scope_dimensions(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     q = (
         db.query(
@@ -329,6 +414,12 @@ def cost_centre_summary(
         )
         .join(VoucherHeader, VoucherHeader.id == VoucherCostAllocation.voucher_id)
         .filter(VoucherCostAllocation.company_id == company_id)
+    )
+    q = _apply_voucher_scope_filters(
+        q,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         q = q.filter(VoucherHeader.voucher_date >= date_from)
@@ -361,6 +452,9 @@ def cost_centre_reconciliation(
     period_id: Optional[int] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     ledger_name: Optional[str] = None,
     page: int = 1,
     page_size: int = 200,
@@ -375,6 +469,13 @@ def cost_centre_reconciliation(
         page_size = 1000
 
     date_from, date_to = _resolve_period_range(db, company_id, period_id, date_from, date_to)
+    _validate_scope_dimensions(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     base = (
         db.query(
@@ -392,6 +493,12 @@ def cost_centre_reconciliation(
         )
         .join(VoucherHeader, VoucherHeader.id == VoucherLedgerLine.voucher_id)
         .filter(VoucherHeader.company_id == company_id)
+    )
+    base = _apply_voucher_scope_filters(
+        base,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         base = base.filter(VoucherHeader.voucher_date >= date_from)
@@ -432,6 +539,12 @@ def cost_centre_reconciliation(
             VoucherCostAllocation.company_id == company_id,
             CostCentreMaster.id.is_(None),
         )
+    )
+    unmatched_rows_q = _apply_voucher_scope_filters(
+        unmatched_rows_q,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         unmatched_rows_q = unmatched_rows_q.filter(VoucherHeader.voucher_date >= date_from)
@@ -504,10 +617,20 @@ def cost_centre_completeness(
     period_id: Optional[int] = None,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
 ):
     date_from, date_to = _resolve_period_range(db, company_id, period_id, date_from, date_to)
+    _validate_scope_dimensions(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     q = (
         db.query(
@@ -516,6 +639,12 @@ def cost_centre_completeness(
         )
         .join(VoucherHeader, VoucherHeader.id == VoucherLedgerLine.voucher_id)
         .filter(VoucherHeader.company_id == company_id)
+    )
+    q = _apply_voucher_scope_filters(
+        q,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         q = q.filter(VoucherHeader.voucher_date >= date_from)

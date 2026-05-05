@@ -17,6 +17,11 @@ const compressionMiddleware = compression({
     if (req.headers['x-no-compression']) {
       return false;
     }
+    // Platform proxy applies its own gzip middleware; avoid nested compression
+    // for trusted gateway traffic so downstream clients receive valid JSON.
+    if (req.headers['x-platform-gateway-token']) {
+      return false;
+    }
     // Compress JSON responses
     return compression.filter(req, res);
   },

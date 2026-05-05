@@ -64,19 +64,31 @@ async function syncSequence(db, tableName, columnName) {
   );
 }
 
+function supportsWorkspaceOnlyContext(req) {
+  const path = String(req.path || req.originalUrl || '')
+    .toLowerCase()
+    .replace(/\/+$/, '');
+  return path.endsWith('/platform/entities');
+}
+
 async function ensureGatewayTenantContext(req) {
   const workspaceId = parsePositiveInt(readHeader(req, 'x-workspace-id'));
   const clientId = parsePositiveInt(readHeader(req, 'x-company-id'));
-  if (!workspaceId || !clientId) {
+  const allowWorkspaceOnly = supportsWorkspaceOnlyContext(req);
+  if (!workspaceId || (!clientId && !allowWorkspaceOnly)) {
     return {
       ok: false,
       status: 400,
-      message: 'Missing or invalid x-workspace-id / x-company-id headers.',
+      message: allowWorkspaceOnly
+        ? 'Missing or invalid x-workspace-id header.'
+        : 'Missing or invalid x-workspace-id / x-company-id headers.',
     };
   }
 
   const workspaceName = sanitizeDisplayName(readHeader(req, 'x-workspace-name'), `Workspace ${workspaceId}`);
-  const clientName = sanitizeDisplayName(readHeader(req, 'x-company-name'), `Entity ${clientId}`);
+  const clientName = clientId
+    ? sanitizeDisplayName(readHeader(req, 'x-company-name'), `Entity ${clientId}`)
+    : null;
 
   const headerEmail = normalizeEmail(readHeader(req, 'x-user-email'));
   const fallbackToken = toEmailLocalToken(readHeader(req, 'x-user-id') || readHeader(req, 'x-user-name'));
@@ -127,22 +139,26 @@ async function ensureGatewayTenantContext(req) {
       [workspaceId, user.id, memberRole]
     );
 
-    await client.query(
-      `
-        INSERT INTO clients (id, workspace_id, name, is_active, updated_at)
-        VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP)
-        ON CONFLICT (id)
-        DO UPDATE SET
-          workspace_id = EXCLUDED.workspace_id,
-          name = EXCLUDED.name,
-          is_active = true,
-          updated_at = CURRENT_TIMESTAMP
-      `,
-      [clientId, workspaceId, clientName]
-    );
+    if (clientId) {
+      await client.query(
+        `
+          INSERT INTO clients (id, workspace_id, name, is_active, updated_at)
+          VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP)
+          ON CONFLICT (id)
+          DO UPDATE SET
+            workspace_id = EXCLUDED.workspace_id,
+            name = EXCLUDED.name,
+            is_active = true,
+            updated_at = CURRENT_TIMESTAMP
+        `,
+        [clientId, workspaceId, clientName]
+      );
+    }
 
     await syncSequence(client, 'workspaces', 'id');
-    await syncSequence(client, 'clients', 'id');
+    if (clientId) {
+      await syncSequence(client, 'clients', 'id');
+    }
 
     await client.query('COMMIT');
 

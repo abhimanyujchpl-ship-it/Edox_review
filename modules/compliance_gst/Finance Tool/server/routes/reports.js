@@ -499,7 +499,7 @@ router.get('/missing/:clientId', async (req, res) => {
 router.get('/compliance/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { financialYearId } = req.query;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
 
     if (!financialYearId) {
       return res.status(400).json({ message: 'Financial year is required' });
@@ -517,7 +517,49 @@ router.get('/compliance/:clientId', async (req, res) => {
 
     const financialYear = fyResult.rows[0];
     const months = generateMonths(financialYear.year_start, financialYear.year_end);
-    const returnPeriods = months.map(m => m.period);
+    let filteredMonths = months;
+
+    if (returnPeriod) {
+      filteredMonths = filteredMonths.filter((month) => month.period === returnPeriod);
+    }
+
+    if (start_date) {
+      const startBoundary = new Date(start_date);
+      if (!Number.isNaN(startBoundary.getTime())) {
+        filteredMonths = filteredMonths.filter((month) => {
+          const monthDate = new Date(month.year, month.month - 1, 1);
+          return monthDate >= startBoundary;
+        });
+      }
+    }
+
+    if (end_date) {
+      const endBoundary = new Date(end_date);
+      if (!Number.isNaN(endBoundary.getTime())) {
+        filteredMonths = filteredMonths.filter((month) => {
+          const monthDate = new Date(month.year, month.month - 1, 1);
+          return monthDate <= endBoundary;
+        });
+      }
+    }
+
+    const returnPeriods = filteredMonths.map((month) => month.period);
+
+    if (returnPeriods.length === 0) {
+      return res.json({
+        data: {
+          complianceStatus: [],
+          pendingActions: [],
+          summary: {
+            gstr1Filed: 0,
+            gstr1Pending: 0,
+            gstr3bFiled: 0,
+            gstr3bPending: 0,
+            totalMonths: 0,
+          },
+        },
+      });
+    }
 
     // Run all queries in parallel (5 queries total instead of 60)
     const [gstr1Result, gstr2bResult, gstr3bResult, booksSalesResult, booksPurchasesResult] = await Promise.all([
@@ -546,7 +588,8 @@ router.get('/compliance/:clientId', async (req, res) => {
       // Books sales aggregated by return_period
       pool.query(
         `SELECT return_period, COUNT(*) as count 
-         FROM books_sales 
+                , MAX(created_at) as last_uploaded_at
+         FROM books_sales
          WHERE client_id = $1 AND financial_year_id = $2 AND return_period = ANY($3)
          GROUP BY return_period`,
         [clientId, financialYearId, returnPeriods]
@@ -554,6 +597,7 @@ router.get('/compliance/:clientId', async (req, res) => {
       // Books purchases aggregated by return_period
       pool.query(
         `SELECT return_period, COUNT(*) as count 
+                , MAX(created_at) as last_uploaded_at
          FROM books_purchases 
          WHERE client_id = $1 AND financial_year_id = $2 AND return_period = ANY($3)
          GROUP BY return_period`,
@@ -570,7 +614,7 @@ router.get('/compliance/:clientId', async (req, res) => {
 
     const complianceStatus = [];
 
-    for (const month of months) {
+    for (const month of filteredMonths) {
       const returnPeriod = month.period;
       
       const gstr1 = gstr1Map.get(returnPeriod);
@@ -579,23 +623,38 @@ router.get('/compliance/:clientId', async (req, res) => {
       const booksSales = booksSalesMap.get(returnPeriod);
       const booksPurchases = booksPurchasesMap.get(returnPeriod);
 
+      const gstr1Count = gstr1 ? parseInt(gstr1.count, 10) : 0;
+      const gstr2bCount = gstr2b ? parseInt(gstr2b.count, 10) : 0;
+      const salesCount = booksSales ? parseInt(booksSales.count, 10) : 0;
+      const purchasesCount = booksPurchases ? parseInt(booksPurchases.count, 10) : 0;
+
+      const gstr1Filed = Boolean(gstr1?.filing_date || gstr1?.arn);
+      const gstr3bFiled = Boolean(
+        gstr3bData &&
+        (
+          String(gstr3bData.filing_status || '').toLowerCase() === 'filed' ||
+          gstr3bData.filing_date ||
+          gstr3bData.arn
+        )
+      );
+
       complianceStatus.push({
         month: month.label,
         returnPeriod,
         dueDate: getDueDate(returnPeriod),
         gstr1: {
-          status: gstr1 && parseInt(gstr1.count) > 0 ? 'Filed' : 'Pending',
-          invoices: gstr1 ? parseInt(gstr1.count) : 0,
+          status: gstr1Filed ? 'Filed' : 'Pending',
+          invoices: gstr1Count,
           arn: gstr1?.arn || null,
           filedDate: gstr1?.filing_date || null,
         },
         gstr2b: {
-          status: gstr2b && parseInt(gstr2b.count) > 0 ? 'Available' : 'Not Available',
-          invoices: gstr2b ? parseInt(gstr2b.count) : 0,
+          status: gstr2bCount > 0 ? 'Available' : 'Not Available',
+          invoices: gstr2bCount,
           generatedDate: gstr2b?.generated_date || null,
         },
         gstr3b: {
-          status: gstr3bData ? 'Filed' : 'Pending',
+          status: gstr3bFiled ? 'Filed' : 'Pending',
           taxPayable: gstr3bData ? 
             parseFloat(gstr3bData.tax_payable_igst || 0) + 
             parseFloat(gstr3bData.tax_payable_cgst || 0) + 
@@ -611,10 +670,11 @@ router.get('/compliance/:clientId', async (req, res) => {
           tradeName: gstr3bData?.trade_name || null,
         },
         booksData: {
-          salesCount: booksSales ? parseInt(booksSales.count) : 0,
-          purchasesCount: booksPurchases ? parseInt(booksPurchases.count) : 0,
-          status: ((booksSales && parseInt(booksSales.count) > 0) || (booksPurchases && parseInt(booksPurchases.count) > 0)) 
+          salesCount,
+          purchasesCount,
+          status: (salesCount > 0 || purchasesCount > 0)
             ? 'Updated' : 'Pending',
+          lastUploadedAt: booksSales?.last_uploaded_at || booksPurchases?.last_uploaded_at || null,
         },
       });
     }
@@ -666,7 +726,7 @@ router.get('/compliance/:clientId', async (req, res) => {
           gstr1Pending: complianceStatus.filter(s => s.gstr1.status === 'Pending').length,
           gstr3bFiled: complianceStatus.filter(s => s.gstr3b.status === 'Filed').length,
           gstr3bPending: complianceStatus.filter(s => s.gstr3b.status === 'Pending').length,
-          totalMonths: months.length,
+          totalMonths: filteredMonths.length,
         },
       }
     });
@@ -680,40 +740,110 @@ router.get('/compliance/:clientId', async (req, res) => {
 router.get('/dashboard/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { financialYearId } = req.query;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
 
     if (!financialYearId) {
       return res.status(400).json({ message: 'Financial year is required' });
     }
 
+    const buildPeriodFilter = (params, columnExpr) => {
+      let filter = '';
+      if (returnPeriod) {
+        params.push(returnPeriod);
+        filter += ` AND ${columnExpr} = $${params.length}`;
+      }
+      if (start_date) {
+        params.push(start_date);
+        filter += ` AND to_date(${columnExpr}, 'MMYYYY') >= $${params.length}::date`;
+      }
+      if (end_date) {
+        params.push(end_date);
+        filter += ` AND to_date(${columnExpr}, 'MMYYYY') <= $${params.length}::date`;
+      }
+      return filter;
+    };
+
+    const buildMatchedPeriodFilter = (params, leftExpr, rightExpr) => {
+      let filter = '';
+      if (returnPeriod) {
+        params.push(returnPeriod);
+        filter += ` AND ${leftExpr} = $${params.length} AND ${rightExpr} = $${params.length}`;
+      }
+      if (start_date) {
+        params.push(start_date);
+        filter += ` AND to_date(${leftExpr}, 'MMYYYY') >= $${params.length}::date`;
+        filter += ` AND to_date(${rightExpr}, 'MMYYYY') >= $${params.length}::date`;
+      }
+      if (end_date) {
+        params.push(end_date);
+        filter += ` AND to_date(${leftExpr}, 'MMYYYY') <= $${params.length}::date`;
+        filter += ` AND to_date(${rightExpr}, 'MMYYYY') <= $${params.length}::date`;
+      }
+      return filter;
+    };
+
+    const gstr1Params = [clientId, financialYearId];
+    const gstr1PeriodFilter = buildPeriodFilter(gstr1Params, 'g.return_period');
+
+    const gstr2bParams = [clientId, financialYearId];
+    const gstr2bPeriodFilter = buildPeriodFilter(gstr2bParams, 'g.return_period');
+
+    const booksSalesParams = [clientId, financialYearId];
+    const booksSalesPeriodFilter = buildPeriodFilter(booksSalesParams, 'b.return_period');
+
+    const booksPurchasesParams = [clientId, financialYearId];
+    const booksPurchasesPeriodFilter = buildPeriodFilter(booksPurchasesParams, 'b.return_period');
+
+    const gstr3bParams = [clientId, financialYearId];
+    const gstr3bPeriodFilter = buildPeriodFilter(gstr3bParams, 'g.return_period');
+
+    const matchedSalesParams = [clientId, financialYearId];
+    const matchedSalesPeriodFilter = buildMatchedPeriodFilter(
+      matchedSalesParams,
+      'g.return_period',
+      'b.return_period'
+    );
+
+    const matchedPurchasesParams = [clientId, financialYearId];
+    const matchedPurchasesPeriodFilter = buildMatchedPeriodFilter(
+      matchedPurchasesParams,
+      'g.return_period',
+      'b.return_period'
+    );
+
     // Run all queries in parallel (7 queries simultaneously instead of sequentially)
     const [gstr1Count, gstr2bCount, booksSalesCount, booksPurchasesCount, gstr3bCount, matchedSales, matchedPurchases] = await Promise.all([
       pool.query(
         `SELECT COUNT(*) as count, COALESCE(SUM(taxable_value), 0) as total
-         FROM gstr1_data WHERE client_id = $1 AND financial_year_id = $2`,
-        [clientId, financialYearId]
+         FROM gstr1_data g
+         WHERE g.client_id = $1 AND g.financial_year_id = $2${gstr1PeriodFilter}`,
+        gstr1Params
       ),
       pool.query(
         `SELECT COUNT(*) as count, COALESCE(SUM(taxable_value), 0) as total,
                 COALESCE(SUM(CASE WHEN itc_availability IN ('Y', 'Yes', 'Available') THEN igst + cgst + sgst ELSE 0 END), 0) as itc
-         FROM gstr2b_data WHERE client_id = $1 AND financial_year_id = $2`,
-        [clientId, financialYearId]
+         FROM gstr2b_data g
+         WHERE g.client_id = $1 AND g.financial_year_id = $2${gstr2bPeriodFilter}`,
+        gstr2bParams
       ),
       pool.query(
         `SELECT COUNT(*) as count, COALESCE(SUM(taxable_value), 0) as total
-         FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`,
-        [clientId, financialYearId]
+         FROM books_sales b
+         WHERE b.client_id = $1 AND b.financial_year_id = $2${booksSalesPeriodFilter}`,
+        booksSalesParams
       ),
       pool.query(
         `SELECT COUNT(*) as count, COALESCE(SUM(taxable_value), 0) as total
-         FROM books_purchases WHERE client_id = $1 AND financial_year_id = $2`,
-        [clientId, financialYearId]
+         FROM books_purchases b
+         WHERE b.client_id = $1 AND b.financial_year_id = $2${booksPurchasesPeriodFilter}`,
+        booksPurchasesParams
       ),
       pool.query(
         `SELECT COUNT(*) as count,
                 COALESCE(SUM(tax_payable_igst + tax_payable_cgst + tax_payable_sgst), 0) as tax_payable
-         FROM gstr3b_data WHERE client_id = $1 AND financial_year_id = $2`,
-        [clientId, financialYearId]
+         FROM gstr3b_data g
+         WHERE g.client_id = $1 AND g.financial_year_id = $2${gstr3bPeriodFilter}`,
+        gstr3bParams
       ),
       // Reconciliation stats
       pool.query(
@@ -722,8 +852,9 @@ router.get('/dashboard/:clientId', async (req, res) => {
            UPPER(REGEXP_REPLACE(g.invoice_number, '[^A-Z0-9]', '', 'gi')) = 
            UPPER(REGEXP_REPLACE(b.invoice_number, '[^A-Z0-9]', '', 'gi'))
            AND ABS(g.taxable_value - b.taxable_value) <= 1
-         WHERE g.client_id = $1 AND g.financial_year_id = $2`,
-        [clientId, financialYearId]
+         WHERE g.client_id = $1 AND g.financial_year_id = $2
+           AND b.client_id = $1 AND b.financial_year_id = $2${matchedSalesPeriodFilter}`,
+        matchedSalesParams
       ),
       pool.query(
         `SELECT COUNT(*) as count FROM gstr2b_data g
@@ -732,8 +863,9 @@ router.get('/dashboard/:clientId', async (req, res) => {
            AND UPPER(REGEXP_REPLACE(g.invoice_number, '[^A-Z0-9]', '', 'gi')) = 
                UPPER(REGEXP_REPLACE(b.invoice_number, '[^A-Z0-9]', '', 'gi'))
            AND ABS(g.taxable_value - b.taxable_value) <= 1
-         WHERE g.client_id = $1 AND g.financial_year_id = $2`,
-        [clientId, financialYearId]
+         WHERE g.client_id = $1 AND g.financial_year_id = $2
+           AND b.client_id = $1 AND b.financial_year_id = $2${matchedPurchasesPeriodFilter}`,
+        matchedPurchasesParams
       ),
     ]);
 

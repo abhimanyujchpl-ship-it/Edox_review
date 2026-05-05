@@ -5,7 +5,9 @@ param(
     [int]$GstPort = 5002,
     [int]$TrackerPort = 5101,
     [int]$StartupTimeoutSeconds = 60,
+    [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
+    [switch]$Watch,
     [ValidateSet("start", "dev")]
     [string]$TdsMode = "start",
     [ValidateSet("start", "dev")]
@@ -126,6 +128,89 @@ function Get-EnvValueFromFile {
     return $value
 }
 
+function Read-DotEnvFile {
+    param([string]$Path)
+
+    $values = @{}
+    if (-not (Test-Path $Path)) {
+        return $values
+    }
+
+    foreach ($rawLine in Get-Content $Path) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith("#")) { continue }
+
+        $idx = $line.IndexOf("=")
+        if ($idx -lt 1) { continue }
+
+        $key = $line.Substring(0, $idx).Trim()
+        if (-not $key) { continue }
+
+        $value = $line.Substring($idx + 1).Trim()
+        if (
+            ($value.StartsWith('"') -and $value.EndsWith('"')) -or
+            ($value.StartsWith("'") -and $value.EndsWith("'"))
+        ) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+
+        $values[$key] = $value
+    }
+
+    return $values
+}
+
+function Invoke-WithProcessEnv {
+    param(
+        [hashtable]$Variables,
+        [scriptblock]$Action
+    )
+
+    $originalValues = @{}
+    foreach ($key in $Variables.Keys) {
+        $originalValues[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
+        $value = $Variables[$key]
+        if ($null -eq $value -or $value -eq "") {
+            [Environment]::SetEnvironmentVariable($key, $null, "Process")
+        } else {
+            [Environment]::SetEnvironmentVariable($key, [string]$value, "Process")
+        }
+    }
+
+    try {
+        & $Action
+    } finally {
+        foreach ($key in $originalValues.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $originalValues[$key], "Process")
+        }
+    }
+}
+
+function Invoke-StepWithRetry {
+    param(
+        [scriptblock]$Action,
+        [string]$StepName,
+        [string]$FailureMessage,
+        [int]$MaxAttempts = 2,
+        [int]$RetryDelaySeconds = 2
+    )
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        & $Action
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+
+        if ($attempt -lt $MaxAttempts) {
+            Write-Warning "$StepName failed with exit code $LASTEXITCODE (attempt $attempt/$MaxAttempts). Retrying in $RetryDelaySeconds second(s)..."
+            Start-Sleep -Seconds $RetryDelaySeconds
+            continue
+        }
+
+        throw "$FailureMessage with exit code $LASTEXITCODE"
+    }
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
@@ -141,6 +226,8 @@ $trackerDir = Join-Path $repoRoot "modules\tracker\backend"
 $platformEnvFile = Join-Path $platformDir ".env"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $tdsPackageJson = Join-Path $tdsDir "package.json"
+$platformEnvPath = Join-Path $platformDir ".env"
+$platformEnv = Read-DotEnvFile -Path $platformEnvPath
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
@@ -197,13 +284,24 @@ if ($hasTdsBackend) {
     Write-Host "Starting TDS backend from $tdsDir ..."
 
     if ($TdsMode -eq "start") {
+        Write-Host "Generating Prisma client for TDS backend (npm run prisma:generate) ..."
+        Push-Location $tdsDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "TDS prisma generate" `
+                -FailureMessage "TDS prisma generate failed" `
+                -Action { & npm.cmd run prisma:generate }
+        } finally {
+            Pop-Location
+        }
+
         Write-Host "Building TDS backend (npm run build) ..."
         Push-Location $tdsDir
         try {
-            & npm.cmd run build
-            if ($LASTEXITCODE -ne 0) {
-                throw "TDS build failed with exit code $LASTEXITCODE"
-            }
+            Invoke-StepWithRetry `
+                -StepName "TDS build" `
+                -FailureMessage "TDS build failed" `
+                -Action { & npm.cmd run build }
         } finally {
             Pop-Location
         }
@@ -342,3 +440,31 @@ if ($hasTrackerBackend) {
 }
 Write-Host "- $platformOutLog"
 Write-Host "- $platformErrLog"
+Write-Host ""
+Write-Host "Note: start-backends.ps1 launches services in background and returns to prompt."
+Write-Host "Use .\\stop-backends.ps1 to stop them."
+
+if ($Watch) {
+    if ($WatchIntervalSeconds -lt 1) {
+        $WatchIntervalSeconds = 1
+    }
+    Write-Host ""
+    Write-Host "Watching backend status every $WatchIntervalSeconds second(s). Press Ctrl+C to stop watching."
+    while ($true) {
+        $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+        $gstUp = $true
+        if ($hasGstBackend) {
+            $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
+        }
+        $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
+
+        $statusLine = "[{0}] TDS:{1} GST:{2} Platform:{3}" -f `
+            (Get-Date -Format "HH:mm:ss"), `
+            $(if ($tdsUp) { "UP" } else { "DOWN" }), `
+            $(if ($gstUp) { "UP" } else { "DOWN" }), `
+            $(if ($platformUp) { "UP" } else { "DOWN" })
+        Write-Host $statusLine
+
+        Start-Sleep -Seconds $WatchIntervalSeconds
+    }
+}

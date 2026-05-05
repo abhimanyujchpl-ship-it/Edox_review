@@ -80,7 +80,7 @@ export default function ComplianceModuleLayout() {
 
   return (
     <ModuleShell
-      appTitle="EDOX SaaS"
+      appTitle="Edox"
       appSubtitle="Compliance"
       moduleLabel="Compliance"
       appIcon={complianceIcon}

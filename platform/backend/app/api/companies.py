@@ -1,23 +1,45 @@
+from datetime import date, timedelta
 from typing import Dict, List, Optional
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.license_access import resolve_user_workspace
+from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
 from app.models.masters import VoucherTypeMaster
-from app.models.tenancy import EntityBranch, TenantGroup, WorkspaceLicense
+from app.models.tenancy import (
+    BranchBookMapping,
+    BranchGstinMapping,
+    EntityBook,
+    EntityBranch,
+    EntityGstin,
+    TenantGroup,
+    WorkspaceLicense,
+)
 from app.models.voucher import VoucherHeader, VoucherTaxLine
 from app.schemas.company import (
     BranchCreate,
+    BranchBookAssignIn,
+    BranchMappingsAssignIn,
+    BranchBookViewOut,
     BranchOut,
+    BranchGstinAssignIn,
+    BranchGstinViewOut,
     BranchUpdate,
+    BookCreate,
+    BookOut,
+    BookUpdate,
     CompanyCreate,
     CompanyOut,
     CompanyUpdate,
     EntityWithBranchesOut,
+    GstinCreate,
+    GstinOut,
+    GstinUpdate,
     GroupCreate,
     GroupHierarchyOut,
     GroupOut,
@@ -58,10 +80,10 @@ LEDGER_TAX_TAGS = [
     "ignore",
 ]
 
-DEFAULT_LICENSE_NAME = "Default License"
-DEFAULT_LICENSE_OWNER = "sai"
 DEFAULT_GROUP_NAME = "Default Group"
 DEFAULT_GROUP_CODE = "DEF"
+PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$")
 
 
 def _normalize_voucher_category(value: str | None) -> str | None:
@@ -196,27 +218,55 @@ def _clean_optional_text(value: Optional[str], uppercase: bool = False) -> Optio
     return txt.upper() if uppercase else txt
 
 
-def _get_default_workspace(db: Session) -> WorkspaceLicense:
-    workspace = db.query(WorkspaceLicense).order_by(WorkspaceLicense.id).first()
-    if workspace:
-        return workspace
-    workspace = WorkspaceLicense(
-        license_name=DEFAULT_LICENSE_NAME,
-        owner_username=DEFAULT_LICENSE_OWNER,
-        is_active=True,
+def _clean_pan(value: Optional[str]) -> Optional[str]:
+    pan = _clean_optional_text(value, uppercase=True)
+    if not pan:
+        return None
+    if not PAN_RE.match(pan):
+        raise HTTPException(status_code=400, detail="PAN must be in valid format (e.g. AABCA1234F)")
+    return pan
+
+
+def _clean_gstin(value: Optional[str]) -> Optional[str]:
+    gstin = _clean_optional_text(value, uppercase=True)
+    if not gstin:
+        return None
+    if not GSTIN_RE.match(gstin):
+        raise HTTPException(status_code=400, detail="GSTIN must be in valid 15-character format")
+    return gstin
+
+
+def _gstin_pan(gstin: str) -> str:
+    return gstin[2:12]
+
+
+def _parse_effective_date(value: Optional[str]) -> date:
+    raw = _clean_optional_text(value)
+    if not raw:
+        return date.today()
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="effective_from must be YYYY-MM-DD")
+
+
+def _resolve_user_workspace(
+    db: Session,
+    request: Request,
+    current_user: LocalAuthUser,
+    workspace_id: Optional[int] = None,
+) -> WorkspaceLicense:
+    return resolve_user_workspace(
+        db=db,
+        user_id=current_user.id,
+        request=request,
+        explicit_workspace_id=workspace_id,
     )
-    db.add(workspace)
-    db.flush()
-    return workspace
 
 
-def _resolve_workspace(db: Session, workspace_id: Optional[int]) -> WorkspaceLicense:
-    if workspace_id:
-        workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == workspace_id).first()
-        if not workspace:
-            raise HTTPException(status_code=404, detail="License not found")
-        return workspace
-    return _get_default_workspace(db)
+def _assert_company_in_workspace(company: Company, workspace_id: int) -> None:
+    if company.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Entity not found in selected license")
 
 
 def _get_default_group(db: Session, workspace_id: int) -> TenantGroup:
@@ -258,7 +308,7 @@ def _ensure_branch_consistency(db: Session, entity: Company) -> List[EntityBranc
         .all()
     )
     if not branches:
-        seed_name = _clean_optional_text(entity.branch_name) or entity.display_name
+        seed_name = _clean_optional_text(entity.branch_name) or "Main Branch"
         branch = EntityBranch(
             entity_id=entity.id,
             branch_name=seed_name,
@@ -284,6 +334,67 @@ def _ensure_branch_consistency(db: Session, entity: Company) -> List[EntityBranc
     elif entity.has_multiple_branches is None:
         entity.has_multiple_branches = False
     return branches
+
+
+def _ensure_books_consistency(db: Session, entity: Company) -> List[EntityBook]:
+    books = (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == entity.id)
+        .order_by(EntityBook.id.asc())
+        .all()
+    )
+    if not books:
+        seed = EntityBook(
+            entity_id=entity.id,
+            book_name=(entity.tally_company_name or entity.display_name or "Main Books").strip(),
+            tally_company_name=(entity.tally_company_name or entity.display_name or "Main Books").strip(),
+            tally_host=entity.tally_host or "localhost",
+            tally_port=entity.tally_port or 9000,
+            is_primary=True,
+            is_active=True,
+        )
+        db.add(seed)
+        db.flush()
+        books = [seed]
+
+    primary = next((book for book in books if book.is_primary), None)
+    if primary is None:
+        primary = books[0]
+        primary.is_primary = True
+    for book in books:
+        if book.id != primary.id and book.is_primary:
+            book.is_primary = False
+    return books
+
+
+def _active_branch_gstin_map_by_branch(db: Session, entity_id: int) -> Dict[int, BranchGstinMapping]:
+    rows = (
+        db.query(BranchGstinMapping)
+        .filter(BranchGstinMapping.entity_id == entity_id)
+        .filter(BranchGstinMapping.is_active == True)  # noqa: E712
+        .filter(BranchGstinMapping.effective_to.is_(None))
+        .order_by(BranchGstinMapping.id.desc())
+        .all()
+    )
+    out: Dict[int, BranchGstinMapping] = {}
+    for row in rows:
+        out.setdefault(row.branch_id, row)
+    return out
+
+
+def _active_branch_book_map_by_branch(db: Session, entity_id: int) -> Dict[int, BranchBookMapping]:
+    rows = (
+        db.query(BranchBookMapping)
+        .filter(BranchBookMapping.entity_id == entity_id)
+        .filter(BranchBookMapping.is_active == True)  # noqa: E712
+        .filter(BranchBookMapping.effective_to.is_(None))
+        .order_by(BranchBookMapping.id.desc())
+        .all()
+    )
+    out: Dict[int, BranchBookMapping] = {}
+    for row in rows:
+        out.setdefault(row.branch_id, row)
+    return out
 
 
 def _company_to_out(
@@ -313,16 +424,23 @@ def _workspace_group_maps(db: Session) -> tuple[Dict[int, WorkspaceLicense], Dic
 
 
 @router.get("/license", response_model=LicenseOut)
-def get_license(db: Session = Depends(get_db)):
-    workspace = _get_default_workspace(db)
-    db.commit()
-    db.refresh(workspace)
+def get_license(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     return LicenseOut.model_validate(workspace)
 
 
 @router.get("/groups", response_model=List[GroupOut])
-def list_groups(workspace_id: Optional[int] = None, db: Session = Depends(get_db)):
-    workspace = _resolve_workspace(db, workspace_id)
+def list_groups(
+    request: Request,
+    workspace_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user, workspace_id)
     groups = (
         db.query(TenantGroup)
         .filter(TenantGroup.workspace_id == workspace.id)
@@ -333,8 +451,13 @@ def list_groups(workspace_id: Optional[int] = None, db: Session = Depends(get_db
 
 
 @router.post("/groups", response_model=GroupOut)
-def create_group(req: GroupCreate, db: Session = Depends(get_db)):
-    workspace = _resolve_workspace(db, req.workspace_id)
+def create_group(
+    req: GroupCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user, req.workspace_id)
     name = _clean_optional_text(req.name)
     series_code = _clean_optional_text(req.series_code, uppercase=True)
     if not name or not series_code:
@@ -371,10 +494,19 @@ def create_group(req: GroupCreate, db: Session = Depends(get_db)):
 
 
 @router.put("/groups/{group_id}", response_model=GroupOut)
-def update_group(group_id: int, req: GroupUpdate, db: Session = Depends(get_db)):
+def update_group(
+    group_id: int,
+    req: GroupUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
     group = db.query(TenantGroup).filter(TenantGroup.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    workspace = _resolve_user_workspace(db, request, current_user)
+    if group.workspace_id != workspace.id:
+        raise HTTPException(status_code=404, detail="Group not found in selected license")
 
     payload = req.model_dump(exclude_unset=True)
     if "name" in payload:
@@ -416,10 +548,18 @@ def update_group(group_id: int, req: GroupUpdate, db: Session = Depends(get_db))
 
 
 @router.delete("/groups/{group_id}")
-def delete_group(group_id: int, db: Session = Depends(get_db)):
+def delete_group(
+    group_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
     group = db.query(TenantGroup).filter(TenantGroup.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    workspace = _resolve_user_workspace(db, request, current_user)
+    if group.workspace_id != workspace.id:
+        raise HTTPException(status_code=404, detail="Group not found in selected license")
 
     entity_exists = db.query(Company.id).filter(Company.group_id == group_id).first()
     if entity_exists:
@@ -431,8 +571,13 @@ def delete_group(group_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/hierarchy", response_model=TenancyHierarchyOut)
-def hierarchy(workspace_id: Optional[int] = None, db: Session = Depends(get_db)):
-    workspace = _resolve_workspace(db, workspace_id)
+def hierarchy(
+    request: Request,
+    workspace_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user, workspace_id)
     groups = (
         db.query(TenantGroup)
         .filter(TenantGroup.workspace_id == workspace.id)
@@ -489,11 +634,13 @@ def hierarchy(workspace_id: Optional[int] = None, db: Session = Depends(get_db))
 
 @router.get("", response_model=List[CompanyOut])
 def list_companies(
+    request: Request,
     workspace_id: Optional[int] = None,
     group_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
 ):
-    workspace = _resolve_workspace(db, workspace_id)
+    workspace = _resolve_user_workspace(db, request, current_user, workspace_id)
     query = db.query(Company).filter(Company.workspace_id == workspace.id)
     if group_id:
         query = query.filter(Company.group_id == group_id)
@@ -503,17 +650,27 @@ def list_companies(
 
 
 @router.post("", response_model=CompanyOut)
-def create_company(req: CompanyCreate, db: Session = Depends(get_db)):
+def create_company(
+    req: CompanyCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
     payload = req.model_dump()
-    workspace = _resolve_workspace(db, payload.get("workspace_id"))
+    workspace = _resolve_user_workspace(db, request, current_user, payload.get("workspace_id"))
     group = _resolve_group(db, workspace.id, payload.get("group_id"))
 
     payload["workspace_id"] = workspace.id
     payload["group_id"] = group.id
     payload["entity_code"] = _clean_optional_text(payload.get("entity_code"), uppercase=True)
-    payload["branch_name"] = _clean_optional_text(payload.get("branch_name")) or payload["display_name"].strip()
+    payload["branch_name"] = _clean_optional_text(payload.get("branch_name")) or "Main Branch"
     payload["notes"] = _clean_optional_text(payload.get("notes"))
-    payload["gstin"] = _clean_optional_text(payload.get("gstin"), uppercase=True)
+    payload["pan"] = _clean_pan(payload.get("pan"))
+    payload["gstin"] = _clean_gstin(payload.get("gstin"))
+    if payload["gstin"] and payload["pan"] is None:
+        payload["pan"] = _gstin_pan(payload["gstin"])
+    if payload["gstin"] and payload["pan"] and _gstin_pan(payload["gstin"]) != payload["pan"]:
+        raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
 
     company = Company(**payload)
     db.add(company)
@@ -522,6 +679,19 @@ def create_company(req: CompanyCreate, db: Session = Depends(get_db)):
     # Keep branch bootstrap in one place. With autoflush disabled, inserting
     # here and again inside _ensure_branch_consistency can create duplicates.
     _ensure_branch_consistency(db, company)
+    _ensure_books_consistency(db, company)
+    if payload["gstin"]:
+        db.add(
+            EntityGstin(
+                entity_id=company.id,
+                gstin=payload["gstin"],
+                pan=payload["pan"] or _gstin_pan(payload["gstin"]),
+                state_code=payload["gstin"][:2],
+                state_name=None,
+                registration_type=None,
+                is_active=True,
+            )
+        )
 
     db.commit()
     db.refresh(company)
@@ -530,38 +700,57 @@ def create_company(req: CompanyCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/{company_id}", response_model=CompanyOut)
-def get_company(company_id: int, db: Session = Depends(get_db)):
+def get_company(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    workspace = _resolve_user_workspace(db, request, current_user)
+    _assert_company_in_workspace(company, workspace.id)
     workspace_by_id, group_by_id = _workspace_group_maps(db)
     return _company_to_out(company, workspace_by_id, group_by_id)
 
 
 @router.put("/{company_id}", response_model=CompanyOut)
-def update_company(company_id: int, req: CompanyUpdate, db: Session = Depends(get_db)):
+def update_company(
+    company_id: int,
+    req: CompanyUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     payload = req.model_dump(exclude_unset=True)
-    workspace_specified = "workspace_id" in payload
     group_specified = "group_id" in payload
-    workspace_value = payload.pop("workspace_id", None)
+    payload.pop("workspace_id", None)
     group_value = payload.pop("group_id", None)
 
-    if workspace_specified or group_specified:
-        target_workspace = _resolve_workspace(db, workspace_value if workspace_specified else company.workspace_id)
-        target_group = _resolve_group(db, target_workspace.id, group_value if group_specified else company.group_id)
-        company.workspace_id = target_workspace.id
+    if group_specified:
+        target_group = _resolve_group(db, workspace.id, group_value if group_specified else company.group_id)
+        company.workspace_id = workspace.id
         company.group_id = target_group.id
 
     if payload.get("entity_code", None) is not None:
         payload["entity_code"] = _clean_optional_text(payload.get("entity_code"), uppercase=True)
     if payload.get("notes", None) is not None:
         payload["notes"] = _clean_optional_text(payload.get("notes"))
+    if payload.get("pan", None) is not None:
+        payload["pan"] = _clean_pan(payload.get("pan"))
     if payload.get("gstin", None) is not None:
-        payload["gstin"] = _clean_optional_text(payload.get("gstin"), uppercase=True)
+        payload["gstin"] = _clean_gstin(payload.get("gstin"))
+    next_pan = payload["pan"] if "pan" in payload else company.pan
+    next_gstin = payload["gstin"] if "gstin" in payload else company.gstin
+    if next_pan and next_gstin and _gstin_pan(next_gstin) != next_pan:
+        raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
     if payload.get("branch_name", None) is not None:
         payload["branch_name"] = _clean_optional_text(payload.get("branch_name"))
 
@@ -587,6 +776,7 @@ def update_company(company_id: int, req: CompanyUpdate, db: Session = Depends(ge
             primary.branch_name = payload["branch_name"]
 
     _ensure_branch_consistency(db, company)
+    _ensure_books_consistency(db, company)
     db.commit()
     db.refresh(company)
     workspace_by_id, group_by_id = _workspace_group_maps(db)
@@ -594,20 +784,34 @@ def update_company(company_id: int, req: CompanyUpdate, db: Session = Depends(ge
 
 
 @router.delete("/{company_id}")
-def delete_company(company_id: int, db: Session = Depends(get_db)):
+def delete_company(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
     db.delete(company)
     db.commit()
     return {"detail": "Company deleted"}
 
 
 @router.get("/{company_id}/branches", response_model=List[BranchOut])
-def list_entity_branches(company_id: int, db: Session = Depends(get_db)):
+def list_entity_branches(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
     branches = _ensure_branch_consistency(db, company)
     db.commit()
     for branch in branches:
@@ -616,10 +820,18 @@ def list_entity_branches(company_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{company_id}/branches", response_model=BranchOut)
-def create_entity_branch(company_id: int, req: BranchCreate, db: Session = Depends(get_db)):
+def create_entity_branch(
+    company_id: int,
+    req: BranchCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     branch_name = _clean_optional_text(req.branch_name)
     if not branch_name:
@@ -669,16 +881,60 @@ def create_entity_branch(company_id: int, req: BranchCreate, db: Session = Depen
     company.has_multiple_branches = True if len(existing_branches) >= 1 else bool(company.has_multiple_branches)
     _ensure_branch_consistency(db, company)
 
+    active_gstins = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.entity_id == company_id, EntityGstin.is_active == True)  # noqa: E712
+        .order_by(EntityGstin.id.asc())
+        .all()
+    )
+    active_books = (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == company_id, EntityBook.is_active == True)  # noqa: E712
+        .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
+        .all()
+    )
+    if len(active_gstins) == 1:
+        db.add(
+            BranchGstinMapping(
+                entity_id=company_id,
+                branch_id=branch.id,
+                gstin_id=active_gstins[0].id,
+                effective_from=date.today(),
+                is_active=True,
+                notes="Auto-mapped on branch creation",
+            )
+        )
+    if len(active_books) == 1:
+        db.add(
+            BranchBookMapping(
+                entity_id=company_id,
+                branch_id=branch.id,
+                book_id=active_books[0].id,
+                effective_from=date.today(),
+                is_active=True,
+                notes="Auto-mapped on branch creation",
+            )
+        )
+
     db.commit()
     db.refresh(branch)
     return BranchOut.model_validate(branch)
 
 
 @router.put("/{company_id}/branches/{branch_id}", response_model=BranchOut)
-def update_entity_branch(company_id: int, branch_id: int, req: BranchUpdate, db: Session = Depends(get_db)):
+def update_entity_branch(
+    company_id: int,
+    branch_id: int,
+    req: BranchUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
     branch = (
         db.query(EntityBranch)
         .filter(EntityBranch.id == branch_id, EntityBranch.entity_id == company_id)
@@ -736,10 +992,18 @@ def update_entity_branch(company_id: int, branch_id: int, req: BranchUpdate, db:
 
 
 @router.delete("/{company_id}/branches/{branch_id}")
-def delete_entity_branch(company_id: int, branch_id: int, db: Session = Depends(get_db)):
+def delete_entity_branch(
+    company_id: int,
+    branch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
     branch = (
         db.query(EntityBranch)
         .filter(EntityBranch.id == branch_id, EntityBranch.entity_id == company_id)
@@ -776,11 +1040,661 @@ def delete_entity_branch(company_id: int, branch_id: int, db: Session = Depends(
     return {"detail": "Branch deleted"}
 
 
-@router.get("/{company_id}/voucher-type-mapping", response_model=VoucherTypeMappingOut)
-def voucher_type_mapping(company_id: int, db: Session = Depends(get_db)):
+@router.get("/{company_id}/gstins", response_model=List[GstinOut])
+def list_entity_gstins(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+    rows = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.entity_id == company_id)
+        .order_by(EntityGstin.is_active.desc(), EntityGstin.gstin.asc())
+        .all()
+    )
+    return [GstinOut.model_validate(row) for row in rows]
+
+
+@router.post("/{company_id}/gstins", response_model=GstinOut)
+def create_entity_gstin(
+    company_id: int,
+    req: GstinCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    gstin = _clean_gstin(req.gstin)
+    if not gstin:
+        raise HTTPException(status_code=400, detail="GSTIN is required")
+    pan_from_gstin = _gstin_pan(gstin)
+    if company.pan and company.pan != pan_from_gstin:
+        raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
+
+    duplicate = db.query(EntityGstin.id).filter(sqlfunc.lower(EntityGstin.gstin) == gstin.lower()).first()
+    if duplicate:
+        raise HTTPException(status_code=400, detail="GSTIN already exists")
+
+    row = EntityGstin(
+        entity_id=company_id,
+        gstin=gstin,
+        pan=company.pan or pan_from_gstin,
+        state_code=gstin[:2],
+        state_name=_clean_optional_text(req.state_name),
+        registration_type=_clean_optional_text(req.registration_type),
+        is_active=bool(req.is_active),
+    )
+    db.add(row)
+    if company.pan is None:
+        company.pan = pan_from_gstin
+    db.commit()
+    db.refresh(row)
+    return GstinOut.model_validate(row)
+
+
+@router.put("/{company_id}/gstins/{gstin_id}", response_model=GstinOut)
+def update_entity_gstin(
+    company_id: int,
+    gstin_id: int,
+    req: GstinUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    row = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.id == gstin_id, EntityGstin.entity_id == company_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="GSTIN not found")
+
+    payload = req.model_dump(exclude_unset=True)
+    if "state_name" in payload:
+        row.state_name = _clean_optional_text(payload["state_name"])
+    if "registration_type" in payload:
+        row.registration_type = _clean_optional_text(payload["registration_type"])
+    if "is_active" in payload:
+        next_active = bool(payload["is_active"])
+        if not next_active:
+            mapped = (
+                db.query(BranchGstinMapping.id)
+                .filter(BranchGstinMapping.entity_id == company_id)
+                .filter(BranchGstinMapping.gstin_id == row.id)
+                .filter(BranchGstinMapping.is_active == True)  # noqa: E712
+                .filter(BranchGstinMapping.effective_to.is_(None))
+                .first()
+            )
+            if mapped:
+                raise HTTPException(status_code=400, detail="Cannot deactivate GSTIN while active branch mappings exist")
+        row.is_active = next_active
+
+    db.commit()
+    db.refresh(row)
+    return GstinOut.model_validate(row)
+
+
+@router.delete("/{company_id}/gstins/{gstin_id}")
+def delete_entity_gstin(
+    company_id: int,
+    gstin_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    row = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.id == gstin_id, EntityGstin.entity_id == company_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="GSTIN not found")
+
+    mapped = db.query(BranchGstinMapping.id).filter(BranchGstinMapping.gstin_id == gstin_id).first()
+    if mapped:
+        raise HTTPException(status_code=400, detail="Cannot delete GSTIN with branch mapping history")
+
+    db.delete(row)
+    db.commit()
+    return {"detail": "GSTIN deleted"}
+
+
+@router.get("/{company_id}/books", response_model=List[BookOut])
+def list_entity_books(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    _ensure_books_consistency(db, company)
+    db.commit()
+
+    rows = (
+        db.query(EntityBook)
+        .filter(EntityBook.entity_id == company_id)
+        .order_by(EntityBook.is_primary.desc(), EntityBook.book_name.asc())
+        .all()
+    )
+    return [BookOut.model_validate(row) for row in rows]
+
+
+@router.post("/{company_id}/books", response_model=BookOut)
+def create_entity_book(
+    company_id: int,
+    req: BookCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    book_name = _clean_optional_text(req.book_name)
+    if not book_name:
+        raise HTTPException(status_code=400, detail="Book name is required")
+    duplicate = (
+        db.query(EntityBook.id)
+        .filter(EntityBook.entity_id == company_id)
+        .filter(sqlfunc.lower(EntityBook.book_name) == book_name.lower())
+        .first()
+    )
+    if duplicate:
+        raise HTTPException(status_code=400, detail="Book name already exists for this entity")
+
+    if req.is_primary:
+        db.query(EntityBook).filter(
+            EntityBook.entity_id == company_id,
+            EntityBook.is_primary == True,  # noqa: E712
+        ).update({"is_primary": False}, synchronize_session=False)
+
+    row = EntityBook(
+        entity_id=company_id,
+        book_name=book_name,
+        tally_company_name=_clean_optional_text(req.tally_company_name),
+        tally_host=_clean_optional_text(req.tally_host) or "localhost",
+        tally_port=int(req.tally_port or 9000),
+        is_primary=bool(req.is_primary),
+        is_active=bool(req.is_active),
+        notes=_clean_optional_text(req.notes),
+    )
+    db.add(row)
+    db.flush()
+    _ensure_books_consistency(db, company)
+    db.commit()
+    db.refresh(row)
+    return BookOut.model_validate(row)
+
+
+@router.put("/{company_id}/books/{book_id}", response_model=BookOut)
+def update_entity_book(
+    company_id: int,
+    book_id: int,
+    req: BookUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    row = (
+        db.query(EntityBook)
+        .filter(EntityBook.id == book_id, EntityBook.entity_id == company_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    payload = req.model_dump(exclude_unset=True)
+    if "book_name" in payload:
+        book_name = _clean_optional_text(payload["book_name"])
+        if not book_name:
+            raise HTTPException(status_code=400, detail="Book name cannot be empty")
+        duplicate = (
+            db.query(EntityBook.id)
+            .filter(EntityBook.entity_id == company_id)
+            .filter(sqlfunc.lower(EntityBook.book_name) == book_name.lower())
+            .filter(EntityBook.id != book_id)
+            .first()
+        )
+        if duplicate:
+            raise HTTPException(status_code=400, detail="Book name already exists for this entity")
+        row.book_name = book_name
+    if "tally_company_name" in payload:
+        row.tally_company_name = _clean_optional_text(payload["tally_company_name"])
+    if "tally_host" in payload:
+        row.tally_host = _clean_optional_text(payload["tally_host"]) or "localhost"
+    if "tally_port" in payload and payload["tally_port"] is not None:
+        row.tally_port = int(payload["tally_port"])
+    if "notes" in payload:
+        row.notes = _clean_optional_text(payload["notes"])
+    if "is_active" in payload:
+        next_active = bool(payload["is_active"])
+        if not next_active:
+            mapped = (
+                db.query(BranchBookMapping.id)
+                .filter(BranchBookMapping.entity_id == company_id)
+                .filter(BranchBookMapping.book_id == row.id)
+                .filter(BranchBookMapping.is_active == True)  # noqa: E712
+                .filter(BranchBookMapping.effective_to.is_(None))
+                .first()
+            )
+            if mapped:
+                raise HTTPException(status_code=400, detail="Cannot deactivate Book while active branch mappings exist")
+        row.is_active = next_active
+    if payload.get("is_primary") is True:
+        db.query(EntityBook).filter(
+            EntityBook.entity_id == company_id,
+            EntityBook.id != book_id,
+            EntityBook.is_primary == True,  # noqa: E712
+        ).update({"is_primary": False}, synchronize_session=False)
+        row.is_primary = True
+
+    _ensure_books_consistency(db, company)
+    db.commit()
+    db.refresh(row)
+    return BookOut.model_validate(row)
+
+
+@router.delete("/{company_id}/books/{book_id}")
+def delete_entity_book(
+    company_id: int,
+    book_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    row = (
+        db.query(EntityBook)
+        .filter(EntityBook.id == book_id, EntityBook.entity_id == company_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    total = db.query(EntityBook.id).filter(EntityBook.entity_id == company_id).count()
+    if total <= 1:
+        raise HTTPException(status_code=400, detail="At least one book must remain for an entity")
+
+    mapped = db.query(BranchBookMapping.id).filter(BranchBookMapping.book_id == book_id).first()
+    if mapped:
+        raise HTTPException(status_code=400, detail="Cannot delete Book with branch mapping history")
+
+    db.delete(row)
+    _ensure_books_consistency(db, company)
+    db.commit()
+    return {"detail": "Book deleted"}
+
+
+@router.get("/{company_id}/branch-gstin-maps", response_model=List[BranchGstinViewOut])
+def list_branch_gstin_maps(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    branches = _ensure_branch_consistency(db, company)
+    active_by_branch = _active_branch_gstin_map_by_branch(db, company_id)
+    gstin_by_id = {
+        row.id: row
+        for row in db.query(EntityGstin).filter(EntityGstin.entity_id == company_id).all()
+    }
+
+    result: List[BranchGstinViewOut] = []
+    for branch in branches:
+        active = active_by_branch.get(branch.id)
+        gstin = gstin_by_id.get(active.gstin_id) if active else None
+        result.append(
+            BranchGstinViewOut(
+                branch_id=branch.id,
+                branch_name=branch.branch_name,
+                gstin_id=gstin.id if gstin else None,
+                gstin=gstin.gstin if gstin else None,
+                state_name=gstin.state_name if gstin else None,
+                effective_from=active.effective_from.isoformat() if active and active.effective_from else None,
+                effective_to=active.effective_to.isoformat() if active and active.effective_to else None,
+                is_active=bool(active and active.is_active),
+            )
+        )
+    db.commit()
+    return result
+
+
+@router.get("/{company_id}/branch-book-maps", response_model=List[BranchBookViewOut])
+def list_branch_book_maps(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    branches = _ensure_branch_consistency(db, company)
+    _ensure_books_consistency(db, company)
+    active_by_branch = _active_branch_book_map_by_branch(db, company_id)
+    book_by_id = {
+        row.id: row
+        for row in db.query(EntityBook).filter(EntityBook.entity_id == company_id).all()
+    }
+
+    result: List[BranchBookViewOut] = []
+    for branch in branches:
+        active = active_by_branch.get(branch.id)
+        book = book_by_id.get(active.book_id) if active else None
+        result.append(
+            BranchBookViewOut(
+                branch_id=branch.id,
+                branch_name=branch.branch_name,
+                book_id=book.id if book else None,
+                book_name=book.book_name if book else None,
+                tally_company_name=book.tally_company_name if book else None,
+                effective_from=active.effective_from.isoformat() if active and active.effective_from else None,
+                effective_to=active.effective_to.isoformat() if active and active.effective_to else None,
+                is_active=bool(active and active.is_active),
+            )
+        )
+    db.commit()
+    return result
+
+
+@router.post("/{company_id}/branch-gstin-maps/assign", response_model=BranchGstinViewOut)
+def assign_branch_gstin(
+    company_id: int,
+    req: BranchGstinAssignIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    branch = (
+        db.query(EntityBranch)
+        .filter(EntityBranch.id == req.branch_id, EntityBranch.entity_id == company_id)
+        .first()
+    )
+    if not branch:
+        raise HTTPException(status_code=404, detail="Branch not found for this entity")
+
+    gstin = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.id == req.gstin_id, EntityGstin.entity_id == company_id)
+        .first()
+    )
+    if not gstin:
+        raise HTTPException(status_code=404, detail="GSTIN not found for this entity")
+    if not gstin.is_active:
+        raise HTTPException(status_code=400, detail="Cannot map inactive GSTIN")
+
+    effective_from = _parse_effective_date(req.effective_from)
+    active = _active_branch_gstin_map_by_branch(db, company_id).get(branch.id)
+    if active:
+        if effective_from <= active.effective_from:
+            raise HTTPException(
+                status_code=400,
+                detail="effective_from must be after current active mapping start date. Backdated overlap is not allowed.",
+            )
+        active.effective_to = effective_from - timedelta(days=1)
+        active.is_active = False
+
+    new_row = BranchGstinMapping(
+        entity_id=company_id,
+        branch_id=branch.id,
+        gstin_id=gstin.id,
+        effective_from=effective_from,
+        effective_to=None,
+        is_active=True,
+        notes=_clean_optional_text(req.notes),
+    )
+    db.add(new_row)
+    db.commit()
+
+    return BranchGstinViewOut(
+        branch_id=branch.id,
+        branch_name=branch.branch_name,
+        gstin_id=gstin.id,
+        gstin=gstin.gstin,
+        state_name=gstin.state_name,
+        effective_from=effective_from.isoformat(),
+        effective_to=None,
+        is_active=True,
+    )
+
+
+@router.post("/{company_id}/branch-book-maps/assign", response_model=BranchBookViewOut)
+def assign_branch_book(
+    company_id: int,
+    req: BranchBookAssignIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    branch = (
+        db.query(EntityBranch)
+        .filter(EntityBranch.id == req.branch_id, EntityBranch.entity_id == company_id)
+        .first()
+    )
+    if not branch:
+        raise HTTPException(status_code=404, detail="Branch not found for this entity")
+
+    book = (
+        db.query(EntityBook)
+        .filter(EntityBook.id == req.book_id, EntityBook.entity_id == company_id)
+        .first()
+    )
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found for this entity")
+    if not book.is_active:
+        raise HTTPException(status_code=400, detail="Cannot map inactive Book")
+
+    effective_from = _parse_effective_date(req.effective_from)
+    active = _active_branch_book_map_by_branch(db, company_id).get(branch.id)
+    if active:
+        if effective_from <= active.effective_from:
+            raise HTTPException(
+                status_code=400,
+                detail="effective_from must be after current active mapping start date. Backdated overlap is not allowed.",
+            )
+        active.effective_to = effective_from - timedelta(days=1)
+        active.is_active = False
+
+    new_row = BranchBookMapping(
+        entity_id=company_id,
+        branch_id=branch.id,
+        book_id=book.id,
+        effective_from=effective_from,
+        effective_to=None,
+        is_active=True,
+        notes=_clean_optional_text(req.notes),
+    )
+    db.add(new_row)
+    db.commit()
+
+    return BranchBookViewOut(
+        branch_id=branch.id,
+        branch_name=branch.branch_name,
+        book_id=book.id,
+        book_name=book.book_name,
+        tally_company_name=book.tally_company_name,
+        effective_from=effective_from.isoformat(),
+        effective_to=None,
+        is_active=True,
+    )
+
+
+@router.post("/{company_id}/branch-maps/assign")
+def assign_branch_maps(
+    company_id: int,
+    req: BranchMappingsAssignIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
+
+    branch = (
+        db.query(EntityBranch)
+        .filter(EntityBranch.id == req.branch_id, EntityBranch.entity_id == company_id)
+        .first()
+    )
+    if not branch:
+        raise HTTPException(status_code=404, detail="Branch not found for this entity")
+
+    gstin = (
+        db.query(EntityGstin)
+        .filter(EntityGstin.id == req.gstin_id, EntityGstin.entity_id == company_id)
+        .first()
+    )
+    if not gstin:
+        raise HTTPException(status_code=404, detail="GSTIN not found for this entity")
+    if not gstin.is_active:
+        raise HTTPException(status_code=400, detail="Cannot map inactive GSTIN")
+
+    book = (
+        db.query(EntityBook)
+        .filter(EntityBook.id == req.book_id, EntityBook.entity_id == company_id)
+        .first()
+    )
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found for this entity")
+    if not book.is_active:
+        raise HTTPException(status_code=400, detail="Cannot map inactive Book")
+
+    effective_from = _parse_effective_date(req.effective_from)
+    note = _clean_optional_text(req.notes)
+
+    active_gstin = _active_branch_gstin_map_by_branch(db, company_id).get(branch.id)
+    if active_gstin:
+        if effective_from <= active_gstin.effective_from:
+            raise HTTPException(
+                status_code=400,
+                detail="effective_from must be after current active mapping start date. Backdated overlap is not allowed.",
+            )
+        active_gstin.effective_to = effective_from - timedelta(days=1)
+        active_gstin.is_active = False
+
+    active_book = _active_branch_book_map_by_branch(db, company_id).get(branch.id)
+    if active_book:
+        if effective_from <= active_book.effective_from:
+            raise HTTPException(
+                status_code=400,
+                detail="effective_from must be after current active mapping start date. Backdated overlap is not allowed.",
+            )
+        active_book.effective_to = effective_from - timedelta(days=1)
+        active_book.is_active = False
+
+    db.add(
+        BranchGstinMapping(
+            entity_id=company_id,
+            branch_id=branch.id,
+            gstin_id=gstin.id,
+            effective_from=effective_from,
+            effective_to=None,
+            is_active=True,
+            notes=note,
+        )
+    )
+    db.add(
+        BranchBookMapping(
+            entity_id=company_id,
+            branch_id=branch.id,
+            book_id=book.id,
+            effective_from=effective_from,
+            effective_to=None,
+            is_active=True,
+            notes=note,
+        )
+    )
+    db.commit()
+
+    return {
+        "branch_id": branch.id,
+        "branch_name": branch.branch_name,
+        "gstin_id": gstin.id,
+        "gstin": gstin.gstin,
+        "book_id": book.id,
+        "book_name": book.book_name,
+        "effective_from": effective_from.isoformat(),
+        "is_active": True,
+    }
+
+
+@router.get("/{company_id}/voucher-type-mapping", response_model=VoucherTypeMappingOut)
+def voucher_type_mapping(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     mapping = _load_company_mapping(company)
     parent_map = dict(
@@ -828,10 +1742,18 @@ def voucher_type_mapping(company_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{company_id}/voucher-type-mapping", response_model=VoucherTypeMappingOut)
-def update_voucher_type_mapping(company_id: int, req: VoucherTypeMappingUpdate, db: Session = Depends(get_db)):
+def update_voucher_type_mapping(
+    company_id: int,
+    req: VoucherTypeMappingUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     cleaned: Dict[str, str] = {}
     for key, value in (req.mapping or {}).items():
@@ -848,14 +1770,26 @@ def update_voucher_type_mapping(company_id: int, req: VoucherTypeMappingUpdate, 
     company.voucher_type_category_map = cleaned or None
     db.commit()
     db.refresh(company)
-    return voucher_type_mapping(company_id=company_id, db=db)
+    return voucher_type_mapping(
+        company_id=company_id,
+        request=request,
+        db=db,
+        current_user=current_user,
+    )
 
 
 @router.get("/{company_id}/ledger-tax-mapping", response_model=LedgerTaxMappingOut)
-def ledger_tax_mapping(company_id: int, db: Session = Depends(get_db)):
+def ledger_tax_mapping(
+    company_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     mapping = _load_company_ledger_tax_tag_map(company)
     normalized_mapping = {_normalize_ledger_key(k): v for k, v in mapping.items()}
@@ -937,10 +1871,18 @@ def ledger_tax_mapping(company_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{company_id}/ledger-tax-mapping", response_model=LedgerTaxMappingOut)
-def update_ledger_tax_mapping(company_id: int, req: LedgerTaxMappingUpdate, db: Session = Depends(get_db)):
+def update_ledger_tax_mapping(
+    company_id: int,
+    req: LedgerTaxMappingUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    workspace = _resolve_user_workspace(db, request, current_user)
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _assert_company_in_workspace(company, workspace.id)
 
     cleaned: Dict[str, str] = {}
     for key, value in (req.mapping or {}).items():
@@ -957,4 +1899,9 @@ def update_ledger_tax_mapping(company_id: int, req: LedgerTaxMappingUpdate, db: 
     company.ledger_tax_tag_map = cleaned or None
     db.commit()
     db.refresh(company)
-    return ledger_tax_mapping(company_id=company_id, db=db)
+    return ledger_tax_mapping(
+        company_id=company_id,
+        request=request,
+        db=db,
+        current_user=current_user,
+    )

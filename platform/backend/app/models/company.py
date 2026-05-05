@@ -27,6 +27,7 @@ class Company(Base):
     enable_ewaybill = Column(Boolean, default=True)
     enable_stock = Column(Boolean, default=True)
     enable_cost_centre_extraction = Column(Boolean, default=False)
+    pan = Column(String(15), nullable=True)
     gstin = Column(String(20), nullable=True)
     branch_name = Column(String(255), nullable=True)
     notes = Column(Text, nullable=True)

@@ -1,4 +1,4 @@
-import { Layers, Link2, Landmark, PiggyBank, ShieldCheck } from "lucide-react";
+import { Layers, Link2, Landmark, PiggyBank, ShieldCheck, UserCog } from "lucide-react";
 
 type ModuleRow = {
   module: string;
@@ -10,9 +10,16 @@ type ModuleRow = {
 
 const MODULE_ROWS: ModuleRow[] = [
   {
+    module: "Admin",
+    slug: "admin",
+    submodules: "Users, Access, Masters, License (planned)",
+    status: "Scaffolded",
+    remarks: "Top-level module scaffold ready"
+  },
+  {
     module: "Connectors",
     slug: "connectors",
-    submodules: "Tally Data Extractor (existing)",
+    submodules: "Connectors (existing)",
     status: "Active",
     remarks: "Current implementation mapped to entity-level sync flows"
   },
@@ -62,6 +69,7 @@ export default function ModulesPage() {
       </div>
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <ModuleStat icon={UserCog} title="Admin" subtitle="Platform Controls" />
         <ModuleStat icon={Link2} title="Connectors" subtitle="Integration Layer" />
         <ModuleStat icon={ShieldCheck} title="Compliance" subtitle="Compliance / GST" />
         <ModuleStat icon={Landmark} title="Finance Reporting" subtitle="Financial Statements" />
