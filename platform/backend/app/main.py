@@ -46,8 +46,8 @@ from app.modules.finance_reporting.api import (
     trial_balance as trial_balance_api,
     validation_api,
 )
-from app.modules.compliance.api import tds_proxy
 from app.modules.compliance.api import gst_proxy
+from app.modules.compliance.api import tds_bridge
 
 settings = get_settings()
 
@@ -94,8 +94,8 @@ app.include_router(analytics_api.router)
 app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
-app.include_router(tds_proxy.router)
 app.include_router(gst_proxy.router)
+app.include_router(tds_bridge.router)
 
 
 @app.on_event("startup")

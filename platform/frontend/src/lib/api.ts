@@ -16,8 +16,8 @@ function shouldAttachCompany(url: string): boolean {
     clean.startsWith("reports/") ||
     clean === "sync/history" ||
     clean === "sync/trigger" ||
-    clean.startsWith("compliance/tds/") ||
-    clean.startsWith("compliance/gst/")
+    clean.startsWith("compliance/gst/") ||
+    clean.startsWith("compliance/tds/")
   );
 }
 
