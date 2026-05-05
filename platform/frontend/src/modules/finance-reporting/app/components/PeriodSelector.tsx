@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { CalendarRange, Plus, Trash2, Sparkles, RefreshCw, Calculator, Eye, Pencil } from 'lucide-react';
 import { usePeriods, fmtDate, fmt, type ComputeResult, type ComputePreview, type FinancialStandard } from '../hooks/useFinancials';
 import { useCompany } from '../contexts/CompanyContext';
+import FinancialScopeSelector from './FinancialScopeSelector';
 
 interface Props {
   periodId: number | null;
@@ -192,6 +193,11 @@ export default function PeriodSelector({
 
   const activePeriod = periods.find((p) => p.id === periodId) ?? null;
   const isCompact = variant === 'compact';
+  const handleScopeChanged = () => {
+    setComputeResult(null);
+    setPreview(null);
+    onComputed?.();
+  };
 
   if (isCompact) {
     return (
@@ -260,6 +266,8 @@ export default function PeriodSelector({
           >
             {computing === activePeriod?.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Calculator className="w-3.5 h-3.5" />}
           </button>
+
+          <FinancialScopeSelector variant="compact" onScopeChange={handleScopeChanged} />
         </div>
 
         {showForm && (
@@ -347,6 +355,8 @@ export default function PeriodSelector({
           <Plus className="w-3 h-3" /> New Period
         </button>
       </div>
+
+      <FinancialScopeSelector onScopeChange={handleScopeChanged} />
 
       {/* Period creation form */}
       {showForm && (

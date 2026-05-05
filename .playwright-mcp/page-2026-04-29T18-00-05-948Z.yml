@@ -1,0 +1,48 @@
+- generic [ref=e58]:
+  - banner [ref=e59]:
+    - generic [ref=e60]:
+      - img [ref=e62]
+      - generic [ref=e64]:
+        - heading "Edox" [level=1] [ref=e65]
+        - paragraph [ref=e66]: Top-Level Modules
+    - generic [ref=e67]:
+      - generic [ref=e68]: Sai User
+      - button "Sign Out" [ref=e69]:
+        - img [ref=e70]
+        - text: Sign Out
+  - generic [ref=e74]:
+    - button "Admin User, masters, and license administration Open module" [ref=e75]:
+      - img [ref=e77]
+      - heading "Admin" [level=3] [ref=e89]
+      - paragraph [ref=e90]: User, masters, and license administration
+      - paragraph [ref=e91]: Open module
+    - button "Connectors Integration connectors and extractors Open module" [ref=e92]:
+      - img [ref=e94]
+      - heading "Connectors" [level=3] [ref=e97]
+      - paragraph [ref=e98]: Integration connectors and extractors
+      - paragraph [ref=e99]: Open module
+    - button "Compliance GST and TDS workflows Open module" [ref=e100]:
+      - img [ref=e102]
+      - heading "Compliance" [level=3] [ref=e105]
+      - paragraph [ref=e106]: GST and TDS workflows
+      - paragraph [ref=e107]: Open module
+    - button "Finance Reporting Financial statements and MIS Open module" [ref=e108]:
+      - img [ref=e110]
+      - heading "Finance Reporting" [level=3] [ref=e112]
+      - paragraph [ref=e113]: Financial statements and MIS
+      - paragraph [ref=e114]: Open module
+    - button "Books Closure Period close controls Open module" [ref=e115]:
+      - img [ref=e117]
+      - heading "Books Closure" [level=3] [ref=e121]
+      - paragraph [ref=e122]: Period close controls
+      - paragraph [ref=e123]: Open module
+    - button "Tracker Masters and tracking workflows Open module" [ref=e124]:
+      - img [ref=e126]
+      - heading "Tracker" [level=3] [ref=e129]
+      - paragraph [ref=e130]: Masters and tracking workflows
+      - paragraph [ref=e131]: Open module
+    - button "Books General books module Open module" [ref=e132]:
+      - img [ref=e134]
+      - heading "Books" [level=3] [ref=e136]
+      - paragraph [ref=e137]: General books module
+      - paragraph [ref=e138]: Open module

@@ -129,8 +129,8 @@ export default function Layout() {
           </div>
           {sidebarOpen && (
             <div>
-              <p className="text-sm font-bold text-slate-900 leading-none">Tally Extractor</p>
-              <p className="text-[10px] text-slate-500 mt-1">Stock Valuation</p>
+              <p className="text-sm font-bold text-slate-900 leading-none">Edox</p>
+              <p className="text-[10px] text-slate-500 mt-1">Workspace</p>
             </div>
           )}
         </div>
@@ -181,7 +181,7 @@ export default function Layout() {
           </button>
 
           <div className="text-sm font-semibold text-slate-800">
-            {NAV_ITEMS.find((item) => item.to === location.pathname)?.label || "Tally Extractor"}
+            {NAV_ITEMS.find((item) => item.to === location.pathname)?.label || "Edox"}
           </div>
 
           <div className="ml-auto flex items-center gap-2">

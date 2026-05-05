@@ -113,4 +113,45 @@ router.get('/context', async (req, res) => {
   }
 });
 
+router.get('/entities', async (req, res) => {
+  try {
+    const platformCtx = req.platformContext || null;
+    const workspaceId = platformCtx?.workspaceId || null;
+
+    if (!workspaceId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Workspace context is required.',
+      });
+    }
+
+    const clientsResult = await pool.query(
+      `
+        SELECT id, workspace_id, name, gstin, trade_name, state, state_code, is_active, created_at, updated_at
+        FROM clients
+        WHERE workspace_id = $1
+        ORDER BY
+          CASE WHEN is_active THEN 0 ELSE 1 END,
+          name ASC,
+          id ASC
+      `,
+      [workspaceId]
+    );
+
+    return res.json({
+      success: true,
+      data: {
+        workspaceId,
+        entities: clientsResult.rows,
+      },
+    });
+  } catch (error) {
+    console.error('Platform entities error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch platform entities.',
+    });
+  }
+});
+
 module.exports = router;

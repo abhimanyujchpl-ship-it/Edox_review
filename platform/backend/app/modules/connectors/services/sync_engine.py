@@ -11,6 +11,7 @@ from app.core.database import SessionLocal
 from app.models.sync import SyncOfflineSource, SyncRun
 from app.models.raw_xml import RawXmlStore
 from app.models.company import Company
+from app.models.tenancy import BranchBookMapping, BranchGstinMapping, EntityBook, EntityBranch, EntityGstin
 from app.models.masters import (
     LedgerMaster, StockItemMaster, GroupMaster,
     VoucherTypeMaster, GodownMaster, CostCentreMaster, CostCategoryMaster, UnitMaster
@@ -148,7 +149,28 @@ def execute_sync(sync_run_id: int):
             db.commit()
             return
 
-        connector = TallyConnector(company.tally_host, company.tally_port, timeout=300)
+        selected_book = None
+        if getattr(run, "entity_book_id", None):
+            selected_book = (
+                db.query(EntityBook)
+                .filter(EntityBook.id == run.entity_book_id, EntityBook.entity_id == company.id)
+                .first()
+            )
+
+        tally_company_name = (
+            (selected_book.tally_company_name if selected_book and selected_book.tally_company_name else None)
+            or company.tally_company_name
+        )
+        tally_host = (
+            (selected_book.tally_host if selected_book and selected_book.tally_host else None)
+            or company.tally_host
+        )
+        tally_port = (
+            (selected_book.tally_port if selected_book and selected_book.tally_port else None)
+            or company.tally_port
+        )
+
+        connector = TallyConnector(tally_host, tally_port, timeout=300)
         total_processed = 0
         total_failed = 0
         errors = []
@@ -156,14 +178,14 @@ def execute_sync(sync_run_id: int):
         module = run.module or "all"
 
         # Pre-flight: verify company is loaded in TallyPrime
-        load_check = connector.check_company_loaded(company.tally_company_name)
+        load_check = connector.check_company_loaded(tally_company_name)
         if not load_check["loaded"]:
             err_msg = load_check["error"] or "Company not loaded in Tally"
             # Load-check API is only advisory. On heavy books, Tally may timeout/reset
             # this probe while voucher exports still succeed. Continue regardless.
             logger.warning(
                 "Company load check not confirmed for %s; proceeding with sync: %s",
-                company.tally_company_name,
+                tally_company_name,
                 err_msg,
             )
         logger.info(f"Company loaded OK — {load_check['ledger_count']} ledgers found")
@@ -171,13 +193,13 @@ def execute_sync(sync_run_id: int):
         # --- Masters ---
         if module in ("all", "masters"):
             total_processed, total_failed, errors = _sync_masters(
-                db, connector, company, run, total_processed, total_failed, errors
+                db, connector, company, tally_company_name, run, total_processed, total_failed, errors
             )
 
         # --- Vouchers ---
         if module in ("all", "vouchers"):
             total_processed, total_failed, errors = _sync_vouchers(
-                db, connector, company, run, total_processed, total_failed, errors
+                db, connector, company, tally_company_name, run, total_processed, total_failed, errors
             )
 
         # Re-read status — user may have cancelled while sync was running
@@ -254,14 +276,14 @@ def _normalize_date_range(from_date: str, to_date: str) -> tuple[date, date]:
     return d_from, d_to
 
 
-def _sync_masters(db, connector, company, run, total_processed, total_failed, errors):
+def _sync_masters(db, connector, company, tally_company_name, run, total_processed, total_failed, errors):
     """Sync all master data types."""
     now = datetime.now(timezone.utc)
 
     # Ledgers
     _update_progress(db, run, "Masters · Fetching Ledgers…")
     try:
-        raw_xml = connector.fetch_ledgers(company.tally_company_name)
+        raw_xml = connector.fetch_ledgers(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "ledgers", "", raw_xml)
         items = xml_parser.parse_ledgers(raw_xml)
         for item in items:
@@ -288,13 +310,13 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     try:
         stock_group_map = {}
         try:
-            raw_sg = connector.fetch_stock_groups(company.tally_company_name)
+            raw_sg = connector.fetch_stock_groups(tally_company_name)
             _save_raw_xml(db, company.id, run.id, "stock_groups_lookup", "", raw_sg)
             stock_group_map = xml_parser.parse_stock_groups(raw_sg)
         except Exception:
             stock_group_map = {}
 
-        raw_xml = connector.fetch_stock_items(company.tally_company_name)
+        raw_xml = connector.fetch_stock_items(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "stock_items", "", raw_xml)
         items = xml_parser.parse_stock_items(raw_xml)
         for item in items:
@@ -333,7 +355,7 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     # Groups
     _update_progress(db, run, "Masters · Fetching Groups…")
     try:
-        raw_xml = connector.fetch_groups(company.tally_company_name)
+        raw_xml = connector.fetch_groups(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "groups", "", raw_xml)
         items = xml_parser.parse_groups(raw_xml)
         for item in items:
@@ -358,7 +380,7 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     # Voucher Types
     _update_progress(db, run, "Masters · Fetching Voucher Types…")
     try:
-        raw_xml = connector.fetch_voucher_types(company.tally_company_name)
+        raw_xml = connector.fetch_voucher_types(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "voucher_types", "", raw_xml)
         items = xml_parser.parse_voucher_types(raw_xml)
         for item in items:
@@ -383,7 +405,7 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     # Godowns
     _update_progress(db, run, "Masters · Fetching Godowns…")
     try:
-        raw_xml = connector.fetch_godowns(company.tally_company_name)
+        raw_xml = connector.fetch_godowns(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "godowns", "", raw_xml)
         items = xml_parser.parse_godowns(raw_xml)
         for item in items:
@@ -408,7 +430,7 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     # Cost Centres
     _update_progress(db, run, "Masters · Fetching Cost Centres…")
     try:
-        raw_xml = connector.fetch_cost_centres(company.tally_company_name)
+        raw_xml = connector.fetch_cost_centres(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "cost_centres", "", raw_xml)
         items = xml_parser.parse_cost_centres(raw_xml)
         category_names = set()
@@ -454,7 +476,7 @@ def _sync_masters(db, connector, company, run, total_processed, total_failed, er
     # Units
     _update_progress(db, run, "Masters · Fetching Units…")
     try:
-        raw_xml = connector.fetch_units(company.tally_company_name)
+        raw_xml = connector.fetch_units(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "units", "", raw_xml)
         items = xml_parser.parse_units(raw_xml)
         for item in items:
@@ -571,6 +593,169 @@ def _current_fy_start() -> str:
     fy_start_year = today.year if today.month >= 4 else today.year - 1
     return date(fy_start_year, 4, 1).isoformat()
 
+
+def _resolve_default_txn_assignment(
+    db: Session,
+    company: Company,
+    *,
+    selected_book_id: int | None = None,
+) -> dict:
+    branch_id = None
+    book_id = None
+    method = "unassigned"
+    confidence = 0
+
+    selected_book_branch_ids: list[int] = []
+    if selected_book_id is not None:
+        selected_book = (
+            db.query(EntityBook)
+            .filter(
+                EntityBook.id == selected_book_id,
+                EntityBook.entity_id == company.id,
+                EntityBook.is_active == True,  # noqa: E712
+            )
+            .first()
+        )
+        if selected_book:
+            book_id = int(selected_book.id)
+            mapped_rows = (
+                db.query(EntityBranch.id, EntityBranch.is_primary)
+                .join(BranchBookMapping, BranchBookMapping.branch_id == EntityBranch.id)
+                .filter(BranchBookMapping.entity_id == company.id)
+                .filter(BranchBookMapping.book_id == book_id)
+                .filter(BranchBookMapping.is_active == True)  # noqa: E712
+                .filter(BranchBookMapping.effective_to.is_(None))
+                .order_by(EntityBranch.is_primary.desc(), BranchBookMapping.id.desc())
+                .all()
+            )
+            seen: set[int] = set()
+            for row_branch_id, _is_primary in mapped_rows:
+                bid = int(row_branch_id)
+                if bid not in seen:
+                    seen.add(bid)
+                    selected_book_branch_ids.append(bid)
+
+            if len(selected_book_branch_ids) == 1:
+                branch_id = selected_book_branch_ids[0]
+                method = "selected_book_single_branch_mapping"
+                confidence = 92
+            elif len(selected_book_branch_ids) > 1:
+                primary_branch = (
+                    db.query(EntityBranch.id)
+                    .filter(EntityBranch.id.in_(selected_book_branch_ids))
+                    .filter(EntityBranch.is_primary == True)  # noqa: E712
+                    .order_by(EntityBranch.id.asc())
+                    .first()
+                )
+                if primary_branch:
+                    branch_id = int(primary_branch.id)
+                    method = "selected_book_multi_branch_primary_fallback"
+                    confidence = 60
+                else:
+                    method = "selected_book_multi_branch_unresolved"
+                    confidence = 35
+            else:
+                method = "selected_book_unmapped_branch"
+                confidence = 40
+
+    if branch_id is None and method != "selected_book_multi_branch_unresolved":
+        branch = (
+            db.query(EntityBranch)
+            .filter(EntityBranch.entity_id == company.id)
+            .order_by(EntityBranch.is_primary.desc(), EntityBranch.id.asc())
+            .first()
+        )
+        if branch:
+            branch_id = int(branch.id)
+            if method == "unassigned":
+                method = "primary_branch_default"
+                confidence = 65
+            elif method == "selected_book_unmapped_branch":
+                method = "selected_book_unmapped_primary_branch_fallback"
+                confidence = 55
+
+    if book_id is None and branch_id is not None:
+        mapped_book = (
+            db.query(BranchBookMapping)
+            .filter(BranchBookMapping.entity_id == company.id)
+            .filter(BranchBookMapping.branch_id == branch_id)
+            .filter(BranchBookMapping.is_active == True)  # noqa: E712
+            .filter(BranchBookMapping.effective_to.is_(None))
+            .order_by(BranchBookMapping.id.desc())
+            .first()
+        )
+        if mapped_book:
+            book_id = int(mapped_book.book_id)
+            if method in {"primary_branch_default", "unassigned"}:
+                method = "branch_book_mapping_default"
+                confidence = 80
+    if book_id is None:
+        primary_book = (
+            db.query(EntityBook)
+            .filter(EntityBook.entity_id == company.id)
+            .filter(EntityBook.is_active == True)  # noqa: E712
+            .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
+            .first()
+        )
+        if primary_book:
+            book_id = int(primary_book.id)
+
+    gstin_id = None
+    if branch_id is not None:
+        mapped_gstin = (
+            db.query(BranchGstinMapping)
+            .filter(BranchGstinMapping.entity_id == company.id)
+            .filter(BranchGstinMapping.branch_id == branch_id)
+            .filter(BranchGstinMapping.is_active == True)  # noqa: E712
+            .filter(BranchGstinMapping.effective_to.is_(None))
+            .order_by(BranchGstinMapping.id.desc())
+            .first()
+        )
+        if mapped_gstin:
+            gstin_id = int(mapped_gstin.gstin_id)
+            if method in {"primary_branch_default", "selected_book_unmapped_primary_branch_fallback"}:
+                method = "branch_gstin_mapping_default"
+                confidence = max(confidence, 78)
+
+    if gstin_id is None and selected_book_branch_ids:
+        shared_rows = (
+            db.query(BranchGstinMapping.gstin_id)
+            .filter(BranchGstinMapping.entity_id == company.id)
+            .filter(BranchGstinMapping.branch_id.in_(selected_book_branch_ids))
+            .filter(BranchGstinMapping.is_active == True)  # noqa: E712
+            .filter(BranchGstinMapping.effective_to.is_(None))
+            .distinct()
+            .all()
+        )
+        shared_ids = [int(r.gstin_id) for r in shared_rows if r.gstin_id is not None]
+        if len(shared_ids) == 1:
+            gstin_id = shared_ids[0]
+            if method.startswith("selected_book_"):
+                method = "selected_book_shared_gstin_default"
+                confidence = max(confidence, 58)
+
+    if gstin_id is None:
+        active_gstin = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == company.id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+        if active_gstin:
+            gstin_id = int(active_gstin.id)
+
+    return {
+        "group_id": company.group_id,
+        "entity_id": company.id,
+        "branch_id": branch_id,
+        "entity_gstin_id": gstin_id,
+        "entity_book_id": book_id,
+        "branch_assignment_method": method,
+        "branch_assignment_confidence": confidence,
+    }
+
+
 def _upsert_vouchers_from_parsed(
     db,
     vouchers,
@@ -583,6 +768,11 @@ def _upsert_vouchers_from_parsed(
     processed = 0
     failed = 0
     errors = []
+    default_assignment = _resolve_default_txn_assignment(
+        db,
+        company,
+        selected_book_id=getattr(run, "entity_book_id", None),
+    )
 
     for v_data in vouchers:
         try:
@@ -609,6 +799,13 @@ def _upsert_vouchers_from_parsed(
                     existing.effective_date = effective_date
                 existing.sync_run_id = run.id
                 existing.raw_xml_id = raw_id
+                existing.group_id = default_assignment.get("group_id")
+                existing.entity_id = default_assignment.get("entity_id")
+                existing.branch_id = default_assignment.get("branch_id")
+                existing.entity_gstin_id = default_assignment.get("entity_gstin_id")
+                existing.entity_book_id = default_assignment.get("entity_book_id")
+                existing.branch_assignment_method = default_assignment.get("branch_assignment_method")
+                existing.branch_assignment_confidence = default_assignment.get("branch_assignment_confidence")
                 db.flush()
                 voucher_id = existing.id
 
@@ -623,6 +820,13 @@ def _upsert_vouchers_from_parsed(
                     effective_date=effective_date,
                     sync_run_id=run.id,
                     raw_xml_id=raw_id,
+                    group_id=default_assignment.get("group_id"),
+                    entity_id=default_assignment.get("entity_id"),
+                    branch_id=default_assignment.get("branch_id"),
+                    entity_gstin_id=default_assignment.get("entity_gstin_id"),
+                    entity_book_id=default_assignment.get("entity_book_id"),
+                    branch_assignment_method=default_assignment.get("branch_assignment_method"),
+                    branch_assignment_confidence=default_assignment.get("branch_assignment_confidence"),
                     **{k: v for k, v in h.items() if k not in ("voucher_date", "effective_date")}
                 )
                 db.add(vh)
@@ -703,7 +907,7 @@ def _upsert_vouchers_from_parsed(
     return processed, failed, errors
 
 
-def _sync_vouchers(db, connector, company, run, total_processed, total_failed, errors):
+def _sync_vouchers(db, connector, company, tally_company_name, run, total_processed, total_failed, errors):
     """Hybrid voucher sync with stage machine, checkpointing, and offline fallback."""
     from_date = run.date_from or company.sync_from_date or _current_fy_start()
     to_date = run.date_to or datetime.now().strftime("%Y-%m-%d")
@@ -755,7 +959,7 @@ def _sync_vouchers(db, connector, company, run, total_processed, total_failed, e
             _update_progress(db, run, f"Vouchers - Fetching month {m_label} ({windows_done}/{len(month_windows)} done)")
             try:
                 raw_xml = connector.fetch_vouchers(
-                    company.tally_company_name,
+                    tally_company_name,
                     m_start,
                     m_end,
                     force_compact=False,
@@ -828,7 +1032,7 @@ def _sync_vouchers(db, connector, company, run, total_processed, total_failed, e
                 total_failed += 1
                 _set_stage(db, run, "offline_import", "failed", fallback_reason=msg)
                 return False
-            xml_text = connector.fetch_all_vouchers(company.tally_company_name, compact=False, timeout=1200)
+            xml_text = connector.fetch_all_vouchers(tally_company_name, compact=False, timeout=1200)
             req_type = "offline_auto_dump_full"
 
         parse_mode = "full"
@@ -873,7 +1077,7 @@ def _sync_vouchers(db, connector, company, run, total_processed, total_failed, e
                 if source:
                     xml_text = source.xml_content or ""
             if not xml_text:
-                xml_text = connector.fetch_all_vouchers(company.tally_company_name, compact=False, timeout=1200)
+                xml_text = connector.fetch_all_vouchers(tally_company_name, compact=False, timeout=1200)
 
             raw = RawXmlStore(
                 sync_run_id=run.id,

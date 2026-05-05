@@ -4,17 +4,28 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
+import NoLicenseAccessPage from "./pages/NoLicenseAccessPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import SignupPage from "./pages/SignupPage";
 import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
+import AdminModuleLayout from "./pages/module/AdminModuleLayout";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
 import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
+import TrackerRentPage from "./modules/tracker/TrackerRentPage";
+import TrackerDashboardPage from "./modules/tracker/TrackerDashboardPage";
+import TrackerInsurancePage from "./modules/tracker/TrackerInsurancePage";
+import TrackerPrepaidExpensesPage from "./modules/tracker/TrackerPrepaidExpensesPage";
+import TrackerLoansPage from "./modules/tracker/TrackerLoansPage";
+import TrackerInvestmentsPage from "./modules/tracker/TrackerInvestmentsPage";
+import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
+import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
+import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
+import AdminFinancialYearsPage from "./modules/admin/pages/AdminFinancialYearsPage";
+import AdminLicenseAccessPage from "./modules/admin/pages/AdminLicenseAccessPage";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import TdsBridgePage from "./modules/compliance/tds/TdsBridgePage";
-import TdsMenuAccessPage from "./modules/compliance/tds/TdsMenuAccessPage";
 import {
   GstBooksPurchasesPage,
   GstBooksSalesPage,
@@ -28,9 +39,12 @@ import {
   GstReconciliationPage,
   GstReportsPage,
   GstSettingsPage,
+  GstTab26asPage,
   GstTaggingPage,
   GstUploadsPage,
 } from "./modules/compliance/pages/GstPages";
+import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
+import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -40,6 +54,7 @@ import BooksReviewPage from "./modules/finance-reporting/app/pages/BooksReviewPa
 import BooksReviewSectionPage from "./modules/finance-reporting/app/pages/BooksReviewSectionPage";
 import CashFlowPage from "./modules/finance-reporting/app/pages/CashFlowPage";
 import ChangesInEquityPage from "./modules/finance-reporting/app/pages/ChangesInEquityPage";
+import CostCentresPage from "./modules/finance-reporting/app/pages/CostCentresPage";
 import DisclosureChecklistPage from "./modules/finance-reporting/app/pages/DisclosureChecklistPage";
 import DocumentsPage from "./modules/finance-reporting/app/pages/DocumentsPage";
 import FinancialsLandingPage from "./modules/finance-reporting/app/pages/FinancialsLandingPage";
@@ -63,13 +78,22 @@ import StockReconciliationPage from "./modules/connectors/pages/StockReconciliat
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute({
+  children,
+  allowWithoutLicense = false,
+}: {
+  children: React.ReactNode;
+  allowWithoutLicense?: boolean;
+}) {
   const { user, loading } = useAuth();
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  if (!allowWithoutLicense && user.has_license_access === false) {
+    return <Navigate to="/no-license" replace />;
   }
   return <>{children}</>;
 }
@@ -92,9 +116,22 @@ function AppRoutes() {
 
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
-      <Route path="/signup" element={user ? <Navigate to="/" replace /> : <SignupPage />} />
-      <Route path="/forgot-password" element={user ? <Navigate to="/" replace /> : <ForgotPasswordPage />} />
+      <Route path="/login" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <LoginPage />} />
+      <Route path="/signup" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <SignupPage />} />
+      <Route path="/forgot-password" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <ForgotPasswordPage />} />
+
+      <Route
+        path="/no-license"
+        element={
+          user?.has_license_access === false ? (
+            <ProtectedRoute allowWithoutLicense>
+              <NoLicenseAccessPage />
+            </ProtectedRoute>
+          ) : (
+            <Navigate to="/" replace />
+          )
+        }
+      />
 
       <Route
         path="/"
@@ -104,6 +141,19 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+
+      <Route
+        path="/module/admin"
+        element={
+          <ProtectedRoute>
+            <AdminModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters/financial-years" replace />} />
+        <Route path="masters/financial-years" element={<AdminFinancialYearsPage />} />
+        <Route path="masters/license-access" element={<AdminLicenseAccessPage />} />
+      </Route>
 
       <Route
         path="/module/connectors"
@@ -130,13 +180,14 @@ function AppRoutes() {
       <Route
         path="/module/compliance"
         element={
-          <ProtectedRoute>
-            <ComplianceModuleLayout />
-          </ProtectedRoute>
-        }
+        <ProtectedRoute>
+          <ComplianceModuleLayout />
+        </ProtectedRoute>
+      }
       >
-        <Route path="tds" element={<TdsMenuAccessPage />} />
-        <Route path="tds/*" element={<TdsBridgePage />} />
+        <Route path="tds" element={<Navigate to="landing" replace />} />
+        <Route path="tds/workbench" element={<Navigate to="/module/compliance/tds/landing" replace />} />
+        <Route path="tds/*" element={<TdsModulePage />} />
         <Route index element={<Navigate to="gst/dashboard" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
@@ -152,6 +203,20 @@ function AppRoutes() {
         <Route path="gst/uploads" element={<GstUploadsPage />} />
         <Route path="gst/ledgers" element={<GstLedgersPage />} />
         <Route path="gst/settings" element={<GstSettingsPage />} />
+        <Route path="gst/26as" element={<GstTab26asPage />} />
+        <Route path="26as" element={<Navigate to="tax-hub" replace />} />
+        <Route path="26as/tax-hub" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/client-vault" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/data-dock" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/match-engine" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/gap-finder" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/tax-impact" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/action-desk" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/report-studio" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/review-flow" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/client-room" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/control-panel" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as/*" element={<TaxLens26ASBridgePage />} />
       </Route>
 
       <Route
@@ -175,6 +240,7 @@ function AppRoutes() {
         <Route path="financials/other-notes" element={<AnnexuresPage />} />
         <Route path="financials/annexures" element={<AnnexuresPage />} />
         <Route path="financials/trial-balance" element={<TrialBalancePage />} />
+        <Route path="financials/cost-centres" element={<CostCentresPage />} />
         <Route path="financials/adjustments" element={<AdjustmentsPage />} />
         <Route path="financials/mapping" element={<MappingEnginePage />} />
         <Route path="financials/schedules" element={<SchedulesPage />} />
@@ -247,8 +313,58 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="masters" replace />} />
-        <Route path="masters" element={<CompaniesPage />} />
+        <Route index element={<Navigate to="masters/dashboard" replace />} />
+        <Route path="masters" element={<Navigate to="/module/tracker/masters/dashboard" replace />} />
+        <Route path="masters/dashboard" element={<TrackerDashboardPage />} />
+        <Route path="masters/rent/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/insurance/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/prepaid-expenses/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/loans/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/investments/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/deposits/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/share-capital/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/provisions/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/rent" element={<Navigate to="/module/tracker/masters/rent/view-table-records" replace />} />
+        <Route path="masters/rent/create-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/import-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/view-table-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/export-records" element={<TrackerRentPage />} />
+        <Route path="masters/rent/upload-batch" element={<TrackerRentPage />} />
+        <Route path="masters/insurance/create-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/view-table-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/import-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/export-records" element={<TrackerInsurancePage />} />
+        <Route path="masters/insurance/upload-batch" element={<TrackerInsurancePage />} />
+        <Route path="masters/prepaid-expenses/create-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/view-table-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/import-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/export-records" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/prepaid-expenses/upload-batch" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/loans/create-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/view-table-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/import-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/export-records" element={<TrackerLoansPage />} />
+        <Route path="masters/loans/upload-batch" element={<TrackerLoansPage />} />
+        <Route path="masters/investments/create-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/view-table-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/import-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/export-records" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/investments/upload-batch" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/deposits/create-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/view-table-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/import-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/export-records" element={<TrackerDepositsPage />} />
+        <Route path="masters/deposits/upload-batch" element={<TrackerDepositsPage />} />
+        <Route path="masters/share-capital/create-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/view-table-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/import-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/export-records" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/share-capital/upload-batch" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/provisions/create-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/view-table-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/import-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/export-records" element={<TrackerProvisionsPage />} />
+        <Route path="masters/provisions/upload-batch" element={<TrackerProvisionsPage />} />
       </Route>
 
       <Route

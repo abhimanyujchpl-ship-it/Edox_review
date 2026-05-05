@@ -1,0 +1,13 @@
+.content-area { font-size: 13px; }
+.dashboard-wrap { display:grid; gap:12px; }
+.summary-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px; }
+.summary-card { background:#f1f4fa; border:1px solid #d8deea; border-radius:10px; padding:10px 12px; }
+.summary-card h3 { margin:0 0 6px 0; font-size:20px; font-weight:800; color:#0f172a; }
+.summary-card p { margin:2px 0; color:#334155; }
+.dashboard-panels { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.dashboard-panel { min-height:280px; }
+.activity-list { display:grid; gap:8px; }
+.activity-item { border:1px solid #d8deea; border-radius:8px; background:#f1f4fa; padding:8px 10px; }
+.activity-item p { margin:2px 0; color:#334155; }
+.tb-box { display:grid; gap:10px; margin-top:8px; color:#1f2937; }
+@media (max-width: 900px) { .dashboard-panels { grid-template-columns:1fr; } }

@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
+import DateRangePickerField from "../../../components/DateRangePickerField";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
 
@@ -100,6 +101,22 @@ function fyStartIso(): string {
   const now = new Date();
   const y = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
   return `${y}-04-01`;
+}
+
+function monthStartIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m}-01`;
+}
+
+function addDaysIso(baseIso: string, days: number): string {
+  const base = new Date(`${baseIso}T00:00:00`);
+  base.setDate(base.getDate() + days);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, "0");
+  const d = String(base.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 function readParam(params: URLSearchParams, key: string, fallback: string): string {
@@ -262,25 +279,23 @@ export default function StockReconciliationPage() {
 
       <div className="bg-white rounded-xl border border-slate-200 p-3">
         <div className="flex flex-wrap gap-2 items-end">
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">From</label>
-            <input
-              type="date"
-              value={filters.date_from}
-              onChange={(event) => setFilters((prev) => ({ ...prev, date_from: event.target.value }))}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">To</label>
-            <input
-              type="date"
-              value={filters.date_to}
-              onChange={(event) => setFilters((prev) => ({ ...prev, date_to: event.target.value }))}
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs"
-            />
-          </div>
+          <DateRangePickerField
+            label="Date Range"
+            from={filters.date_from}
+            to={filters.date_to}
+            onChange={(nextFrom, nextTo) => {
+              setFilters((prev) => ({
+                ...prev,
+                date_from: nextFrom,
+                date_to: nextTo
+              }));
+            }}
+            quickRanges={[
+              { label: "This FY", from: fyStartIso(), to: todayIso() },
+              { label: "This Month", from: monthStartIso(), to: todayIso() },
+              { label: "Last 30 Days", from: addDaysIso(todayIso(), -29), to: todayIso() }
+            ]}
+          />
 
           <div>
             <label className="block text-[10px] font-medium text-slate-500 mb-1">Method</label>

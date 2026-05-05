@@ -1631,14 +1631,21 @@ router.put('/batch/:batchId/decision', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Record IDs are required' });
     }
     
-    const batch = await pool.query(`SELECT module FROM books_import_batches WHERE id = $1`, [batchId]);
+    const batch = await pool.query(
+      `SELECT b.module, b.client_id, c.workspace_id
+       FROM books_import_batches b
+       LEFT JOIN clients c ON c.id = b.client_id
+       WHERE b.id = $1`,
+      [batchId]
+    );
     if (batch.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
     }
-    
+
+    const batchRow = batch.rows[0];
     const table = isMissing 
       ? 'books_import_missing_items' 
-      : (batch.rows[0].module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
+      : (batchRow.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
     
     await pool.query(
       `UPDATE ${table} SET
@@ -1653,9 +1660,17 @@ router.put('/batch/:batchId/decision', async (req, res) => {
     // Log audit
     for (const recordId of recordIds) {
       await pool.query(
-        `INSERT INTO books_import_audit_log (batch_id, user_id, action, entity_type, entity_id, new_values)
-         VALUES ($1, $2, 'decision_update', $3, $4, $5)`,
-        [batchId, req.user?.id, table, recordId, JSON.stringify({ decision, reason })]
+        `INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, entity_type, entity_id, new_values)
+         VALUES ($1, $2, $3, $4, 'decision_update', $5, $6, $7)`,
+        [
+          batchId,
+          req.user?.id,
+          batchRow.client_id || null,
+          batchRow.workspace_id || null,
+          table,
+          recordId,
+          JSON.stringify({ decision, reason }),
+        ]
       );
     }
     
@@ -1780,6 +1795,11 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     }
     
     const batchData = batch.rows[0];
+    const workspaceResult = await client.query(
+      `SELECT workspace_id FROM clients WHERE id = $1`,
+      [batchData.client_id]
+    );
+    const workspaceId = workspaceResult.rows[0]?.workspace_id || null;
     
     if (batchData.status === 'completed') {
       await client.query('ROLLBACK');
@@ -1957,9 +1977,15 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     
     // Log audit
     await client.query(
-      `INSERT INTO books_import_audit_log (batch_id, user_id, action, metadata)
-       VALUES ($1, $2, 'batch_applied', $3)`,
-      [batchId, req.user?.id, JSON.stringify({ insertedCount, updatedCount, ignoredCount, flaggedCount })]
+      `INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, metadata)
+       VALUES ($1, $2, $3, $4, 'batch_applied', $5)`,
+      [
+        batchId,
+        req.user?.id,
+        batchData.client_id || null,
+        workspaceId,
+        JSON.stringify({ insertedCount, updatedCount, ignoredCount, flaggedCount }),
+      ]
     );
     
     await client.query('COMMIT');
@@ -2003,6 +2029,11 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
     }
     
     const batchData = batch.rows[0];
+    const workspaceResult = await client.query(
+      `SELECT workspace_id FROM clients WHERE id = $1`,
+      [batchData.client_id]
+    );
+    const workspaceId = workspaceResult.rows[0]?.workspace_id || null;
     
     if (batchData.status !== 'completed') {
       await client.query('ROLLBACK');
@@ -2045,9 +2076,15 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
     );
     
     await client.query(
-      `INSERT INTO books_import_audit_log (batch_id, user_id, action, metadata)
-       VALUES ($1, $2, 'batch_rollback', $3)`,
-      [batchId, req.user?.id, JSON.stringify({ rolledBackInserts: inserted.rows.length })]
+      `INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, metadata)
+       VALUES ($1, $2, $3, $4, 'batch_rollback', $5)`,
+      [
+        batchId,
+        req.user?.id,
+        batchData.client_id || null,
+        workspaceId,
+        JSON.stringify({ rolledBackInserts: inserted.rows.length }),
+      ]
     );
     
     await client.query('COMMIT');

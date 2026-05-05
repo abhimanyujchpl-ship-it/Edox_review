@@ -1,17 +1,43 @@
 param(
-  [string]$PythonExe = "python"
+  [ValidateSet("Release", "Debug")]
+  [string]$Configuration = "Release",
+  [string]$RuntimeIdentifier = "win-x64"
 )
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-& $PythonExe -m pip install -r requirements.txt
-& $PythonExe -m pip install pyinstaller
+$projectPath = Join-Path $PSScriptRoot "dotnet\TallyCollector.csproj"
+if (-not (Test-Path $projectPath)) {
+  throw "Collector project not found: $projectPath"
+}
 
-if (Test-Path dist) { Remove-Item dist -Recurse -Force }
-if (Test-Path build) { Remove-Item build -Recurse -Force }
-if (Test-Path TallyCollector.spec) { Remove-Item TallyCollector.spec -Force }
+$publishDir = Join-Path $PSScriptRoot ("dotnet\publish\" + $RuntimeIdentifier)
+$distDir = Join-Path $PSScriptRoot "dist"
 
-& $PythonExe -m PyInstaller --noconfirm --onefile --windowed --runtime-tmpdir "$env:LOCALAPPDATA\\TallyCollector\\runtime" --name TallyCollector collector_agent.py
+if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
+if (Test-Path $distDir) { Remove-Item $distDir -Recurse -Force }
+New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-Write-Host "Built: $PSScriptRoot\dist\TallyCollector.exe"
+dotnet publish $projectPath `
+  -c $Configuration `
+  -r $RuntimeIdentifier `
+  --self-contained true `
+  /p:PublishSingleFile=true `
+  /p:IncludeNativeLibrariesForSelfExtract=true `
+  /p:PublishTrimmed=false `
+  -o $publishDir
+
+$exePath = Join-Path $publishDir "TallyCollector.exe"
+if (-not (Test-Path $exePath)) {
+  throw "Publish succeeded but executable not found at $exePath"
+}
+
+Copy-Item -LiteralPath $exePath -Destination (Join-Path $distDir "TallyCollector.exe") -Force
+$pdbPath = Join-Path $publishDir "TallyCollector.pdb"
+if (Test-Path $pdbPath) {
+  Copy-Item -LiteralPath $pdbPath -Destination (Join-Path $distDir "TallyCollector.pdb") -Force
+}
+
+Write-Host "Built: $distDir\TallyCollector.exe"

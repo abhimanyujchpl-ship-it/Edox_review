@@ -1,0 +1,323 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Masters" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e98]: Masters
+      - button "TDS" [ref=e99]:
+        - img [ref=e100]
+        - generic [ref=e103]: TDS
+      - button "GST" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: GST
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Compliance
+      - paragraph [ref=e118]: GST
+    - navigation [ref=e119]:
+      - link "Dashboard" [ref=e197] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e198]:
+          - img [ref=e199]
+          - generic [ref=e204]: Dashboard
+      - link "Clients" [ref=e205] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e206]:
+          - img [ref=e207]
+          - generic [ref=e212]: Clients
+      - link "GSTR-1" [ref=e213] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e214]:
+          - img [ref=e215]
+          - generic [ref=e218]: GSTR-1
+      - link "GSTR-2B" [ref=e219] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e220]:
+          - img [ref=e221]
+          - generic [ref=e224]: GSTR-2B
+      - link "GSTR-3B" [ref=e225] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e226]:
+          - img [ref=e227]
+          - generic [ref=e230]: GSTR-3B
+      - link "E-Invoice" [ref=e231] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e232]:
+          - img [ref=e233]
+          - generic [ref=e236]: E-Invoice
+      - link "Books Sales" [ref=e237] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e238]:
+          - img [ref=e239]
+          - generic [ref=e241]: Books Sales
+      - link "Books Purchases" [ref=e242] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e243]:
+          - img [ref=e244]
+          - generic [ref=e246]: Books Purchases
+      - link "Reconciliation" [ref=e247] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e248]:
+          - img [ref=e249]
+          - generic [ref=e252]: Reconciliation
+      - link "Reports" [active] [ref=e253] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e254]:
+          - img [ref=e255]
+          - generic [ref=e257]: Reports
+      - link "Tagging" [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e266]: Tagging
+      - link "Uploads" [ref=e267] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e268]:
+          - img [ref=e269]
+          - generic [ref=e272]: Uploads
+      - link "Ledgers" [ref=e273] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e274]:
+          - img [ref=e275]
+          - generic [ref=e277]: Ledgers
+      - link "Settings" [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: Settings
+  - generic [ref=e134]:
+    - banner [ref=e135]:
+      - generic [ref=e136]: Edox
+      - generic [ref=e137]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e138]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e140]:
+          - img [ref=e141]
+        - button "Profile" [ref=e145]:
+          - img [ref=e146]
+    - main [ref=e150]:
+      - generic [ref=e1119]:
+        - generic [ref=e1120]:
+          - generic [ref=e1121]:
+            - generic [ref=e1122]:
+              - heading "GST Reports" [level=1] [ref=e1123]
+              - paragraph [ref=e1124]: Overview, advanced/core/operational reports, and filing drilldowns.
+            - button "Refresh Context" [ref=e1125]
+          - generic [ref=e1126]:
+            - generic [ref=e1127]:
+              - paragraph [ref=e1128]: Workspace
+              - paragraph [ref=e1129]: Default License
+            - generic [ref=e1130]:
+              - paragraph [ref=e1131]: Client
+              - paragraph [ref=e1132]: Metalco Extrusions Global LLP - (2025-27)
+            - generic [ref=e1133]:
+              - paragraph [ref=e1134]: Workspace ID
+              - paragraph [ref=e1135]: "1"
+            - generic [ref=e1136]:
+              - paragraph [ref=e1137]: Client ID
+              - paragraph [ref=e1138]: "4"
+          - generic [ref=e1139]:
+            - generic [ref=e1140]:
+              - generic [ref=e1141]: Financial Year
+              - combobox [ref=e1142]:
+                - option "Select FY"
+                - option "FY 2024-25 (Active)" [selected]
+            - generic [ref=e1143]:
+              - generic [ref=e1144]: Start Date
+              - textbox [ref=e1145]
+            - generic [ref=e1146]:
+              - generic [ref=e1147]: End Date
+              - textbox [ref=e1148]
+            - button "Refresh Data" [ref=e1149]
+        - generic [ref=e1150]:
+          - generic [ref=e1152]:
+            - heading "Report Suites" [level=2] [ref=e1153]
+            - paragraph [ref=e1154]: Choose report family
+          - generic [ref=e1156]:
+            - button "Overview (13)" [ref=e1157]
+            - button "Compliance List (12)" [ref=e1158]
+            - button "Advanced (0)" [ref=e1159]
+            - button "Core (0)" [ref=e1160]
+            - button "Operational (0)" [ref=e1161]
+            - button "Filing (0)" [ref=e1162]
+        - generic [ref=e1163]:
+          - generic [ref=e1164]:
+            - generic [ref=e1166]:
+              - heading "Report Metrics" [level=2] [ref=e1167]
+              - paragraph [ref=e1168]: Combined totals from reconciliation and compliance reports
+            - generic [ref=e1170]:
+              - generic [ref=e1171]:
+                - paragraph [ref=e1172]: Gstr1Total
+                - paragraph [ref=e1173]: 37,57,50,343.22
+              - generic [ref=e1174]:
+                - paragraph [ref=e1175]: Books Total
+                - paragraph [ref=e1176]: 30,75,99,109.96
+              - generic [ref=e1177]:
+                - paragraph [ref=e1178]: Gstr2b Total
+                - paragraph [ref=e1179]: 31,51,67,513.12
+              - generic [ref=e1180]:
+                - paragraph [ref=e1181]: Purchases Total
+                - paragraph [ref=e1182]: 17,75,04,231.29
+              - generic [ref=e1183]:
+                - paragraph [ref=e1184]: Itc Available
+                - paragraph [ref=e1185]: 3,96,75,336.73
+              - generic [ref=e1186]:
+                - paragraph [ref=e1187]: Itc Claimed
+                - paragraph [ref=e1188]: 2,59,07,306.72
+              - generic [ref=e1189]:
+                - paragraph [ref=e1190]: Gstr1Filed
+                - paragraph [ref=e1191]: "12"
+              - generic [ref=e1192]:
+                - paragraph [ref=e1193]: Gstr1Pending
+                - paragraph [ref=e1194]: "0"
+              - generic [ref=e1195]:
+                - paragraph [ref=e1196]: Gstr3b Filed
+                - paragraph [ref=e1197]: "12"
+              - generic [ref=e1198]:
+                - paragraph [ref=e1199]: Gstr3b Pending
+                - paragraph [ref=e1200]: "0"
+              - generic [ref=e1201]:
+                - paragraph [ref=e1202]: Total Months
+                - paragraph [ref=e1203]: "12"
+          - generic [ref=e1204]:
+            - generic [ref=e1206]:
+              - heading "Period Totals" [level=2] [ref=e1207]
+              - paragraph [ref=e1208]: "From `/reports/reconciliation-summary/:clientId`"
+            - table [ref=e1212]:
+              - rowgroup [ref=e1213]:
+                - row "Return Period Sales Purchases Gstr3b" [ref=e1214]:
+                  - columnheader "Return Period" [ref=e1215]
+                  - columnheader "Sales" [ref=e1216]
+                  - columnheader "Purchases" [ref=e1217]
+                  - columnheader "Gstr3b" [ref=e1218]
+              - rowgroup [ref=e1219]:
+                - 'row "012025 {\"gstr1Count\":100,\"gstr1Total\":24185145.84,\"booksCount\":100,\"booksTotal\":23442062.82,\"difference\":743083.0199999996} {\"gstr2bCount\":100,\"gstr2bTotal\":13799196.48,\"itcAvailable\":1740995.33,\"booksCount\":100,\"booksTotal\":13793361.75,\"itcClaimed\":1894831.44} {\"id\":115,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"012025\",\"outward_taxable_igst\":\"1509503.67\",\"outward_taxable_cgst\":\"1097078.73\",\"outward_taxable_..." [ref=e1220]':
+                  - cell "012025" [ref=e1221]:
+                    - generic "012025" [ref=e1222]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":24185145.84,\"booksCount\":100,\"booksTotal\":23442062.82,\"difference\":743083.0199999996}" [ref=e1223]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":24185145.84,\"booksCount\":100,\"booksTotal\":23442062.82,\"difference\":743083.0199999996}" [ref=e1224]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":13799196.48,\"itcAvailable\":1740995.33,\"booksCount\":100,\"booksTotal\":13793361.75,\"itcClaimed\":1894831.44}" [ref=e1225]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":13799196.48,\"itcAvailable\":1740995.33,\"booksCount\":100,\"booksTotal\":13793361.75,\"itcClaimed\":1894831.44}" [ref=e1226]'
+                  - 'cell "{\"id\":115,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"012025\",\"outward_taxable_igst\":\"1509503.67\",\"outward_taxable_cgst\":\"1097078.73\",\"outward_taxable_..." [ref=e1227]':
+                    - generic [ref=e1228]: "{\"id\":115,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"012025\",\"outward_taxable_igst\":\"1509503.67\",\"outward_taxable_cgst\":\"1097078.73\",\"outward_taxable_..."
+                - 'row "022025 {\"gstr1Count\":100,\"gstr1Total\":26852406.94,\"booksCount\":100,\"booksTotal\":25931314.7,\"difference\":921092.2400000021} {\"gstr2bCount\":100,\"gstr2bTotal\":14471149.65,\"itcAvailable\":1781338.49,\"booksCount\":100,\"booksTotal\":14537268.68,\"itcClaimed\":1947276.66} {\"id\":116,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"022025\",\"outward_taxable_igst\":\"1545511.74\",\"outward_taxable_cgst\":\"1136413.48\",\"outward_taxable_..." [ref=e1229]':
+                  - cell "022025" [ref=e1230]:
+                    - generic "022025" [ref=e1231]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":26852406.94,\"booksCount\":100,\"booksTotal\":25931314.7,\"difference\":921092.2400000021}" [ref=e1232]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":26852406.94,\"booksCount\":100,\"booksTotal\":25931314.7,\"difference\":921092.2400000021}" [ref=e1233]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14471149.65,\"itcAvailable\":1781338.49,\"booksCount\":100,\"booksTotal\":14537268.68,\"itcClaimed\":1947276.66}" [ref=e1234]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14471149.65,\"itcAvailable\":1781338.49,\"booksCount\":100,\"booksTotal\":14537268.68,\"itcClaimed\":1947276.66}" [ref=e1235]'
+                  - 'cell "{\"id\":116,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"022025\",\"outward_taxable_igst\":\"1545511.74\",\"outward_taxable_cgst\":\"1136413.48\",\"outward_taxable_..." [ref=e1236]':
+                    - generic [ref=e1237]: "{\"id\":116,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"022025\",\"outward_taxable_igst\":\"1545511.74\",\"outward_taxable_cgst\":\"1136413.48\",\"outward_taxable_..."
+                - 'row "032025 {\"gstr1Count\":100,\"gstr1Total\":24630879.4,\"booksCount\":100,\"booksTotal\":24582286.97,\"difference\":48592.4299999997} {\"gstr2bCount\":100,\"gstr2bTotal\":15756294.56,\"itcAvailable\":2362004.86,\"booksCount\":100,\"booksTotal\":15915771.46,\"itcClaimed\":2448774.58} {\"id\":117,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"032025\",\"outward_taxable_igst\":\"1265839.56\",\"outward_taxable_cgst\":\"1248368.71\",\"outward_taxable_..." [ref=e1238]':
+                  - cell "032025" [ref=e1239]:
+                    - generic "032025" [ref=e1240]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":24630879.4,\"booksCount\":100,\"booksTotal\":24582286.97,\"difference\":48592.4299999997}" [ref=e1241]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":24630879.4,\"booksCount\":100,\"booksTotal\":24582286.97,\"difference\":48592.4299999997}" [ref=e1242]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":15756294.56,\"itcAvailable\":2362004.86,\"booksCount\":100,\"booksTotal\":15915771.46,\"itcClaimed\":2448774.58}" [ref=e1243]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":15756294.56,\"itcAvailable\":2362004.86,\"booksCount\":100,\"booksTotal\":15915771.46,\"itcClaimed\":2448774.58}" [ref=e1244]'
+                  - 'cell "{\"id\":117,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"032025\",\"outward_taxable_igst\":\"1265839.56\",\"outward_taxable_cgst\":\"1248368.71\",\"outward_taxable_..." [ref=e1245]':
+                    - generic [ref=e1246]: "{\"id\":117,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"032025\",\"outward_taxable_igst\":\"1265839.56\",\"outward_taxable_cgst\":\"1248368.71\",\"outward_taxable_..."
+                - 'row "042024 {\"gstr1Count\":100,\"gstr1Total\":27139667.75,\"booksCount\":100,\"booksTotal\":26794674.75,\"difference\":344993} {\"gstr2bCount\":100,\"gstr2bTotal\":14831497.27,\"itcAvailable\":2099708.56,\"booksCount\":100,\"booksTotal\":15124736.57,\"itcClaimed\":2110460.55} {\"id\":106,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042024\",\"outward_taxable_igst\":\"1989663.53\",\"outward_taxable_cgst\":\"1086490.73\",\"outward_taxable_..." [ref=e1247]':
+                  - cell "042024" [ref=e1248]:
+                    - generic "042024" [ref=e1249]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":27139667.75,\"booksCount\":100,\"booksTotal\":26794674.75,\"difference\":344993}" [ref=e1250]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":27139667.75,\"booksCount\":100,\"booksTotal\":26794674.75,\"difference\":344993}" [ref=e1251]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14831497.27,\"itcAvailable\":2099708.56,\"booksCount\":100,\"booksTotal\":15124736.57,\"itcClaimed\":2110460.55}" [ref=e1252]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14831497.27,\"itcAvailable\":2099708.56,\"booksCount\":100,\"booksTotal\":15124736.57,\"itcClaimed\":2110460.55}" [ref=e1253]'
+                  - 'cell "{\"id\":106,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042024\",\"outward_taxable_igst\":\"1989663.53\",\"outward_taxable_cgst\":\"1086490.73\",\"outward_taxable_..." [ref=e1254]':
+                    - generic [ref=e1255]: "{\"id\":106,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042024\",\"outward_taxable_igst\":\"1989663.53\",\"outward_taxable_cgst\":\"1086490.73\",\"outward_taxable_..."
+                - 'row "042025 {\"gstr1Count\":497,\"gstr1Total\":73949067.34,\"booksCount\":19,\"booksTotal\":7635348.49,\"difference\":66313718.85} {\"gstr2bCount\":4470,\"gstr2bTotal\":139333929.72,\"itcAvailable\":14807456.82,\"booksCount\":0,\"booksTotal\":0,\"itcClaimed\":0} {\"id\":163,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042025\",\"outward_taxable_igst\":\"3452297.40\",\"outward_taxable_cgst\":\"1680312.04\",\"outward_taxable_..." [ref=e1256]':
+                  - cell "042025" [ref=e1257]:
+                    - generic "042025" [ref=e1258]
+                  - 'cell "{\"gstr1Count\":497,\"gstr1Total\":73949067.34,\"booksCount\":19,\"booksTotal\":7635348.49,\"difference\":66313718.85}" [ref=e1259]':
+                    - 'generic "{\"gstr1Count\":497,\"gstr1Total\":73949067.34,\"booksCount\":19,\"booksTotal\":7635348.49,\"difference\":66313718.85}" [ref=e1260]'
+                  - 'cell "{\"gstr2bCount\":4470,\"gstr2bTotal\":139333929.72,\"itcAvailable\":14807456.82,\"booksCount\":0,\"booksTotal\":0,\"itcClaimed\":0}" [ref=e1261]':
+                    - 'generic "{\"gstr2bCount\":4470,\"gstr2bTotal\":139333929.72,\"itcAvailable\":14807456.82,\"booksCount\":0,\"booksTotal\":0,\"itcClaimed\":0}" [ref=e1262]'
+                  - 'cell "{\"id\":163,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042025\",\"outward_taxable_igst\":\"3452297.40\",\"outward_taxable_cgst\":\"1680312.04\",\"outward_taxable_..." [ref=e1263]':
+                    - generic [ref=e1264]: "{\"id\":163,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"042025\",\"outward_taxable_igst\":\"3452297.40\",\"outward_taxable_cgst\":\"1680312.04\",\"outward_taxable_..."
+                - 'row "052024 {\"gstr1Count\":100,\"gstr1Total\":24606534.24,\"booksCount\":100,\"booksTotal\":24867675.28,\"difference\":-261141.04000000283} {\"gstr2bCount\":100,\"gstr2bTotal\":14598179.04,\"itcAvailable\":1969785.93,\"booksCount\":100,\"booksTotal\":14721002.66,\"itcClaimed\":2041818.85} {\"id\":107,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"052024\",\"outward_taxable_igst\":\"1469253.59\",\"outward_taxable_cgst\":\"1158683.83\",\"outward_taxable_..." [ref=e1265]':
+                  - cell "052024" [ref=e1266]:
+                    - generic "052024" [ref=e1267]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":24606534.24,\"booksCount\":100,\"booksTotal\":24867675.28,\"difference\":-261141.04000000283}" [ref=e1268]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":24606534.24,\"booksCount\":100,\"booksTotal\":24867675.28,\"difference\":-261141.04000000283}" [ref=e1269]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14598179.04,\"itcAvailable\":1969785.93,\"booksCount\":100,\"booksTotal\":14721002.66,\"itcClaimed\":2041818.85}" [ref=e1270]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14598179.04,\"itcAvailable\":1969785.93,\"booksCount\":100,\"booksTotal\":14721002.66,\"itcClaimed\":2041818.85}" [ref=e1271]'
+                  - 'cell "{\"id\":107,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"052024\",\"outward_taxable_igst\":\"1469253.59\",\"outward_taxable_cgst\":\"1158683.83\",\"outward_taxable_..." [ref=e1272]':
+                    - generic [ref=e1273]: "{\"id\":107,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"052024\",\"outward_taxable_igst\":\"1469253.59\",\"outward_taxable_cgst\":\"1158683.83\",\"outward_taxable_..."
+                - 'row "062024 {\"gstr1Count\":100,\"gstr1Total\":24577833.63,\"booksCount\":100,\"booksTotal\":24419914.75,\"difference\":157918.87999999896} {\"gstr2bCount\":100,\"gstr2bTotal\":14685509.8,\"itcAvailable\":2313802.68,\"booksCount\":100,\"booksTotal\":14252310.29,\"itcClaimed\":1994999.92} {\"id\":108,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"062024\",\"outward_taxable_igst\":\"1932804.41\",\"outward_taxable_cgst\":\"930220.12\",\"outward_taxable_s..." [ref=e1274]':
+                  - cell "062024" [ref=e1275]:
+                    - generic "062024" [ref=e1276]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":24577833.63,\"booksCount\":100,\"booksTotal\":24419914.75,\"difference\":157918.87999999896}" [ref=e1277]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":24577833.63,\"booksCount\":100,\"booksTotal\":24419914.75,\"difference\":157918.87999999896}" [ref=e1278]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14685509.8,\"itcAvailable\":2313802.68,\"booksCount\":100,\"booksTotal\":14252310.29,\"itcClaimed\":1994999.92}" [ref=e1279]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14685509.8,\"itcAvailable\":2313802.68,\"booksCount\":100,\"booksTotal\":14252310.29,\"itcClaimed\":1994999.92}" [ref=e1280]'
+                  - 'cell "{\"id\":108,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"062024\",\"outward_taxable_igst\":\"1932804.41\",\"outward_taxable_cgst\":\"930220.12\",\"outward_taxable_s..." [ref=e1281]':
+                    - generic [ref=e1282]: "{\"id\":108,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"062024\",\"outward_taxable_igst\":\"1932804.41\",\"outward_taxable_cgst\":\"930220.12\",\"outward_taxable_s..."
+                - 'row "072024 {\"gstr1Count\":100,\"gstr1Total\":26374976.87,\"booksCount\":100,\"booksTotal\":26059493.66,\"difference\":315483.2100000009} {\"gstr2bCount\":100,\"gstr2bTotal\":15055407.5,\"itcAvailable\":2309967.58,\"booksCount\":100,\"booksTotal\":15058646.26,\"itcClaimed\":2285281.59} {\"id\":109,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"072024\",\"outward_taxable_igst\":\"1799000.10\",\"outward_taxable_cgst\":\"1024847.19\",\"outward_taxable_..." [ref=e1283]':
+                  - cell "072024" [ref=e1284]:
+                    - generic "072024" [ref=e1285]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":26374976.87,\"booksCount\":100,\"booksTotal\":26059493.66,\"difference\":315483.2100000009}" [ref=e1286]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":26374976.87,\"booksCount\":100,\"booksTotal\":26059493.66,\"difference\":315483.2100000009}" [ref=e1287]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":15055407.5,\"itcAvailable\":2309967.58,\"booksCount\":100,\"booksTotal\":15058646.26,\"itcClaimed\":2285281.59}" [ref=e1288]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":15055407.5,\"itcAvailable\":2309967.58,\"booksCount\":100,\"booksTotal\":15058646.26,\"itcClaimed\":2285281.59}" [ref=e1289]'
+                  - 'cell "{\"id\":109,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"072024\",\"outward_taxable_igst\":\"1799000.10\",\"outward_taxable_cgst\":\"1024847.19\",\"outward_taxable_..." [ref=e1290]':
+                    - generic [ref=e1291]: "{\"id\":109,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"072024\",\"outward_taxable_igst\":\"1799000.10\",\"outward_taxable_cgst\":\"1024847.19\",\"outward_taxable_..."
+                - 'row "082024 {\"gstr1Count\":100,\"gstr1Total\":24559469.16,\"booksCount\":100,\"booksTotal\":24787767.88,\"difference\":-228298.7199999988} {\"gstr2bCount\":100,\"gstr2bTotal\":13508666.84,\"itcAvailable\":1807021.4,\"booksCount\":100,\"booksTotal\":14134973.97,\"itcClaimed\":2141606.36} {\"id\":110,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"082024\",\"outward_taxable_igst\":\"1273573.02\",\"outward_taxable_cgst\":\"1216525.61\",\"outward_taxable_..." [ref=e1292]':
+                  - cell "082024" [ref=e1293]:
+                    - generic "082024" [ref=e1294]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":24559469.16,\"booksCount\":100,\"booksTotal\":24787767.88,\"difference\":-228298.7199999988}" [ref=e1295]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":24559469.16,\"booksCount\":100,\"booksTotal\":24787767.88,\"difference\":-228298.7199999988}" [ref=e1296]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":13508666.84,\"itcAvailable\":1807021.4,\"booksCount\":100,\"booksTotal\":14134973.97,\"itcClaimed\":2141606.36}" [ref=e1297]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":13508666.84,\"itcAvailable\":1807021.4,\"booksCount\":100,\"booksTotal\":14134973.97,\"itcClaimed\":2141606.36}" [ref=e1298]'
+                  - 'cell "{\"id\":110,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"082024\",\"outward_taxable_igst\":\"1273573.02\",\"outward_taxable_cgst\":\"1216525.61\",\"outward_taxable_..." [ref=e1299]':
+                    - generic [ref=e1300]: "{\"id\":110,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"082024\",\"outward_taxable_igst\":\"1273573.02\",\"outward_taxable_cgst\":\"1216525.61\",\"outward_taxable_..."
+                - 'row "092024 {\"gstr1Count\":100,\"gstr1Total\":26974233.47,\"booksCount\":100,\"booksTotal\":28100410.98,\"difference\":-1126177.5100000016} {\"gstr2bCount\":100,\"gstr2bTotal\":14575396.8,\"itcAvailable\":2119928.84,\"booksCount\":100,\"booksTotal\":14987791.64,\"itcClaimed\":2274805.21} {\"id\":111,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"092024\",\"outward_taxable_igst\":\"2298923.24\",\"outward_taxable_cgst\":\"1235552.31\",\"outward_taxable_..." [ref=e1301]':
+                  - cell "092024" [ref=e1302]:
+                    - generic "092024" [ref=e1303]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":26974233.47,\"booksCount\":100,\"booksTotal\":28100410.98,\"difference\":-1126177.5100000016}" [ref=e1304]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":26974233.47,\"booksCount\":100,\"booksTotal\":28100410.98,\"difference\":-1126177.5100000016}" [ref=e1305]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14575396.8,\"itcAvailable\":2119928.84,\"booksCount\":100,\"booksTotal\":14987791.64,\"itcClaimed\":2274805.21}" [ref=e1306]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14575396.8,\"itcAvailable\":2119928.84,\"booksCount\":100,\"booksTotal\":14987791.64,\"itcClaimed\":2274805.21}" [ref=e1307]'
+                  - 'cell "{\"id\":111,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"092024\",\"outward_taxable_igst\":\"2298923.24\",\"outward_taxable_cgst\":\"1235552.31\",\"outward_taxable_..." [ref=e1308]':
+                    - generic [ref=e1309]: "{\"id\":111,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"092024\",\"outward_taxable_igst\":\"2298923.24\",\"outward_taxable_cgst\":\"1235552.31\",\"outward_taxable_..."
+                - 'row "102024 {\"gstr1Count\":100,\"gstr1Total\":23301722.1,\"booksCount\":100,\"booksTotal\":22860082.91,\"difference\":441639.19000000134} {\"gstr2bCount\":100,\"gstr2bTotal\":15129467.59,\"itcAvailable\":2375226.91,\"booksCount\":100,\"booksTotal\":15659031.83,\"itcClaimed\":2621178.71} {\"id\":112,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"102024\",\"outward_taxable_igst\":\"1364655.94\",\"outward_taxable_cgst\":\"1176960.90\",\"outward_taxable_..." [ref=e1310]':
+                  - cell "102024" [ref=e1311]:
+                    - generic "102024" [ref=e1312]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":23301722.1,\"booksCount\":100,\"booksTotal\":22860082.91,\"difference\":441639.19000000134}" [ref=e1313]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":23301722.1,\"booksCount\":100,\"booksTotal\":22860082.91,\"difference\":441639.19000000134}" [ref=e1314]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":15129467.59,\"itcAvailable\":2375226.91,\"booksCount\":100,\"booksTotal\":15659031.83,\"itcClaimed\":2621178.71}" [ref=e1315]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":15129467.59,\"itcAvailable\":2375226.91,\"booksCount\":100,\"booksTotal\":15659031.83,\"itcClaimed\":2621178.71}" [ref=e1316]'
+                  - 'cell "{\"id\":112,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"102024\",\"outward_taxable_igst\":\"1364655.94\",\"outward_taxable_cgst\":\"1176960.90\",\"outward_taxable_..." [ref=e1317]':
+                    - generic [ref=e1318]: "{\"id\":112,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"102024\",\"outward_taxable_igst\":\"1364655.94\",\"outward_taxable_cgst\":\"1176960.90\",\"outward_taxable_..."
+                - 'row "112024 {\"gstr1Count\":100,\"gstr1Total\":23566351.1,\"booksCount\":100,\"booksTotal\":23109540.79,\"difference\":456810.3100000024} {\"gstr2bCount\":100,\"gstr2bTotal\":15083710.59,\"itcAvailable\":1997871.55,\"booksCount\":100,\"booksTotal\":15092578.96,\"itcClaimed\":2142408.42} {\"id\":113,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"112024\",\"outward_taxable_igst\":\"1343728.32\",\"outward_taxable_cgst\":\"1162666.57\",\"outward_taxable_..." [ref=e1319]':
+                  - cell "112024" [ref=e1320]:
+                    - generic "112024" [ref=e1321]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":23566351.1,\"booksCount\":100,\"booksTotal\":23109540.79,\"difference\":456810.3100000024}" [ref=e1322]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":23566351.1,\"booksCount\":100,\"booksTotal\":23109540.79,\"difference\":456810.3100000024}" [ref=e1323]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":15083710.59,\"itcAvailable\":1997871.55,\"booksCount\":100,\"booksTotal\":15092578.96,\"itcClaimed\":2142408.42}" [ref=e1324]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":15083710.59,\"itcAvailable\":1997871.55,\"booksCount\":100,\"booksTotal\":15092578.96,\"itcClaimed\":2142408.42}" [ref=e1325]'
+                  - 'cell "{\"id\":113,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"112024\",\"outward_taxable_igst\":\"1343728.32\",\"outward_taxable_cgst\":\"1162666.57\",\"outward_taxable_..." [ref=e1326]':
+                    - generic [ref=e1327]: "{\"id\":113,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"112024\",\"outward_taxable_igst\":\"1343728.32\",\"outward_taxable_cgst\":\"1162666.57\",\"outward_taxable_..."
+                - 'row "122024 {\"gstr1Count\":100,\"gstr1Total\":25032055.38,\"booksCount\":100,\"booksTotal\":25008535.98,\"difference\":23519.39999999851} {\"gstr2bCount\":100,\"gstr2bTotal\":14339107.28,\"itcAvailable\":1990227.78,\"booksCount\":100,\"booksTotal\":14226757.22,\"itcClaimed\":2003864.43} {\"id\":114,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"122024\",\"outward_taxable_igst\":\"1695561.93\",\"outward_taxable_cgst\":\"1015619.15\",\"outward_taxable_..." [ref=e1328]':
+                  - cell "122024" [ref=e1329]:
+                    - generic "122024" [ref=e1330]
+                  - 'cell "{\"gstr1Count\":100,\"gstr1Total\":25032055.38,\"booksCount\":100,\"booksTotal\":25008535.98,\"difference\":23519.39999999851}" [ref=e1331]':
+                    - 'generic "{\"gstr1Count\":100,\"gstr1Total\":25032055.38,\"booksCount\":100,\"booksTotal\":25008535.98,\"difference\":23519.39999999851}" [ref=e1332]'
+                  - 'cell "{\"gstr2bCount\":100,\"gstr2bTotal\":14339107.28,\"itcAvailable\":1990227.78,\"booksCount\":100,\"booksTotal\":14226757.22,\"itcClaimed\":2003864.43}" [ref=e1333]':
+                    - 'generic "{\"gstr2bCount\":100,\"gstr2bTotal\":14339107.28,\"itcAvailable\":1990227.78,\"booksCount\":100,\"booksTotal\":14226757.22,\"itcClaimed\":2003864.43}" [ref=e1334]'
+                  - 'cell "{\"id\":114,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"122024\",\"outward_taxable_igst\":\"1695561.93\",\"outward_taxable_cgst\":\"1015619.15\",\"outward_taxable_..." [ref=e1335]':
+                    - generic [ref=e1336]: "{\"id\":114,\"client_id\":4,\"financial_year_id\":3,\"return_period\":\"122024\",\"outward_taxable_igst\":\"1695561.93\",\"outward_taxable_cgst\":\"1015619.15\",\"outward_taxable_..."
+          - generic [ref=e1337]:
+            - generic [ref=e1339]:
+              - heading "Pending Actions" [level=2] [ref=e1340]
+              - paragraph [ref=e1341]: "From `/reports/compliance/:clientId`"
+            - paragraph [ref=e1343]: No pending actions.

@@ -1,0 +1,139 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Masters" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e98]: Masters
+      - button "TDS" [ref=e99]:
+        - img [ref=e100]
+        - generic [ref=e103]: TDS
+      - button "GST" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: GST
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Compliance
+      - paragraph [ref=e118]: GST
+    - navigation [ref=e119]:
+      - link "Dashboard" [ref=e197] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e198]:
+          - img [ref=e199]
+          - generic [ref=e204]: Dashboard
+      - link "Clients" [ref=e205] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e206]:
+          - img [ref=e207]
+          - generic [ref=e212]: Clients
+      - link "GSTR-1" [ref=e213] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e214]:
+          - img [ref=e215]
+          - generic [ref=e218]: GSTR-1
+      - link "GSTR-2B" [ref=e219] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e220]:
+          - img [ref=e221]
+          - generic [ref=e224]: GSTR-2B
+      - link "GSTR-3B" [ref=e225] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e226]:
+          - img [ref=e227]
+          - generic [ref=e230]: GSTR-3B
+      - link "E-Invoice" [ref=e231] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e232]:
+          - img [ref=e233]
+          - generic [ref=e236]: E-Invoice
+      - link "Books Sales" [ref=e237] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e238]:
+          - img [ref=e239]
+          - generic [ref=e241]: Books Sales
+      - link "Books Purchases" [ref=e242] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e243]:
+          - img [ref=e244]
+          - generic [ref=e246]: Books Purchases
+      - link "Reconciliation" [ref=e247] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e248]:
+          - img [ref=e249]
+          - generic [ref=e252]: Reconciliation
+      - link "Reports" [ref=e253] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e254]:
+          - img [ref=e255]
+          - generic [ref=e257]: Reports
+      - link "Tagging" [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e266]: Tagging
+      - link "Uploads" [ref=e267] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e268]:
+          - img [ref=e269]
+          - generic [ref=e272]: Uploads
+      - link "Ledgers" [ref=e273] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e274]:
+          - img [ref=e275]
+          - generic [ref=e277]: Ledgers
+      - link "Settings" [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: Settings
+  - generic [ref=e134]:
+    - banner [ref=e135]:
+      - generic [ref=e136]: Edox
+      - generic [ref=e137]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e138]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e140]:
+          - img [ref=e141]
+        - button "Profile" [ref=e145]:
+          - img [ref=e146]
+    - main [ref=e150]:
+      - generic [ref=e1119]:
+        - generic [ref=e1120]:
+          - generic [ref=e1121]:
+            - generic [ref=e1122]
+            - button "Refresh Context" [ref=e1125]
+          - generic [ref=e1126]:
+            - generic [ref=e1127]
+            - generic [ref=e1130]
+            - generic [ref=e1133]
+            - generic [ref=e1136]
+          - generic [ref=e1139]:
+            - generic [ref=e1140]
+            - generic [ref=e1143]
+            - generic [ref=e1146]
+            - button "Refresh Data" [ref=e1149]
+        - generic [ref=e1150]:
+          - generic [ref=e1152]:
+            - heading "Report Suites" [level=2] [ref=e1153]
+            - paragraph [ref=e1154]: Choose report family
+          - generic [ref=e1156]:
+            - button "Overview (13)" [ref=e1157]
+            - button "Compliance List (12)" [active] [ref=e1158]
+            - button "Advanced (0)" [ref=e1159]
+            - button "Core (0)" [ref=e1160]
+            - button "Operational (0)" [ref=e1161]
+            - button "Filing (0)" [ref=e1162]
+        - generic [ref=e1345]:
+          - generic [ref=e1347]:
+            - heading "Compliance Filing List" [level=2] [ref=e1348]
+            - paragraph [ref=e1349]: Filed status, ARN references, due dates, and filed dates by return period
+          - table [ref=e1353]:
+            - rowgroup [ref=e1354]
+            - rowgroup [ref=e1370]

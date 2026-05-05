@@ -10,6 +10,7 @@ from app.models.company import Company
 from app.models.masters import LedgerMaster, StockItemMaster, VoucherTypeMaster
 from app.models.raw_xml import RawXmlStore
 from app.models.sync import SyncRun
+from app.models.tenancy import EntityBook, EntityBranch, EntityGstin
 from app.models.voucher import (
     VoucherCostAllocation,
     VoucherHeader,
@@ -317,6 +318,67 @@ def _parse_iso_date(value: str, field_name: str) -> date:
         raise HTTPException(status_code=400, detail=f"Invalid {field_name}. Use YYYY-MM-DD.") from exc
 
 
+def _ensure_dimension_belongs_to_entity(
+    db: Session,
+    *,
+    company_id: Optional[int],
+    branch_id: Optional[int],
+    entity_gstin_id: Optional[int],
+    entity_book_id: Optional[int],
+) -> None:
+    if not company_id:
+        return
+
+    if branch_id is not None:
+        branch_exists = (
+            db.query(EntityBranch.id)
+            .filter(EntityBranch.id == branch_id, EntityBranch.entity_id == company_id)
+            .first()
+        )
+        if not branch_exists:
+            raise HTTPException(status_code=400, detail="branch_id does not belong to selected entity")
+
+    if entity_gstin_id is not None:
+        gstin_exists = (
+            db.query(EntityGstin.id)
+            .filter(EntityGstin.id == entity_gstin_id, EntityGstin.entity_id == company_id)
+            .first()
+        )
+        if not gstin_exists:
+            raise HTTPException(status_code=400, detail="entity_gstin_id does not belong to selected entity")
+
+    if entity_book_id is not None:
+        book_exists = (
+            db.query(EntityBook.id)
+            .filter(EntityBook.id == entity_book_id, EntityBook.entity_id == company_id)
+            .first()
+        )
+        if not book_exists:
+            raise HTTPException(status_code=400, detail="entity_book_id does not belong to selected entity")
+
+
+def _apply_voucher_scope_filters(
+    query,
+    *,
+    company_id: Optional[int] = None,
+    entity_id: Optional[int] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
+):
+    if company_id:
+        query = query.filter(VoucherHeader.company_id == company_id)
+    if entity_id:
+        query = query.filter(VoucherHeader.entity_id == entity_id)
+    if branch_id:
+        query = query.filter(VoucherHeader.branch_id == branch_id)
+    if entity_gstin_id:
+        query = query.filter(VoucherHeader.entity_gstin_id == entity_gstin_id)
+    if entity_book_id:
+        query = query.filter(VoucherHeader.entity_book_id == entity_book_id)
+    return query
+
+
 @router.get("/dashboard", response_model=DashboardStats)
 def dashboard_stats(company_id: Optional[int] = None, db: Session = Depends(get_db)):
     if company_id:
@@ -378,6 +440,10 @@ def dashboard_stats(company_id: Optional[int] = None, db: Session = Depends(get_
 @router.get("/vouchers", response_model=dict)
 def list_vouchers(
     company_id: Optional[int] = None,
+    entity_id: Optional[int] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     voucher_type: Optional[str] = None,
@@ -387,13 +453,26 @@ def list_vouchers(
     db: Session = Depends(get_db),
 ):
     q = db.query(VoucherHeader)
-    if company_id:
-        q = q.filter(VoucherHeader.company_id == company_id)
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
+    q = _apply_voucher_scope_filters(
+        q,
+        company_id=company_id,
+        entity_id=entity_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
     if date_from:
         q = q.filter(VoucherHeader.voucher_date >= date_from)
     if date_to:
         q = q.filter(VoucherHeader.voucher_date <= date_to)
-    q = _apply_voucher_type_filter(q, voucher_type, db=db, company_id=company_id)
+    q = _apply_voucher_type_filter(q, voucher_type, db=db, company_id=company_id or entity_id)
     if search:
         q = q.filter(
             (VoucherHeader.party_name.ilike(f"%{search}%"))
@@ -421,6 +500,9 @@ def list_vouchers(
 def list_registers(
     company_id: int,
     register_type: str = "sale",
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     search: Optional[str] = None,
@@ -437,6 +519,13 @@ def list_registers(
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id or entity_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     if page < 1:
         page = 1
@@ -451,6 +540,9 @@ def list_registers(
                 "register_type": category,
                 "register_label": _REGISTER_LABELS.get(category, category),
                 "mapped_voucher_types": [],
+                "branch_id": branch_id,
+                "entity_gstin_id": entity_gstin_id,
+                "entity_book_id": entity_book_id,
                 "date_from": date_from,
                 "date_to": date_to,
             },
@@ -475,6 +567,12 @@ def list_registers(
         db.query(VoucherHeader)
         .filter(VoucherHeader.company_id == company_id)
         .filter(VoucherHeader.voucher_type.in_(voucher_types))
+    )
+    base = _apply_voucher_scope_filters(
+        base,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     if date_from:
         base = base.filter(VoucherHeader.voucher_date >= date_from)
@@ -505,6 +603,9 @@ def list_registers(
                 "register_type": category,
                 "register_label": _REGISTER_LABELS.get(category, category),
                 "mapped_voucher_types": sorted(voucher_types),
+                "branch_id": branch_id,
+                "entity_gstin_id": entity_gstin_id,
+                "entity_book_id": entity_book_id,
                 "date_from": date_from,
                 "date_to": date_to,
             },
@@ -672,6 +773,9 @@ def list_registers(
             "register_type": category,
             "register_label": _REGISTER_LABELS.get(category, category),
             "mapped_voucher_types": sorted(voucher_types),
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
             "date_from": date_from,
             "date_to": date_to,
         },
@@ -684,10 +788,31 @@ def list_registers(
 
 
 @router.get("/vouchers/{voucher_id}", response_model=VoucherDetailOut)
-def voucher_detail(voucher_id: int, company_id: Optional[int] = None, db: Session = Depends(get_db)):
+def voucher_detail(
+    voucher_id: int,
+    company_id: Optional[int] = None,
+    entity_id: Optional[int] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
     q = db.query(VoucherHeader).filter(VoucherHeader.id == voucher_id)
-    if company_id:
-        q = q.filter(VoucherHeader.company_id == company_id)
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id or entity_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
+    q = _apply_voucher_scope_filters(
+        q,
+        company_id=company_id,
+        entity_id=entity_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
     header = q.first()
     if not header:
         raise HTTPException(status_code=404, detail="Voucher not found")
@@ -797,6 +922,10 @@ def voucher_detail(voucher_id: int, company_id: Optional[int] = None, db: Sessio
 @router.get("/book-data")
 def book_data(
     company_id: Optional[int] = None,
+    entity_id: Optional[int] = None,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     voucher_type: Optional[str] = None,
@@ -841,13 +970,26 @@ def book_data(
         )
     )
 
-    if company_id:
-        base = base.filter(VoucherHeader.company_id == company_id)
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
+    base = _apply_voucher_scope_filters(
+        base,
+        company_id=company_id,
+        entity_id=entity_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
     if date_from:
         base = base.filter(VoucherHeader.voucher_date >= date_from)
     if date_to:
         base = base.filter(VoucherHeader.voucher_date <= date_to)
-    base = _apply_voucher_type_filter(base, voucher_type, db=db, company_id=company_id)
+    base = _apply_voucher_type_filter(base, voucher_type, db=db, company_id=company_id or entity_id)
     if account_search:
         base = base.filter(VoucherLedgerLine.ledger_name.ilike(f"%{account_search}%"))
     if search:
@@ -1123,6 +1265,9 @@ def ledger_movement(
     ledger_name: str,
     date_from: str,
     date_to: str,
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
     page: int = 1,
     page_size: int = 200,
     db: Session = Depends(get_db),
@@ -1141,6 +1286,13 @@ def ledger_movement(
     end_date = _parse_iso_date(date_to, "date_to")
     if end_date < start_date:
         start_date, end_date = end_date, start_date
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
 
     normalized_name = ledger_name.lower()
     name_match = sqlfunc.lower(sqlfunc.trim(VoucherLedgerLine.ledger_name)) == normalized_name
@@ -1157,6 +1309,13 @@ def ledger_movement(
         (VoucherLedgerLine.is_debit == True, VoucherLedgerLine.amount),
         else_=-VoucherLedgerLine.amount,
     )
+    scope_filters = []
+    if branch_id:
+        scope_filters.append(VoucherHeader.branch_id == branch_id)
+    if entity_gstin_id:
+        scope_filters.append(VoucherHeader.entity_gstin_id == entity_gstin_id)
+    if entity_book_id:
+        scope_filters.append(VoucherHeader.entity_book_id == entity_book_id)
 
     pre_period_delta = _to_float(
         db.query(sqlfunc.coalesce(sqlfunc.sum(signed_amount_expr), 0))
@@ -1166,6 +1325,7 @@ def ledger_movement(
         .filter(VoucherHeader.voucher_date < start_date)
         .filter(VoucherHeader.is_cancelled == False)
         .filter(VoucherHeader.is_optional == False)
+        .filter(*scope_filters)
         .filter(name_match)
         .scalar()
     )
@@ -1191,6 +1351,7 @@ def ledger_movement(
         .filter(VoucherHeader.voucher_date <= end_date)
         .filter(VoucherHeader.is_cancelled == False)
         .filter(VoucherHeader.is_optional == False)
+        .filter(*scope_filters)
         .filter(name_match)
         .order_by(VoucherHeader.voucher_date.asc(), VoucherHeader.id.asc(), VoucherLedgerLine.id.asc())
         .all()
@@ -1234,6 +1395,9 @@ def ledger_movement(
         "meta": {
             "company_id": company_id,
             "ledger_name": ledger_name,
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
             "opening_balance_master": opening_balance_master,

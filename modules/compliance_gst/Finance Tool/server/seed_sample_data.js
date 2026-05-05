@@ -1,4 +1,17 @@
 const { Pool } = require('pg');
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+
+if (process.env.ALLOW_GST_SAMPLE_SEED !== 'true') {
+  console.error(
+    'Blocked sample seed run. Set ALLOW_GST_SAMPLE_SEED=true explicitly to run this script.'
+  );
+  process.exit(1);
+}
+if (String(process.env.NODE_ENV || '').toLowerCase() === 'production') {
+  console.error('Blocked sample seed run in production environment.');
+  process.exit(1);
+}
 
 const pool = new Pool({
   user: 'postgres',

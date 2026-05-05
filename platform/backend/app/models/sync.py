@@ -7,6 +7,7 @@ class SyncRun(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
     sync_type = Column(String(50), nullable=False)  # initial, incremental, manual, repair
     module = Column(String(100), nullable=True)  # masters, vouchers, etc.
     status = Column(String(30), nullable=False, default="running")  # running, success, partial, failed
@@ -50,6 +51,7 @@ class SyncAgentJob(Base):
     id = Column(Integer, primary_key=True, index=True)
     sync_run_id = Column(Integer, ForeignKey("sync_runs.id", ondelete="CASCADE"), nullable=False, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_book_id = Column(Integer, ForeignKey("entity_books.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(String(30), nullable=False, default="queued")  # queued,running,success,failed,cancelled
     agent_id = Column(String(120), nullable=True, index=True)
     date_from = Column(String(10), nullable=True)
@@ -60,3 +62,39 @@ class SyncAgentJob(Base):
     heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class SyncCollectorPairing(Base):
+    __tablename__ = "sync_collector_pairings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pair_code = Column(String(16), nullable=False, unique=True, index=True)
+    agent_id = Column(String(120), nullable=False, index=True)
+    collector_version = Column(String(40), nullable=True)
+    machine_name = Column(String(255), nullable=True)
+    requested_api_base_url = Column(String(500), nullable=True)
+    status = Column(String(30), nullable=False, default="pending", index=True)  # pending,completed,claimed,expired
+    issued_agent_token = Column(String(255), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    completed_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    issued_at = Column(DateTime(timezone=True), server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SyncAgentRegistration(Base):
+    __tablename__ = "sync_agent_registrations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    agent_id = Column(String(120), nullable=False, unique=True, index=True)
+    token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    status = Column(String(30), nullable=False, default="active", index=True)  # active,revoked
+    collector_version = Column(String(40), nullable=True)
+    machine_name = Column(String(255), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    paired_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    paired_at = Column(DateTime(timezone=True), nullable=True)
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

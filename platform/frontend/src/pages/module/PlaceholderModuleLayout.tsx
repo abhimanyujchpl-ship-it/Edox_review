@@ -24,7 +24,7 @@ export default function PlaceholderModuleLayout({
 
   return (
     <ModuleShell
-      appTitle="EDOX SaaS"
+      appTitle="Edox"
       appSubtitle={moduleLabel}
       moduleLabel={moduleLabel}
       appIcon={appIcon}

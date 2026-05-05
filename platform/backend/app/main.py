@@ -7,13 +7,14 @@ from sqlalchemy import func, text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.api import auth, companies, reports, sync_api
+from app.api import admin, auth, companies, reports, sync_api
 from app.core.auth_utils import hash_password
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.limiter import limiter
 from app.models import (  # noqa: F401
     adjustment,
+    admin as admin_models,
     audit,
     company,
     disclosure,
@@ -47,6 +48,7 @@ from app.modules.finance_reporting.api import (
     validation_api,
 )
 from app.modules.compliance.api import gst_proxy
+from app.modules.compliance.api import tds_bridge
 
 settings = get_settings()
 
@@ -77,6 +79,7 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.include_router(companies.router)
+app.include_router(admin.router)
 app.include_router(auth.router)
 app.include_router(sync_api.router)
 app.include_router(reports.router)
@@ -94,6 +97,7 @@ app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
 app.include_router(gst_proxy.router)
+app.include_router(tds_bridge.router)
 
 
 @app.on_event("startup")
@@ -146,6 +150,7 @@ def apply_schema_migrations() -> None:
             id SERIAL PRIMARY KEY,
             sync_run_id INTEGER NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
             company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            entity_book_id INTEGER,
             status VARCHAR(30) NOT NULL DEFAULT 'queued',
             agent_id VARCHAR(120),
             date_from VARCHAR(10),
@@ -159,6 +164,45 @@ def apply_schema_migrations() -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS sync_collector_pairings (
+            id SERIAL PRIMARY KEY,
+            pair_code VARCHAR(16) NOT NULL UNIQUE,
+            agent_id VARCHAR(120) NOT NULL,
+            collector_version VARCHAR(40),
+            machine_name VARCHAR(255),
+            requested_api_base_url VARCHAR(500),
+            status VARCHAR(30) NOT NULL DEFAULT 'pending',
+            issued_agent_token VARCHAR(255),
+            company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+            completed_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            issued_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ NOT NULL,
+            completed_at TIMESTAMPTZ,
+            claimed_at TIMESTAMPTZ
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS sync_agent_registrations (
+            id SERIAL PRIMARY KEY,
+            agent_id VARCHAR(120) NOT NULL UNIQUE,
+            token_hash VARCHAR(128) NOT NULL UNIQUE,
+            status VARCHAR(30) NOT NULL DEFAULT 'active',
+            collector_version VARCHAR(40),
+            machine_name VARCHAR(255),
+            company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+            paired_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            paired_at TIMESTAMPTZ,
+            last_seen_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_agent_id ON sync_collector_pairings (agent_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_status ON sync_collector_pairings (status)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_expires_at ON sync_collector_pairings (expires_at)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_registrations_status ON sync_agent_registrations (status)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_registrations_company_id ON sync_agent_registrations (company_id)",
+        """
         CREATE TABLE IF NOT EXISTS workspace_licenses (
             id SERIAL PRIMARY KEY,
             license_name VARCHAR(255) NOT NULL,
@@ -169,6 +213,45 @@ def apply_schema_migrations() -> None:
         )
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_licenses_name_ci ON workspace_licenses (lower(license_name))",
+        """
+        CREATE TABLE IF NOT EXISTS workspace_user_access (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_user_access_user_workspace ON workspace_user_access (user_id, workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_workspace_user_access_workspace_id ON workspace_user_access (workspace_id)",
+        """
+        CREATE TABLE IF NOT EXISTS admin_financial_years (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            name VARCHAR(255) NOT NULL,
+            fy_year VARCHAR(20) NOT NULL,
+            start_date DATE NOT NULL,
+            end_date DATE NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE admin_financial_years ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE CASCADE",
+        "UPDATE admin_financial_years SET workspace_id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1) WHERE workspace_id IS NULL",
+        "CREATE INDEX IF NOT EXISTS ix_admin_financial_years_workspace_id ON admin_financial_years (workspace_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_admin_financial_years_workspace_fy_year_ci ON admin_financial_years (workspace_id, lower(fy_year))",
+        "DROP INDEX IF EXISTS ux_admin_financial_years_fy_year_ci",
+        "ALTER TABLE admin_financial_years DROP CONSTRAINT IF EXISTS admin_financial_years_fy_year_key",
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM admin_financial_years WHERE workspace_id IS NULL) THEN
+                ALTER TABLE admin_financial_years ALTER COLUMN workspace_id SET NOT NULL;
+            END IF;
+        END $$;
+        """,
         """
         CREATE TABLE IF NOT EXISTS tenant_groups (
             id SERIAL PRIMARY KEY,
@@ -186,8 +269,13 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tenant_groups(id) ON DELETE SET NULL",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS entity_code VARCHAR(80)",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS has_multiple_branches BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS pan VARCHAR(15)",
         "ALTER TABLE companies ALTER COLUMN has_multiple_branches SET DEFAULT FALSE",
         "UPDATE companies SET has_multiple_branches = FALSE WHERE has_multiple_branches IS NULL",
+        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE SET NULL",
+        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_audit_log_workspace_id ON audit_log (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_log_company_id ON audit_log (company_id)",
         """
         CREATE TABLE IF NOT EXISTS entity_branches (
             id SERIAL PRIMARY KEY,
@@ -203,11 +291,89 @@ def apply_schema_migrations() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_name_ci ON entity_branches (entity_id, lower(branch_name))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_code_ci ON entity_branches (entity_id, lower(branch_code)) WHERE branch_code IS NOT NULL",
         """
+        CREATE TABLE IF NOT EXISTS entity_gstins (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            gstin VARCHAR(20) NOT NULL,
+            pan VARCHAR(15) NOT NULL,
+            state_code VARCHAR(2),
+            state_name VARCHAR(100),
+            registration_type VARCHAR(50),
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
+        """
+        CREATE TABLE IF NOT EXISTS entity_books (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            book_name VARCHAR(255) NOT NULL,
+            tally_company_name VARCHAR(255),
+            tally_host VARCHAR(255) DEFAULT 'localhost',
+            tally_port INTEGER DEFAULT 9000,
+            is_primary BOOLEAN DEFAULT FALSE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_books_entity_name_ci ON entity_books (entity_id, lower(book_name))",
+        """
+        CREATE TABLE IF NOT EXISTS branch_gstin_mappings (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
+            gstin_id INTEGER NOT NULL REFERENCES entity_gstins(id) ON DELETE CASCADE,
+            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+            effective_to DATE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_branch_gstin_mappings_entity_id ON branch_gstin_mappings (entity_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_gstin_mappings_branch_active ON branch_gstin_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
+        """
+        CREATE TABLE IF NOT EXISTS branch_book_mappings (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
+            book_id INTEGER NOT NULL REFERENCES entity_books(id) ON DELETE CASCADE,
+            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+            effective_to DATE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_branch_book_mappings_entity_id ON branch_book_mappings (entity_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_book_mappings_branch_active ON branch_book_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
+        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES entity_branches(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_audit_log_branch_id ON audit_log (branch_id)",
+        """
         INSERT INTO workspace_licenses (license_name, owner_username, is_active)
         SELECT 'Default License', 'sai', TRUE
         WHERE NOT EXISTS (
             SELECT 1 FROM workspace_licenses WHERE lower(license_name) = lower('Default License')
         )
+        """,
+        """
+        INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
+        SELECT wl.id, gu.id, TRUE
+        FROM workspace_licenses wl
+        JOIN global_users gu ON lower(gu.username) = lower(wl.owner_username)
+        WHERE COALESCE(wl.owner_username, '') <> ''
+          AND NOT EXISTS (
+              SELECT 1
+              FROM workspace_user_access wua
+              WHERE wua.workspace_id = wl.id
+                AND wua.user_id = gu.id
+          )
         """,
         """
         INSERT INTO tenant_groups (workspace_id, name, series_code, is_active)
@@ -269,7 +435,101 @@ def apply_schema_migrations() -> None:
             WHERE b.entity_id = c.id
         )
         """,
+        """
+        INSERT INTO entity_books (entity_id, book_name, tally_company_name, tally_host, tally_port, is_primary, is_active)
+        SELECT
+            c.id,
+            COALESCE(NULLIF(BTRIM(c.tally_company_name), ''), NULLIF(BTRIM(c.display_name), ''), 'Main Books'),
+            COALESCE(NULLIF(BTRIM(c.tally_company_name), ''), NULLIF(BTRIM(c.display_name), ''), 'Main Books'),
+            COALESCE(NULLIF(BTRIM(c.tally_host), ''), 'localhost'),
+            COALESCE(c.tally_port, 9000),
+            TRUE,
+            TRUE
+        FROM companies c
+        WHERE NOT EXISTS (SELECT 1 FROM entity_books eb WHERE eb.entity_id = c.id)
+        """,
+        """
+        WITH first_book AS (
+            SELECT DISTINCT ON (entity_id) id, entity_id
+            FROM entity_books
+            ORDER BY entity_id, is_primary DESC, id
+        )
+        UPDATE entity_books eb
+        SET is_primary = CASE WHEN eb.id = fb.id THEN TRUE ELSE FALSE END
+        FROM first_book fb
+        WHERE eb.entity_id = fb.entity_id
+        """,
+        """
+        INSERT INTO entity_gstins (entity_id, gstin, pan, state_code, is_active)
+        SELECT
+            c.id,
+            UPPER(BTRIM(c.gstin)),
+            UPPER(SUBSTRING(BTRIM(c.gstin) FROM 3 FOR 10)),
+            SUBSTRING(BTRIM(c.gstin) FROM 1 FOR 2),
+            TRUE
+        FROM companies c
+        WHERE c.gstin IS NOT NULL
+          AND BTRIM(c.gstin) <> ''
+          AND LENGTH(BTRIM(c.gstin)) = 15
+          AND NOT EXISTS (
+              SELECT 1 FROM entity_gstins eg
+              WHERE lower(eg.gstin) = lower(c.gstin)
+          )
+        """,
+        """
+        INSERT INTO branch_book_mappings (entity_id, branch_id, book_id, effective_from, is_active, notes)
+        SELECT
+            b.entity_id,
+            b.id,
+            eb.id,
+            CURRENT_DATE,
+            TRUE,
+            'Backfilled default mapping'
+        FROM entity_branches b
+        JOIN LATERAL (
+            SELECT id
+            FROM entity_books
+            WHERE entity_id = b.entity_id
+            ORDER BY is_primary DESC, id
+            LIMIT 1
+        ) eb ON TRUE
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM branch_book_mappings bbm
+            WHERE bbm.branch_id = b.id
+              AND bbm.is_active = TRUE
+              AND bbm.effective_to IS NULL
+        )
+        """,
+        """
+        INSERT INTO branch_gstin_mappings (entity_id, branch_id, gstin_id, effective_from, is_active, notes)
+        SELECT
+            b.entity_id,
+            b.id,
+            eg.id,
+            CURRENT_DATE,
+            TRUE,
+            'Backfilled default mapping'
+        FROM entity_branches b
+        JOIN LATERAL (
+            SELECT id
+            FROM entity_gstins
+            WHERE entity_id = b.entity_id
+              AND is_active = TRUE
+            ORDER BY id
+            LIMIT 1
+        ) eg ON TRUE
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM branch_gstin_mappings bgm
+            WHERE bgm.branch_id = b.id
+              AND bgm.is_active = TRUE
+              AND bgm.effective_to IS NULL
+        )
+        """,
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_note TEXT",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
+        "ALTER TABLE sync_agent_jobs ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS windows_done INTEGER DEFAULT 0",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS strategy VARCHAR(30) DEFAULT 'hybrid'",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS load_mode VARCHAR(30) DEFAULT 'full'",
@@ -280,8 +540,22 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS fallback_reason TEXT",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS checkpoint_token TEXT",
+        "CREATE INDEX IF NOT EXISTS ix_sync_runs_entity_book_id ON sync_runs (entity_book_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_jobs_entity_book_id ON sync_agent_jobs (entity_book_id)",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS voucher_type_category_map JSON",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS ledger_tax_tag_map JSON",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tenant_groups(id) ON DELETE SET NULL",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_id INTEGER REFERENCES companies(id) ON DELETE SET NULL",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES entity_branches(id) ON DELETE SET NULL",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_gstin_id INTEGER REFERENCES entity_gstins(id) ON DELETE SET NULL",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_assignment_method VARCHAR(50)",
+        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_assignment_confidence INTEGER",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_header_group_id ON voucher_header (group_id)",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_id ON voucher_header (entity_id)",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_header_branch_id ON voucher_header (branch_id)",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_gstin_id ON voucher_header (entity_gstin_id)",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_book_id ON voucher_header (entity_book_id)",
         # Performance indexes for stock and reconciliation APIs
         "CREATE INDEX IF NOT EXISTS ix_voucher_company_date_id ON voucher_header (company_id, voucher_date, id)",
         "CREATE INDEX IF NOT EXISTS ix_vinv_voucher_item_godown ON voucher_inventory_lines (voucher_id, item_name, godown)",
@@ -372,8 +646,58 @@ def seed_default_global_users() -> None:
 
 
 @app.on_event("startup")
+def seed_workspace_access() -> None:
+    db = SessionLocal()
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
+                SELECT wl.id, gu.id, TRUE
+                FROM workspace_licenses wl
+                JOIN global_users gu ON lower(gu.username) = lower(wl.owner_username)
+                WHERE COALESCE(wl.owner_username, '') <> ''
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM workspace_user_access wua
+                      WHERE wua.workspace_id = wl.id
+                        AND wua.user_id = gu.id
+                  )
+                """
+            )
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
+                SELECT wl.id, gu.id, TRUE
+                FROM workspace_licenses wl
+                JOIN global_users gu ON lower(gu.username) IN ('admin', 'sai')
+                WHERE wl.id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM workspace_user_access wua
+                      WHERE wua.workspace_id = wl.id
+                        AND wua.user_id = gu.id
+                  )
+                """
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("Workspace access seeding skipped: %s", exc)
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
 def cleanup_orphaned_sync_runs() -> None:
-    """Mark stale running/queued sync rows as failed after restart."""
+    """Mark non-agent running/queued sync rows as failed after restart.
+
+    Offline collector jobs can continue after API restarts, so we must not
+    force-fail runs that still have an active agent job.
+    """
     db = SessionLocal()
     try:
         result = db.execute(
@@ -381,13 +705,25 @@ def cleanup_orphaned_sync_runs() -> None:
                 """
                 UPDATE sync_runs
                 SET status = :status,
+                    stage_status = :stage_status,
                     finished_at = NOW(),
                     error_summary = :msg
                 WHERE status IN ('running', 'queued')
+                  AND NOT (
+                    module = 'vouchers'
+                    AND strategy = 'offline_only'
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM sync_agent_jobs saj
+                    WHERE saj.sync_run_id = sync_runs.id
+                      AND saj.status IN ('queued', 'running')
+                  )
                 """
             ),
             {
                 "status": "failed",
+                "stage_status": "failed",
                 "msg": "Sync interrupted: server restarted while sync was in progress. Please re-trigger.",
             },
         )

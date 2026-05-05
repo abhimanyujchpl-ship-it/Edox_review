@@ -24,6 +24,7 @@ from app.models.financial import (
     FinancialAnnexure,
 )
 from app.models.masters import LedgerMaster
+from app.models.tenancy import EntityBook, EntityBranch, EntityGstin
 from app.modules.finance_reporting.services.financial_engine import (
     DEFAULT_STANDARD,
     STANDARD_IND_AS,
@@ -58,6 +59,47 @@ from app.modules.finance_reporting.services.statement_config import (
 )
 
 router = APIRouter(prefix="/api/financials", tags=["Financials"])
+
+
+def _validate_financial_scope_filters(
+    db: Session,
+    *,
+    period_id: int,
+    branch_id: int | None,
+    entity_gstin_id: int | None,
+    entity_book_id: int | None,
+) -> None:
+    if branch_id is None and entity_gstin_id is None and entity_book_id is None:
+        return
+    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+    if not period:
+        raise HTTPException(status_code=404, detail="Period not found")
+    company_id = int(period.company_id)
+
+    if branch_id is not None:
+        branch = (
+            db.query(EntityBranch.id)
+            .filter(EntityBranch.id == branch_id, EntityBranch.entity_id == company_id)
+            .first()
+        )
+        if not branch:
+            raise HTTPException(status_code=400, detail="branch_id does not belong to selected entity")
+    if entity_gstin_id is not None:
+        gstin = (
+            db.query(EntityGstin.id)
+            .filter(EntityGstin.id == entity_gstin_id, EntityGstin.entity_id == company_id)
+            .first()
+        )
+        if not gstin:
+            raise HTTPException(status_code=400, detail="entity_gstin_id does not belong to selected entity")
+    if entity_book_id is not None:
+        book = (
+            db.query(EntityBook.id)
+            .filter(EntityBook.id == entity_book_id, EntityBook.entity_id == company_id)
+            .first()
+        )
+        if not book:
+            raise HTTPException(status_code=400, detail="entity_book_id does not belong to selected entity")
 
 
 def _refresh_statement_totals(
@@ -1234,6 +1276,9 @@ def _apply_ind_as_templates_without_note_deletion(db: Session, period_id: int) -
 def compute_period(
     period_id: int,
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    branch_id: Optional[int] = Query(None),
+    entity_gstin_id: Optional[int] = Query(None),
+    entity_book_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -1244,17 +1289,34 @@ def compute_period(
     Also populates Notes with ledger-wise breakdowns.
     """
     try:
+        _validate_financial_scope_filters(
+            db,
+            period_id=period_id,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
         standard_key = normalize_financial_standard(standard)
         template_upgraded = False
         if standard_key == STANDARD_IND_AS:
             if _needs_ind_as_face_upgrade(db, period_id) or _needs_ind_as_metadata_upgrade(db, period_id):
                 _apply_ind_as_templates_without_note_deletion(db, period_id)
                 template_upgraded = True
-        result = compute_financials(db, period_id, standard=standard_key)
-        comparative_sync = _apply_previous_period_comparatives(db, period_id, standard=standard_key)
-        if comparative_sync.get("linked"):
-            db.commit()
-            result["previous_period"] = comparative_sync
+        result = compute_financials(
+            db,
+            period_id,
+            standard=standard_key,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
+        if branch_id is None and entity_gstin_id is None and entity_book_id is None:
+            comparative_sync = _apply_previous_period_comparatives(db, period_id, standard=standard_key)
+            if comparative_sync.get("linked"):
+                db.commit()
+                result["previous_period"] = comparative_sync
+        else:
+            result["previous_period"] = {"linked": False, "reason": "scope_filtered"}
         if template_upgraded:
             result["template_upgraded"] = True
     except ValueError as e:
@@ -1268,6 +1330,9 @@ def compute_period(
 def preview_computation(
     period_id: int,
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    branch_id: Optional[int] = Query(None),
+    entity_gstin_id: Optional[int] = Query(None),
+    entity_book_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -1277,8 +1342,22 @@ def preview_computation(
     useful for verifying the mapping before running compute.
     """
     try:
+        _validate_financial_scope_filters(
+            db,
+            period_id=period_id,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
         standard_key = normalize_financial_standard(standard)
-        return get_computation_preview(db, period_id, standard=standard_key)
+        return get_computation_preview(
+            db,
+            period_id,
+            standard=standard_key,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
     except ValueError as e:
         msg = str(e)
         status = 400 if "Unsupported financial standard" in msg else 404
@@ -2689,13 +2768,30 @@ def bulk_update_ledger_mapping(
 def get_monthly_breakdown(
     period_id: int,
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    branch_id: Optional[int] = Query(None),
+    entity_gstin_id: Optional[int] = Query(None),
+    entity_book_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """Return month-by-month breakdown for current period and linked previous period."""
     try:
+        _validate_financial_scope_filters(
+            db,
+            period_id=period_id,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
         standard_key = normalize_financial_standard(standard)
-        payload = compute_monthly(db, period_id, standard=standard_key)
+        payload = compute_monthly(
+            db,
+            period_id,
+            standard=standard_key,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
         period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
         previous_payload = None
         if period:
@@ -2708,6 +2804,9 @@ def get_monthly_breakdown(
                     range_start=period.previous_start_date,
                     range_end=period.previous_end_date,
                     period_name="Previous Period",
+                    branch_id=branch_id,
+                    entity_gstin_id=entity_gstin_id,
+                    entity_book_id=entity_book_id,
                 )
             else:
                 if period.previous_period_id:
@@ -2720,7 +2819,14 @@ def get_monthly_breakdown(
                         .first()
                     )
                 if previous_period:
-                    previous_payload = compute_monthly(db, previous_period.id, standard=standard_key)
+                    previous_payload = compute_monthly(
+                        db,
+                        previous_period.id,
+                        standard=standard_key,
+                        branch_id=branch_id,
+                        entity_gstin_id=entity_gstin_id,
+                        entity_book_id=entity_book_id,
+                    )
         payload["previous_period"] = previous_payload
         return payload
     except ValueError as e:

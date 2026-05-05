@@ -1,0 +1,297 @@
+- generic [ref=e139]:
+  - complementary [ref=e140]:
+    - button "Switch to Hover Expand" [ref=e142]:
+      - img [ref=e143]
+    - navigation [ref=e144]:
+      - button "Masters" [ref=e145]:
+        - img [ref=e146]
+        - generic [ref=e151]: Masters
+      - button "TDS" [ref=e152]:
+        - img [ref=e153]
+        - generic [ref=e156]: TDS
+      - button "GST" [active] [ref=e157]:
+        - img [ref=e158]
+        - generic [ref=e160]: GST
+    - button "Sign Out" [ref=e162]:
+      - img [ref=e163]
+      - generic [ref=e166]: Sign Out
+  - complementary [ref=e167]:
+    - generic [ref=e169]:
+      - paragraph [ref=e170]: Compliance
+      - paragraph [ref=e171]: GST
+    - navigation [ref=e172]:
+      - link "Dashboard" [ref=e250] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e251]:
+          - img [ref=e252]
+          - generic [ref=e257]: Dashboard
+      - link "Clients" [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e265]: Clients
+      - link "GSTR-1" [ref=e266] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e267]:
+          - img [ref=e268]
+          - generic [ref=e271]: GSTR-1
+      - link "GSTR-2B" [ref=e272] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e273]:
+          - img [ref=e274]
+          - generic [ref=e277]: GSTR-2B
+      - link "GSTR-3B" [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: GSTR-3B
+      - link "E-Invoice" [ref=e284] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e285]:
+          - img [ref=e286]
+          - generic [ref=e289]: E-Invoice
+      - link "Books Sales" [ref=e290] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e291]:
+          - img [ref=e292]
+          - generic [ref=e294]: Books Sales
+      - link "Books Purchases" [ref=e295] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e296]:
+          - img [ref=e297]
+          - generic [ref=e299]: Books Purchases
+      - link "Reconciliation" [ref=e300] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e301]:
+          - img [ref=e302]
+          - generic [ref=e305]: Reconciliation
+      - link "Reports" [ref=e306] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e307]:
+          - img [ref=e308]
+          - generic [ref=e310]: Reports
+      - link "Tagging" [ref=e311] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e312]:
+          - img [ref=e313]
+          - generic [ref=e319]: Tagging
+      - link "Uploads" [ref=e320] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e321]:
+          - img [ref=e322]
+          - generic [ref=e325]: Uploads
+      - link "Ledgers" [ref=e326] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e327]:
+          - img [ref=e328]
+          - generic [ref=e330]: Ledgers
+      - link "Settings" [ref=e331] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e332]:
+          - img [ref=e333]
+          - generic [ref=e336]: Settings
+  - generic [ref=e187]:
+    - banner [ref=e188]:
+      - generic [ref=e189]: Edox
+      - generic [ref=e190]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e191]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e193]:
+          - img [ref=e194]
+        - button "Profile" [ref=e198]:
+          - img [ref=e199]
+    - main [ref=e203]:
+      - generic [ref=e337]:
+        - generic [ref=e338]:
+          - generic [ref=e339]:
+            - generic [ref=e340]:
+              - heading "GST Dashboard" [level=1] [ref=e341]
+              - paragraph [ref=e342]: Compliance and reconciliation snapshot for selected entity.
+            - button "Refresh Context" [ref=e343]
+          - generic [ref=e344]:
+            - generic [ref=e345]:
+              - paragraph [ref=e346]: Workspace
+              - paragraph [ref=e347]: Default License
+            - generic [ref=e348]:
+              - paragraph [ref=e349]: Client
+              - paragraph [ref=e350]: Metalco Extrusions Global LLP - (2025-27)
+            - generic [ref=e351]:
+              - paragraph [ref=e352]: Workspace ID
+              - paragraph [ref=e353]: "1"
+            - generic [ref=e354]:
+              - paragraph [ref=e355]: Client ID
+              - paragraph [ref=e356]: "4"
+          - generic [ref=e357]:
+            - generic [ref=e358]:
+              - generic [ref=e359]: Financial Year
+              - combobox [ref=e360]:
+                - option "Select FY"
+                - option "FY 2024-25 (Active)" [selected]
+            - button "Refresh Data" [ref=e361]
+        - generic [ref=e362]:
+          - generic [ref=e364]:
+            - heading "Entity Dashboard Metrics" [level=2] [ref=e365]
+            - paragraph [ref=e366]: "Pulled from `/reports/dashboard/:clientId`"
+          - generic [ref=e368]:
+            - generic [ref=e369]:
+              - paragraph [ref=e370]: Gstr1 Count
+              - paragraph [ref=e371]: 1,697
+            - generic [ref=e372]:
+              - paragraph [ref=e373]: Gstr1 Total
+              - paragraph [ref=e374]: 37,57,50,343.22
+            - generic [ref=e375]:
+              - paragraph [ref=e376]: Gstr2b Count
+              - paragraph [ref=e377]: 5,670
+            - generic [ref=e378]:
+              - paragraph [ref=e379]: Gstr2b Total
+              - paragraph [ref=e380]: 31,51,67,513.12
+            - generic [ref=e381]:
+              - paragraph [ref=e382]: Gstr2b Itc Available
+              - paragraph [ref=e383]: 3,96,75,336.73
+            - generic [ref=e384]:
+              - paragraph [ref=e385]: Books Sales Count
+              - paragraph [ref=e386]: 1,399
+            - generic [ref=e387]:
+              - paragraph [ref=e388]: Books Sales Total
+              - paragraph [ref=e389]: 38,09,21,478.85
+            - generic [ref=e390]:
+              - paragraph [ref=e391]: Books Purchases Count
+              - paragraph [ref=e392]: 1,200
+            - generic [ref=e393]:
+              - paragraph [ref=e394]: Books Purchases Total
+              - paragraph [ref=e395]: 17,75,04,231.29
+            - generic [ref=e396]:
+              - paragraph [ref=e397]: Gstr3b Months Filed
+              - paragraph [ref=e398]: "13"
+        - generic [ref=e399]:
+          - generic [ref=e401]:
+            - heading "Workspace Client Coverage" [level=2] [ref=e402]
+            - paragraph [ref=e403]: "Pulled from `/reports/dashboard-overall/:workspaceId`"
+          - table [ref=e407]:
+            - rowgroup [ref=e408]:
+              - row "Id Name Gstin Trade Name State Code Financial Year Gstr1 Gstr2b Books Sales Books Purchases Gstr3b Months Health Score Has Data" [ref=e409]:
+                - columnheader "Id" [ref=e410]
+                - columnheader "Name" [ref=e411]
+                - columnheader "Gstin" [ref=e412]
+                - columnheader "Trade Name" [ref=e413]
+                - columnheader "State Code" [ref=e414]
+                - columnheader "Financial Year" [ref=e415]
+                - columnheader "Gstr1" [ref=e416]
+                - columnheader "Gstr2b" [ref=e417]
+                - columnheader "Books Sales" [ref=e418]
+                - columnheader "Books Purchases" [ref=e419]
+                - columnheader "Gstr3b Months" [ref=e420]
+                - columnheader "Health Score" [ref=e421]
+                - columnheader "Has Data" [ref=e422]
+            - rowgroup [ref=e423]:
+              - 'row "4 Metalco Extrusions Global LLP - (2025-27) 27AABCU9603R1ZM Main Office 27 FY 2024-25 {\"count\":1697,\"total\":375750343.22} {\"count\":5670,\"total\":315167513.12} 1,399 1,200 13 100 Yes" [ref=e424]':
+                - cell "4" [ref=e425]:
+                  - generic "4" [ref=e426]
+                - cell "Metalco Extrusions Global LLP - (2025-27)" [ref=e427]:
+                  - generic "Metalco Extrusions Global LLP - (2025-27)" [ref=e428]
+                - cell "27AABCU9603R1ZM" [ref=e429]:
+                  - generic "27AABCU9603R1ZM" [ref=e430]
+                - cell "Main Office" [ref=e431]:
+                  - generic "Main Office" [ref=e432]
+                - cell "27" [ref=e433]:
+                  - generic "27" [ref=e434]
+                - cell "FY 2024-25" [ref=e435]:
+                  - generic "FY 2024-25" [ref=e436]
+                - 'cell "{\"count\":1697,\"total\":375750343.22}" [ref=e437]':
+                  - 'generic "{\"count\":1697,\"total\":375750343.22}" [ref=e438]'
+                - 'cell "{\"count\":5670,\"total\":315167513.12}" [ref=e439]':
+                  - 'generic "{\"count\":5670,\"total\":315167513.12}" [ref=e440]'
+                - cell "1,399" [ref=e441]:
+                  - generic "1,399" [ref=e442]
+                - cell "1,200" [ref=e443]:
+                  - generic "1,200" [ref=e444]
+                - cell "13" [ref=e445]:
+                  - generic "13" [ref=e446]
+                - cell "100" [ref=e447]:
+                  - generic "100" [ref=e448]
+                - cell "Yes" [ref=e449]:
+                  - generic "Yes" [ref=e450]
+              - 'row "1 Test Entity 27AABCU9603R1ZM Main Office 27 2027-28 {\"count\":0,\"total\":0} {\"count\":0,\"total\":0} 0 0 0 0 No" [ref=e451]':
+                - cell "1" [ref=e452]:
+                  - generic "1" [ref=e453]
+                - cell "Test Entity" [ref=e454]:
+                  - generic "Test Entity" [ref=e455]
+                - cell "27AABCU9603R1ZM" [ref=e456]:
+                  - generic "27AABCU9603R1ZM" [ref=e457]
+                - cell "Main Office" [ref=e458]:
+                  - generic "Main Office" [ref=e459]
+                - cell "27" [ref=e460]:
+                  - generic "27" [ref=e461]
+                - cell "2027-28" [ref=e462]:
+                  - generic "2027-28" [ref=e463]
+                - 'cell "{\"count\":0,\"total\":0}" [ref=e464]':
+                  - 'generic "{\"count\":0,\"total\":0}" [ref=e465]'
+                - 'cell "{\"count\":0,\"total\":0}" [ref=e466]':
+                  - 'generic "{\"count\":0,\"total\":0}" [ref=e467]'
+                - cell "0" [ref=e468]:
+                  - generic "0" [ref=e469]
+                - cell "0" [ref=e470]:
+                  - generic "0" [ref=e471]
+                - cell "0" [ref=e472]:
+                  - generic "0" [ref=e473]
+                - cell "0" [ref=e474]:
+                  - generic "0" [ref=e475]
+                - cell "No" [ref=e476]:
+                  - generic "No" [ref=e477]
+              - 'row "3 testing 36AABFX5678E2Z3 XYZ Enterprises 36 FY 2024-25 {\"count\":1200,\"total\":293170393.11} {\"count\":1200,\"total\":180023020.28} 1,200 1,200 12 100 Yes" [ref=e478]':
+                - cell "3" [ref=e479]:
+                  - generic "3" [ref=e480]
+                - cell "testing" [ref=e481]:
+                  - generic "testing" [ref=e482]
+                - cell "36AABFX5678E2Z3" [ref=e483]:
+                  - generic "36AABFX5678E2Z3" [ref=e484]
+                - cell "XYZ Enterprises" [ref=e485]:
+                  - generic "XYZ Enterprises" [ref=e486]
+                - cell "36" [ref=e487]:
+                  - generic "36" [ref=e488]
+                - cell "FY 2024-25" [ref=e489]:
+                  - generic "FY 2024-25" [ref=e490]
+                - 'cell "{\"count\":1200,\"total\":293170393.11}" [ref=e491]':
+                  - 'generic "{\"count\":1200,\"total\":293170393.11}" [ref=e492]'
+                - 'cell "{\"count\":1200,\"total\":180023020.28}" [ref=e493]':
+                  - 'generic "{\"count\":1200,\"total\":180023020.28}" [ref=e494]'
+                - cell "1,200" [ref=e495]:
+                  - generic "1,200" [ref=e496]
+                - cell "1,200" [ref=e497]:
+                  - generic "1,200" [ref=e498]
+                - cell "12" [ref=e499]:
+                  - generic "12" [ref=e500]
+                - cell "100" [ref=e501]:
+                  - generic "100" [ref=e502]
+                - cell "Yes" [ref=e503]:
+                  - generic "Yes" [ref=e504]
+              - 'row "6 XYZ 36AABFX5678E2Z3 - 36 - {\"count\":0,\"total\":0} {\"count\":0,\"total\":0} 0 0 0 0 No" [ref=e505]':
+                - cell "6" [ref=e506]:
+                  - generic "6" [ref=e507]
+                - cell "XYZ" [ref=e508]:
+                  - generic "XYZ" [ref=e509]
+                - cell "36AABFX5678E2Z3" [ref=e510]:
+                  - generic "36AABFX5678E2Z3" [ref=e511]
+                - cell "-" [ref=e512]:
+                  - generic "-" [ref=e513]
+                - cell "36" [ref=e514]:
+                  - generic "36" [ref=e515]
+                - cell "-" [ref=e516]:
+                  - generic "-" [ref=e517]
+                - 'cell "{\"count\":0,\"total\":0}" [ref=e518]':
+                  - 'generic "{\"count\":0,\"total\":0}" [ref=e519]'
+                - 'cell "{\"count\":0,\"total\":0}" [ref=e520]':
+                  - 'generic "{\"count\":0,\"total\":0}" [ref=e521]'
+                - cell "0" [ref=e522]:
+                  - generic "0" [ref=e523]
+                - cell "0" [ref=e524]:
+                  - generic "0" [ref=e525]
+                - cell "0" [ref=e526]:
+                  - generic "0" [ref=e527]
+                - cell "0" [ref=e528]:
+                  - generic "0" [ref=e529]
+                - cell "No" [ref=e530]:
+                  - generic "No" [ref=e531]

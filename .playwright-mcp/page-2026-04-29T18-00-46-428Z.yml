@@ -1,0 +1,237 @@
+- generic [ref=e139]:
+  - complementary [ref=e140]:
+    - button "Switch to Hover Expand" [ref=e142]:
+      - img [ref=e143]
+    - navigation [ref=e144]:
+      - button "Masters" [ref=e145]:
+        - img [ref=e146]
+        - generic [ref=e151]: Masters
+      - button "TDS" [ref=e152]:
+        - img [ref=e153]
+        - generic [ref=e156]: TDS
+      - button "GST" [ref=e157]:
+        - img [ref=e158]
+        - generic [ref=e160]: GST
+    - button "Sign Out" [ref=e162]:
+      - img [ref=e163]
+      - generic [ref=e166]: Sign Out
+  - complementary [ref=e167]:
+    - generic [ref=e169]:
+      - paragraph [ref=e170]: Compliance
+      - paragraph [ref=e171]: GST
+    - navigation [ref=e172]:
+      - link "Dashboard" [ref=e250] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e251]:
+          - img [ref=e252]
+          - generic [ref=e257]: Dashboard
+      - link "Clients" [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e265]: Clients
+      - link "GSTR-1" [ref=e266] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e267]:
+          - img [ref=e268]
+          - generic [ref=e271]: GSTR-1
+      - link "GSTR-2B" [ref=e272] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e273]:
+          - img [ref=e274]
+          - generic [ref=e277]: GSTR-2B
+      - link "GSTR-3B" [active] [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: GSTR-3B
+      - link "E-Invoice" [ref=e284] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e285]:
+          - img [ref=e286]
+          - generic [ref=e289]: E-Invoice
+      - link "Books Sales" [ref=e290] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e291]:
+          - img [ref=e292]
+          - generic [ref=e294]: Books Sales
+      - link "Books Purchases" [ref=e295] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e296]:
+          - img [ref=e297]
+          - generic [ref=e299]: Books Purchases
+      - link "Reconciliation" [ref=e300] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e301]:
+          - img [ref=e302]
+          - generic [ref=e305]: Reconciliation
+      - link "Reports" [ref=e306] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e307]:
+          - img [ref=e308]
+          - generic [ref=e310]: Reports
+      - link "Tagging" [ref=e311] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e312]:
+          - img [ref=e313]
+          - generic [ref=e319]: Tagging
+      - link "Uploads" [ref=e320] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e321]:
+          - img [ref=e322]
+          - generic [ref=e325]: Uploads
+      - link "Ledgers" [ref=e326] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e327]:
+          - img [ref=e328]
+          - generic [ref=e330]: Ledgers
+      - link "Settings" [ref=e331] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e332]:
+          - img [ref=e333]
+          - generic [ref=e336]: Settings
+  - generic [ref=e187]:
+    - banner [ref=e188]:
+      - generic [ref=e189]: Edox
+      - generic [ref=e190]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e191]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e193]:
+          - img [ref=e194]
+        - button "Profile" [ref=e198]:
+          - img [ref=e199]
+    - main [ref=e203]:
+      - generic [ref=e532]:
+        - generic [ref=e533]:
+          - generic [ref=e534]:
+            - generic [ref=e535]:
+              - heading "GSTR-3B" [level=1] [ref=e536]
+              - paragraph [ref=e537]: PDF import, freeze/unfreeze, and single/monthly exports.
+            - button "Refresh Context" [ref=e538]
+          - generic [ref=e539]:
+            - generic [ref=e540]:
+              - paragraph [ref=e541]: Workspace
+              - paragraph [ref=e542]: Default License
+            - generic [ref=e543]:
+              - paragraph [ref=e544]: Client
+              - paragraph [ref=e545]: Metalco Extrusions Global LLP - (2025-27)
+            - generic [ref=e546]:
+              - paragraph [ref=e547]: Workspace ID
+              - paragraph [ref=e548]: "1"
+            - generic [ref=e549]:
+              - paragraph [ref=e550]: Client ID
+              - paragraph [ref=e551]: "4"
+          - generic [ref=e552]:
+            - generic [ref=e553]:
+              - generic [ref=e554]:
+                - generic [ref=e555]: Financial Year
+                - combobox [ref=e556]:
+                  - option "Select FY"
+                  - option "FY 2024-25 (Active)" [selected]
+              - generic [ref=e557]:
+                - generic [ref=e558]: Return Period (MMYYYY)
+                - textbox "042026" [ref=e559]
+              - generic [ref=e560]:
+                - generic [ref=e561]: Start Date
+                - textbox [ref=e562]
+              - generic [ref=e563]:
+                - generic [ref=e564]: End Date
+                - textbox [ref=e565]
+              - button "Refresh Data" [ref=e566]
+            - button "Import 3B PDF" [ref=e567]
+            - button "Toggle Freeze" [ref=e568]
+            - button "Export Single" [ref=e569]
+            - button "Export Monthly" [ref=e570]
+            - button "Delete Selected Period" [ref=e571]
+        - generic [ref=e572]:
+          - generic [ref=e574]:
+            - heading "Selected Period Snapshot" [level=2] [ref=e575]
+            - paragraph [ref=e576]: Portal view for period 042026
+          - generic [ref=e578]:
+            - paragraph [ref=e579]: No summary metrics available.
+            - generic [ref=e580]:
+              - button "Single Month Portal (0)" [ref=e581]
+              - button "Month on Month Portal (12)" [ref=e582]
+        - generic [ref=e583]:
+          - generic [ref=e585]:
+            - heading "Portal Layout" [level=2] [ref=e586]
+            - paragraph [ref=e587]: No saved GSTR-3B record found for period 042026
+          - paragraph [ref=e589]: Import a GSTR-3B PDF or select a period that already has saved data.
+        - generic [ref=e590]:
+          - generic [ref=e592]:
+            - heading "Saved Returns" [level=2] [ref=e593]
+            - paragraph [ref=e594]: All returns for selected filters
+          - paragraph [ref=e596]: No GSTR-3B records found.
+        - generic [ref=e597]:
+          - generic [ref=e599]:
+            - heading "Month-on-Month Coverage" [level=2] [ref=e600]
+            - paragraph [ref=e601]: Financial year periods available for consolidation
+          - table [ref=e605]:
+            - rowgroup [ref=e606]:
+              - row "Period Label" [ref=e607]:
+                - columnheader "Period" [ref=e608]
+                - columnheader "Label" [ref=e609]
+            - rowgroup [ref=e610]:
+              - row "042024 Apr'24" [ref=e611]:
+                - cell "042024" [ref=e612]:
+                  - generic "042024" [ref=e613]
+                - cell "Apr'24" [ref=e614]:
+                  - generic "Apr'24" [ref=e615]
+              - row "052024 May'24" [ref=e616]:
+                - cell "052024" [ref=e617]:
+                  - generic "052024" [ref=e618]
+                - cell "May'24" [ref=e619]:
+                  - generic "May'24" [ref=e620]
+              - row "062024 Jun'24" [ref=e621]:
+                - cell "062024" [ref=e622]:
+                  - generic "062024" [ref=e623]
+                - cell "Jun'24" [ref=e624]:
+                  - generic "Jun'24" [ref=e625]
+              - row "072024 Jul'24" [ref=e626]:
+                - cell "072024" [ref=e627]:
+                  - generic "072024" [ref=e628]
+                - cell "Jul'24" [ref=e629]:
+                  - generic "Jul'24" [ref=e630]
+              - row "082024 Aug'24" [ref=e631]:
+                - cell "082024" [ref=e632]:
+                  - generic "082024" [ref=e633]
+                - cell "Aug'24" [ref=e634]:
+                  - generic "Aug'24" [ref=e635]
+              - row "092024 Sep'24" [ref=e636]:
+                - cell "092024" [ref=e637]:
+                  - generic "092024" [ref=e638]
+                - cell "Sep'24" [ref=e639]:
+                  - generic "Sep'24" [ref=e640]
+              - row "102024 Oct'24" [ref=e641]:
+                - cell "102024" [ref=e642]:
+                  - generic "102024" [ref=e643]
+                - cell "Oct'24" [ref=e644]:
+                  - generic "Oct'24" [ref=e645]
+              - row "112024 Nov'24" [ref=e646]:
+                - cell "112024" [ref=e647]:
+                  - generic "112024" [ref=e648]
+                - cell "Nov'24" [ref=e649]:
+                  - generic "Nov'24" [ref=e650]
+              - row "122024 Dec'24" [ref=e651]:
+                - cell "122024" [ref=e652]:
+                  - generic "122024" [ref=e653]
+                - cell "Dec'24" [ref=e654]:
+                  - generic "Dec'24" [ref=e655]
+              - row "012025 Jan'25" [ref=e656]:
+                - cell "012025" [ref=e657]:
+                  - generic "012025" [ref=e658]
+                - cell "Jan'25" [ref=e659]:
+                  - generic "Jan'25" [ref=e660]
+              - row "022025 Feb'25" [ref=e661]:
+                - cell "022025" [ref=e662]:
+                  - generic "022025" [ref=e663]
+                - cell "Feb'25" [ref=e664]:
+                  - generic "Feb'25" [ref=e665]
+              - row "032025 Mar'25" [ref=e666]:
+                - cell "032025" [ref=e667]:
+                  - generic "032025" [ref=e668]
+                - cell "Mar'25" [ref=e669]:
+                  - generic "Mar'25" [ref=e670]

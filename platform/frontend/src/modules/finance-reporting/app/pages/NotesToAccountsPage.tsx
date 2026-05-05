@@ -14,7 +14,7 @@ import { exportCsv, exportExcel, type ExportColumn } from '../lib/export';
 import api from '../lib/api';
 import { useCompany } from '../contexts/CompanyContext';
 import {
-  fmt, useNotes,
+  FINANCIAL_SCOPE_CHANGED_EVENT, fmt, readFinancialScope, useNotes,
   type FinancialNote, type FinancialStandard, type NoteTableRow,
   type NoteValidationResult,
 } from '../hooks/useFinancials';
@@ -821,6 +821,7 @@ export default function NotesToAccountsPage({
   const [ledgerDrilldownError, setLedgerDrilldownError] = useState('');
   const [periodDateRange, setPeriodDateRange] = useState<{ start_date: string; end_date: string } | null>(null);
   const [ledgerCostCentres, setLedgerCostCentres] = useState<Record<string, LedgerCostCentreState>>({});
+  const [scopeVersion, setScopeVersion] = useState(0);
   const previewCacheRef = useRef<Record<string, PreviewMappedLedger[]>>({});
 
   const sortedNotes = useMemo(
@@ -876,6 +877,21 @@ export default function NotesToAccountsPage({
     if (refreshSignal == null || !periodId) return;
     void refetch();
   }, [refreshSignal, periodId, refetch]);
+
+  useEffect(() => {
+    const onScopeChanged = (event: Event) => {
+      const customEvent = event as CustomEvent<{ companyId?: number }>;
+      const changedCompanyId = Number(customEvent.detail?.companyId || 0);
+      if (!selectedCompanyId || changedCompanyId !== selectedCompanyId) return;
+      setScopeVersion((prev) => prev + 1);
+      setLedgerCostCentres({});
+      previewCacheRef.current = {};
+    };
+    window.addEventListener(FINANCIAL_SCOPE_CHANGED_EVENT, onScopeChanged as EventListener);
+    return () => {
+      window.removeEventListener(FINANCIAL_SCOPE_CHANGED_EVENT, onScopeChanged as EventListener);
+    };
+  }, [selectedCompanyId]);
 
   useEffect(() => {
     let alive = true;
@@ -1036,12 +1052,24 @@ export default function NotesToAccountsPage({
     setLedgerCostCentres({});
 
     try {
+      const activeScope = readFinancialScope(selectedCompanyId);
+      const scopeCachePart = [
+        activeScope.branch_id ?? 'all',
+        activeScope.entity_gstin_id ?? 'all',
+        activeScope.entity_book_id ?? 'all',
+      ].join('|');
+
       const loadMappedRowsForStandard = async (targetStandard: FinancialStandard): Promise<PreviewMappedLedger[]> => {
-        const cacheKey = `${periodId}|${targetStandard}`;
+        const cacheKey = `${periodId}|${targetStandard}|${scopeCachePart}`;
         let mappedRows = previewCacheRef.current[cacheKey];
         if (mappedRows) return mappedRows;
 
-        const r = await api.get(`/financials/periods/${periodId}/preview`, { params: { standard: targetStandard } });
+        const params: Record<string, unknown> = { standard: targetStandard };
+        if (activeScope.branch_id) params.branch_id = activeScope.branch_id;
+        if (activeScope.entity_gstin_id) params.entity_gstin_id = activeScope.entity_gstin_id;
+        if (activeScope.entity_book_id) params.entity_book_id = activeScope.entity_book_id;
+
+        const r = await api.get(`/financials/periods/${periodId}/preview`, { params });
         mappedRows = Array.isArray(r.data?.mapped) ? (r.data.mapped as PreviewMappedLedger[]) : [];
         previewCacheRef.current[cacheKey] = mappedRows;
         return mappedRows;
@@ -1073,7 +1101,7 @@ export default function NotesToAccountsPage({
     } finally {
       setLedgerDrilldownLoading(false);
     }
-  }, [periodId, standard]);
+  }, [periodId, selectedCompanyId, standard]);
 
   const ledgerDrilldownTotals = useMemo(() => {
     return ledgerDrilldownRows.reduce(
@@ -1092,6 +1120,7 @@ export default function NotesToAccountsPage({
   const fetchLedgerCostCentres = useCallback(async (ledgerName: string) => {
     const key = String(ledgerName || '').trim();
     if (!key || !selectedCompanyId) return;
+    const activeScope = readFinancialScope(selectedCompanyId);
 
     setLedgerCostCentres((prev) => ({
       ...prev,
@@ -1120,6 +1149,9 @@ export default function NotesToAccountsPage({
       };
       if (periodDateRange?.start_date) params.date_from = periodDateRange.start_date;
       if (periodDateRange?.end_date) params.date_to = periodDateRange.end_date;
+      if (activeScope.branch_id) params.branch_id = activeScope.branch_id;
+      if (activeScope.entity_gstin_id) params.entity_gstin_id = activeScope.entity_gstin_id;
+      if (activeScope.entity_book_id) params.entity_book_id = activeScope.entity_book_id;
 
       const r = await api.get('/cost-centres/allocations', { params });
       const rows: CostCentreAllocationRow[] = Array.isArray(r.data?.items) ? (r.data.items as CostCentreAllocationRow[]) : [];
@@ -1165,7 +1197,7 @@ export default function NotesToAccountsPage({
         },
       }));
     }
-  }, [selectedCompanyId, periodDateRange?.start_date, periodDateRange?.end_date]);
+  }, [selectedCompanyId, periodDateRange?.start_date, periodDateRange?.end_date, scopeVersion]);
 
   const toggleLedgerCostCentre = useCallback((ledgerName: string) => {
     const key = String(ledgerName || '').trim();

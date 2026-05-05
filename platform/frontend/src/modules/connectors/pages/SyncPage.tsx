@@ -17,11 +17,23 @@ type Company = {
   id: number;
   display_name: string;
   tally_company_name: string;
+  enable_stock?: boolean;
+  enable_cost_centre_extraction?: boolean;
+};
+
+type Book = {
+  id: number;
+  entity_id: number;
+  book_name: string;
+  tally_company_name: string | null;
+  is_primary: boolean;
+  is_active: boolean;
 };
 
 type SyncRun = {
   id: number;
   company_id: number;
+  entity_book_id: number | null;
   sync_type: string;
   module: string | null;
   status: string;
@@ -72,7 +84,22 @@ type AgentStatus = {
   } | null;
 };
 
+type PairCompleteResult = {
+  pair_code: string;
+  status: string;
+  agent_id: string;
+  company_id: number | null;
+  completed_at: string;
+};
+
+type PairResetResult = {
+  revoked_registration_count: number;
+  expired_pairing_count: number;
+  company_scope_count: number;
+};
+
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_BOOK_KEY = "selected_book_id";
 
 function getStoredCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -104,9 +131,43 @@ function formatDuration(startedAt: string | null, finishedAt: string | null): st
   return `${hours}h ${minutes % 60}m`;
 }
 
+function isIsoDate(value: string | null | undefined): value is string {
+  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
+}
+
+function nextIsoDay(value: string): string {
+  const d = new Date(`${value}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function suggestedResumeFrom(run: SyncRun): string {
+  try {
+    if (run.checkpoint_token) {
+      const parsed = JSON.parse(run.checkpoint_token) as Record<string, unknown>;
+      const candidates = [
+        parsed.last_chunk_to,
+        parsed.last_processed_to,
+        parsed.last_voucher_date,
+        parsed.last_success_date
+      ];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && isIsoDate(candidate)) {
+          return nextIsoDay(candidate);
+        }
+      }
+    }
+  } catch {
+    // ignore malformed checkpoint payload
+  }
+  return isIsoDate(run.date_from) ? run.date_from : "";
+}
+
 export default function SyncPage() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
+  const [books, setBooks] = useState<Book[]>([]);
+  const [selectedBookId, setSelectedBookId] = useState<number | null>(null);
   const [history, setHistory] = useState<SyncRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [triggering, setTriggering] = useState(false);
@@ -120,6 +181,11 @@ export default function SyncPage() {
   const [offlineSource, setOfflineSource] = useState<OfflineSource | null>(null);
   const [uploadingOffline, setUploadingOffline] = useState(false);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [pairCode, setPairCode] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingMessage, setPairingMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [pairResetBusy, setPairResetBusy] = useState(false);
+  const [runActionBusy, setRunActionBusy] = useState<{ runId: number; action: "accept" | "resume" } | null>(null);
 
   async function loadCompanies() {
     try {
@@ -163,9 +229,18 @@ export default function SyncPage() {
     } else {
       localStorage.removeItem(SELECTED_COMPANY_KEY);
     }
+    loadBooks(selectedCompanyId);
     loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCompanyId]);
+
+  useEffect(() => {
+    if (selectedBookId) {
+      localStorage.setItem(SELECTED_BOOK_KEY, String(selectedBookId));
+    } else {
+      localStorage.removeItem(SELECTED_BOOK_KEY);
+    }
+  }, [selectedBookId]);
 
   useEffect(() => {
     const hasRunning = history.some((run) => run.status === "running" || run.status === "queued");
@@ -183,6 +258,7 @@ export default function SyncPage() {
     try {
       await api.post("/sync/trigger", {
         company_id: selectedCompanyId,
+        entity_book_id: selectedBookId || null,
         sync_type: "manual",
         module,
         date_from: syncFromDate || null,
@@ -223,6 +299,80 @@ export default function SyncPage() {
     }
   }
 
+  async function completeCollectorPairing() {
+    const normalizedCode = pairCode.trim().toUpperCase().replace(/[\s-]/g, "");
+    if (!normalizedCode) return;
+    setPairingBusy(true);
+    setPairingMessage(null);
+    try {
+      const response = await api.post<PairCompleteResult>("/sync/collector/pair/complete", {
+        pair_code: normalizedCode,
+        company_id: selectedCompanyId || null
+      });
+      const data = response.data;
+      setPairingMessage({
+        kind: "success",
+        text: `Collector ${data.agent_id} paired successfully.`
+      });
+      setPairCode("");
+      await loadHistory(true);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Pairing failed.";
+      setPairingMessage({ kind: "error", text: detail });
+    } finally {
+      setPairingBusy(false);
+    }
+  }
+
+  async function loadBooks(entityId: number | null) {
+    if (!entityId) {
+      setBooks([]);
+      setSelectedBookId(null);
+      localStorage.removeItem(SELECTED_BOOK_KEY);
+      return;
+    }
+    try {
+      const response = await api.get<Book[]>(`/companies/${entityId}/books`);
+      const list = (response.data || []).filter((book) => book.is_active);
+      setBooks(list);
+      const storedRaw = localStorage.getItem(SELECTED_BOOK_KEY);
+      const storedId = storedRaw ? Number(storedRaw) : null;
+      const fallbackId = list.find((book) => book.is_primary)?.id || list[0]?.id || null;
+      const nextId = storedId && list.some((book) => book.id === storedId) ? storedId : fallbackId;
+      setSelectedBookId(nextId);
+    } catch {
+      setBooks([]);
+      setSelectedBookId(null);
+    }
+  }
+
+  async function resetCollectorPairing() {
+    if (!selectedCompanyId) return;
+    if (!window.confirm("Reset collector pairing for this company? Active collector token will be revoked.")) return;
+    setPairResetBusy(true);
+    setPairingMessage(null);
+    try {
+      const response = await api.post<PairResetResult>("/sync/collector/pair/reset", {
+        company_id: selectedCompanyId
+      });
+      const data = response.data;
+      setPairingMessage({
+        kind: "success",
+        text: `Pair reset complete. Revoked ${data.revoked_registration_count} registration(s), expired ${data.expired_pairing_count} pairing record(s).`
+      });
+      await loadHistory(true);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Pair reset failed.";
+      setPairingMessage({ kind: "error", text: detail });
+    } finally {
+      setPairResetBusy(false);
+    }
+  }
+
   async function cancelSync(runId: number) {
     setCancellingId(runId);
     try {
@@ -235,6 +385,39 @@ export default function SyncPage() {
       window.alert(detail);
     } finally {
       setCancellingId(null);
+    }
+  }
+
+  async function acceptProcessedRun(runId: number) {
+    setRunActionBusy({ runId, action: "accept" });
+    try {
+      await api.post(`/sync/history/${runId}/accept-partial`);
+      await loadHistory(true);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Accept partial failed.";
+      window.alert(detail);
+    } finally {
+      setRunActionBusy(null);
+    }
+  }
+
+  async function resumeRun(runId: number, dateFrom: string, dateTo: string) {
+    setRunActionBusy({ runId, action: "resume" });
+    try {
+      await api.post(`/sync/history/${runId}/resume`, {
+        date_from: dateFrom || null,
+        date_to: dateTo || null
+      });
+      await loadHistory(true);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Resume failed.";
+      window.alert(detail);
+    } finally {
+      setRunActionBusy(null);
     }
   }
 
@@ -272,6 +455,27 @@ export default function SyncPage() {
                 companies.map((company) => (
                   <option key={company.id} value={company.id}>
                     {company.display_name || company.tally_company_name || `Company #${company.id}`}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-medium text-slate-500 mb-1">Book / Tally</label>
+            <select
+              value={selectedBookId ?? ""}
+              onChange={(event) => setSelectedBookId(event.target.value ? Number(event.target.value) : null)}
+              className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500 min-w-[280px]"
+              disabled={!selectedCompanyId}
+            >
+              {books.length === 0 ? (
+                <option value="">No books</option>
+              ) : (
+                books.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.book_name}
+                    {book.tally_company_name ? ` (${book.tally_company_name})` : ""}
                   </option>
                 ))
               )}
@@ -343,16 +547,55 @@ export default function SyncPage() {
             </div>
           )}
           {strategy === "offline_only" && (
-            <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-1 flex items-center gap-2">
-              <span>Use local collector app for offline_only strategy.</span>
-              <a
-                href={`${(import.meta.env.VITE_API_BASE_URL || "/api")}/sync/collector/download`}
-                target="_blank"
-                rel="noreferrer"
-                className="underline font-medium"
-              >
-                Download Collector App
-              </a>
+            <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-2 space-y-2">
+              <div className="flex items-center gap-2">
+                <span>Use collector app for offline_only strategy.</span>
+                <a
+                  href={`${(import.meta.env.VITE_API_BASE_URL || "/api")}/sync/collector/download`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-medium"
+                >
+                  Download Collector App
+                </a>
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="block text-[10px] font-medium text-blue-700 mb-1">Collector Pair Code</label>
+                  <input
+                    type="text"
+                    value={pairCode}
+                    onChange={(event) => setPairCode(event.target.value)}
+                    placeholder="Enter 8-char code"
+                    className="h-8 px-2 rounded border border-blue-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 min-w-[180px]"
+                  />
+                </div>
+                <button
+                  onClick={completeCollectorPairing}
+                  disabled={pairingBusy || !pairCode.trim()}
+                  className="h-8 px-3 rounded border border-blue-300 text-xs font-medium bg-white hover:bg-blue-100 transition disabled:opacity-50"
+                >
+                  {pairingBusy ? "Pairing..." : "Pair Collector"}
+                </button>
+                <button
+                  onClick={resetCollectorPairing}
+                  disabled={pairResetBusy}
+                  className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
+                >
+                  {pairResetBusy ? "Resetting..." : "Reset Pairing"}
+                </button>
+              </div>
+              {pairingMessage && (
+                <div
+                  className={`text-[10px] rounded px-2 py-1 border ${
+                    pairingMessage.kind === "success"
+                      ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+                      : "text-red-700 bg-red-50 border-red-200"
+                  }`}
+                >
+                  {pairingMessage.text}
+                </div>
+              )}
             </div>
           )}
 
@@ -476,7 +719,7 @@ export default function SyncPage() {
               ) : (
                 history.map((run) => {
                   const company = companies.find((item) => item.id === run.company_id);
-                  const hasError = Boolean(run.error_summary);
+                  const hasError = Boolean(run.error_summary) || run.status === "failed" || run.status === "partial";
                   const expanded = expandedRunId === run.id;
 
                   return (
@@ -489,6 +732,9 @@ export default function SyncPage() {
                       onToggle={() => setExpandedRunId(expanded ? null : run.id)}
                       onCancel={() => cancelSync(run.id)}
                       cancelling={cancellingId === run.id}
+                      onAcceptPartial={() => acceptProcessedRun(run.id)}
+                      onResume={(dateFrom, dateTo) => resumeRun(run.id, dateFrom, dateTo)}
+                      actionBusy={runActionBusy?.runId === run.id ? runActionBusy.action : null}
                     />
                   );
                 })
@@ -509,6 +755,9 @@ function FragmentRow({
   onToggle,
   onCancel,
   cancelling,
+  onAcceptPartial,
+  onResume,
+  actionBusy,
 }: {
   run: SyncRun;
   companyName: string;
@@ -517,8 +766,15 @@ function FragmentRow({
   onToggle: () => void;
   onCancel: () => void;
   cancelling: boolean;
+  onAcceptPartial: () => void;
+  onResume: (dateFrom: string, dateTo: string) => void;
+  actionBusy: "accept" | "resume" | null;
 }) {
   const isActive = run.status === "running" || run.status === "queued";
+  const canRecover = run.status === "failed" || run.status === "partial";
+  const [resumeFrom, setResumeFrom] = useState<string>(() => suggestedResumeFrom(run));
+  const [resumeTo, setResumeTo] = useState<string>(() => (isIsoDate(run.date_to) ? run.date_to : ""));
+  const canResumeSubmit = Boolean(isIsoDate(resumeFrom) && isIsoDate(resumeTo));
 
   return (
     <>
@@ -573,7 +829,57 @@ function FragmentRow({
         <tr className="border-b border-red-100 bg-red-50">
           <td colSpan={11} className="py-2 px-6">
             <p className="text-[11px] font-semibold text-red-700 mb-0.5">Error Details</p>
-            <pre className="text-[11px] text-red-800 whitespace-pre-wrap font-mono">{run.error_summary}</pre>
+            <pre className="text-[11px] text-red-800 whitespace-pre-wrap font-mono">{run.error_summary || "No error summary available."}</pre>
+            {canRecover && (
+              <div className="mt-3 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onAcceptPartial();
+                    }}
+                    disabled={actionBusy !== null || (run.records_processed || 0) <= 0}
+                    className="h-8 px-3 rounded border border-emerald-300 text-[11px] font-medium bg-white hover:bg-emerald-100 transition disabled:opacity-50"
+                  >
+                    {actionBusy === "accept" ? "Accepting..." : "Add Processed Data"}
+                  </button>
+                  <span className="text-[10px] text-red-700">
+                    Keep currently imported vouchers and mark this run as partial.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div>
+                    <label className="block text-[10px] font-medium text-red-700 mb-1">Resume From</label>
+                    <input
+                      type="date"
+                      value={resumeFrom}
+                      onChange={(event) => setResumeFrom(event.target.value)}
+                      className="h-8 px-2 rounded border border-red-200 text-[11px] bg-white focus:outline-none focus:ring-2 focus:ring-red-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-red-700 mb-1">Resume To</label>
+                    <input
+                      type="date"
+                      value={resumeTo}
+                      onChange={(event) => setResumeTo(event.target.value)}
+                      className="h-8 px-2 rounded border border-red-200 text-[11px] bg-white focus:outline-none focus:ring-2 focus:ring-red-300"
+                    />
+                  </div>
+                  <button
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (!canResumeSubmit) return;
+                      onResume(resumeFrom, resumeTo);
+                    }}
+                    disabled={actionBusy !== null || !canResumeSubmit}
+                    className="h-8 px-3 rounded border border-blue-300 text-[11px] font-medium bg-white hover:bg-blue-100 transition disabled:opacity-50"
+                  >
+                    {actionBusy === "resume" ? "Resuming..." : "Resume From Checkpoint"}
+                  </button>
+                </div>
+              </div>
+            )}
           </td>
         </tr>
       )}

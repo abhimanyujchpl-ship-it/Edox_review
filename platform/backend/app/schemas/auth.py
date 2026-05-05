@@ -1,7 +1,13 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class AccessibleLicenseOut(BaseModel):
+    id: int
+    license_name: str
+    owner_username: Optional[str] = None
 
 
 class AuthUserOut(BaseModel):
@@ -12,6 +18,11 @@ class AuthUserOut(BaseModel):
     full_name: str
     role: str
     is_active: bool
+    has_license_access: bool = False
+    license_count: int = 0
+    primary_license_name: Optional[str] = None
+    active_license_id: Optional[int] = None
+    accessible_licenses: list[AccessibleLicenseOut] = Field(default_factory=list)
     created_at: Optional[datetime] = None
 
     class Config:
