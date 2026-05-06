@@ -15,7 +15,7 @@ export default function TdsLandingPage() {
   return (
     <div className="space-y-4 animate-fade-up">
       <PageCard title="TDS Compliance Hub" subtitle="End-to-end flow from ingestion to final approval" actions={<StatusPill label={loading ? "Refreshing" : "Live"} tone={loading ? "amber" : "emerald"} />}>
-        {error ? <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
+        {error ? <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
         <div className="mt-2 grid grid-cols-2 gap-3 md:grid-cols-4">
           <Metric label="Books TDS" value={data?.kpis.books_total ?? 0} />
           <Metric label="Calculated" value={data?.kpis.calculated_total ?? 0} />
@@ -44,3 +44,4 @@ function Metric({ label, value }: { label: string; value: number }) {
     </div>
   );
 }
+

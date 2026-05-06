@@ -216,6 +216,7 @@ export const tdsApi = {
     structured_data: Record<string, unknown>;
     summary: Record<string, unknown>;
     meta: { fy?: string; ay?: string; quarter?: string; return_type?: string; tan?: string };
+    mode?: "prompt" | "overwrite" | "append";
   }) => (await api.post("/compliance/tds/traces/save", payload)).data,
   getLatestSavedTraces: async (params?: { fy?: string; ay?: string; quarter?: string; type?: string }) =>
     (await api.get("/compliance/tds/traces/saved/latest", { params })).data,
@@ -236,8 +237,10 @@ export const tdsApi = {
   deleteSavedTraces: async (params: { fy: string; ay: string; quarter: string; return_type: string }) =>
     (await api.delete("/compliance/tds/traces/saved", { params })).data,
   getSavedTransactionOptions: async () => (await api.get("/compliance/tds/ingestion/transactions/saved/options")).data,
-  loadSavedTransactions: async (params?: { fy?: string; basis?: "accounting" | "invoice" | "both" }) =>
+  loadSavedTransactions: async (params?: { fy?: string; basis?: "accounting" | "invoice" }) =>
     (await api.get("/compliance/tds/ingestion/transactions/saved", { params })).data,
+  getTransactionSaveSummary: async (rows: Record<string, unknown>[]) =>
+    (await api.post("/compliance/tds/ingestion/transactions/save-summary", { rows })).data,
   deleteSavedTransactions: async (record_keys: string[]) =>
     (await api.delete("/compliance/tds/ingestion/transactions/saved", { data: { record_keys } })).data,
   commitIngestion: async (
@@ -249,20 +252,24 @@ export const tdsApi = {
   downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces") =>
     (await api.get(`/compliance/tds/ingestion/${ingestion_type}/template`, { responseType: "blob" })).data,
   listIgnoredLedger: async () => (await api.get("/compliance/tds/ingestion/ledger/ignored")).data,
-  listMaster: async (area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction", params?: { q?: string; status?: string }) =>
+  listMaster: async (
+    area: "deductor" | "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
+    params?: { q?: string; status?: string; entity_id?: number },
+  ) =>
     (await api.get(`/compliance/tds/masters/${area}`, { params })).data,
   saveMaster: async (
-    area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction",
+    area: "deductor" | "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
     record_key: string,
     payload: Record<string, unknown>,
     status: string = "active",
-  ) => (await api.post(`/compliance/tds/masters/${area}/save`, { record_key, payload, status })).data,
+    entity_id?: number,
+  ) => (await api.post(`/compliance/tds/masters/${area}/save`, { record_key, payload, status, entity_id })).data,
   previewMasterUpload: async (
-    area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction",
+    area: "deductor" | "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
     rows: Record<string, unknown>[],
   ) => (await api.post(`/compliance/tds/masters/${area}/upload-preview`, { rows })).data,
   commitMasterUpload: async (
-    area: "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction",
+    area: "deductor" | "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
     rows: Record<string, unknown>[],
   ) => (await api.post(`/compliance/tds/masters/${area}/upload-commit`, { rows })).data,
   downloadDeducteeTemplate: async () =>
@@ -353,4 +360,47 @@ export const tdsApi = {
       client_version?: string;
     },
   ) => (await api.post("/compliance/tds/deductees/batch-save", { entity_id, ...payload })).data,
+  checkPanStatus: async (pan: string) =>
+    (await api.post("/compliance/tds/deductees/check-pan-status", { pan })).data,
+  captureCaptchaScreenshot: async (url: string) =>
+    (await api.post("/compliance/tds/deductees/capture-captcha", { url })).data,
+  listLowerNoDeduction: async (
+    entity_id: number,
+    params?: {
+      financial_year?: string;
+      validation_status?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+    },
+  ) =>
+    (await api.get("/compliance/tds/lower-no-deduction/list", { params: { entity_id, ...params } })).data,
+  saveLowerNoDeduction: async (
+    entity_id: number,
+    payload: {
+      rows?: Array<Record<string, unknown>>;
+      certificates?: Array<Record<string, unknown>>;
+      selected_financial_year?: string;
+    },
+  ) => (await api.post("/compliance/tds/lower-no-deduction/save", { entity_id, ...payload })).data,
+  exportLowerNoDeductionTemplate: async (entity_id: number) =>
+    (await api.get("/compliance/tds/lower-no-deduction/export-template", { params: { entity_id }, responseType: "blob" })).data,
+  uploadLowerNoDeduction: async (entity_id: number, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (
+      await api.post("/compliance/tds/lower-no-deduction/upload", form, {
+        params: { entity_id },
+        headers: { "Content-Type": "multipart/form-data" },
+      })
+    ).data;
+  },
+  validateLowerNoDeduction: async (entity_id: number, row_ids: number[] = []) =>
+    (await api.post("/compliance/tds/lower-no-deduction/validate", { entity_id, row_ids })).data,
+  bulkValidateLowerNoDeduction: async (entity_id: number) =>
+    (await api.post("/compliance/tds/lower-no-deduction/bulk-validate", null, { params: { entity_id } })).data,
+  deleteLowerNoDeduction: async (entity_id: number, certificate_id: number) =>
+    (await api.delete(`/compliance/tds/lower-no-deduction/delete/${certificate_id}`, { params: { entity_id } })).data,
 };

@@ -35,10 +35,29 @@ type FieldConfig = {
   label: string;
   type: "text" | "number" | "date" | "select" | "textarea" | "monthlyTable" | "file";
   required?: boolean;
-  options?: string[];
+  options?: string[] | ((form: Record<string, unknown>) => string[]);
   step?: string;
   showWhen?: (form: Record<string, unknown>) => boolean;
 };
+
+const PERSON_TYPE_OPTIONS = ["Company", "Other than Company"];
+const COMPANY_STATUS_OPTIONS = ["Resident", "Non Resident", "Domestic", "Foreign"];
+const NON_COMPANY_STATUS_OPTIONS = ["Resident", "Non Resident"];
+
+function personClassificationFields(partyKey: string): FieldConfig[] {
+  const typeKey = `${partyKey}PersonType`;
+  const statusKey = `${partyKey}ResidentialStatus`;
+  return [
+    { key: typeKey, label: "Person Type", type: "select", required: true, options: PERSON_TYPE_OPTIONS },
+    {
+      key: statusKey,
+      label: "Residential Status",
+      type: "select",
+      required: true,
+      options: (form) => (form[typeKey] === "Company" ? COMPANY_STATUS_OPTIONS : NON_COMPANY_STATUS_OPTIONS)
+    }
+  ];
+}
 
 const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
 const IMPORT_OPTIONS = [
@@ -83,12 +102,13 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     fields: [
       { key: "policyNumber", label: "Policy Number", type: "text", required: true },
       { key: "partyName", label: "Party Name", type: "text", required: true },
+      ...personClassificationFields("party"),
       { key: "premium", label: "Premium", type: "number", required: true, step: "0.01" },
       { key: "startDate", label: "Start Date", type: "date", required: true },
       { key: "endDate", label: "End Date", type: "date", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["policyNumber", "partyName", "premium", "startDate", "endDate"],
+    userInputFields: ["policyNumber", "partyName", "partyPersonType", "partyResidentialStatus", "premium", "startDate", "endDate"],
     computedFields: ["renewalStatus", "monthlyPrepaidAmount", "remainingBalance"],
     displayOnlyFields: ["attachment", "actions"],
     columns: ["policyNumber", "partyName", "premium", "startDate", "endDate", "renewalStatus", "monthlyPrepaidAmount", "remainingBalance"]
@@ -108,13 +128,14 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     ],
     fields: [
       { key: "partyName", label: "Party Name", type: "text", required: true },
+      ...personClassificationFields("party"),
       { key: "invoiceNumber", label: "Invoice Number", type: "text", required: true },
       { key: "amount", label: "Amount", type: "number", required: true, step: "0.01" },
       { key: "startDate", label: "Start Date", type: "date", required: true },
       { key: "endDate", label: "End Date", type: "date", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["partyName", "invoiceNumber", "amount", "startDate", "endDate"],
+    userInputFields: ["partyName", "partyPersonType", "partyResidentialStatus", "invoiceNumber", "amount", "startDate", "endDate"],
     computedFields: ["renewalStatus", "monthlyAmount", "remainingBalance"],
     displayOnlyFields: ["attachment", "actions"],
     columns: ["partyName", "invoiceNumber", "amount", "startDate", "endDate", "renewalStatus", "monthlyAmount", "remainingBalance"]
@@ -134,6 +155,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     ],
     fields: [
       { key: "lenderName", label: "Lender Name", type: "text", required: true },
+      ...personClassificationFields("lender"),
       { key: "typeOfLender", label: "Type of Lender", type: "text", required: true },
       { key: "loanType", label: "Loan Type", type: "select", required: true, options: ["Long Term", "Short Term", "Term Loan"] },
       { key: "chargeStatus", label: "Charge Status", type: "text", required: true },
@@ -152,7 +174,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
       { key: "loanLedgerBooks", label: "Loan Ledger (Books)", type: "text", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["lenderName", "typeOfLender", "loanType", "chargeStatus", "loanAccountNumber", "typeOfDebt", "purposeOfLoan", "securityType", "startDate", "endDate", "initialAmountTaken", "closingBalance", "ledgerName", "variant", "interestRate", "emiAmount", "loanLedgerBooks"],
+    userInputFields: ["lenderName", "lenderPersonType", "lenderResidentialStatus", "typeOfLender", "loanType", "chargeStatus", "loanAccountNumber", "typeOfDebt", "purposeOfLoan", "securityType", "startDate", "endDate", "initialAmountTaken", "closingBalance", "ledgerName", "variant", "interestRate", "emiAmount", "loanLedgerBooks"],
     computedFields: ["monthlyInterestAmount", "expectedClosingBalance", "emiValidationStatus", "repaymentMatch", "tbMatch", "misMatch", "renewalStatus"],
     displayOnlyFields: ["attachment", "actions"],
     columns: [
@@ -220,6 +242,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     ],
     fields: [
       { key: "partyName", label: "Party Name", type: "text", required: true },
+      ...personClassificationFields("party"),
       { key: "addressOfParty", label: "Address of Party", type: "text", required: true },
       { key: "typeOfDeposit", label: "Type of Deposit", type: "text", required: true },
       { key: "depositAmount", label: "Deposit Amount", type: "number", required: true, step: "0.01" },
@@ -229,7 +252,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
       { key: "endDate", label: "End Date", type: "date", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["partyName", "addressOfParty", "typeOfDeposit", "depositAmount", "depositLedgerBooks", "depositPaidDate", "startDate", "endDate"],
+    userInputFields: ["partyName", "partyPersonType", "partyResidentialStatus", "addressOfParty", "typeOfDeposit", "depositAmount", "depositLedgerBooks", "depositPaidDate", "startDate", "endDate"],
     computedFields: ["tbMatch", "misMatch", "repaymentMatch", "renewalStatus"],
     displayOnlyFields: ["attachment", "actions"],
     columns: ["partyName", "typeOfDeposit", "startDate", "endDate", "depositAmount", "tbMatch", "misMatch", "repaymentMatch", "renewalStatus"]
@@ -249,6 +272,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     ],
     fields: [
       { key: "shareholderName", label: "Shareholder Name", type: "text", required: true },
+      ...personClassificationFields("shareholder"),
       { key: "typeOfShares", label: "Type of Shares", type: "text", required: true },
       { key: "transactionType", label: "Transaction Type", type: "select", required: true, options: ["Issue", "Transfer", "Conversion", "Opening Entry"] },
       { key: "dateOfTransaction", label: "Date of Issue / Transfer / Conversion", type: "date" },
@@ -261,7 +285,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
       { key: "endDate", label: "End Date", type: "date", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["shareholderName", "typeOfShares", "transactionType", "dateOfTransaction", "issuePricePerShare", "premiumPricePerShare", "numberOfShares", "totalValueOfShares", "ledgerBooks", "startDate", "endDate"],
+    userInputFields: ["shareholderName", "shareholderPersonType", "shareholderResidentialStatus", "typeOfShares", "transactionType", "dateOfTransaction", "issuePricePerShare", "premiumPricePerShare", "numberOfShares", "totalValueOfShares", "ledgerBooks", "startDate", "endDate"],
     computedFields: ["tbMatch", "renewalStatus"],
     displayOnlyFields: ["attachment", "actions"],
     columns: ["shareholderName", "typeOfShares", "transactionType", "startDate", "endDate", "numberOfShares", "totalValueOfShares", "tbMatch", "renewalStatus"]
@@ -281,6 +305,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     ],
     fields: [
       { key: "provisionName", label: "Provision Name", type: "text", required: true },
+      ...personClassificationFields("provision"),
       { key: "typeOfProvision", label: "Type of Provision", type: "text", required: true },
       { key: "monthlyProvisionTable", label: "Monthly Provision Table (JSON)", type: "textarea" },
       { key: "ledgerBooks", label: "Ledger (Books)", type: "text", required: true },
@@ -288,20 +313,27 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
       { key: "endDate", label: "End Date", type: "date", required: true },
       { key: "attachment", label: "Attachment", type: "file" }
     ],
-    userInputFields: ["provisionName", "typeOfProvision", "monthlyProvisionTable", "ledgerBooks", "startDate", "endDate"],
+    userInputFields: ["provisionName", "provisionPersonType", "provisionResidentialStatus", "typeOfProvision", "monthlyProvisionTable", "ledgerBooks", "startDate", "endDate"],
     computedFields: ["totalProvisionValue", "tbMatch", "renewalStatus"],
     displayOnlyFields: ["attachment", "actions"],
     columns: ["provisionName", "typeOfProvision", "startDate", "endDate", "totalProvisionValue", "tbMatch", "renewalStatus"]
   }
 };
 
-function authHeaders() {
+function authHeaders(): Record<string, string> {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+function withAuthHeaders(extra: Record<string, string> = {}, initHeaders?: HeadersInit): HeadersInit {
+  const headers = new Headers(initHeaders || undefined);
+  Object.entries(authHeaders()).forEach(([key, value]) => headers.set(key, value));
+  Object.entries(extra).forEach(([key, value]) => headers.set(key, value));
+  return headers;
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...(init?.headers || {}), ...authHeaders() } });
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers: withAuthHeaders({}, init?.headers) });
   if (!res.ok) {
     const raw = await res.text();
     throw new Error(raw || `Request failed: ${res.status}`);
@@ -363,6 +395,11 @@ function formatColumnLabel(column: string) {
   };
   if (mapped[column]) return mapped[column];
   return String(column).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function resolveFieldOptions(field: FieldConfig, form: Record<string, unknown>): string[] {
+  if (!field.options) return [];
+  return typeof field.options === "function" ? field.options(form) : field.options;
 }
 
 function toDisplayValue(value: unknown) {
@@ -755,14 +792,14 @@ export default function TrackerModulePage() {
       if (editingId) {
         saved = await fetchJson<ModuleRecord>(`/${config.apiPath}/${editingId}`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload)
         });
         showToast("success", `${config.label} record updated.`);
       } else {
         saved = await fetchJson<ModuleRecord>(`/${config.apiPath}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload)
         });
         showToast("success", `${config.label} record created.`);
@@ -772,7 +809,7 @@ export default function TrackerModulePage() {
         const fileUrl = await fileToDataUrl(attachment);
         await fetchJson(`/${config.apiPath}/${saved.id}/attachments`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ filename: attachment.name, fileUrl })
         });
       }
@@ -793,7 +830,7 @@ export default function TrackerModulePage() {
         `/${config.apiPath}/import/preview`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ rows: normalizedRows })
         }
       );
@@ -892,7 +929,7 @@ export default function TrackerModulePage() {
       const rows = reviewRows.filter((r) => r.selected).map((r) => r.data);
       const res = await fetchJson<{ inserted: number; updated: number; skipped: number }>(`/${config.apiPath}/import`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           rows,
           mode: importMode,
@@ -929,7 +966,10 @@ export default function TrackerModulePage() {
     const label = (field?.label || fieldKey).toLowerCase();
     if (field?.type === "date" || /date/.test(fieldKey)) return "01-01-2026";
     if (field?.type === "file") return "";
-    if (field?.type === "select" && field.options?.length) return field.options[0];
+    if (field?.type === "select") {
+      const options = resolveFieldOptions(field, {});
+      if (options.length) return options[0];
+    }
     if (field?.type === "number") {
       if (/percent|rate|interest|increment/.test(fieldKey) || /%/.test(label)) return 5;
       if (/units|number of shares|shares/.test(label)) return 100;
@@ -971,17 +1011,17 @@ export default function TrackerModulePage() {
     URL.revokeObjectURL(url);
   };
 
-  const downloadXls = (rows: Array<Record<string, unknown>>, fileName: string) => {
+  const downloadXlsx = (rows: Array<Record<string, unknown>>, fileName: string) => {
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(wb, ws, config.label);
-    XLSX.writeFile(wb, fileName, { bookType: "biff8" });
+    XLSX.writeFile(wb, fileName, { bookType: "xlsx" });
   };
 
   const exportCsv = () => downloadCsv(exportRows(), `${config.apiPath.replace(/-/g, "_")}_records.csv`);
-  const exportXls = () => downloadXls(exportRows(), `${config.apiPath.replace(/-/g, "_")}_records.xls`);
+  const exportXls = () => downloadXlsx(exportRows(), `${config.apiPath.replace(/-/g, "_")}_records.xlsx`);
   const exportTemplateCsv = () => downloadCsv(templateRows(), `${config.apiPath.replace(/-/g, "_")}_template.csv`);
-  const exportTemplateXls = () => downloadXls(templateRows(), `${config.apiPath.replace(/-/g, "_")}_template.xls`);
+  const exportTemplateXls = () => downloadXlsx(templateRows(), `${config.apiPath.replace(/-/g, "_")}_template.xlsx`);
 
   const effectiveFilters = config.filters && config.filters.length
     ? config.filters
@@ -1222,7 +1262,7 @@ export default function TrackerModulePage() {
                       ) : field.type === "select" ? (
                         <select value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required}>
                           <option value="">Select</option>
-                          {(field.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                          {resolveFieldOptions(field, form).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                         </select>
                       ) : field.type === "textarea" || field.type === "monthlyTable" ? (
                         <textarea value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required} />
@@ -1441,7 +1481,7 @@ export default function TrackerModulePage() {
                     ) : field.type === "select" ? (
                       <select value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required}>
                         <option value="">Select</option>
-                        {(field.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                        {resolveFieldOptions(field, form).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
                       </select>
                     ) : field.type === "textarea" || field.type === "monthlyTable" ? (
                       <textarea value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required} />
@@ -1495,7 +1535,7 @@ export default function TrackerModulePage() {
             <h2>{exportIntent === "template" ? "Download Template" : "Export File"}</h2>
             <p className="muted">Choose file format for download.</p>
             <div className="import-options-list">
-              {EXPORT_OPTIONS.map((option) => (
+              {(exportIntent === "template" ? EXPORT_OPTIONS.filter((option) => option.value !== "csv") : EXPORT_OPTIONS).map((option) => (
                 <label key={option.value} className={`import-option ${exportFormat === option.value ? "selected" : ""}`}>
                   <input type="radio" name="export-format" value={option.value} checked={exportFormat === option.value} onChange={() => setExportFormat(option.value)} />
                   <div><strong>{option.label}</strong></div>

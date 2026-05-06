@@ -101,8 +101,8 @@ export default function LedgerReconciliationPage() {
         subtitle="Auto classification, manual override, and opening/closing balance checks"
         actions={<StatusPill label={loading || busy ? "Refreshing" : "Live"} tone={loading || busy ? "amber" : "emerald"} />}
       >
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
 
         <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <select value={filters.classification} onChange={(e) => setFilters((s) => ({ ...s, classification: e.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
@@ -199,3 +199,5 @@ function Metric({ label, value, tone = "slate" }: { label: string; value: string
   const display = typeof value === "number" ? value.toFixed(2) : value;
   return <div className={`rounded-xl border p-3 ${style}`}><p className="text-[11px] uppercase tracking-wide opacity-80">{label}</p><p className="mt-1 text-lg font-semibold">{display}</p></div>;
 }
+
+

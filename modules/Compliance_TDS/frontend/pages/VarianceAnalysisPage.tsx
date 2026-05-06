@@ -126,7 +126,7 @@ export default function VarianceAnalysisPage() {
     <div className="space-y-4 animate-fade-up">
       <PageCard title="Variance Analysis" subtitle="Comparison-aware, tolerance-aware variance management with grouped and drill-down views" actions={<StatusPill label={loading || busy ? "Refreshing" : "Live"} tone={loading || busy ? "amber" : "emerald"} />}>
         {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{String(error)}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
         <div className="mb-3 flex flex-wrap gap-2">
           <button onClick={() => setComparisonType("books_vs_traces")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "books_vs_traces" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>Books vs TRACES</button>
           <button onClick={() => setComparisonType("traces_vs_applicable")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "traces_vs_applicable" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>TRACES vs Applicable TDS</button>
@@ -248,3 +248,4 @@ function Summary({ label, value, tone }: { label: string; value: string | number
 function Detail({ label, value }: { label: string; value: string }) {
   return <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p><p className="mt-1 text-sm font-semibold text-slate-900">{value}</p></div>;
 }
+

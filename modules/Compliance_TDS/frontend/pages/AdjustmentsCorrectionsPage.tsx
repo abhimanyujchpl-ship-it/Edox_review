@@ -109,7 +109,7 @@ export default function AdjustmentsCorrectionsPage() {
     <div className="space-y-4 animate-fade-up">
       <PageCard title="Adjustments & Corrections" subtitle="Quarter-wise manual entries with zero-balance validation and audit-safe actions" actions={<StatusPill label={loading ? "Loading" : "Ready"} tone={loading ? "amber" : "emerald"} />}>
         {loadError ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{loadError}</div> : null}
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
         {msg ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{msg}</div> : null}
 
         <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-5">
@@ -187,3 +187,4 @@ function Metric({ label, value, tone = "slate" }: { label: string; value: string
   const color = tone === "emerald" ? "text-emerald-700" : tone === "rose" ? "text-rose-700" : "text-slate-800";
   return <div className="rounded-lg border border-slate-200 bg-white p-2"><div className="text-[11px] text-slate-500">{label}</div><div className={`text-sm font-semibold ${color}`}>{value}</div></div>;
 }
+

@@ -159,8 +159,8 @@ export default function ReportsDashboardsPage() {
   return (
     <div className="space-y-4 animate-fade-up">
       <PageCard title="Reports & Dashboards" subtitle="TDS analytics with filters, summary charts, and transaction drill-down" actions={<StatusPill label={loading || busy ? "Loading" : "Ready"} tone={loading || busy ? "amber" : "emerald"} />}>
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
         <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <select value={filters.pan} onChange={(e) => setFilters((p) => ({ ...p, pan: e.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
             <option value="">All PAN</option>
@@ -303,3 +303,5 @@ function Kpi({ label, value, tone }: { label: string; value: string | number; to
   };
   return <div className={`rounded-xl border p-3 transition hover:shadow-sm ${map[tone]}`}><p className="text-[11px] uppercase tracking-wide opacity-80">{label}</p><p className="mt-1 text-lg font-semibold">{value}</p></div>;
 }
+
+

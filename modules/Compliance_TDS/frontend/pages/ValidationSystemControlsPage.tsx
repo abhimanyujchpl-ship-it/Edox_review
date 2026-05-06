@@ -82,8 +82,8 @@ export default function ValidationSystemControlsPage() {
   return (
     <div className="space-y-4 animate-fade-up">
       <PageCard title="Validation & System Controls" subtitle="Validation engine, alerts, audit trail, exclusions, and performance controls" actions={<StatusPill label={loading || running ? "Busy" : "Live"} tone={loading || running ? "amber" : "emerald"} />}>
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
         <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-7">
           <input value={module} onChange={(e) => setModule(e.target.value)} placeholder="Module" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -141,3 +141,5 @@ export default function ValidationSystemControlsPage() {
     </div>
   );
 }
+
+

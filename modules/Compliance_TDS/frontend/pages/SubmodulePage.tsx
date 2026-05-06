@@ -40,7 +40,7 @@ export default function SubmodulePage({ title, subtitle, loader, action, render 
   return (
     <div className="space-y-3 animate-fade-up">
       <PageCard title={title} subtitle={subtitle} actions={<StatusPill label={loading ? "Loading" : "Ready"} tone={loading ? "amber" : "emerald"} />}>
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
         {msg ? <div className="mb-3 rounded-lg border border-cyan-200 bg-cyan-50 p-3 text-xs text-cyan-700">{msg}</div> : null}
         {action ? (
           <div className="mb-3 space-y-2">
@@ -53,3 +53,4 @@ export default function SubmodulePage({ title, subtitle, loader, action, render 
     </div>
   );
 }
+

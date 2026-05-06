@@ -17,9 +17,58 @@ type ValidateResponse = {
   duplicates?: number[];
   ignored_rows?: Record<string, unknown>[];
 };
+type TxSaveSummaryCategory = "new" | "modified" | "duplicate" | "invalid";
+type TxSaveSummarySortBy = "category" | "voucher_no" | "party_name" | "status";
+type TxSaveSummarySortDir = "asc" | "desc";
+type TxSaveSummaryItem = {
+  local_id: string;
+  record_key: string;
+  voucher_no: string;
+  accounting_date: string;
+  invoice_date: string;
+  party_name: string;
+  party_pan: string;
+  section: string;
+  amount: number;
+  status: string;
+  category: TxSaveSummaryCategory;
+  row_status: string;
+  saveable: boolean;
+  changed_fields: string[];
+  validation_errors: string[];
+  existing_data: Record<string, unknown>;
+  new_data: Record<string, unknown>;
+};
+
+const TX_SAVE_SUMMARY_CATEGORY_META: Record<TxSaveSummaryCategory, { label: string; card: string; chip: string; row: string }> = {
+  new: {
+    label: "New",
+    card: "border-emerald-200 bg-emerald-50 text-emerald-900",
+    chip: "border-emerald-300 bg-emerald-50 text-emerald-800",
+    row: "bg-emerald-50/40",
+  },
+  modified: {
+    label: "Modified",
+    card: "border-amber-200 bg-amber-50 text-amber-900",
+    chip: "border-amber-300 bg-amber-50 text-amber-800",
+    row: "bg-amber-50/40",
+  },
+  duplicate: {
+    label: "Duplicate",
+    card: "border-violet-200 bg-violet-50 text-violet-900",
+    chip: "border-violet-300 bg-violet-50 text-violet-800",
+    row: "bg-violet-50/40",
+  },
+  invalid: {
+    label: "Invalid",
+    card: "border-rose-200 bg-rose-50 text-rose-900",
+    chip: "border-rose-300 bg-rose-50 text-rose-800",
+    row: "bg-rose-50/40",
+  },
+};
 
 const tabs: Array<{ key: IngestionType; label: string; hint: string }> = [
-  { key: "transactions", label: "Transaction Upload", hint: "CSV/Excel with section, vendor and category checks" },
+  { key: "transactions", label: "Transaction Upload", hint: "CSV/Excel with section and category checks" },
   { key: "ledger", label: "Ledger Upload", hint: "Classifies Opening, Deduction, Payment, Transfer, Others" },
   { key: "traces", label: "TRACES Upload", hint: "Upload -> Parse -> Preview -> Save with structured view" },
 ];
@@ -28,8 +77,7 @@ const deductorColumns: Array<{ key: string; label: string }> = [
   { key: "tan", label: "TAN" },
   { key: "deductor_name", label: "Deductor Name" },
   { key: "return_type", label: "Return Type" },
-  { key: "financial_year", label: "Financial Year" },
-  { key: "assessment_year", label: "Assessment Year" },
+  { key: "financial_year", label: "FY / Tax Year" },
   { key: "quarter", label: "Quarter" },
   { key: "email", label: "Email" },
   { key: "mobile", label: "Mobile" },
@@ -37,8 +85,7 @@ const deductorColumns: Array<{ key: string; label: string }> = [
   { key: "responsible_person_designation", label: "Designation" },
 ];
 const challanColumns: Array<{ key: string; label: string }> = [
-  { key: "financial_year", label: "Financial Year" },
-  { key: "assessment_year", label: "Assessment Year" },
+  { key: "financial_year", label: "FY / Tax Year" },
   { key: "quarter", label: "Quarter" },
   { key: "batch_no", label: "Batch No" },
   { key: "challan_serial_index", label: "Challan Serial Index" },
@@ -54,8 +101,7 @@ const challanColumns: Array<{ key: string; label: string }> = [
   { key: "total_tax_deposit", label: "Total Tax Deposit" },
 ];
 const deducteeColumns: Array<{ key: string; label: string }> = [
-  { key: "financial_year", label: "Financial Year" },
-  { key: "assessment_year", label: "Assessment Year" },
+  { key: "financial_year", label: "FY / Tax Year" },
   { key: "quarter", label: "Quarter" },
   { key: "batch_no", label: "Batch No" },
   { key: "challan_serial_index", label: "Challan Serial Index" },
@@ -137,7 +183,6 @@ export default function DataIngestionPage() {
   const [savedView, setSavedView] = useState<any>(null);
   const [dragActive, setDragActive] = useState(false);
   const [saveConflict, setSaveConflict] = useState<{ show: boolean; existingCount: number }>({ show: false, existingCount: 0 });
-  const [txSaveConflict, setTxSaveConflict] = useState<{ show: boolean; duplicates: any[]; count: number }>({ show: false, duplicates: [], count: 0 });
   const [challanFilters, setChallanFilters] = useState<Record<string, string[]>>({});
   const [deducteeFilters, setDeducteeFilters] = useState<Record<string, string[]>>({});
   const [sortState, setSortState] = useState<{ table: "challan" | "deductee" | "tx"; col: string; dir: "asc" | "desc" } | null>(null);
@@ -157,10 +202,22 @@ export default function DataIngestionPage() {
   const [txSortDir, setTxSortDir] = useState<"asc" | "desc">("asc");
   const [txPage, setTxPage] = useState(1);
   const [txFy, setTxFy] = useState("");
-  const [txBasis, setTxBasis] = useState<"accounting" | "invoice" | "both">("both");
+  const [txBasis, setTxBasis] = useState<"accounting" | "invoice">("accounting");
   const [txFyOptions, setTxFyOptions] = useState<string[]>([]);
   const [txLoadedKeys, setTxLoadedKeys] = useState<string[]>([]);
   const [txFilters, setTxFilters] = useState<Record<string, string[]>>({});
+  const [txSummaryOpen, setTxSummaryOpen] = useState(false);
+  const [txSummaryItems, setTxSummaryItems] = useState<TxSaveSummaryItem[]>([]);
+  const [txSummarySelection, setTxSummarySelection] = useState<Record<string, boolean>>({});
+  const [txSummaryFailures, setTxSummaryFailures] = useState<Record<string, string>>({});
+  const [txSummarySubmitting, setTxSummarySubmitting] = useState(false);
+  const [txSummarySearch, setTxSummarySearch] = useState("");
+  const [txSummaryCategoryFilter, setTxSummaryCategoryFilter] = useState<"all" | TxSaveSummaryCategory>("all");
+  const [txSummarySortBy, setTxSummarySortBy] = useState<TxSaveSummarySortBy>("category");
+  const [txSummarySortDir, setTxSummarySortDir] = useState<TxSaveSummarySortDir>("asc");
+  const [txSummaryPage, setTxSummaryPage] = useState(1);
+  const [txSummaryPageSize, setTxSummaryPageSize] = useState(10);
+  const [txDuplicateSaveMode, setTxDuplicateSaveMode] = useState<"overwrite" | "append">("overwrite");
   const txPageSize = 25;
 
   const fyToAy = (fy: string): string => {
@@ -186,12 +243,6 @@ export default function DataIngestionPage() {
     if (meta.fy) set.add(meta.fy);
     return Array.from(set).sort();
   }, [savedOptions.fy, meta.fy]);
-  const ayOptions = useMemo(() => {
-    const set = new Set<string>(["2024-25", "2025-26", "2026-27", "2027-28"]);
-    (savedOptions.ay || []).forEach((x) => x && set.add(x));
-    if (meta.ay) set.add(meta.ay);
-    return Array.from(set).sort();
-  }, [savedOptions.ay, meta.ay]);
   const quarterOptions = useMemo(() => {
     const set = new Set<string>(["Q1", "Q2", "Q3", "Q4"]);
     (savedOptions.quarter || []).forEach((x) => x && set.add(x));
@@ -210,7 +261,6 @@ export default function DataIngestionPage() {
       (structuredData?.challans || []).map((x: any) => ({
         ...x,
         financial_year: x?.financial_year ?? structuredData?.batch_header?.financial_year ?? meta.fy ?? "",
-        assessment_year: x?.assessment_year ?? structuredData?.batch_header?.assessment_year ?? meta.ay ?? "",
         quarter: x?.quarter ?? structuredData?.batch_header?.quarter ?? meta.quarter ?? "",
         return_type: x?.return_type ?? structuredData?.batch_header?.return_type ?? meta.return_type ?? "",
       })),
@@ -223,7 +273,6 @@ export default function DataIngestionPage() {
           ...(x.challan_details || x || {}),
           ...d,
           financial_year: x?.financial_year ?? structuredData?.batch_header?.financial_year ?? meta.fy ?? "",
-          assessment_year: x?.assessment_year ?? structuredData?.batch_header?.assessment_year ?? meta.ay ?? "",
           quarter: x?.quarter ?? structuredData?.batch_header?.quarter ?? meta.quarter ?? "",
           return_type: x?.return_type ?? structuredData?.batch_header?.return_type ?? meta.return_type ?? "",
         })),
@@ -234,7 +283,6 @@ export default function DataIngestionPage() {
     () =>
       challanRows.filter((r: any) => {
         if (meta.fy && String(r.financial_year || "") !== meta.fy) return false;
-        if (meta.ay && String(r.assessment_year || "") !== meta.ay) return false;
         if (meta.quarter && String(r.quarter || "") !== meta.quarter) return false;
         if (meta.return_type && String(r.return_type || "") !== meta.return_type) return false;
         for (const [k, selected] of Object.entries(challanFilters)) {
@@ -252,7 +300,6 @@ export default function DataIngestionPage() {
     () =>
       deducteeRows.filter((r: any) => {
         if (meta.fy && String(r.financial_year || "") !== meta.fy) return false;
-        if (meta.ay && String(r.assessment_year || "") !== meta.ay) return false;
         if (meta.quarter && String(r.quarter || "") !== meta.quarter) return false;
         if (meta.return_type && String(r.return_type || "") !== meta.return_type) return false;
         for (const [k, selected] of Object.entries(deducteeFilters)) {
@@ -368,6 +415,49 @@ export default function DataIngestionPage() {
     }),
     [txRows],
   );
+  const txSummaryCounts = useMemo(() => {
+    const base: Record<TxSaveSummaryCategory, number> = { new: 0, modified: 0, duplicate: 0, invalid: 0 };
+    txSummaryItems.forEach((item) => {
+      base[item.category] += 1;
+    });
+    return base;
+  }, [txSummaryItems]);
+  const txSummarySelectedCount = useMemo(
+    () => txSummaryItems.filter((item) => txSummarySelection[item.local_id]).length,
+    [txSummaryItems, txSummarySelection],
+  );
+  const txSummarySelectedValidCount = useMemo(
+    () => txSummaryItems.filter((item) => txSummarySelection[item.local_id] && item.saveable).length,
+    [txSummaryItems, txSummarySelection],
+  );
+  const txSummaryFiltered = useMemo(() => {
+    const q = txSummarySearch.trim().toLowerCase();
+    let data = [...txSummaryItems];
+    if (txSummaryCategoryFilter !== "all") data = data.filter((item) => item.category === txSummaryCategoryFilter);
+    if (q) {
+      data = data.filter((item) =>
+        item.record_key.toLowerCase().includes(q)
+        || item.voucher_no.toLowerCase().includes(q)
+        || item.party_name.toLowerCase().includes(q)
+        || item.party_pan.toLowerCase().includes(q)
+        || item.row_status.toLowerCase().includes(q)
+        || item.validation_errors.join(" ").toLowerCase().includes(q)
+        || item.changed_fields.join(" ").toLowerCase().includes(q),
+      );
+    }
+    data.sort((a, b) => {
+      const direction = txSummarySortDir === "asc" ? 1 : -1;
+      const categoryOrder: Record<TxSaveSummaryCategory, number> = { new: 1, modified: 2, duplicate: 3, invalid: 4 };
+      if (txSummarySortBy === "category") return (categoryOrder[a.category] - categoryOrder[b.category]) * direction;
+      if (txSummarySortBy === "voucher_no") return a.voucher_no.localeCompare(b.voucher_no) * direction;
+      if (txSummarySortBy === "party_name") return a.party_name.localeCompare(b.party_name) * direction;
+      return a.row_status.localeCompare(b.row_status) * direction;
+    });
+    return data;
+  }, [txSummaryItems, txSummarySearch, txSummaryCategoryFilter, txSummarySortBy, txSummarySortDir]);
+  const txSummaryTotalPages = Math.max(1, Math.ceil(txSummaryFiltered.length / txSummaryPageSize));
+  const txSummarySafePage = Math.min(txSummaryPage, txSummaryTotalPages);
+  const txSummaryPageRows = txSummaryFiltered.slice((txSummarySafePage - 1) * txSummaryPageSize, txSummarySafePage * txSummaryPageSize);
 
   useEffect(() => {
     challanOptionCache.current = {};
@@ -384,8 +474,41 @@ export default function DataIngestionPage() {
     setMessage("");
     try {
       const response = (await tdsApi.validateIngestion(active, file, {}, setProgress)) as ValidateResponse;
-      setValidation(response);
-      setPreviewRows(response.preview_rows || []);
+      if (active === "transactions") {
+        const allErrors = response.errors || [];
+        const filteredErrors = allErrors.filter((err) => {
+          const code = String(err?.error_code || "").toUpperCase();
+          const msg = String(err?.message || "").toLowerCase();
+          return code !== "INVALID_VENDOR" && !msg.includes("vendor master");
+        });
+        const errorsByRow = new Map<number, number>();
+        filteredErrors.forEach((err) => {
+          const rowNumber = Number(err?.row_number || 0);
+          if (!rowNumber) return;
+          errorsByRow.set(rowNumber, (errorsByRow.get(rowNumber) || 0) + 1);
+        });
+        const normalizedRows = (response.preview_rows || []).map((row, index) => {
+          const rowNumber = index + 2;
+          const hasError = (errorsByRow.get(rowNumber) || 0) > 0;
+          return { ...row, status: hasError ? "invalid" : "valid" };
+        });
+        const totalRows = normalizedRows.length;
+        const invalidRows = normalizedRows.filter((row: any) => String(row?.status || "") === "invalid").length;
+        const validRows = totalRows - invalidRows;
+        setValidation({
+          ...response,
+          preview_rows: normalizedRows,
+          errors: filteredErrors,
+          total_rows: totalRows,
+          valid_rows: validRows,
+          invalid_rows: invalidRows,
+          error_count: filteredErrors.length,
+        });
+        setPreviewRows(normalizedRows);
+      } else {
+        setValidation(response);
+        setPreviewRows(response.preview_rows || []);
+      }
       setStructuredData(response.structured_data || null);
       if (active === "ledger") setIgnoredCount((response.ignored_rows || []).length);
       setProgress(100);
@@ -467,7 +590,7 @@ export default function DataIngestionPage() {
         meta: {
           ...meta,
           fy: meta.fy || structuredData?.batch_header?.financial_year || "",
-          ay: meta.ay || structuredData?.batch_header?.assessment_year || "",
+          ay: meta.ay || structuredData?.batch_header?.assessment_year || fyToAy(meta.fy) || "",
           quarter: meta.quarter || structuredData?.batch_header?.quarter || "",
           return_type: meta.return_type || structuredData?.batch_header?.return_type || "",
           tan: structuredData?.batch_header?.tan || "",
@@ -519,9 +642,8 @@ export default function DataIngestionPage() {
 
   const loadSaved = async () => {
     try {
-      const params: { fy?: string; ay?: string; quarter?: string; type?: string } = {};
+      const params: { fy?: string; quarter?: string; type?: string } = {};
       if (meta.fy) params.fy = meta.fy;
-      if (meta.ay) params.ay = meta.ay;
       if (meta.quarter) params.quarter = meta.quarter;
       if (meta.return_type) params.type = meta.return_type;
       const data = await tdsApi.getLatestSavedTraces(params);
@@ -538,15 +660,14 @@ export default function DataIngestionPage() {
             : null,
         );
         const scopeParts = [
-          params.fy ? `FY=${params.fy}` : "FY=All",
-          params.ay ? `AY=${params.ay}` : "AY=All",
+          params.fy ? `FY/Tax Year=${params.fy}` : "FY/Tax Year=All",
           params.quarter ? `Quarter=${params.quarter}` : "Quarter=All",
           params.type ? `Return Type=${params.type}` : "Return Type=All",
         ];
         const loadedRows = Number(data?.rows?.length || 0);
         setMessage(`Loaded saved data (${scopeParts.join(", ")}). Rows loaded: ${loadedRows}.`);
       } else {
-        const hasSelection = Boolean(params.fy || params.ay || params.quarter || params.type);
+        const hasSelection = Boolean(params.fy || params.quarter || params.type);
         setMessage(hasSelection ? "Data not found for selected filters." : "No saved data found.");
       }
     } catch (error: any) {
@@ -557,13 +678,15 @@ export default function DataIngestionPage() {
   const deleteSaved = async () => {
     try {
       const loadedMeta = savedView?.meta || {};
+      const resolvedFy = String(loadedMeta.fy || "");
+      const resolvedAy = String(loadedMeta.ay || fyToAy(resolvedFy) || "");
       const params = {
-        fy: String(loadedMeta.fy || ""),
-        ay: String(loadedMeta.ay || ""),
+        fy: resolvedFy,
+        ay: resolvedAy,
         quarter: String(loadedMeta.quarter || ""),
         return_type: String(loadedMeta.return_type || ""),
       };
-      if (!params.fy || !params.ay || !params.quarter || !params.return_type) {
+      if (!params.fy || !params.quarter || !params.return_type) {
         setMessage("Load saved data first, then delete the loaded dataset.");
         return;
       }
@@ -571,8 +694,7 @@ export default function DataIngestionPage() {
         ...params,
       });
       const scopeParts = [
-        `FY=${params.fy}`,
-        `AY=${params.ay}`,
+        `FY/Tax Year=${params.fy}`,
         `Quarter=${params.quarter}`,
         `Return Type=${params.return_type}`,
       ];
@@ -592,7 +714,7 @@ export default function DataIngestionPage() {
     }
   };
 
-  const onDropFile = (e: React.DragEvent<HTMLDivElement>) => {
+  const onDropFile = (e: React.DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     setDragActive(false);
     const picked = e.dataTransfer.files?.[0];
@@ -635,32 +757,129 @@ export default function DataIngestionPage() {
       }
     })();
   }, [active]);
+  useEffect(() => {
+    if (txSummaryPage !== txSummarySafePage) setTxSummaryPage(txSummarySafePage);
+  }, [txSummaryPage, txSummarySafePage]);
+  useEffect(() => {
+    if (!txSummaryOpen) return;
+    const defaults: Record<string, boolean> = {};
+    txSummaryItems.forEach((item) => {
+      if (item.saveable) defaults[item.local_id] = true;
+    });
+    setTxSummarySelection(defaults);
+  }, [txSummaryOpen, txSummaryItems]);
 
-  const saveRows = async (mode: "prompt" | "overwrite" | "append" = "prompt") => {
-    if (!validation || !validation.upload_id) return;
+  const saveRows = async (
+    mode: "prompt" | "overwrite" | "append" = "prompt",
+    rowsToSave: Record<string, unknown>[] = previewRows,
+  ) => {
+    if (!validation || !validation.upload_id) {
+      setMessage("Please validate an upload first, then save to database.");
+      return null;
+    }
+    if (!rowsToSave.length) {
+      setMessage("No preview rows available to save.");
+      return null;
+    }
     setSaving(true);
     setMessage("");
     try {
-      const response = await tdsApi.commitIngestion(active, validation.upload_id, previewRows, mode);
-      if (active === "transactions" && response?.conflict) {
-        setTxSaveConflict({
-          show: true,
-          duplicates: response?.duplicates || [],
-          count: Number(response?.duplicates_count || 0),
-        });
-        setMessage("Duplicate records found. Choose Overwrite or Append.");
-        return;
-      }
-      setTxSaveConflict({ show: false, duplicates: [], count: 0 });
+      const response = await tdsApi.commitIngestion(active, validation.upload_id, rowsToSave, mode);
       setMessage(`Saved. Inserted ${response.inserted}, skipped ${response.skipped}.`);
       if (active === "ledger") {
         const ignored = await tdsApi.listIgnoredLedger();
         setIgnoredCount(ignored.count || 0);
       }
+      return response;
     } catch (error: any) {
       setMessage(error?.response?.data?.detail || "Commit failed.");
+      return null;
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openTransactionSaveSummary = async () => {
+    if (!validation || !validation.upload_id) {
+      setMessage("Please validate an upload first, then open save summary.");
+      return;
+    }
+    if (!previewRows.length) {
+      setMessage("No preview rows available to summarize.");
+      return;
+    }
+    try {
+      setTxSummarySubmitting(true);
+      setMessage("");
+      const res = await tdsApi.getTransactionSaveSummary(previewRows);
+      const items = (res?.items || []) as TxSaveSummaryItem[];
+      setTxSummaryItems(items);
+      setTxSummaryFailures({});
+      setTxSummarySearch("");
+      setTxSummaryCategoryFilter("all");
+      setTxSummarySortBy("category");
+      setTxSummarySortDir("asc");
+      setTxSummaryPage(1);
+      setTxDuplicateSaveMode("overwrite");
+      setTxSummaryOpen(true);
+    } catch (error: any) {
+      setMessage(error?.response?.data?.detail || "Could not prepare save summary.");
+    } finally {
+      setTxSummarySubmitting(false);
+    }
+  };
+
+  const toggleTxSummaryRow = (localId: string, checked: boolean) => {
+    setTxSummarySelection((prev) => ({ ...prev, [localId]: checked }));
+  };
+
+  const applyTxSummaryCategorySelection = (category: TxSaveSummaryCategory, checked: boolean) => {
+    setTxSummarySelection((prev) => {
+      const next = { ...prev };
+      txSummaryItems
+        .filter((item) => item.category === category)
+        .forEach((item) => {
+          next[item.local_id] = checked;
+        });
+      return next;
+    });
+  };
+
+  const applyTxSummaryGlobalSelection = (checked: boolean) => {
+    setTxSummarySelection((prev) => {
+      const next = { ...prev };
+      txSummaryItems.forEach((item) => {
+        next[item.local_id] = checked;
+      });
+      return next;
+    });
+  };
+
+  const confirmTransactionSaveSelected = async () => {
+    const selected = txSummaryItems.filter((item) => txSummarySelection[item.local_id] && item.saveable);
+    if (!selected.length || txSummarySubmitting) return;
+    if (!window.confirm(`Confirm save for ${selected.length} selected valid transaction row(s)?`)) return;
+
+    const selectedKeys = new Set(selected.map((x) => x.local_id));
+    const rowsToSave = previewRows.filter((_, index) => {
+      const item = txSummaryItems[index];
+      return item ? selectedKeys.has(item.local_id) : false;
+    });
+    const hasDuplicateSelection = selected.some((item) => item.category === "modified" || item.category === "duplicate");
+    const mode: "prompt" | "overwrite" | "append" = hasDuplicateSelection ? txDuplicateSaveMode : "prompt";
+
+    try {
+      setTxSummarySubmitting(true);
+      setTxSummaryFailures({});
+      const response = await saveRows(mode, rowsToSave);
+      if (response) {
+        setTxSummaryOpen(false);
+        setTxSummarySelection({});
+      }
+    } catch (error: any) {
+      setMessage(error?.response?.data?.detail || error?.message || "Save failed.");
+    } finally {
+      setTxSummarySubmitting(false);
     }
   };
 
@@ -671,9 +890,9 @@ export default function DataIngestionPage() {
       setValidation(null);
       setTxLoadedKeys((data?.rows || []).map((x: any) => String(x?.record_key || x?.voucher_no || "")).filter(Boolean));
       if (data?.found) {
-        setMessage(`Loaded saved transaction data (FY=${txFy || "ALL"}, basis=${txBasis}). Rows: ${data?.count || 0}.`);
+        setMessage(`Loaded saved transaction data (FY/Tax Year=${txFy || "ALL"}, basis=${txBasis}). Rows: ${data?.count || 0}.`);
       } else {
-        setMessage(txFy ? "Data not found for selected FY/basis." : "No saved transaction data found.");
+        setMessage(txFy ? "Data not found for selected FY/Tax Year and basis." : "No saved transaction data found.");
       }
     } catch (error: any) {
       setMessage(error?.response?.data?.detail || "Failed to load saved transaction data.");
@@ -709,6 +928,9 @@ export default function DataIngestionPage() {
                 setStructuredData(null);
                 setMessage("");
                 setProgress(0);
+                setTxSummaryOpen(false);
+                setTxSummaryItems([]);
+                setTxSummarySelection({});
               }}
               className={`rounded-xl border p-3 text-left transition-all duration-200 ${
                 active === tab.key ? "border-cyan-400 bg-cyan-50 shadow-sm" : "border-slate-200 hover:border-cyan-200 hover:bg-slate-50"
@@ -784,9 +1006,11 @@ export default function DataIngestionPage() {
               </button>
             </>
           )}
-          <button onClick={saveRows} disabled={saving || !validation?.upload_id} className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">
-            {active === "transactions" ? "Save to Database" : "Commit Valid Rows"}
-          </button>
+          {active !== "transactions" && (
+            <button onClick={() => void saveRows()} disabled={saving || !validation?.upload_id} className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">
+              Commit Valid Rows
+            </button>
+          )}
           {active === "ledger" && <StatusPill tone="amber" label={`Ignored entries: ${ignoredCount}`} />}
         </div>
 
@@ -805,12 +1029,8 @@ export default function DataIngestionPage() {
               }
               className="rounded border border-slate-300 px-2 py-1 text-sm"
             >
-              <option value="">FY (All)</option>
+              <option value="">FY / Tax Year (All)</option>
               {fyOptions.map((x) => <option key={x} value={x}>{x}</option>)}
-            </select>
-            <select value={meta.ay} onChange={(e) => setMeta((p) => ({ ...p, ay: e.target.value }))} className="rounded border border-slate-300 px-2 py-1 text-sm">
-              <option value="">AY (All)</option>
-              {ayOptions.map((x) => <option key={x} value={x}>{x}</option>)}
             </select>
             <select value={meta.quarter} onChange={(e) => setMeta((p) => ({ ...p, quarter: e.target.value }))} className="rounded border border-slate-300 px-2 py-1 text-sm">
               <option value="">Quarter (All)</option>
@@ -825,25 +1045,16 @@ export default function DataIngestionPage() {
           </div>
         )}
         {active === "transactions" && (
-          <div className="mt-3 grid gap-2 md:grid-cols-4">
+          <div className="mt-3 grid gap-2 md:grid-cols-3">
             <select value={txFy} onChange={(e) => setTxFy(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-sm">
-              <option value="">FY (All)</option>
+              <option value="">FY / Tax Year (All)</option>
               {txFyOptions.map((x) => <option key={x} value={x}>{x}</option>)}
             </select>
-            <select value={txBasis} onChange={(e) => setTxBasis(e.target.value as "accounting" | "invoice" | "both")} className="rounded border border-slate-300 px-2 py-1 text-sm">
-              <option value="both">Both Dates</option>
+            <select value={txBasis} onChange={(e) => setTxBasis(e.target.value as "accounting" | "invoice")} className="rounded border border-slate-300 px-2 py-1 text-sm">
               <option value="accounting">Accounting Date</option>
               <option value="invoice">Invoice Date</option>
             </select>
-            <button onClick={loadSavedTransactions} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Load Saved</button>
             <button onClick={deleteLoadedTransactions} className="rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700">Delete Viewed Data</button>
-            <button
-              onClick={() => saveRows("prompt")}
-              disabled={saving || !validation?.upload_id || !previewRows.length}
-              className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
-            >
-              {saving ? "Saving..." : "Save to Database"}
-            </button>
           </div>
         )}
 
@@ -854,7 +1065,7 @@ export default function DataIngestionPage() {
             </div>
           </div>
         )}
-        {message && <p className="mt-3 text-sm text-slate-700">{message}</p>}
+        {message && <p className="mt-3 text-sm text-slate-700">{typeof message === "string" ? message : JSON.stringify(message)}</p>}
       </PageCard>
 
       {active === "traces" && (
@@ -950,17 +1161,8 @@ export default function DataIngestionPage() {
           )}
         </PageCard>
       )}
-      {active === "transactions" && (Boolean(validation) || Boolean(file)) && (
+      {active === "transactions" && (
         <PageCard title="Transactions Preview" subtitle="Books-style upload preview table">
-          <div className="mb-3">
-            <button
-              onClick={() => saveRows("prompt")}
-              disabled={saving || !validation?.upload_id || !previewRows.length}
-              className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
-            >
-              {saving ? "Saving..." : "Save Viewed Data to Database"}
-            </button>
-          </div>
           {validation && (
             <div className="mb-3 flex flex-wrap gap-2 text-xs">
               <StatusPill tone="slate" label={`Total Rows: ${validation.total_rows || 0}`} />
@@ -976,25 +1178,17 @@ export default function DataIngestionPage() {
             <StatusPill tone="amber" label={`Amount: ${txTotals.amount.toFixed(2)}`} />
             <StatusPill tone="amber" label={`Books TDS: ${txTotals.booksTds.toFixed(2)}`} />
           </div>
-          <div className="mb-3 flex flex-wrap gap-2">
-            <input
-              value={txSearch}
-              onChange={(e) => {
-                setTxSearch(e.target.value);
-                setTxPage(1);
-              }}
-              placeholder="Search any field"
-              className="rounded border border-slate-300 px-2 py-1 text-sm"
-            />
-            <select value={txSortBy} onChange={(e) => setTxSortBy(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-sm">
-              {txColumns.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select value={txSortDir} onChange={(e) => setTxSortDir(e.target.value as "asc" | "desc")} className="rounded border border-slate-300 px-2 py-1 text-sm">
-              <option value="asc">Asc</option>
-              <option value="desc">Desc</option>
-            </select>
-            <button onClick={() => setTxPage((p) => Math.max(1, p - 1))} className="rounded border border-slate-300 bg-white px-3 py-1 text-sm">Prev</button>
-            <button onClick={() => setTxPage((p) => (p * txPageSize < txRows.length ? p + 1 : p))} className="rounded border border-slate-300 bg-white px-3 py-1 text-sm">Next</button>
+          <div className="mb-3 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+            <button onClick={() => setTxPage((p) => Math.max(1, p - 1))} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Prev</button>
+            <button onClick={() => setTxPage((p) => (p * txPageSize < txRows.length ? p + 1 : p))} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Next</button>
+            <button onClick={loadSavedTransactions} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Load Saved</button>
+            <button
+              onClick={openTransactionSaveSummary}
+              disabled={saving}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 disabled:text-slate-500"
+            >
+              {saving ? "Saving..." : "Save Records"}
+            </button>
           </div>
           {txRows.length > 0 ? (
             <div className="max-h-80 overflow-auto rounded border border-slate-200">
@@ -1116,7 +1310,7 @@ export default function DataIngestionPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
           <div className="w-[420px] rounded-lg bg-white p-4 shadow-xl">
             <h3 className="text-base font-semibold text-slate-900">Data Already Exists</h3>
-            <p className="mt-2 text-sm text-slate-700">Found {saveConflict.existingCount} saved dataset(s) for this Entity/FY/AY/Quarter/Return Type.</p>
+            <p className="mt-2 text-sm text-slate-700">Found {saveConflict.existingCount} saved dataset(s) for this Entity/FY/Tax Year/Quarter/Return Type.</p>
             <p className="mt-1 text-sm text-slate-700">Choose how to save this parsed file:</p>
             <div className="mt-4 flex justify-end gap-2">
               <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={() => setSaveConflict({ show: false, existingCount: 0 })}>Cancel</button>
@@ -1126,72 +1320,167 @@ export default function DataIngestionPage() {
           </div>
         </div>
       )}
-      {txSaveConflict.show && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30">
-          <div className="max-h-[85vh] w-[95vw] overflow-auto rounded-lg bg-white p-4 shadow-xl md:w-[1100px]">
-            <h3 className="text-base font-semibold text-slate-900">Duplicate Records Found ({txSaveConflict.count})</h3>
-            <p className="mt-1 text-sm text-slate-600">Review changed fields, then choose overwrite or append.</p>
-            <div className="mt-3 max-h-[55vh] overflow-auto rounded border border-slate-200">
-              <table className="min-w-full text-xs">
-                <thead className="sticky top-0 bg-slate-100">
-                  <tr>
-                    <th className="px-2 py-2 text-left">Record Key</th>
-                    <th className="px-2 py-2 text-left">Field</th>
-                    <th className="px-2 py-2 text-left">Existing Value</th>
-                    <th className="px-2 py-2 text-left">New Value</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {txSaveConflict.duplicates.map((d: any, i: number) => {
-                    const changed = (d?.changed_fields || []) as string[];
-                    if (!changed.length) {
-                      return (
-                        <tr key={`dup-${i}`} className="align-top">
-                          <td className="border-t border-slate-100 px-2 py-1">{String(d?.record_key || "-")}</td>
-                          <td className="border-t border-slate-100 px-2 py-1 text-slate-500" colSpan={3}>No field changes detected</td>
-                        </tr>
-                      );
-                    }
-                    return changed.map((field: string, idx: number) => (
-                      <tr key={`dup-${i}-${field}`} className="align-top">
-                        {idx === 0 ? (
-                          <td className="border-t border-slate-100 px-2 py-1 font-semibold" rowSpan={changed.length}>
-                            {String(d?.record_key || "-")}
-                          </td>
-                        ) : null}
-                        <td className="border-t border-slate-100 px-2 py-1">{field}</td>
-                        <td className="border-t border-slate-100 px-2 py-1 bg-rose-50">
-                          {String(d?.existing_data?.[field] ?? "-")}
+      {txSummaryOpen && (
+        <div className="fixed inset-0 z-[90] bg-black/45 p-1 sm:p-2">
+          <div className="mx-auto flex h-[calc(100vh-8px)] w-[calc(100vw-8px)] max-w-none flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:h-[calc(100vh-16px)] sm:w-[calc(100vw-16px)]">
+            <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 p-4">
+              <h4 className="text-lg font-semibold text-slate-900">Transaction Save Summary</h4>
+              <p className="mt-1 text-xs text-slate-500">Confirm Save will process only selected valid items.</p>
+            </div>
+            <div className="flex-1 overflow-auto p-4 md:p-5">
+              <div className="grid gap-2 text-xs md:grid-cols-4">
+                {(["new", "modified", "duplicate", "invalid"] as TxSaveSummaryCategory[]).map((category) => (
+                  <div key={category} className={`rounded-lg border p-2 ${TX_SAVE_SUMMARY_CATEGORY_META[category].card}`}>
+                    <p className="font-semibold">{TX_SAVE_SUMMARY_CATEGORY_META[category].label}: {txSummaryCounts[category]}</p>
+                    <div className="mt-2 flex gap-2">
+                      <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, true)}>Select All</button>
+                      <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, false)}>Unselect</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button onClick={() => applyTxSummaryGlobalSelection(true)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Select All</button>
+                <button onClick={() => applyTxSummaryGlobalSelection(false)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Clear Selection</button>
+                <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700">Selected: {txSummarySelectedCount}</span>
+                <span className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs text-emerald-800">Valid Selected: {txSummarySelectedValidCount}</span>
+                <select value={txDuplicateSaveMode} onChange={(e) => setTxDuplicateSaveMode(e.target.value as "overwrite" | "append")} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                  <option value="overwrite">Duplicates: Overwrite</option>
+                  <option value="append">Duplicates: Append</option>
+                </select>
+                <input value={txSummarySearch} onChange={(e) => { setTxSummarySearch(e.target.value); setTxSummaryPage(1); }} placeholder="Search in summary" className="ml-auto min-w-[220px] rounded border border-slate-300 px-3 py-1 text-xs" />
+                <select value={txSummaryCategoryFilter} onChange={(e) => { setTxSummaryCategoryFilter(e.target.value as "all" | TxSaveSummaryCategory); setTxSummaryPage(1); }} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                  <option value="all">All Categories</option>
+                  <option value="new">New</option>
+                  <option value="modified">Modified</option>
+                  <option value="duplicate">Duplicate</option>
+                  <option value="invalid">Invalid</option>
+                </select>
+                <select value={txSummarySortBy} onChange={(e) => setTxSummarySortBy(e.target.value as TxSaveSummarySortBy)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                  <option value="category">Sort by Category</option>
+                  <option value="voucher_no">Sort by Voucher</option>
+                  <option value="party_name">Sort by Party</option>
+                  <option value="status">Sort by Status</option>
+                </select>
+                <select value={txSummarySortDir} onChange={(e) => setTxSummarySortDir(e.target.value as TxSaveSummarySortDir)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                  <option value="asc">Asc</option>
+                  <option value="desc">Desc</option>
+                </select>
+              </div>
+              {Object.keys(txSummaryFailures).length ? (
+                <div className="mt-3 rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
+                  {Object.values(txSummaryFailures).slice(0, 5).join(" | ")}
+                </div>
+              ) : null}
+              <div className="mt-3 max-h-[calc(100vh-310px)] overflow-auto rounded-xl border border-slate-200">
+                <table className="min-w-[1650px] text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50">
+                    <tr className="text-left text-slate-600">
+                      <th className="px-2 py-2">Select</th>
+                      <th className="px-2 py-2">Category</th>
+                      <th className="px-2 py-2">Voucher No</th>
+                      <th className="px-2 py-2">Record Key</th>
+                      <th className="px-2 py-2">Accounting Date</th>
+                      <th className="px-2 py-2">Invoice Date</th>
+                      <th className="px-2 py-2">Party Name</th>
+                      <th className="px-2 py-2">PAN</th>
+                      <th className="px-2 py-2">Section</th>
+                      <th className="px-2 py-2">Amount</th>
+                      <th className="px-2 py-2">Status</th>
+                      <th className="px-2 py-2">Change / Error Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {txSummaryPageRows.map((item) => (
+                      <tr key={item.local_id} className={`border-t border-slate-100 align-top ${TX_SAVE_SUMMARY_CATEGORY_META[item.category].row}`}>
+                        <td className="px-2 py-2">
+                          <input
+                            type="checkbox"
+                            checked={!!txSummarySelection[item.local_id]}
+                            onChange={(e) => toggleTxSummaryRow(item.local_id, e.target.checked)}
+                            aria-label={`Select summary row ${item.record_key}`}
+                          />
                         </td>
-                        <td className="border-t border-slate-100 px-2 py-1 bg-emerald-50">
-                          {String(d?.new_data?.[field] ?? "-")}
+                        <td className="px-2 py-2">
+                          <span className={`rounded-full border px-2 py-0.5 ${TX_SAVE_SUMMARY_CATEGORY_META[item.category].chip}`}>{TX_SAVE_SUMMARY_CATEGORY_META[item.category].label}</span>
+                        </td>
+                        <td className="px-2 py-2 font-medium text-slate-800">{item.voucher_no || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.record_key || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.accounting_date || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.invoice_date || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.party_name || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.party_pan || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.section || "-"}</td>
+                        <td className="px-2 py-2 text-slate-700">{Number(item.amount || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2 text-slate-700">{item.row_status}</td>
+                        <td className="px-2 py-2">
+                          {item.category === "modified" && item.changed_fields.length ? (
+                            <div className="overflow-auto rounded border border-amber-200 bg-amber-50">
+                              <table className="min-w-[420px] text-[11px]">
+                                <thead>
+                                  <tr className="text-left text-amber-900">
+                                    <th className="px-2 py-1">Field</th>
+                                    <th className="px-2 py-1">Old Value</th>
+                                    <th className="px-2 py-1">New Value</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {item.changed_fields.map((field) => (
+                                    <tr key={`${item.local_id}-${field}`} className="border-t border-amber-200">
+                                      <td className="px-2 py-1 font-semibold text-amber-900">{field}</td>
+                                      <td className="px-2 py-1 text-rose-700">{String(item.existing_data?.[field] ?? "-")}</td>
+                                      <td className="px-2 py-1 font-semibold text-emerald-800">{String(item.new_data?.[field] ?? "-")}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : item.category === "duplicate" ? (
+                            <p className="text-violet-700">Duplicate row with no field changes.</p>
+                          ) : item.category === "invalid" ? (
+                            <p className="text-rose-700">{item.validation_errors.join(" ") || "Validation failed."}</p>
+                          ) : (
+                            <p className="text-slate-600">Ready to save</p>
+                          )}
+                          {txSummaryFailures[item.local_id] ? (
+                            <p className="mt-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] text-rose-700">Save failed: {txSummaryFailures[item.local_id]}</p>
+                          ) : null}
+                          {!item.saveable ? <p className="mt-1 text-[11px] text-slate-500">Not saveable</p> : null}
                         </td>
                       </tr>
-                    ));
-                  })}
-                </tbody>
-              </table>
+                    ))}
+                    {!txSummaryPageRows.length ? (
+                      <tr>
+                        <td colSpan={12} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
+                <div>Page {txSummarySafePage}/{txSummaryTotalPages}</div>
+                <div className="flex gap-2">
+                  <button onClick={() => setTxSummaryPage((p) => Math.max(1, p - 1))} className="rounded border px-2 py-1">Prev</button>
+                  <button onClick={() => setTxSummaryPage((p) => Math.min(txSummaryTotalPages, p + 1))} className="rounded border px-2 py-1">Next</button>
+                  <select value={txSummaryPageSize} onChange={(e) => { setTxSummaryPageSize(Number(e.target.value)); setTxSummaryPage(1); }} className="rounded border px-2 py-1">
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </div>
+              </div>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={() => setTxSaveConflict({ show: false, duplicates: [], count: 0 })}>Cancel</button>
-              <button
-                className="rounded border border-amber-300 bg-amber-50 px-3 py-1 text-sm text-amber-700"
-                onClick={async () => {
-                  setTxSaveConflict({ show: false, duplicates: [], count: 0 });
-                  await saveRows("append");
-                }}
-              >
-                Append
-              </button>
-              <button
-                className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
-                onClick={async () => {
-                  setTxSaveConflict({ show: false, duplicates: [], count: 0 });
-                  await saveRows("overwrite");
-                }}
-              >
-                Overwrite
-              </button>
+            <div className="shrink-0 border-t border-slate-200 bg-white p-4">
+              <div className="flex gap-2">
+                <button onClick={() => setTxSummaryOpen(false)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+                <button
+                  disabled={txSummarySubmitting || saving || txSummarySelectedValidCount < 1}
+                  onClick={confirmTransactionSaveSelected}
+                  className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {txSummarySubmitting ? "Saving..." : "Confirm Save"}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1199,3 +1488,4 @@ export default function DataIngestionPage() {
     </div>
   );
 }
+

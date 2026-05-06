@@ -823,7 +823,7 @@ const BooksImportWizard = ({ open, onClose, module: initialModule = 'sales', onS
         type="file"
         ref={fileInputRef}
         style={{ display: 'none' }}
-        accept=".xlsx,.xls,.csv"
+        accept=".xlsx,.xls"
         onChange={handleFileSelect}
       />
       
@@ -870,7 +870,7 @@ const BooksImportWizard = ({ open, onClose, module: initialModule = 'sales', onS
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
               or click to browse
             </Typography>
-            <Chip label="Excel (.xlsx, .xls) or CSV" variant="outlined" />
+            <Chip label="Excel (.xlsx, .xls)" variant="outlined" />
           </>
         )}
       </Box>

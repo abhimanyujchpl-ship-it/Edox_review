@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from csv import DictReader, writer as csv_writer
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha1
 from io import BytesIO, StringIO
@@ -14,7 +14,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Boolean, DateTime, Integer, JSON, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, JSON, Numeric, String, Text, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from openpyxl import Workbook, load_workbook
 
@@ -209,6 +209,34 @@ class TdsProcessingBatch(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class LowerNoDeduction(Base):
+    __tablename__ = "lower_no_deduction"
+    __table_args__ = (
+        UniqueConstraint(
+            "entity_id",
+            "pan",
+            "financial_year",
+            "certificate_number",
+            name="uq_lower_no_deduction_entity_pan_fy_cert",
+        ),
+        Index("ix_lower_no_deduction_entity_pan_fy", "entity_id", "pan", "financial_year"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    deductee_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    pan: Mapped[str] = mapped_column(String(16), nullable=False)
+    financial_year: Mapped[str] = mapped_column(String(16), nullable=False)
+    certificate_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    validation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    validity_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    remarks: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(120), nullable=False, default="system")
+    updated_by: Mapped[str] = mapped_column(String(120), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class TdsUpsert(BaseModel):
     record_type: str = Field(min_length=2, max_length=64)
     record_key: str = Field(min_length=1, max_length=128)
@@ -353,6 +381,10 @@ class TransactionDeleteRequest(BaseModel):
     record_keys: list[str] = Field(default_factory=list)
 
 
+class TransactionSaveSummaryRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class ChallanMergeRequest(BaseModel):
     primary_challan: str = Field(min_length=1, max_length=128)
     duplicate_challan: str = Field(min_length=1, max_length=128)
@@ -374,6 +406,7 @@ class MasterSaveRequest(BaseModel):
     record_key: str = Field(min_length=1, max_length=128)
     payload: dict[str, Any] = Field(default_factory=dict)
     status: str = "active"
+    entity_id: int | None = None
 
 
 class MasterUploadRequest(BaseModel):
@@ -433,14 +466,43 @@ class DeducteeBatchSaveRequest(BaseModel):
     delete: list[dict[str, Any]] = Field(default_factory=list)
     client_version: str | None = None
 
+
+class LowerNoDeductionSaveRow(BaseModel):
+    id: int | None = None
+    deductee_id: int | None = None
+    deductee_name: str = Field(default="", max_length=180)
+    pan: str = Field(default="", max_length=16)
+    financial_year: str = Field(default="", max_length=16)
+    certificate_number: str = Field(default="", max_length=128)
+    validation_status: str = Field(default="pending", max_length=32)
+    remarks: str | None = Field(default="", max_length=500)
+
+
+class LowerNoDeductionSaveRequest(BaseModel):
+    entity_id: int
+    rows: list[LowerNoDeductionSaveRow] = Field(default_factory=list)
+    certificates: list[LowerNoDeductionSaveRow] = Field(default_factory=list)
+    selected_financial_year: str | None = Field(default=None, max_length=16)
+
+
+class LowerNoDeductionBulkValidateRequest(BaseModel):
+    entity_id: int
+    row_ids: list[int] = Field(default_factory=list)
+
 PAN_REGEX = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+FINANCIAL_YEAR_REGEX = re.compile(r"^\d{4}-\d{2}$")
+LOWER_NO_DEDUCTION_TEMPLATE_HEADERS = ["Deductee Name", "PAN", "Financial Year", "Certificate Number"]
+LOWER_NO_DEDUCTION_WRITE_ROLES = {"super_admin", "admin", "accountant", "finance", "manager", "operator"}
 MASTER_TYPES: dict[str, str] = {
+    "deductor": "deductor_master",
     "vendor": "vendor_master",
     "deductee": "deductee_master",
     "applicability": "applicability_master",
     "lower_deduction": "lower_deduction_master",
     "exclusion": "exclusion_master",
     "no_deduction": "no_deduction_master",
+    "person": "person_master",
+    "keyword": "keyword_master",
 }
 
 
@@ -526,6 +588,20 @@ def _safe_float(value: Any, fallback: float = 0.0) -> float:
         return fallback
 
 
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 def _normalize_key(value: Any) -> str:
     return str(value or "").strip().lower()
 
@@ -536,6 +612,205 @@ def _normalize_pan(value: Any) -> str:
 
 def _is_valid_pan(value: str) -> bool:
     return bool(PAN_REGEX.match(value))
+
+
+def _is_valid_financial_year(value: str) -> bool:
+    if not FINANCIAL_YEAR_REGEX.match(value):
+        return False
+    try:
+        start_year = int(value[:4])
+        end_two_digits = int(value[-2:])
+    except Exception:
+        return False
+    return end_two_digits == ((start_year + 1) % 100)
+
+
+def _normalize_lnd_validation_status(value: Any) -> str:
+    candidate = str(value or "").strip().lower()
+    if candidate not in {"pending", "valid", "invalid", "processing"}:
+        return "pending"
+    return candidate
+
+
+def _require_lower_no_deduction_write_access(user: LocalAuthUser) -> None:
+    role = str(getattr(user, "role", "") or "").strip().lower()
+    if role in LOWER_NO_DEDUCTION_WRITE_ROLES:
+        return
+    raise HTTPException(status_code=403, detail="Insufficient permissions for lower/no deduction write actions")
+
+
+def _derive_lnd_validity_status(financial_year: str) -> str:
+    try:
+        fy_start = int(str(financial_year).split("-", 1)[0])
+    except Exception:
+        return "unknown"
+    now = datetime.utcnow()
+    current_fy_start = now.year if now.month >= 4 else now.year - 1
+    if fy_start == current_fy_start:
+        return "active"
+    if fy_start < current_fy_start:
+        return "expired"
+    return "unknown"
+
+
+def _build_deductee_lookup(db: Session, entity_id: int) -> dict[str, Any]:
+    rows = _list_records(db, entity_id, "deductee_master")
+    by_id: dict[int, dict[str, Any]] = {}
+    by_pan: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        name = str(payload.get("name") or payload.get("deductee_name") or "").strip()
+        pan = _normalize_pan(payload.get("pan"))
+        if not name or not pan:
+            continue
+        entry = {"id": int(row.id), "name": name, "pan": pan}
+        by_id[int(row.id)] = entry
+        by_pan[pan] = entry
+        by_name.setdefault(_normalize_key(name), []).append(entry)
+    return {"by_id": by_id, "by_pan": by_pan, "by_name": by_name}
+
+
+def _resolve_deductee_for_lnd(
+    deductee_lookup: dict[str, Any],
+    deductee_id: Any,
+    name: Any,
+    pan: Any,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    normalized_name = str(name or "").strip()
+    normalized_pan = _normalize_pan(pan)
+    candidate_id = int(deductee_id) if str(deductee_id or "").isdigit() else None
+
+    by_id = deductee_lookup.get("by_id") or {}
+    by_pan = deductee_lookup.get("by_pan") or {}
+    by_name = deductee_lookup.get("by_name") or {}
+
+    if candidate_id:
+        matched = by_id.get(candidate_id)
+        if not matched:
+            return None, ["Deductee not found in master"]
+        if normalized_pan and normalized_pan != matched["pan"]:
+            errors.append("PAN does not match selected deductee")
+        if normalized_name and _normalize_key(normalized_name) != _normalize_key(matched["name"]):
+            errors.append("Deductee name does not match selected deductee")
+        return matched, errors
+
+    if normalized_pan:
+        matched = by_pan.get(normalized_pan)
+        if not matched:
+            return None, ["Deductee not found in master"]
+        if normalized_name and _normalize_key(normalized_name) != _normalize_key(matched["name"]):
+            errors.append("Deductee name does not match PAN in master")
+        return matched, errors
+
+    if normalized_name:
+        candidates = by_name.get(_normalize_key(normalized_name), [])
+        if not candidates:
+            return None, ["Deductee not found in master"]
+        if len(candidates) > 1:
+            return None, ["Multiple deductees found for name. Provide PAN or deductee ID"]
+        return candidates[0], errors
+
+    return None, ["Deductee name/PAN is required"]
+
+
+def _serialize_lnd_row(row: LowerNoDeduction, deductee_lookup: dict[str, Any] | None = None) -> dict[str, Any]:
+    name = ""
+    pan = str(row.pan or "")
+    if deductee_lookup:
+        by_id = deductee_lookup.get("by_id") or {}
+        if row.deductee_id in by_id:
+            name = str((by_id[row.deductee_id] or {}).get("name") or "")
+            pan = str((by_id[row.deductee_id] or {}).get("pan") or pan)
+    return {
+        "id": row.id,
+        "entity_id": row.entity_id,
+        "deductee_id": row.deductee_id,
+        "deductee_name": name,
+        "pan": pan,
+        "financial_year": row.financial_year,
+        "certificate_number": row.certificate_number,
+        "validation_status": row.validation_status,
+        "validity_status": row.validity_status,
+        "remarks": row.remarks or "",
+        "created_by": row.created_by,
+        "updated_by": row.updated_by,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _lnd_audit_values(
+    *,
+    row_id: int | None,
+    entity_id: int,
+    deductee_id: int,
+    deductee_name: str,
+    pan: str,
+    financial_year: str,
+    certificate_number: str,
+    validation_status: str,
+    validity_status: str,
+    remarks: str,
+) -> dict[str, Any]:
+    return {
+        "id": int(row_id or 0),
+        "entity_id": int(entity_id),
+        "deductee_id": int(deductee_id or 0),
+        "deductee_name": str(deductee_name or ""),
+        "pan": str(pan or ""),
+        "financial_year": str(financial_year or ""),
+        "certificate_number": str(certificate_number or ""),
+        "validation_status": str(validation_status or "pending"),
+        "validity_status": str(validity_status or "unknown"),
+        "remarks": str(remarks or ""),
+    }
+
+
+def _normalize_lnd_row_payload(
+    source: dict[str, Any],
+    deductee_lookup: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    normalized: dict[str, Any] = {}
+    errors: list[str] = []
+
+    matched_deductee, deductee_errors = _resolve_deductee_for_lnd(
+        deductee_lookup=deductee_lookup,
+        deductee_id=source.get("deductee_id"),
+        name=source.get("deductee_name") or source.get("Deductee Name"),
+        pan=source.get("pan") or source.get("PAN"),
+    )
+    errors.extend(deductee_errors)
+    if matched_deductee:
+        normalized["deductee_id"] = int(matched_deductee["id"])
+        normalized["deductee_name"] = str(matched_deductee["name"])
+        normalized["pan"] = str(matched_deductee["pan"])
+    else:
+        normalized["deductee_id"] = 0
+        normalized["deductee_name"] = str(source.get("deductee_name") or source.get("Deductee Name") or "").strip()
+        normalized["pan"] = _normalize_pan(source.get("pan") or source.get("PAN"))
+
+    financial_year = str(source.get("financial_year") or source.get("Financial Year") or "").strip()
+    certificate_number = str(source.get("certificate_number") or source.get("Certificate Number") or "").strip()
+    validation_status = _normalize_lnd_validation_status(source.get("validation_status"))
+    remarks = str(source.get("remarks") or "").strip()
+
+    if not normalized["pan"] or not _is_valid_pan(normalized["pan"]):
+        errors.append("Invalid PAN format")
+    if not financial_year or not _is_valid_financial_year(financial_year):
+        errors.append("Financial year must be in YYYY-YY format")
+    if not certificate_number:
+        errors.append("Certificate number is required")
+
+    normalized["financial_year"] = financial_year
+    normalized["certificate_number"] = certificate_number
+    normalized["validation_status"] = validation_status if not errors else "invalid"
+    normalized["validity_status"] = _derive_lnd_validity_status(financial_year)
+    normalized["remarks"] = remarks if not errors else "; ".join(errors)
+    return normalized, errors
 
 
 def _user_actor(user: LocalAuthUser) -> str:
@@ -986,7 +1261,127 @@ def _validate_master_payload(
 ) -> dict[str, Any]:
     normalized = dict(payload)
 
-    if area == "vendor":
+    if area == "deductor":
+        tan = str(normalized.get("tan") or "").strip().upper()
+        name = str(normalized.get("name") or "").strip()
+        deductor_type = str(normalized.get("deductor_type") or normalized.get("deductorType") or "").strip()
+        if not tan:
+            raise HTTPException(status_code=400, detail="TAN is required")
+        if not name:
+            raise HTTPException(status_code=400, detail="Deductor name is required")
+        if not deductor_type:
+            raise HTTPException(status_code=400, detail="Deductor type is required")
+        normalized.update(
+            {
+                "tan": tan,
+                "name": name,
+                "deductor_type": deductor_type,
+            }
+        )
+
+    elif area == "person":
+        person_types = normalized.get("person_types_by_residential_status", {})
+        company_config = normalized.get("company_config", {})
+        if not isinstance(person_types, dict):
+            raise HTTPException(status_code=400, detail="person_types_by_residential_status must be an object")
+        if not isinstance(company_config, dict):
+            raise HTTPException(status_code=400, detail="company_config must be an object")
+        cleaned_person_types: dict[str, list[str]] = {}
+        for key, values in person_types.items():
+            if isinstance(values, list):
+                cleaned_person_types[str(key)] = [str(x).strip() for x in values if str(x).strip()]
+        cleaned_company_config: dict[str, list[str]] = {}
+        for key, values in company_config.items():
+            if isinstance(values, list):
+                cleaned_company_config[str(key)] = [str(x).strip() for x in values if str(x).strip()]
+        normalized.update(
+            {
+                "person_types_by_residential_status": cleaned_person_types,
+                "company_config": cleaned_company_config,
+            }
+        )
+
+    elif area == "keyword":
+        nature = str(
+            normalized.get("nature_of_transaction")
+            or normalized.get("nature")
+            or normalized.get("transaction_nature")
+            or ""
+        ).strip()
+        financial_year = str(normalized.get("financial_year") or normalized.get("financialYear") or "").strip()
+        keyword_source = normalized.get("keywords") or normalized.get("keyword_set") or normalized.get("nature_keywords") or normalized.get("keyword") or ""
+        if isinstance(keyword_source, list):
+            keyword_list = [str(x).strip() for x in keyword_source if str(x).strip()]
+        else:
+            keyword_list = [x.strip() for x in str(keyword_source).split(",") if x.strip()]
+        deduped_keywords: list[str] = []
+        seen_keywords: set[str] = set()
+        for item in keyword_list:
+            normalized_item = item.strip()
+            if not normalized_item:
+                continue
+            lowered = normalized_item.lower()
+            if lowered in seen_keywords:
+                continue
+            seen_keywords.add(lowered)
+            deduped_keywords.append(normalized_item)
+        keyword_list = deduped_keywords
+
+        if nature and financial_year:
+            applicability_rows = _list_records(db, company_id, "applicability_master")
+            allowed_natures: set[str] = set()
+            for app_row in applicability_rows:
+                if str(app_row.status or "").strip().lower() == "deleted":
+                    continue
+                app_payload = app_row.payload or {}
+                app_fy = str(app_payload.get("financial_year") or app_payload.get("financialYear") or "").strip()
+                if app_fy != financial_year:
+                    continue
+                app_nature = str(
+                    app_payload.get("nature_of_transaction")
+                    or app_payload.get("natureOfTransaction")
+                    or app_payload.get("transaction_nature")
+                    or ""
+                ).strip()
+                if app_nature:
+                    allowed_natures.add(app_nature.casefold())
+            if allowed_natures and nature.casefold() not in allowed_natures:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f'Nature of Transaction "{nature}" is not available in Applicability Rules for {financial_year}',
+                )
+
+            keyword_rows = _list_records(db, company_id, "keyword_master")
+            for row in keyword_rows:
+                if existing and row.id == existing.id:
+                    continue
+                if str(row.status or "").strip().lower() == "deleted":
+                    continue
+                row_payload = row.payload or {}
+                row_fy = str(row_payload.get("financial_year") or row_payload.get("financialYear") or "").strip()
+                row_nature = str(
+                    row_payload.get("nature_of_transaction")
+                    or row_payload.get("nature")
+                    or row_payload.get("natureOfTransaction")
+                    or row_payload.get("transaction_nature")
+                    or ""
+                ).strip()
+                if row_fy == financial_year and row_nature.casefold() == nature.casefold():
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f'Keyword mapping already exists for nature "{nature}" in {financial_year}',
+                    )
+
+        normalized.update(
+            {
+                "nature_of_transaction": nature,
+                "financial_year": financial_year,
+                "keywords": ", ".join(keyword_list),
+                "keyword_list": keyword_list,
+            }
+        )
+
+    elif area == "vendor":
         name = str(normalized.get("vendor_name") or normalized.get("name") or "").strip()
         pan = _normalize_pan(normalized.get("pan"))
         is_import = bool(normalized.get("is_import_vendor", False))
@@ -1262,7 +1657,7 @@ def _parse_file_rows(file_name: str, raw: bytes) -> list[dict[str, Any]]:
             for idx, header in enumerate(headers):
                 if not header:
                     continue
-                item[header] = r[idx] if idx < len(r) else None
+                item[header] = _json_safe(r[idx] if idx < len(r) else None)
             out.append(item)
         return out
     raise HTTPException(status_code=400, detail="Unsupported file type. Use CSV, Excel, or .tds")
@@ -1581,12 +1976,21 @@ def _classify_ledger_entry(payload: dict[str, Any]) -> str:
 
 
 def _parse_flexible_date(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
     raw = str(value or "").strip()
     if not raw:
         return None
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d%m%Y"):
+    cleaned = raw.replace("T", " ").replace("Z", "")
+    try:
+        return datetime.fromisoformat(cleaned)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d%m%Y", "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
         try:
-            return datetime.strptime(raw, fmt)
+            return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
     return None
@@ -1598,6 +2002,13 @@ def _fy_from_date(value: Any) -> str:
         return ""
     start = d.year if d.month >= 4 else d.year - 1
     return f"{start}-{str(start + 1)[-2:]}"
+
+
+def _normalize_ymd_date(value: Any) -> str:
+    d = _parse_flexible_date(value)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    return str(value or "").strip()
 
 
 def _parse_ledger_date(raw: Any) -> datetime | None:
@@ -1650,7 +2061,7 @@ def _replace_error_logs(db: Session, company_id: int, upload_id: str, ingestion_
                 row_number=int(err.get("row_number") or 0),
                 error_code=str(err.get("error_code") or "VALIDATION"),
                 message=str(err.get("message") or "Validation error"),
-                row_data=err.get("row_data") or {},
+                row_data=_json_safe(err.get("row_data") or {}),
             )
         )
 
@@ -1922,7 +2333,6 @@ def _compute_transactions(
 
 
 def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    vendors = {_normalize_key(v.record_key) for v in _list_records(db, company_id, "vendor_master")}
     applicability = _list_records(db, company_id, "applicability_master")
     category_to_section: dict[str, str] = {}
     for rule in applicability:
@@ -1957,8 +2367,6 @@ def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, An
         row_errors: list[tuple[str, str]] = []
         if not final_section:
             row_errors.append(("MISSING_SECTION", "Mandatory TDS section is missing"))
-        if not vendor_code or _normalize_key(vendor_code) not in vendors:
-            row_errors.append(("INVALID_VENDOR", "Vendor not found in Vendor Master"))
         if amount <= 0:
             row_errors.append(("INVALID_AMOUNT", "Amount should be greater than zero"))
         if dup_hash in seen or record_key in existing_keys:
@@ -1968,11 +2376,11 @@ def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, An
 
         normalized = {
             **payload,
-            "accounting_date": str(pick("accounting_date", "Accounting date") or ""),
+            "accounting_date": _normalize_ymd_date(pick("accounting_date", "Accounting date")),
             "vch_typ": str(pick("vch_typ", "Vch typ") or ""),
             "record_key": record_key,
             "voucher_no": voucher_no or record_key,
-            "invoice_date": str(pick("invoice_date", "Invoice date") or ""),
+            "invoice_date": _normalize_ymd_date(pick("invoice_date", "Invoice date")),
             "invoice_no": str(pick("invoice_no", "Invoice no") or ""),
             "party_name": str(pick("party_name", "Party name") or ""),
             "party_pan": str(pick("party_pan", "Party PAN", "vendor_pan") or ""),
@@ -2855,11 +3263,92 @@ def get_saved_transaction_options(
     return {"fy": sorted(fy_set)}
 
 
+@router.post("/ingestion/transactions/save-summary")
+def get_transaction_save_summary(
+    company_id: int,
+    req: TransactionSaveSummaryRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    existing_rows = _list_records(db, cid, "transaction")
+    existing_by_key: dict[str, dict[str, Any]] = {}
+    for row in existing_rows:
+        key = str(row.record_key or "").strip()
+        if key and key not in existing_by_key:
+            existing_by_key[key] = _json_safe(dict(row.payload or {}))
+
+    counts: dict[str, int] = {"new": 0, "modified": 0, "duplicate": 0, "invalid": 0}
+    items: list[dict[str, Any]] = []
+    for index, source in enumerate(req.rows, start=1):
+        payload = _json_safe(dict(source or {}))
+        record_key = str(payload.get("record_key") or payload.get("voucher_no") or f"TXN-{index}").strip()
+        row_status = str(payload.get("status") or "valid").strip().lower()
+        category = "new"
+        changed_fields: list[str] = []
+        validation_errors: list[str] = []
+        existing_payload: dict[str, Any] = {}
+        saveable = True
+
+        if row_status != "valid":
+            category = "invalid"
+            row_status_label = "Invalid"
+            saveable = False
+            errors_value = payload.get("errors")
+            if isinstance(errors_value, list):
+                validation_errors = [str(x).strip() for x in errors_value if str(x).strip()]
+            if not validation_errors:
+                validation_errors = ["Validation errors found in upload row."]
+        else:
+            existing_payload = existing_by_key.get(record_key, {})
+            if existing_payload:
+                for fld in sorted(set(existing_payload.keys()) | set(payload.keys())):
+                    if str(existing_payload.get(fld, "")) != str(payload.get(fld, "")):
+                        changed_fields.append(str(fld))
+                if changed_fields:
+                    category = "modified"
+                    row_status_label = "Modified"
+                else:
+                    category = "duplicate"
+                    row_status_label = "Duplicate"
+            else:
+                row_status_label = "New"
+
+        counts[category] = counts.get(category, 0) + 1
+        items.append(
+            {
+                "local_id": f"tx-summary-{index}-{record_key or 'row'}",
+                "record_key": record_key,
+                "voucher_no": str(payload.get("voucher_no") or ""),
+                "accounting_date": str(payload.get("accounting_date") or ""),
+                "invoice_date": str(payload.get("invoice_date") or ""),
+                "party_name": str(payload.get("party_name") or ""),
+                "party_pan": str(payload.get("party_pan") or ""),
+                "section": str(payload.get("section") or ""),
+                "amount": _safe_float(payload.get("amount"), _safe_float(payload.get("taxable_value"))),
+                "status": str(payload.get("status") or ""),
+                "category": category,
+                "row_status": row_status_label,
+                "saveable": saveable,
+                "changed_fields": changed_fields,
+                "validation_errors": validation_errors,
+                "existing_data": existing_payload,
+                "new_data": payload,
+            }
+        )
+
+    return {
+        "count": len(items),
+        "items": items,
+        "summary": counts,
+    }
+
+
 @router.get("/ingestion/transactions/saved")
 def load_saved_transactions(
     company_id: int,
     fy: str = "",
-    basis: Literal["accounting", "invoice", "both"] = "both",
+    basis: Literal["accounting", "invoice"] = "accounting",
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -2876,8 +3365,6 @@ def load_saved_transactions(
             if basis == "accounting" and acc_fy != fy:
                 continue
             if basis == "invoice" and inv_fy != fy:
-                continue
-            if basis == "both" and not (acc_fy == fy or inv_fy == fy):
                 continue
         out.append(p)
     return {"found": len(out) > 0, "rows": out, "count": len(out), "filters": {"fy": fy or "ALL", "basis": basis}}
@@ -3070,12 +3557,13 @@ def ignored_ledger_entries(company_id: int, db: Session = Depends(get_db), _: Lo
 def list_master_records(
     area: str,
     company_id: int,
+    entity_id: int | None = None,
     q: str | None = None,
     status: str | None = None,
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cid = _company_scope(company_id)
+    cid = _resolve_entity_scope(company_id, entity_id)
     record_type = _master_type_or_404(area)
     rows = _list_records(db, cid, record_type)
     q_norm = _normalize_key(q) if q else ""
@@ -3100,7 +3588,7 @@ def save_master_record(
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cid = _company_scope(company_id)
+    cid = _resolve_entity_scope(company_id, req.entity_id)
     actor = _user_actor(user)
     record_type = _master_type_or_404(area)
     requested_key = req.record_key
@@ -3130,7 +3618,7 @@ def save_master_record(
         entity_type=record_type,
         entity_key=requested_key,
         status="saved",
-        details={"area": area},
+        details={"area": area, "entity_id": cid},
         before_values=(existing.payload or {}) if existing else {},
         after_values=validated_payload,
     )
@@ -3219,7 +3707,7 @@ def commit_master_upload(
         entity_type=record_type,
         entity_key=f"{area}-bulk",
         status="committed",
-        details={"inserted": inserted, "updated": updated, "skipped": skipped},
+        details={"area": area, "entity_id": cid, "inserted": inserted, "updated": updated, "skipped": skipped},
     )
     db.commit()
     return {"detail": "Upload committed", "inserted": inserted, "updated": updated, "skipped": skipped}
@@ -3492,6 +3980,603 @@ def batch_save_deductees(
         "snapshot_version": latest_after.isoformat() if latest_after else "",
         "rows": [_serialize_deductee_row(row) for row in fresh],
     }
+
+
+@router.get("/lower-no-deduction/list")
+def list_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    financial_year: str | None = None,
+    validation_status: str | None = None,
+    search: str | None = None,
+    page: int = 1,
+    page_size: int = 200,
+    sort_by: str = "updated_at",
+    sort_dir: str = "desc",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    query = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid)
+    if financial_year:
+        query = query.filter(LowerNoDeduction.financial_year == str(financial_year).strip())
+    if validation_status:
+        query = query.filter(LowerNoDeduction.validation_status == _normalize_lnd_validation_status(validation_status))
+    rows = query.all()
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    serialized_rows = [_serialize_lnd_row(row, deductee_lookup=deductee_lookup) for row in rows]
+
+    q = str(search or "").strip().lower()
+    if q:
+        serialized_rows = [
+            row
+            for row in serialized_rows
+            if q in str(row.get("deductee_name") or "").lower()
+            or q in str(row.get("pan") or "").lower()
+            or q in str(row.get("certificate_number") or "").lower()
+            or q in str(row.get("financial_year") or "").lower()
+        ]
+
+    safe_sort_by = str(sort_by or "updated_at").strip().lower()
+    safe_sort_dir = str(sort_dir or "desc").strip().lower()
+    reverse = safe_sort_dir != "asc"
+
+    def sort_key(item: dict[str, Any]) -> Any:
+        if safe_sort_by in {"deductee_name", "pan", "financial_year", "certificate_number", "validation_status", "validity_status"}:
+            return str(item.get(safe_sort_by) or "").lower()
+        if safe_sort_by == "created_at":
+            return str(item.get("created_at") or "")
+        return str(item.get("updated_at") or "")
+
+    serialized_rows.sort(key=sort_key, reverse=reverse)
+    safe_page = max(1, int(page or 1))
+    safe_page_size = min(1000, max(1, int(page_size or 200)))
+    total = len(serialized_rows)
+    start = (safe_page - 1) * safe_page_size
+    end = start + safe_page_size
+
+    return {
+        "entity_id": eid,
+        "count": total,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "rows": serialized_rows[start:end],
+    }
+
+
+@router.post("/lower-no-deduction/save")
+def save_lower_no_deduction(
+    req: LowerNoDeductionSaveRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    existing_rows = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid).all()
+    existing_by_id = {int(row.id): row for row in existing_rows}
+    existing_by_key = {
+        (
+            _normalize_pan(row.pan),
+            str(row.financial_year or "").strip(),
+            str(row.certificate_number or "").strip().lower(),
+        ): row
+        for row in existing_rows
+    }
+
+    input_rows = req.rows or req.certificates
+    selected_fy = str(req.selected_financial_year or "").strip()
+    if selected_fy and not _is_valid_financial_year(selected_fy):
+        raise HTTPException(status_code=400, detail="Selected financial year must be in YYYY-YY format")
+
+    input_fys = sorted(
+        {
+            str(getattr(row, "financial_year", "") or "").strip()
+            for row in input_rows
+            if str(getattr(row, "financial_year", "") or "").strip()
+        }
+    )
+    if selected_fy:
+        if any(fy != selected_fy for fy in input_fys):
+            raise HTTPException(
+                status_code=400,
+                detail=f"All rows must match selected financial year {selected_fy}",
+            )
+    elif len(input_fys) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Mixed financial years in a single save request are not allowed",
+        )
+    expected_fy = selected_fy or (input_fys[0] if len(input_fys) == 1 else "")
+
+    created = 0
+    updated = 0
+    failures: list[dict[str, Any]] = []
+    saved_rows: list[LowerNoDeduction] = []
+
+    for idx, source_row in enumerate(input_rows, start=1):
+        row_dict = source_row.model_dump()
+        normalized, errors = _normalize_lnd_row_payload(row_dict, deductee_lookup=deductee_lookup)
+        row_id = source_row.id
+        row_key = (
+            _normalize_pan(normalized.get("pan")),
+            str(normalized.get("financial_year") or "").strip(),
+            str(normalized.get("certificate_number") or "").strip().lower(),
+        )
+
+        if errors:
+            failures.append({"row_number": idx, "errors": errors, "row": row_dict})
+            continue
+
+        row_fy = str(normalized.get("financial_year") or "").strip()
+        if expected_fy and row_fy and row_fy != expected_fy:
+            failures.append(
+                {
+                    "row_number": idx,
+                    "errors": [f"Financial year must match selected FY {expected_fy}"],
+                    "row": row_dict,
+                }
+            )
+            continue
+
+        target = existing_by_id.get(int(row_id)) if row_id else None
+        if target:
+            before_values = _lnd_audit_values(
+                row_id=target.id,
+                entity_id=eid,
+                deductee_id=target.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=target.pan,
+                financial_year=target.financial_year,
+                certificate_number=target.certificate_number,
+                validation_status=target.validation_status,
+                validity_status=target.validity_status,
+                remarks=target.remarks or "",
+            )
+            old_key = (
+                _normalize_pan(target.pan),
+                str(target.financial_year or "").strip(),
+                str(target.certificate_number or "").strip().lower(),
+            )
+            clash = existing_by_key.get(row_key)
+            if clash and clash.id != target.id:
+                failures.append(
+                    {
+                        "row_number": idx,
+                        "errors": ["Duplicate entry for same PAN + Financial Year + Certificate Number"],
+                        "row": row_dict,
+                    }
+                )
+                continue
+            existing_by_key.pop(old_key, None)
+            target.deductee_id = int(normalized["deductee_id"])
+            target.pan = str(normalized["pan"])
+            target.financial_year = str(normalized["financial_year"])
+            target.certificate_number = str(normalized["certificate_number"])
+            target.validation_status = _normalize_lnd_validation_status(normalized.get("validation_status"))
+            target.validity_status = str(normalized.get("validity_status") or "unknown")
+            target.remarks = str(normalized.get("remarks") or "")
+            target.updated_by = actor
+            target.updated_at = datetime.utcnow()
+            existing_by_key[row_key] = target
+            saved_rows.append(target)
+            after_values = _lnd_audit_values(
+                row_id=target.id,
+                entity_id=eid,
+                deductee_id=target.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=target.pan,
+                financial_year=target.financial_year,
+                certificate_number=target.certificate_number,
+                validation_status=target.validation_status,
+                validity_status=target.validity_status,
+                remarks=target.remarks or "",
+            )
+            _log_audit_event(
+                db,
+                eid,
+                event_type="lower_no_deduction_update",
+                actor=actor,
+                module="masters",
+                entity_type="lower_no_deduction_master",
+                entity_key=f"LND-{target.id}",
+                status="updated",
+                details={"area": "lower_no_deduction", "entity_id": eid},
+                before_values=before_values,
+                after_values=after_values,
+            )
+            updated += 1
+            continue
+
+        if row_key in existing_by_key:
+            failures.append(
+                {
+                    "row_number": idx,
+                    "errors": ["Duplicate entry for same PAN + Financial Year + Certificate Number"],
+                    "row": row_dict,
+                }
+            )
+            continue
+
+        new_row = LowerNoDeduction(
+            entity_id=eid,
+            deductee_id=int(normalized["deductee_id"]),
+            pan=str(normalized["pan"]),
+            financial_year=str(normalized["financial_year"]),
+            certificate_number=str(normalized["certificate_number"]),
+            validation_status=_normalize_lnd_validation_status(normalized.get("validation_status")),
+            validity_status=str(normalized.get("validity_status") or "unknown"),
+            remarks=str(normalized.get("remarks") or ""),
+            created_by=actor,
+            updated_by=actor,
+        )
+        db.add(new_row)
+        db.flush()
+        existing_by_key[row_key] = new_row
+        saved_rows.append(new_row)
+        _log_audit_event(
+            db,
+            eid,
+            event_type="lower_no_deduction_create",
+            actor=actor,
+            module="masters",
+            entity_type="lower_no_deduction_master",
+            entity_key=f"LND-{new_row.id}",
+            status="created",
+            details={"area": "lower_no_deduction", "entity_id": eid},
+            before_values={},
+            after_values=_lnd_audit_values(
+                row_id=new_row.id,
+                entity_id=eid,
+                deductee_id=new_row.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=new_row.pan,
+                financial_year=new_row.financial_year,
+                certificate_number=new_row.certificate_number,
+                validation_status=new_row.validation_status,
+                validity_status=new_row.validity_status,
+                remarks=new_row.remarks or "",
+            ),
+        )
+        created += 1
+
+    db.commit()
+    deductee_lookup_after = _build_deductee_lookup(db, eid)
+    return {
+        "entity_id": eid,
+        "success": len(failures) == 0,
+        "created": created,
+        "updated": updated,
+        "saved": created + updated,
+        "failed": len(failures),
+        "errors": failures,
+        "rows": [_serialize_lnd_row(row, deductee_lookup=deductee_lookup_after) for row in saved_rows],
+    }
+
+
+@router.get("/lower-no-deduction/export-template")
+@router.get("/lower-no-deduction/template")
+def export_lower_no_deduction_template(
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    deductee_rows = _list_records(db, eid, "deductee_master")
+    dedup: dict[str, dict[str, str]] = {}
+    for row in deductee_rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        name = str(
+            payload.get("name")
+            or payload.get("deductee_name")
+            or payload.get("deducteeName")
+            or ""
+        ).strip()
+        pan = _normalize_pan(
+            payload.get("pan")
+            or payload.get("PAN")
+            or payload.get("Pan")
+        )
+        if not name or not pan:
+            continue
+        dedup[pan] = {"name": name, "pan": pan}
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "LowerNoDeduction"
+    ws.append(LOWER_NO_DEDUCTION_TEMPLATE_HEADERS)
+    for cell in ws[1]:
+        cell.font = cell.font.copy(bold=True)
+    for item in sorted(dedup.values(), key=lambda x: (x["name"].lower(), x["pan"])):
+        ws.append([item["name"], item["pan"], "", ""])
+
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=lower_no_deduction_template.xlsx"},
+    )
+
+
+@router.post("/lower-no-deduction/upload")
+@router.post("/lower-no-deduction/upload-preview")
+async def upload_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, entity_id)
+    file_name = str(file.filename or "").strip()
+    if not file_name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported")
+
+    raw = await file.read()
+    try:
+        workbook = load_workbook(filename=BytesIO(raw), read_only=True, data_only=True)
+        worksheet = workbook.active
+        sheet_rows = list(worksheet.iter_rows(values_only=True))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Unable to process uploaded Excel file: {exc}") from exc
+    if not sheet_rows:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    headers = [str(value or "").strip() for value in sheet_rows[0]]
+    if headers != LOWER_NO_DEDUCTION_TEMPLATE_HEADERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Invalid file structure. "
+                f"Expected headers exactly: {', '.join(LOWER_NO_DEDUCTION_TEMPLATE_HEADERS)}"
+            ),
+        )
+
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    existing_rows = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid).all()
+    existing_keys = {
+        (
+            _normalize_pan(row.pan),
+            str(row.financial_year or "").strip(),
+            str(row.certificate_number or "").strip().lower(),
+        )
+        for row in existing_rows
+    }
+
+    seen_upload_keys: set[tuple[str, str, str]] = set()
+    preview_rows: list[dict[str, Any]] = []
+    valid_rows: list[dict[str, Any]] = []
+    invalid_rows: list[dict[str, Any]] = []
+
+    for index, raw_row in enumerate(sheet_rows[1:], start=2):
+        if not any(raw_row):
+            continue
+        source_row = {
+            "Deductee Name": raw_row[0] if len(raw_row) > 0 else "",
+            "PAN": raw_row[1] if len(raw_row) > 1 else "",
+            "Financial Year": raw_row[2] if len(raw_row) > 2 else "",
+            "Certificate Number": raw_row[3] if len(raw_row) > 3 else "",
+        }
+        normalized, row_errors = _normalize_lnd_row_payload(source_row, deductee_lookup=deductee_lookup)
+        row_key = (
+            _normalize_pan(normalized.get("pan")),
+            str(normalized.get("financial_year") or "").strip(),
+            str(normalized.get("certificate_number") or "").strip().lower(),
+        )
+        if row_key in seen_upload_keys:
+            row_errors.append("Duplicate row in upload")
+        else:
+            seen_upload_keys.add(row_key)
+        if row_key in existing_keys:
+            row_errors.append("Duplicate entry already exists in database")
+
+        preview = {
+            "row_number": index,
+            "status": "invalid" if row_errors else "valid",
+            "deductee_id": int(normalized.get("deductee_id") or 0),
+            "deductee_name": str(normalized.get("deductee_name") or ""),
+            "pan": str(normalized.get("pan") or ""),
+            "financial_year": str(normalized.get("financial_year") or ""),
+            "certificate_number": str(normalized.get("certificate_number") or ""),
+            "validity_status": str(normalized.get("validity_status") or "unknown"),
+            "validation_status": "invalid" if row_errors else "pending",
+            "remarks": "; ".join(row_errors) if row_errors else str(normalized.get("remarks") or ""),
+            "errors": row_errors,
+        }
+        preview_rows.append(preview)
+        if row_errors:
+            invalid_rows.append(preview)
+        else:
+            valid_rows.append(preview)
+
+    return {
+        "entity_id": eid,
+        "file_name": file_name,
+        "total_rows": len(preview_rows),
+        "valid_rows": len(valid_rows),
+        "invalid_rows": len(invalid_rows),
+        "preview_rows": preview_rows,
+        "valid": valid_rows,
+        "invalid": invalid_rows,
+    }
+
+
+@router.post("/lower-no-deduction/validate")
+def validate_lower_no_deduction(
+    req: LowerNoDeductionBulkValidateRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    query = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid)
+    if req.row_ids:
+        query = query.filter(LowerNoDeduction.id.in_(req.row_ids))
+    rows = query.all()
+    processed = 0
+    skipped = 0
+    for row in rows:
+        fy = str(row.financial_year or "").strip()
+        certificate_number = str(row.certificate_number or "").strip()
+        if fy and certificate_number:
+            before_values = _lnd_audit_values(
+                row_id=row.id,
+                entity_id=eid,
+                deductee_id=row.deductee_id,
+                deductee_name="",
+                pan=row.pan,
+                financial_year=row.financial_year,
+                certificate_number=row.certificate_number,
+                validation_status=row.validation_status,
+                validity_status=row.validity_status,
+                remarks=row.remarks or "",
+            )
+            row.validation_status = "processing"
+            row.validity_status = _derive_lnd_validity_status(fy)
+            row.remarks = "Ready for validation"
+            row.updated_by = actor
+            row.updated_at = datetime.utcnow()
+            _log_audit_event(
+                db,
+                eid,
+                event_type="lower_no_deduction_validate",
+                actor=actor,
+                module="masters",
+                entity_type="lower_no_deduction_master",
+                entity_key=f"LND-{row.id}",
+                status="updated",
+                details={"area": "lower_no_deduction", "entity_id": eid},
+                before_values=before_values,
+                after_values=_lnd_audit_values(
+                    row_id=row.id,
+                    entity_id=eid,
+                    deductee_id=row.deductee_id,
+                    deductee_name="",
+                    pan=row.pan,
+                    financial_year=row.financial_year,
+                    certificate_number=row.certificate_number,
+                    validation_status=row.validation_status,
+                    validity_status=row.validity_status,
+                    remarks=row.remarks or "",
+                ),
+            )
+            processed += 1
+        else:
+            skipped += 1
+    db.commit()
+    traces_url = "https://traces.tdscpc.gov.in/auth/login/loginScreen"
+    return {
+        "entity_id": eid,
+        "success": True,
+        "processed": processed,
+        "skipped": skipped,
+        "message": f"Marked {processed} row(s) as ready for validation",
+        "traces_url": traces_url,
+    }
+
+
+@router.post("/lower-no-deduction/bulk-validate")
+def bulk_validate_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return validate_lower_no_deduction(
+        req=LowerNoDeductionBulkValidateRequest(entity_id=entity_id, row_ids=[]),
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.delete("/lower-no-deduction/delete/{row_id}")
+def delete_lower_no_deduction(
+    row_id: int,
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, entity_id)
+    actor = _user_actor(user)
+    row = (
+        db.query(LowerNoDeduction)
+        .filter(LowerNoDeduction.entity_id == eid, LowerNoDeduction.id == row_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Lower/No deduction row not found")
+    before_values = _lnd_audit_values(
+        row_id=row.id,
+        entity_id=eid,
+        deductee_id=row.deductee_id,
+        deductee_name="",
+        pan=row.pan,
+        financial_year=row.financial_year,
+        certificate_number=row.certificate_number,
+        validation_status=row.validation_status,
+        validity_status=row.validity_status,
+        remarks=row.remarks or "",
+    )
+    _log_audit_event(
+        db,
+        eid,
+        event_type="lower_no_deduction_delete",
+        actor=actor,
+        module="masters",
+        entity_type="lower_no_deduction_master",
+        entity_key=f"LND-{row.id}",
+        status="deleted",
+        details={"area": "lower_no_deduction", "entity_id": eid},
+        before_values=before_values,
+        after_values={},
+    )
+    db.delete(row)
+    db.commit()
+    return {"success": True, "deleted_id": row_id}
+
+
+def _log_audit_event(
+    db: Session,
+    company_id: int,
+    event_type: str,
+    actor: str,
+    module: str,
+    entity_type: str,
+    entity_key: str,
+    status: str,
+    details: dict[str, Any],
+    before_values: dict[str, Any] = {},
+    after_values: dict[str, Any] = {},
+) -> None:
+    db.add(
+        TdsAuditEvent(
+            company_id=company_id,
+            event_type=event_type,
+            module=module,
+            actor=actor,
+            entity_type=entity_type,
+            entity_key=entity_key,
+            status=status,
+            details=details,
+            before_values=before_values,
+            after_values=after_values,
+        )
+    )
 
 
 @router.post("/records/upsert")

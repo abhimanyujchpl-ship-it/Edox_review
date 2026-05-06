@@ -1193,7 +1193,6 @@ export function ImportHistory() {
     }
   }
   useEffect(() => { load(); }, []);
-  useEffect(() => { if (selectedRunId) void load(); }, [selectedRunId]);
   const batches = [...(data.batches || [])].reverse();
   const totalPages = Math.max(1, Math.ceil(batches.length / pageSize));
   const paged = batches.slice((page - 1) * pageSize, page * pageSize);
@@ -1522,17 +1521,17 @@ export function GapFinderList() {
   }
 
   const filtered = rows;
-  const grouped = groupBy === 'none'
+  const grouped: Array<{ key: string; rows: any[] }> = groupBy === 'none'
     ? [{ key: 'All', rows: filtered }]
-    : Object.entries(filtered.reduce((acc, row) => {
+    : (Object.entries(filtered.reduce((acc, row) => {
       const key = groupBy === 'deductor' ? (row.deductorGroup || '-') : groupBy === 'section' ? (row.sectionGroup || '-') : (row.rootCause || '-');
       if (!acc[key]) acc[key] = [];
       acc[key].push(row);
       return acc;
-    }, {} as Record<string, any[]>)).map(([key, value]) => ({ key, rows: value }));
-  const flatRows = grouped.flatMap((bucket) => bucket.rows);
+    }, {} as Record<string, any[]>)) as Array<[string, any[]]>).map(([key, value]) => ({ key, rows: value }));
+  const flatRows: any[] = grouped.flatMap((bucket) => bucket.rows as any[]);
   const totalPages = Math.max(1, Math.ceil(flatRows.length / pageSize));
-  const paged = flatRows.slice((page - 1) * pageSize, page * pageSize);
+  const paged: any[] = flatRows.slice((page - 1) * pageSize, page * pageSize);
   const riskOptions = Array.from(new Set(rows.map((r) => r.riskLevel || '')));
   const typeOptions = Array.from(new Set(rows.map((r) => r.gapType || r.type || '')));
   const statusOptions = Array.from(new Set(rows.map((r) => r.workflowStatus || r.status || '')));
@@ -1686,6 +1685,7 @@ export function TaxImpact() {
   const deductorRows = (summary.deductorWiseBlockedTDS || []).filter((row: any) => !deductorFilter || String(row.deductor || '').toLowerCase().includes(deductorFilter.toLowerCase()));
   const sectionRows = (summary.sectionWiseBlockedTDS || []).filter((row: any) => !sectionFilter || String(row.section || '').toLowerCase().includes(sectionFilter.toLowerCase()));
   const traceRows = (summary.traceRows || []).filter((row: any) => !gapTypeFilter || row.gapType === gapTypeFilter);
+  const gapTypeOptions: string[] = Array.from(new Set((summary.gapTypeImpact || []).map((row: any) => String(row?.gapType || "")))).filter((value): value is string => Boolean(value));
   const simulatedBlocked = Number(summary.blockedTds || 0) * Math.max(0, 1 - (simulateResolvedPct / 100));
   const simulatedRisk = Math.max(0, Number(summary.clientRiskScore || 0) * Math.max(0, 1 - (simulateResolvedPct / 130)));
 
@@ -1699,7 +1699,7 @@ export function TaxImpact() {
           </select>
           <select value={gapTypeFilter} onChange={(e) => setGapTypeFilter(e.target.value)}>
             <option value="">All Gap Types</option>
-            {Array.from(new Set((summary.gapTypeImpact || []).map((row: any) => row.gapType))).map((gapType: string) => <option key={gapType}>{gapType}</option>)}
+            {gapTypeOptions.map((gapType) => <option key={gapType} value={gapType}>{gapType}</option>)}
           </select>
           <input placeholder="Deductor filter" value={deductorFilter} onChange={(e) => setDeductorFilter(e.target.value)} />
           <input placeholder="Section filter" value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} />

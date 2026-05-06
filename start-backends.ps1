@@ -7,6 +7,7 @@ param(
     [int]$StartupTimeoutSeconds = 60,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
+    [bool]$AllowTrackerFailure = $true,
     [switch]$Watch,
     [ValidateSet("start", "dev")]
     [string]$TdsMode = "start",
@@ -97,18 +98,26 @@ function Wait-ForPort {
     param(
         [int]$Port,
         [int]$TimeoutSeconds,
-        [string]$Name
+        [string]$Name,
+        [string]$ErrorLogPath
     )
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         if (@(Get-PidsByPort -Port $Port).Count -gt 0) {
-            Write-Host "$Name is listening on port $Port."
+            Write-Host "$Name is listening on port $Port." -ForegroundColor Green
             return
         }
         Start-Sleep -Milliseconds 500
     }
 
+    if ($ErrorLogPath -and (Test-Path $ErrorLogPath)) {
+        $errors = Get-Content -Path $ErrorLogPath -Tail 20
+        if ($errors) {
+            Write-Host "--- Last 20 lines of $Name error log ---" -ForegroundColor Red
+            $errors | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+        }
+    }
     throw "$Name did not start on port $Port within $TimeoutSeconds seconds."
 }
 
@@ -316,7 +325,7 @@ if ($hasTdsBackend) {
         -RedirectStandardError $tdsErrLog `
         -PassThru
 
-    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
+    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend" -ErrorLogPath $tdsErrLog
     (@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
 } else {
     Write-Warning "No standalone TDS backend package found, skipping TDS startup. TDS routes are served by the platform backend."
@@ -337,7 +346,7 @@ if ($hasGstBackend) {
         -RedirectStandardError $gstErrLog `
         -PassThru
 
-    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend"
+    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend" -ErrorLogPath $gstErrLog
     (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
     if ($null -eq $previousDisableRedis) {
         Remove-Item Env:DISABLE_REDIS -ErrorAction SilentlyContinue
@@ -363,24 +372,43 @@ if ($hasTrackerBackend) {
         $trackerGatewayToken = "change-me-tracker-gateway-token"
     }
 
-    Write-Host "Starting Tracker backend from $trackerDir ..."
-    $escapedDb = $trackerDbUrl.Replace("'", "''")
-    $escapedToken = $trackerGatewayToken.Replace("'", "''")
-    $trackerProc = Start-Process `
-        -FilePath "powershell" `
-        -ArgumentList @(
-            "-NoProfile",
-            "-Command",
-            "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
-        ) `
-        -WorkingDirectory $trackerDir `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $trackerOutLog `
-        -RedirectStandardError $trackerErrLog `
-        -PassThru
+    $trackerNodeModules = Join-Path $trackerDir "node_modules"
+    if (-not (Test-Path $trackerNodeModules)) {
+        Write-Warning "Tracker backend node_modules missing in $trackerDir. Running npm install..."
+        Push-Location $trackerDir
+        try {
+            & npm.cmd install
+        } finally {
+            Pop-Location
+        }
+    }
 
-    Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend"
-    (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
+    try {
+        Write-Host "Starting Tracker backend from $trackerDir ..."
+        $escapedDb = $trackerDbUrl.Replace("'", "''")
+        $escapedToken = $trackerGatewayToken.Replace("'", "''")
+        $trackerProc = Start-Process `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
+            ) `
+            -WorkingDirectory $trackerDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $trackerOutLog `
+            -RedirectStandardError $trackerErrLog `
+            -PassThru
+
+        Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend" -ErrorLogPath $trackerErrLog
+        (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
+    } catch {
+        if ($AllowTrackerFailure) {
+            Write-Warning "Tracker backend failed to start, continuing without tracker. Details: $($_.Exception.Message)"
+        } else {
+            throw
+        }
+    }
 } else {
     Write-Warning "Tracker backend path not found, skipping Tracker startup: $trackerDir"
 }
@@ -397,7 +425,7 @@ $platformProc = Start-Process `
     -RedirectStandardError $platformErrLog `
     -PassThru
 
-Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend"
+Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend" -ErrorLogPath $platformErrLog
 (@(Get-PidsByPort -Port $PlatformPort) -join ",") | Set-Content -Path $platformPidFile
 
 Write-Host ""
@@ -408,7 +436,7 @@ if ($hasTdsBackend) {
 if ($hasGstBackend) {
     Write-Host "- GST backend:      http://$BindHost`:$GstPort"
 }
-if ($hasTrackerBackend) {
+if ($hasTrackerBackend -and @(Get-PidsByPort -Port $TrackerPort).Count -gt 0) {
     Write-Host "- Tracker backend:  http://$BindHost`:$TrackerPort"
 }
 Write-Host "- Platform backend: http://$BindHost`:$PlatformPort"
@@ -420,7 +448,7 @@ if ($hasTdsBackend) {
 if ($hasGstBackend) {
     Write-Host "- $gstPidFile"
 }
-if ($hasTrackerBackend) {
+if ($hasTrackerBackend -and (Test-Path $trackerPidFile)) {
     Write-Host "- $trackerPidFile"
 }
 Write-Host "- $platformPidFile"

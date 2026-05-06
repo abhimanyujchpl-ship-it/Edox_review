@@ -11,7 +11,14 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": true
+    "strict": true,
+    "noImplicitAny": false,
+    "baseUrl": ".",
+    "paths": {
+      "react-router-dom": ["./node_modules/react-router-dom"],
+      "lucide-react": ["./node_modules/lucide-react"],
+      "xlsx": ["./node_modules/xlsx"]
+    }
   },
   "include": ["src", "../../modules/Compliance_TDS/frontend/**/*.ts", "../../modules/Compliance_TDS/frontend/**/*.tsx"]
 }
