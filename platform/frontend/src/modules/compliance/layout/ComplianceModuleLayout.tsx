@@ -1,4 +1,5 @@
 import {
+  Building2,
   BookCheck,
   BookOpen,
   Calculator,
@@ -15,6 +16,15 @@ import ModuleShell, { PrimaryNavItem } from "../../../components/ModuleShell";
 import { MODULE_OPTIONS } from "../../../pages/module/moduleOptions";
 
 const PRIMARY_ITEMS: PrimaryNavItem[] = [
+  {
+    key: "master",
+    label: "Master",
+    icon: Building2,
+    items: [
+      { to: "/module/compliance/master/vendor", label: "Vendor Master", icon: Building2 },
+      { to: "/module/compliance/master/customer", label: "Customer Master", icon: Users },
+    ],
+  },
   {
     key: "tds",
     label: "TDS",
@@ -33,6 +43,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/compliance/tds/reports", label: "Reports & Dashboards", icon: LayoutGrid },
       { to: "/module/compliance/tds/adjustments", label: "Adjustments & Corrections", icon: Calculator },
       { to: "/module/compliance/tds/system-controls", label: "Validation & Controls", icon: Settings2 },
+      { to: "/module/compliance/tds/builder", label: "Builder", icon: Settings2 },
     ],
   },
   {

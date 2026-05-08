@@ -73,6 +73,18 @@ function buildFinancialYearOptions(count = 8) {
   }
   return options;
 }
+function buildFinancialYearOptionsFrom(startYear = 2024, futureYears = 2) {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const currentStart = month >= 4 ? year : year - 1;
+  const endYear = Math.max(currentStart + futureYears, startYear);
+  const options: string[] = [];
+  for (let start = startYear; start <= endYear; start += 1) {
+    options.push(`${start}-${String((start + 1) % 100).padStart(2, '0')}`);
+  }
+  return options;
+}
 
 function fmt(n: number) {
   return new Intl.NumberFormat('en-IN').format(Math.round(n || 0));
@@ -578,6 +590,7 @@ export function PortalSync() {
 export function DataDockUpload() {
   const { clients, years } = useClientsYears();
   const [clientId, setClientId] = useState('');
+  const [financialYear, setFinancialYear] = useState(currentFinancialYear());
   const [clientYearId, setClientYearId] = useState('');
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [pickedFiles, setPickedFiles] = useState<File[]>([]);
@@ -603,7 +616,7 @@ export function DataDockUpload() {
   const [tanFilter, setTanFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
-  const [duplicateAction, setDuplicateAction] = useState('');
+  const [duplicateAction, setDuplicateAction] = useState('skip');
   const [busy, setBusy] = useState(false);
   const [booksBusy, setBooksBusy] = useState(false);
   const [booksPreviewRows, setBooksPreviewRows] = useState<any[]>([]);
@@ -627,16 +640,61 @@ export function DataDockUpload() {
   const [booksSortBy, setBooksSortBy] = useState('invoice_no');
   const [booksSortDir, setBooksSortDir] = useState<'asc' | 'desc'>('asc');
   const [show26asPreview, setShow26asPreview] = useState(true);
-  const [showBooksPreview, setShowBooksPreview] = useState(true);
-  const [tracesFile, setTracesFile] = useState<File | null>(null);
-  const [tracesBusy, setTracesBusy] = useState(false);
-  const [tracesParsed, setTracesParsed] = useState<any>(null);
-  const [tracesRows, setTracesRows] = useState<any[]>([]);
+  const [showBooksWorkspace, setShowBooksWorkspace] = useState(true);
+  const [activeDockSection, setActiveDockSection] = useState<'overview' | '26as' | 'books'>('overview');
+  const [save26asPopupOpen, setSave26asPopupOpen] = useState(false);
+  const [saveBooksPopupOpen, setSaveBooksPopupOpen] = useState(false);
   const pageSize = 12;
-  useEffect(() => { if (clients[0]) setClientId((x) => x || clients[0].id); }, [clients]);
-  useEffect(() => { const first = years.find((y) => y.clientId === clientId); if (first) setClientYearId(first.id); }, [clientId, years]);
-  const selectedClient = clients.find((x) => x.id === clientId);
-  const selectedYear = years.find((x) => x.id === clientYearId);
+
+  useEffect(() => {
+    if (clients[0]) setClientId((x) => x || clients[0].id);
+  }, [clients]);
+
+  useEffect(() => {
+    if (!clientId) return;
+    const entityYears = years
+      .filter((year) => year.clientId === clientId)
+      .sort((a, b) => Number(String(b.financialYear || '0').slice(0, 4)) - Number(String(a.financialYear || '0').slice(0, 4)));
+    if (!entityYears.length) return;
+    const hasSelected = entityYears.some((year) => year.financialYear === financialYear);
+    if (!hasSelected) setFinancialYear(entityYears[0].financialYear);
+  }, [clientId, years]);
+
+  useEffect(() => {
+    if (!clientId) {
+      setClientYearId('');
+      return;
+    }
+    const matchingYear = years.find((year) => year.clientId === clientId && year.financialYear === financialYear);
+    setClientYearId(matchingYear?.id || '');
+  }, [clientId, financialYear, years]);
+
+  const clientYearRows = years.filter((year) => year.clientId === clientId);
+  const fyOptions = Array.from(new Set([
+    ...buildFinancialYearOptionsFrom(2024, 3),
+    ...clientYearRows.map((year) => year.financialYear)
+  ])).sort((left, right) => Number(String(left || '0').slice(0, 4)) - Number(String(right || '0').slice(0, 4)));
+
+  const selectedClient = clients.find((client) => client.id === clientId);
+  const selectedEntityName = selectedClient?.name || getEntityContext().name || 'Not Selected';
+  const assessmentYear = assessmentYearFromFinancialYear(financialYear);
+
+  async function ensureClientYearForSelectedFY() {
+    if (!clientId) throw new Error('Select entity first.');
+    const existing = years.find((year) => year.clientId === clientId && year.financialYear === financialYear);
+    if (existing) {
+      setClientYearId(existing.id);
+      return existing.id;
+    }
+    const created = await apiPost<ClientYear>('/years', {
+      clientId,
+      financialYear,
+      assessmentYear: assessmentYearFromFinancialYear(financialYear),
+      status: 'Not Started'
+    });
+    setClientYearId(created.id);
+    return created.id;
+  }
 
   async function downloadBooksTemplate(format: 'csv' | 'xlsx') {
     const response = await fetch(`${MODULE_API_BASE}/data-dock/books/template?format=${format}`);
@@ -655,37 +713,40 @@ export function DataDockUpload() {
   }
 
   async function uploadBooksAndSync() {
-    if (!clientId || !clientYearId || booksFiles.length === 0) {
-      setStatusMsg('Select entity, year, and at least one Books file.');
+    if (!clientId || booksFiles.length === 0) {
+      setStatusMsg('Select entity and at least one Books file.');
       return;
     }
     setBooksBusy(true);
     try {
+      const ensuredClientYearId = await ensureClientYearForSelectedFY();
       const previewPayloads = await Promise.all(booksFiles.map(async (file) => {
         const formPreview = new FormData();
         formPreview.append('file', file);
         formPreview.append('clientId', clientId);
-        formPreview.append('clientYearId', clientYearId);
+        formPreview.append('clientYearId', ensuredClientYearId);
         const previewResponse = await fetch(`${MODULE_API_BASE}/data-dock/books/upload-preview`, { method: 'POST', body: formPreview });
         const preview = await previewResponse.json();
         if (!previewResponse.ok) throw new Error(preview?.error || `Books preview upload failed for ${file.name}`);
         return preview;
       }));
+
       setBooksDraftIds(previewPayloads.map((item: any) => item.draft_id).filter(Boolean));
       setBooksPreviewRows(previewPayloads.flatMap((item: any) => item.rows || []));
       setBooksPage(1);
 
       const form = new FormData();
       form.append('clientId', clientId);
-      form.append('clientYearId', clientYearId);
+      form.append('clientYearId', ensuredClientYearId);
       form.append('type', 'Books');
       form.append('sourceTag', 'Client Upload');
       for (const file of booksFiles) form.append('files', file);
       const uploadResponse = await fetch(`${MODULE_API_BASE}/data/upload`, { method: 'POST', body: form });
       if (!uploadResponse.ok) throw new Error('Books upload failed');
-      const previewRows = previewPayloads.flatMap((item: any) => item.rows || []);
-      const errorCount = previewRows.filter((row: any) => !row._is_valid).length;
-      setStatusMsg(errorCount ? `Books file uploaded with ${errorCount} validation errors. Fix and reupload.` : 'Books file uploaded and validated. Review preview and Save Books Data.');
+
+      const uploadedRows = previewPayloads.flatMap((item: any) => item.rows || []);
+      const errorCount = uploadedRows.filter((row: any) => !row._is_valid).length;
+      setStatusMsg(errorCount ? `Books file uploaded with ${errorCount} validation errors. Fix and reupload.` : 'Books file uploaded and validated. Review preview and then Save Books Data.');
       setBooksFiles([]);
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
@@ -694,19 +755,30 @@ export function DataDockUpload() {
     }
   }
 
-  async function saveBooksData() {
+  async function performSaveBooksData() {
     if (!booksDraftIds.length) {
       setStatusMsg('Upload Books file first.');
       return;
     }
     setBooksBusy(true);
     try {
+      const ensuredClientYearId = await ensureClientYearForSelectedFY();
+      const entityId = String(getEntityContext().id || clientId || '');
       const savedResults = await Promise.all(booksDraftIds.map((draftId) =>
-        apiPost<any>('/data-dock/books/save', { draft_id: draftId, clientId, clientYearId })
+        apiPost<any>('/data-dock/books/save', {
+          draft_id: draftId,
+          clientId,
+          clientYearId: ensuredClientYearId,
+          entity_id: entityId,
+          entity_name: selectedEntityName,
+          financial_year: financialYear,
+          assessment_year: assessmentYear
+        })
       ));
       const totalSaved = savedResults.reduce((sum, item) => sum + Number(item.saved_count || 0), 0);
-      setStatusMsg(`Saved ${totalSaved} Books rows.`);
-      await loadSavedBooksData();
+      setStatusMsg(`Saved ${totalSaved} Books rows for FY ${financialYear}.`);
+      setSaveBooksPopupOpen(false);
+      await loadSavedBooksData({ scopeClientYearId: ensuredClientYearId });
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
     } finally {
@@ -714,15 +786,26 @@ export function DataDockUpload() {
     }
   }
 
-  async function loadSavedBooksData() {
+  async function loadSavedBooksData(scope: { scopeClientId?: string; scopeClientYearId?: string } = {}) {
+    const scopedClientId = scope.scopeClientId || clientId;
+    const scopedClientYearId = scope.scopeClientYearId || clientYearId;
+    if (!scopedClientId) {
+      setBooksSavedRows([]);
+      setBooksSavedTotals({});
+      return;
+    }
+
     const params = new URLSearchParams();
+    params.set('client_id', scopedClientId);
+    if (scopedClientYearId) params.set('client_year_id', scopedClientYearId);
     if (booksFilterFromDate) params.set('from_date', booksFilterFromDate);
     if (booksFilterToDate) params.set('to_date', booksFilterToDate);
     if (booksFilterPartyName) params.set('party_name', booksFilterPartyName);
     if (booksFilterPan) params.set('pan', booksFilterPan);
     if (booksFilterInvoiceNo) params.set('invoice_no', booksFilterInvoiceNo);
     if (booksFilterVoucherType) params.set('voucher_type', booksFilterVoucherType);
-    const data = await apiGet<any>(`/data-dock/books/saved${params.toString() ? `?${params.toString()}` : ''}`);
+
+    const data = await apiGet<any>(`/data-dock/books/saved?${params.toString()}`);
     setBooksSavedRows(data.rows || []);
     setBooksSavedTotals(data.totals || {});
   }
@@ -745,7 +828,10 @@ export function DataDockUpload() {
   }
 
   async function exportSavedBooks(format: 'csv' | 'xlsx') {
-    const response = await fetch(`${MODULE_API_BASE}/data-dock/books/export/${format}`);
+    const params = new URLSearchParams();
+    if (clientId) params.set('client_id', clientId);
+    if (clientYearId) params.set('client_year_id', clientYearId);
+    const response = await fetch(`${MODULE_API_BASE}/data-dock/books/export/${format}${params.toString() ? `?${params.toString()}` : ''}`);
     if (!response.ok) {
       setStatusMsg('Unable to export saved Books data.');
       return;
@@ -754,48 +840,90 @@ export function DataDockUpload() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = format === 'xlsx' ? 'books_saved_data.xlsx' : 'books_saved_data.csv';
+    a.download = format === 'xlsx' ? `books_saved_${financialYear}.xlsx` : `books_saved_${financialYear}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
-  useEffect(() => { loadSavedBooksData().catch(() => undefined); }, []);
-  function uploadZip() {
-    if (!zipFile || !/\.zip$/i.test(zipFile.name)) { setStatusMsg('Please select a valid .zip file.'); return; }
+
+  useEffect(() => {
+    if (!clientId) {
+      setBooksSavedRows([]);
+      setBooksSavedTotals({});
+      return;
+    }
+    loadSavedBooksData().catch(() => undefined);
+  }, [clientId, clientYearId]);
+
+  async function uploadZip() {
+    if (!clientId) {
+      setStatusMsg('Select entity first.');
+      return;
+    }
+    if (!zipFile || !/\.zip$/i.test(zipFile.name)) {
+      setStatusMsg('Please select a valid .zip file.');
+      return;
+    }
     setUploadedReady(false);
     setHeaderReady(false);
     setPreviewRows([]);
     setPartsData([]);
     setPartsSummary([]);
     setHeader({});
-    const form = new FormData(); form.append('file', zipFile); form.append('client_id', clientId); form.append('entity_name', selectedClient?.name || ''); form.append('entity_id', String(getEntityContext().id || clientId)); form.append('pan', selectedClient?.pan || ''); form.append('financial_year', selectedYear?.financialYear || ''); form.append('assessment_year', selectedYear?.assessmentYear || '');
-    if (password) form.append('password', password); if (importBatchId) form.append('import_batch_id', importBatchId); if (selectedFile) form.append('selected_file', selectedFile);
-    const xhr = new XMLHttpRequest(); xhr.open('POST', `${MODULE_API_BASE}/data-dock/26as/upload-zip`);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) setUploadProgress(Math.round((e.loaded / e.total) * 100)); };
-    xhr.onload = () => {
-      try {
-        const data = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 400) { setStatusMsg(data.error || 'Upload failed'); return; }
-        setImportBatchId(data.import_batch_id || importBatchId);
-        setRequirePassword(!!data.password_required);
-        setCandidates(data.candidates || []);
-        if (data.password_required) {
-          setUploadedReady(false);
-          setStatusMsg('Password required. Enter password and click Upload ZIP again.');
-          return;
+    try {
+      const ensuredClientYearId = await ensureClientYearForSelectedFY();
+      const entityId = String(getEntityContext().id || clientId || '');
+      const form = new FormData();
+      form.append('file', zipFile);
+      form.append('client_id', clientId);
+      form.append('client_year_id', ensuredClientYearId);
+      form.append('entity_name', selectedEntityName || '');
+      form.append('entity_id', entityId);
+      form.append('pan', selectedClient?.pan || '');
+      form.append('financial_year', financialYear);
+      form.append('assessment_year', assessmentYear);
+      if (password) form.append('password', password);
+      if (importBatchId) form.append('import_batch_id', importBatchId);
+      if (selectedFile) form.append('selected_file', selectedFile);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${MODULE_API_BASE}/data-dock/26as/upload-zip`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) setUploadProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 400) {
+            setStatusMsg(data.error || 'Upload failed');
+            return;
+          }
+          setImportBatchId(data.import_batch_id || importBatchId);
+          setRequirePassword(!!data.password_required);
+          setCandidates(data.candidates || []);
+          if (data.password_required) {
+            setUploadedReady(false);
+            setStatusMsg('Password required. Enter password and click Upload ZIP again.');
+            return;
+          }
+          if (data.file_selection_required) {
+            setUploadedReady(false);
+            setStatusMsg('Multiple files found. Select extracted file and click Upload ZIP again.');
+            return;
+          }
+          setStatusMsg(`Uploaded ${zipFile.name}. Click Convert to parse and preview.`);
+          setRequirePassword(false);
+          setUploadedReady(true);
+        } catch {
+          setStatusMsg('Invalid server response');
         }
-        if (data.file_selection_required) {
-          setUploadedReady(false);
-          setStatusMsg('Multiple files found. Select extracted file and click Upload ZIP again.');
-          return;
-        }
-        setStatusMsg(`Uploaded ${zipFile.name}. Click Convert to parse and preview.`);
-        setRequirePassword(false);
-        setUploadedReady(true);
-      } catch { setStatusMsg('Invalid server response'); }
-    };
-    xhr.onerror = () => setStatusMsg('Network error during upload');
-    xhr.send(form);
+      };
+      xhr.onerror = () => setStatusMsg('Network error during upload');
+      xhr.send(form);
+    } catch (error) {
+      setStatusMsg(toErrorMessage(error));
+    }
   }
+
   async function convertUploadedData() {
     if (!importBatchId) {
       setStatusMsg('Upload ZIP first.');
@@ -822,66 +950,57 @@ export function DataDockUpload() {
       setConvertBusy(false);
     }
   }
-  async function saveRecords() {
-    if (!importBatchId) return;
-    setBusy(true);
-    try {
-      const result = await apiPost<any>('/data-dock/26as/save', { import_batch_id: importBatchId, duplicate_action: duplicateAction || undefined });
-      if (result.duplicate_warning) { setStatusMsg(`Detected ${result.duplicate_count} duplicate rows. Choose action and click Save again.`); return; }
-      setStatusMsg(`Saved batch ${importBatchId}. Duplicates: ${result.duplicate_count || 0}`);
-    } catch (error) { setStatusMsg(toErrorMessage(error)); } finally { setBusy(false); }
-  }
-  async function downloadExcel() {
-    if (!importBatchId) return;
-    const response = await fetch(`${MODULE_API_BASE}/data-dock/26as/download/${importBatchId}/excel`); if (!response.ok) { setStatusMsg('Unable to download Excel'); return; }
-    const blob = await response.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `26AS_${selectedYear?.financialYear || 'FY'}_${(selectedClient?.name || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`; a.click(); URL.revokeObjectURL(url); setStatusMsg('Excel downloaded.');
-  }
-  async function parseTracesFile() {
-    if (!tracesFile) {
-      setStatusMsg('Select a .tds file first.');
+
+  async function performSaveRecords() {
+    if (!importBatchId) {
+      setStatusMsg('Upload and convert 26AS data before saving.');
       return;
     }
-    setTracesBusy(true);
+    setBusy(true);
     try {
-      const form = new FormData();
-      form.append('file', tracesFile);
-      const response = await fetch(`${MODULE_API_BASE}/data-dock/traces/parse`, { method: 'POST', body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data?.error || 'TRACES parse failed');
-      setTracesParsed(data);
-      setTracesRows(data.exportRows || []);
-      setStatusMsg(`TRACES parsed. Challans: ${data?.summary?.challanCount || 0}, Deductees: ${data?.summary?.deducteeCount || 0}.`);
+      const ensuredClientYearId = await ensureClientYearForSelectedFY();
+      const entityId = String(getEntityContext().id || clientId || '');
+      const result = await apiPost<any>('/data-dock/26as/save', {
+        import_batch_id: importBatchId,
+        duplicate_action: duplicateAction || undefined,
+        entity_id: entityId,
+        entity_name: selectedEntityName,
+        client_id: clientId,
+        client_year_id: ensuredClientYearId,
+        financial_year: financialYear,
+        assessment_year: assessmentYear
+      });
+      if (result.duplicate_warning) {
+        setStatusMsg(`Detected ${result.duplicate_count} duplicate rows. Duplicate handling is currently set to "${duplicateAction}". Confirm save again to continue.`);
+        setSave26asPopupOpen(true);
+        return;
+      }
+      setStatusMsg(`Saved batch ${importBatchId} for ${selectedEntityName} (${financialYear}). Duplicates: ${result.duplicate_count || 0}`);
+      setSave26asPopupOpen(false);
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
     } finally {
-      setTracesBusy(false);
+      setBusy(false);
     }
   }
-  async function exportTracesXlsx() {
-    if (!tracesFile) {
-      setStatusMsg('Select a .tds file first.');
+
+  async function downloadExcel() {
+    if (!importBatchId) return;
+    const response = await fetch(`${MODULE_API_BASE}/data-dock/26as/download/${importBatchId}/excel`);
+    if (!response.ok) {
+      setStatusMsg('Unable to download Excel');
       return;
     }
-    try {
-      const form = new FormData();
-      form.append('file', tracesFile);
-      const response = await fetch(`${MODULE_API_BASE}/data-dock/traces/export/xlsx`, { method: 'POST', body: form });
-      if (!response.ok) {
-        const parsed = await response.json().catch(() => ({}));
-        throw new Error(parsed?.error || 'TRACES export failed');
-      }
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = tracesFile.name.replace(/\.[^.]+$/, '') + '.xlsx';
-      a.click();
-      URL.revokeObjectURL(url);
-      setStatusMsg('TRACES Excel downloaded.');
-    } catch (error) {
-      setStatusMsg(toErrorMessage(error));
-    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `26AS_${financialYear}_${(selectedEntityName || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg('Excel downloaded.');
   }
+
   function onPickSource(files: FileList | null) {
     const picked = Array.from(files || []);
     setPickedFiles(picked);
@@ -889,22 +1008,32 @@ export function DataDockUpload() {
     setZipFile(zip);
     setStatusMsg(zip ? `ZIP selected: ${zip.name}` : 'No ZIP selected. Please choose a .zip file.');
   }
+
   function onDropFiles(event: React.DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragOver(false);
     onPickSource(event.dataTransfer.files);
   }
-  const filtered = previewRows.filter((row) => (!search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase())) && (!partFilter || row.part === partFilter) && (!tanFilter || String(row.tan || '').includes(tanFilter)) && (!sectionFilter || String(row.section_code || '').includes(sectionFilter)));
-  const sorted = [...filtered].sort((a, b) => { const av = String(a[sortBy] || ''); const bv = String(b[sortBy] || ''); return sortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av); });
+
+  const filtered = previewRows.filter((row) => (
+    (!search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()))
+    && (!partFilter || row.part === partFilter)
+    && (!tanFilter || String(row.tan || '').includes(tanFilter))
+    && (!sectionFilter || String(row.section_code || '').includes(sectionFilter))
+  ));
+  const sorted = [...filtered].sort((a, b) => {
+    const av = String(a[sortBy] || '');
+    const bv = String(b[sortBy] || '');
+    return sortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+  });
   const paged = sorted.slice((page - 1) * pageSize, page * pageSize);
   const totals = {
     amount: filtered.reduce((sum, row) => sum + Number(row.amount || 0), 0),
     tax: filtered.reduce((sum, row) => sum + Number(row.tax_value || 0), 0),
     deposited: filtered.reduce((sum, row) => sum + Number(row.deposited || 0), 0)
   };
-  const filteredBooks = booksPreviewRows.filter((row) =>
-    !booksSearch || JSON.stringify(row).toLowerCase().includes(booksSearch.toLowerCase())
-  );
+
+  const filteredBooks = booksPreviewRows.filter((row) => !booksSearch || JSON.stringify(row).toLowerCase().includes(booksSearch.toLowerCase()));
   const sortedBooks = [...filteredBooks].sort((a, b) => {
     const av = String(a[booksSortBy] || '');
     const bv = String(b[booksSortBy] || '');
@@ -916,6 +1045,9 @@ export function DataDockUpload() {
     tax: filteredBooks.reduce((sum, row) => sum + Number(row.tds_payable_amount || 0), 0),
     deposited: filteredBooks.reduce((sum, row) => sum + Number(row.tds_receivable_amount || 0), 0)
   };
+  const booksValidCount = booksPreviewRows.filter((row) => row._is_valid).length;
+  const booksInvalidCount = booksPreviewRows.filter((row) => !row._is_valid).length;
+
   const activePart = partsData.find((part) => part.part_name === selectedPart) || partsData[0];
   const activePartHasParentChild = !!activePart?.tables?.some((table: any) =>
     (table.columns || []).some((column: string) => String(column).includes('deductor_') || String(column).includes('collector_') || String(column).includes('total_'))
@@ -923,261 +1055,411 @@ export function DataDockUpload() {
   );
   const matchChecks = {
     pan: header.pan && selectedClient?.pan ? String(header.pan).toUpperCase() === String(selectedClient.pan).toUpperCase() : null,
-    fy: header.financial_year && selectedYear?.financialYear ? String(header.financial_year) === String(selectedYear.financialYear) : null,
-    ay: header.assessment_year && selectedYear?.assessmentYear ? String(header.assessment_year) === String(selectedYear.assessmentYear) : null
+    fy: header.financial_year && financialYear ? String(header.financial_year) === String(financialYear) : null,
+    ay: header.assessment_year && assessmentYear ? String(header.assessment_year) === String(assessmentYear) : null
   };
   const overallMatchStatus =
-    [matchChecks.pan, matchChecks.fy, matchChecks.ay].every((value) => value === true) ? 'Matched' :
-    [matchChecks.pan, matchChecks.fy, matchChecks.ay].some((value) => value === false) ? 'Mismatch' : 'Not Checked';
-  return <div className="panel portal-sync-screen data-dock-screen">
-    <div className="portal-sync-hero"><div className="portal-sync-hero-orb" /><h3>Data Dock Upload</h3></div>
-    <div className="data-dock-two-cards">
-    <Card title="Upload 26AS (ZIP + Parse)" ><div className="quick-row dd-upload-row" style={{ flexWrap: 'wrap' }}>
-      <div
-        className={`dd-dropzone ${dragOver ? 'active' : ''}`}
-        onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={onDropFiles}
-        onClick={() => folderInputRef.current?.click()}
-      >
-        <input ref={folderInputRef} type="file" accept=".zip,application/zip" onChange={(e) => onPickSource(e.target.files)} />
-        <span>Drag & drop ZIP here or click to choose ZIP</span>
-      </div>
-      <button className="btn-upload dd-btn dd-upload-btn" onClick={uploadZip}>{requirePassword ? 'Retry with Password' : 'Upload ZIP'}</button>
-      <button className="btn-primary dd-btn dd-convert-btn" onClick={convertUploadedData} disabled={!uploadedReady || convertBusy}>{convertBusy ? 'Converting...' : 'Convert'}</button>
-    </div><p>Picked: {pickedFiles.length} file(s) | ZIP: {zipFile?.name || '-'} | Progress: {uploadProgress}%</p><div style={{ height: 8, background: '#dbeafe', borderRadius: 12 }}><div style={{ width: `${uploadProgress}%`, height: '100%', background: 'linear-gradient(90deg,#06b6d4,#6366f1)', borderRadius: 12, transition: 'width .25s ease' }} /></div></Card>
-    <div className="quick-row dd-upload-meta-row" style={{ flexWrap: 'wrap' }}>
-      <input
-        type="password"
-        placeholder="ZIP password (only if required)"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-      />
-      <select value={selectedFile} onChange={(e) => setSelectedFile(e.target.value)} disabled={candidates.length <= 1}>
-        <option value="">Select extracted file (if prompted)</option>
-        {candidates.map((entry) => <option key={entry}>{entry}</option>)}
-      </select>
-      {requirePassword ? <Badge label="Password Required" kind="warn" /> : null}
-      {candidates.length > 1 ? <Badge label="File Selection Required" kind="warn" /> : null}
-    </div>
-    <Card title="Upload Books & Sync Books">
-      <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-        <input type="file" multiple onChange={(e) => setBooksFiles(Array.from(e.target.files || []))} />
-        <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
-        <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
-        <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
-        <button className="btn-primary dd-btn" onClick={saveBooksData} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Save Books Data'}</button>
-      </div>
-      <div className="portal-badge-row">
-        <Badge label={`Books files: ${booksFiles.length}`} kind="info" />
-        <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
-      </div>
-    </Card>
-    <Card title="TRACES Upload (.tds)">
-      <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-        <input type="file" accept=".tds,text/plain" onChange={(e) => setTracesFile(e.target.files?.[0] || null)} />
-        <button className="btn-primary dd-btn" onClick={parseTracesFile} disabled={tracesBusy}>{tracesBusy ? 'Parsing...' : 'Parse TRACES'}</button>
-        <button className="btn-secondary dd-btn" onClick={exportTracesXlsx} disabled={!tracesFile}>Export to Excel</button>
-      </div>
-      <div className="portal-badge-row">
-        <Badge label={`File: ${tracesFile?.name || '-'}`} kind="info" />
-        <Badge label={`Challans: ${tracesParsed?.summary?.challanCount || 0}`} kind="ok" />
-        <Badge label={`Deductees: ${tracesParsed?.summary?.deducteeCount || 0}`} kind="ok" />
-        <Badge label={`Total Tax: ${fmt(Number(tracesParsed?.summary?.totalTax || 0))}`} kind="warn" />
-      </div>
-      {tracesRows.length > 0 ? (
-        <GridTable
-          columns={['Batch TAN', 'Deductor', 'Challan', 'Deductee', 'PAN', 'Section', 'Txn Date', 'Amount', 'TDS']}
-          rows={tracesRows.slice(0, 25).map((row) => ({
-            'Batch TAN': row.batch_tan || '-',
-            Deductor: row.batch_name || '-',
-            Challan: row.challan_number || '-',
-            Deductee: row.deductee_name || '-',
-            PAN: row.deductee_pan || '-',
-            Section: row.section_code || '-',
-            'Txn Date': row.transaction_date || '-',
-            Amount: fmt(Number(row.amount_paid || 0)),
-            TDS: fmt(Number(row.tds_deducted || 0))
-          }))}
-        />
-      ) : null}
-    </Card>
-    </div>
-    {statusMsg ? <Card title="Status"><p>{statusMsg}</p></Card> : null}
-    <Card title="Header Extracted">
-      {!headerReady ? <p style={{ margin: 0, color: '#6b7280' }}>No extracted data yet. Upload and Convert to view details.</p> :
-      <div className="quick-row header-badges" style={{ flexWrap: 'wrap' }}>
-        <Badge label={`Assessee: ${header.name_of_assessee || '-'}`} kind="warn" />
-        <Badge label={`PAN: ${header.pan || '-'}`} kind="info" />
-        <Badge label={`Created: ${header.file_creation_date || '-'}`} kind="info" />
-        <Badge label={`FY: ${compactYearRange(header.financial_year || '-')}`} kind="ok" />
-        <Badge label={`AY: ${compactYearRange(header.assessment_year || '-')}`} kind="ok" />
-        <Badge label={`Address: ${header.address || '-'}`} kind="info" />
-        <Badge label={`Match Status: ${overallMatchStatus}`} kind={overallMatchStatus === 'Matched' ? 'ok' : overallMatchStatus === 'Mismatch' ? 'risk' : 'warn'} />
-      </div>}
-    </Card>
-    <Card title="26AS Data Preview"><section className="preview-section">
-      <div className="quick-row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
-        <button className="btn-secondary dd-btn" onClick={() => setShow26asPreview((v) => !v)}>
-          {show26asPreview ? 'Collapse' : 'Expand'}
-        </button>
-      </div>
-      {show26asPreview ? (
-      <>
-      <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-      <input placeholder="Search any field" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-      <select value={partFilter} onChange={(e) => setPartFilter(e.target.value)}><option value="">All Parts</option><option>PART-I</option><option>PART-VI</option><option>PART-X</option></select>
-      <input placeholder="Filter TAN" value={tanFilter} onChange={(e) => setTanFilter(e.target.value)} />
-      <input placeholder="Filter section" value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} />
-      <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}><option value="part">Part</option><option value="tan">TAN</option><option value="section_code">Section</option><option value="transaction_date">Transaction Date</option></select>
-      <select value={sortDir} onChange={(e) => setSortDir(e.target.value as 'asc' | 'desc')}><option value="asc">Asc</option><option value="desc">Desc</option></select>
-    </div>
-      <div className="quick-row part-tabs" style={{ flexWrap: 'nowrap', marginBottom: 6 }}>
-        {partsSummary.map((part) => <button key={part.part_name} className={selectedPart === part.part_name ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'} onClick={() => setSelectedPart(part.part_name)}>{part.part_name} ({part.record_count})</button>)}
-      </div>
-      {activePart ? (
+    [matchChecks.pan, matchChecks.fy, matchChecks.ay].every((value) => value === true) ? 'Matched'
+      : [matchChecks.pan, matchChecks.fy, matchChecks.ay].some((value) => value === false) ? 'Mismatch'
+        : 'Not Checked';
+  const has26asWork = Boolean(importBatchId || previewRows.length || headerReady);
+  const hasBooksWork = Boolean(booksDraftIds.length || booksPreviewRows.length || booksSavedRows.length);
+
+  return (
+    <div className="panel portal-sync-screen data-dock-screen">
+      <div className="portal-sync-hero"><div className="portal-sync-hero-orb" /><h3>Data Dock Upload</h3></div>
+
+      <Card title="Entity Scope">
+        <div className="portal-sync-grid">
+          <div className="portal-field">
+            <label>Entity</label>
+            <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
+              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+            </select>
+          </div>
+          <div className="portal-field">
+            <label>FY / Tax Year</label>
+            <select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
+              {fyOptions.map((fy) => <option key={fy} value={fy}>{`FY ${fy}`}</option>)}
+            </select>
+          </div>
+          <div className="portal-field">
+            <label>Assessment Year</label>
+            <input value={assessmentYear} readOnly />
+          </div>
+          <div className="portal-field">
+            <label>Entity PAN</label>
+            <input value={selectedClient?.pan || '-'} readOnly />
+          </div>
+        </div>
+        <div className="portal-badge-row">
+          <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
+          <Badge label={`FY: ${financialYear}`} kind="ok" />
+          <Badge label={`AY: ${assessmentYear}`} kind="ok" />
+          <Badge label={`Scope ID: ${clientYearId || 'Will create on save'}`} kind={clientYearId ? 'ok' : 'warn'} />
+        </div>
+      </Card>
+
+      <Card title="Data Dock Modules">
+        <div className="dd-module-grid">
+          <button
+            className={`dd-module-card ${activeDockSection === '26as' ? 'active' : ''}`}
+            onClick={() => setActiveDockSection('26as')}
+          >
+            <h4>26AS</h4>
+            <p>Upload ZIP, convert, preview and save 26AS data.</p>
+            <div className="portal-badge-row">
+              <Badge label={has26asWork ? 'In Progress' : 'Not Started'} kind={has26asWork ? 'ok' : 'warn'} />
+              <Badge label={`Rows: ${previewRows.length}`} kind="info" />
+            </div>
+          </button>
+          <button
+            className={`dd-module-card ${activeDockSection === 'books' ? 'active' : ''}`}
+            onClick={() => setActiveDockSection('books')}
+          >
+            <h4>Books Upload</h4>
+            <p>Upload books files, validate preview, and save books data.</p>
+            <div className="portal-badge-row">
+              <Badge label={hasBooksWork ? 'In Progress' : 'Not Started'} kind={hasBooksWork ? 'ok' : 'warn'} />
+              <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'info'} />
+            </div>
+          </button>
+        </div>
+        {activeDockSection !== 'overview' ? (
+          <div className="quick-row" style={{ marginTop: 8 }}>
+            <button className="btn-secondary dd-btn" onClick={() => setActiveDockSection('overview')}>Back To Module Cards</button>
+          </div>
+        ) : null}
+      </Card>
+
+      {activeDockSection !== 'overview' && statusMsg ? <Card title="Status"><p>{statusMsg}</p></Card> : null}
+
+      {activeDockSection === '26as' ? (
         <>
-          <p style={{ margin: '4px 0', fontWeight: 600 }}>
-            {activePart.part_name} {activePart.part_title ? `- ${activePart.part_title}` : ''} ({activePart.status})
-            {' '}| Parent-child mode: <span style={{ color: activePartHasParentChild ? '#15803d' : '#64748b' }}>{activePartHasParentChild ? 'ON' : 'OFF'}</span>
-          </p>
-          {activePart.status === 'NO_TRANSACTIONS' ? <p style={{ margin: 0 }}>No Transactions Present</p> : null}
-          {activePart.tables.map((table: any, tableIndex: number) => {
-            const tableRows = table.rows || [];
-            const filteredTableRows = tableRows.filter((row: any) => !search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
-            const startIndex = (page - 1) * pageSize;
-            const pagedTableRows = filteredTableRows.slice(startIndex, startIndex + pageSize);
-            return <div key={`${activePart.part_name}-${table.table_name}-${tableIndex}`} style={{ marginTop: 8 }}>
-              <p style={{ margin: '4px 0', fontWeight: 600 }}>{table.table_name} (Rows: {filteredTableRows.length})</p>
-              <GridTable columns={table.columns.map((column: string) => friendlyColumn(column))} rows={pagedTableRows.map((row: any) => {
-                const mapped: Record<string, any> = {};
-                table.columns.forEach((column: string) => { mapped[friendlyColumn(column)] = row[column] ?? ''; });
-                return mapped;
-              })} />
-            </div>;
-          })}
-        </>
-      ) : null}
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}><Badge label={`Records: ${filtered.length}`} kind="info" /><Badge label={`Total Amount: ${fmt(totals.amount)}`} kind="ok" /><Badge label={`Total TDS/TCS: ${fmt(totals.tax)}`} kind="warn" /><Badge label={`Total Deposited: ${fmt(totals.deposited)}`} kind="ok" /><button className="btn-secondary dd-btn" onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button><button className="btn-secondary dd-btn" onClick={() => setPage((p) => p + 1)}>Next</button></div>
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}><select value={duplicateAction} onChange={(e) => setDuplicateAction(e.target.value)}><option value="">Duplicate handling</option><option value="skip">Skip duplicates</option><option value="replace">Replace existing batch</option><option value="new_version">Save as new version</option></select><button className="btn-primary dd-btn" onClick={saveRecords} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Save'}</button></div>
+      <Card title="Upload 26AS (ZIP + Parse)">
+        <div className="quick-row dd-upload-row" style={{ flexWrap: 'wrap' }}>
+          <div
+            className={`dd-dropzone ${dragOver ? 'active' : ''}`}
+            onDragOver={(event) => { event.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={onDropFiles}
+            onClick={() => folderInputRef.current?.click()}
+          >
+            <input ref={folderInputRef} type="file" accept=".zip,application/zip" onChange={(e) => onPickSource(e.target.files)} />
+            <span>Drag and drop ZIP here or click to choose ZIP</span>
+          </div>
+          <button className="btn-upload dd-btn dd-upload-btn" onClick={uploadZip}>{requirePassword ? 'Retry with Password' : 'Upload ZIP'}</button>
+          <button className="btn-primary dd-btn dd-convert-btn" onClick={convertUploadedData} disabled={!uploadedReady || convertBusy}>{convertBusy ? 'Converting...' : 'Convert'}</button>
+        </div>
+        <div className="quick-row dd-upload-meta-row" style={{ flexWrap: 'wrap' }}>
+          <input
+            type="password"
+            placeholder="ZIP password (only if required)"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <select value={selectedFile} onChange={(e) => setSelectedFile(e.target.value)} disabled={candidates.length <= 1}>
+            <option value="">Select extracted file (if prompted)</option>
+            {candidates.map((entry) => <option key={entry}>{entry}</option>)}
+          </select>
+          {requirePassword ? <Badge label="Password Required" kind="warn" /> : null}
+          {candidates.length > 1 ? <Badge label="File Selection Required" kind="warn" /> : null}
+        </div>
+        <p>Picked: {pickedFiles.length} file(s) | ZIP: {zipFile?.name || '-'} | Progress: {uploadProgress}%</p>
+        <div style={{ height: 8, background: '#dbeafe', borderRadius: 12 }}>
+          <div style={{ width: `${uploadProgress}%`, height: '100%', background: 'linear-gradient(90deg,#06b6d4,#2563eb)', borderRadius: 12, transition: 'width .25s ease' }} />
+        </div>
+      </Card>
+
+      <Card title="Header Extracted">
+        {!headerReady ? <p style={{ margin: 0, color: '#6b7280' }}>No extracted data yet. Upload and Convert to view details.</p>
+          : (
+            <div className="quick-row header-badges" style={{ flexWrap: 'wrap' }}>
+              <Badge label={`Assessee: ${header.name_of_assessee || '-'}`} kind="warn" />
+              <Badge label={`PAN: ${header.pan || '-'}`} kind="info" />
+              <Badge label={`Created: ${header.file_creation_date || '-'}`} kind="info" />
+              <Badge label={`FY: ${compactYearRange(header.financial_year || '-')}`} kind="ok" />
+              <Badge label={`AY: ${compactYearRange(header.assessment_year || '-')}`} kind="ok" />
+              <Badge label={`Address: ${header.address || '-'}`} kind="info" />
+              <Badge label={`Match Status: ${overallMatchStatus}`} kind={overallMatchStatus === 'Matched' ? 'ok' : overallMatchStatus === 'Mismatch' ? 'risk' : 'warn'} />
+            </div>
+          )}
+      </Card>
+
+      <Card title="26AS Data Preview">
+        <section className="preview-section">
+          <div className="quick-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+            <div className="portal-badge-row">
+              <Badge label={`Rows: ${filtered.length}`} kind="info" />
+              <Badge label={`Batch: ${importBatchId || '-'}`} kind="warn" />
+            </div>
+            <button className={`preview-toggle ${show26asPreview ? 'expanded' : 'collapsed'}`} onClick={() => setShow26asPreview((value) => !value)}>
+              <span className="preview-toggle-label">{show26asPreview ? 'Hide Preview' : 'Show Preview'}</span>
+              <span className="preview-toggle-icon">{show26asPreview ? '^' : 'v'}</span>
+            </button>
+          </div>
+
+          {show26asPreview ? (
+            <>
+              <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
+                <input placeholder="Search any field" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+                <select value={partFilter} onChange={(e) => setPartFilter(e.target.value)}><option value="">All Parts</option><option>PART-I</option><option>PART-VI</option><option>PART-X</option></select>
+                <input placeholder="Filter TAN" value={tanFilter} onChange={(e) => setTanFilter(e.target.value)} />
+                <input placeholder="Filter section" value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} />
+                <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}><option value="part">Part</option><option value="tan">TAN</option><option value="section_code">Section</option><option value="transaction_date">Transaction Date</option></select>
+                <select value={sortDir} onChange={(e) => setSortDir(e.target.value as 'asc' | 'desc')}><option value="asc">Asc</option><option value="desc">Desc</option></select>
+              </div>
+
+              <div className="quick-row part-tabs" style={{ flexWrap: 'nowrap', marginBottom: 6 }}>
+                {partsSummary.map((part) => <button key={part.part_name} className={selectedPart === part.part_name ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'} onClick={() => setSelectedPart(part.part_name)}>{part.part_name} ({part.record_count})</button>)}
+              </div>
+
+              {activePart ? (
+                <>
+                  <p style={{ margin: '4px 0', fontWeight: 600 }}>
+                    {activePart.part_name} {activePart.part_title ? `- ${activePart.part_title}` : ''} ({activePart.status})
+                    {' '}| Parent-child mode: <span style={{ color: activePartHasParentChild ? '#15803d' : '#64748b' }}>{activePartHasParentChild ? 'ON' : 'OFF'}</span>
+                  </p>
+                  {activePart.status === 'NO_TRANSACTIONS' ? <p style={{ margin: 0 }}>No Transactions Present</p> : null}
+                  {activePart.tables.map((table: any, tableIndex: number) => {
+                    const tableRows = table.rows || [];
+                    const filteredTableRows = tableRows.filter((row: any) => !search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
+                    const startIndex = (page - 1) * pageSize;
+                    const pagedTableRows = filteredTableRows.slice(startIndex, startIndex + pageSize);
+                    return (
+                      <div key={`${activePart.part_name}-${table.table_name}-${tableIndex}`} style={{ marginTop: 8 }}>
+                        <p style={{ margin: '4px 0', fontWeight: 600 }}>{table.table_name} (Rows: {filteredTableRows.length})</p>
+                        <GridTable
+                          columns={table.columns.map((column: string) => friendlyColumn(column))}
+                          rows={pagedTableRows.map((row: any) => {
+                            const mapped: Record<string, any> = {};
+                            table.columns.forEach((column: string) => { mapped[friendlyColumn(column)] = row[column] ?? ''; });
+                            return mapped;
+                          })}
+                        />
+                      </div>
+                    );
+                  })}
+                </>
+              ) : null}
+
+              <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
+                <Badge label={`Total Amount: ${fmt(totals.amount)}`} kind="ok" />
+                <Badge label={`Total TDS/TCS: ${fmt(totals.tax)}`} kind="warn" />
+                <Badge label={`Total Deposited: ${fmt(totals.deposited)}`} kind="ok" />
+                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button>
+                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => p + 1)}>Next</button>
+                <button className="btn-secondary dd-btn" onClick={downloadExcel} disabled={!importBatchId}>Download Excel</button>
+                <button className="btn-primary dd-btn" onClick={() => setSave26asPopupOpen(true)} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Save 26AS Data'}</button>
+              </div>
+            </>
+          ) : null}
+        </section>
+      </Card>
       </>
       ) : null}
-    </section></Card>
-    <Card title="Books Data Preview"><section className="preview-section">
-      <div className="quick-row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
-        <button className="btn-secondary dd-btn" onClick={() => setShowBooksPreview((v) => !v)}>
-          {showBooksPreview ? 'Collapse' : 'Expand'}
-        </button>
-      </div>
-      {showBooksPreview ? (
-      <>
-      <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-        <input placeholder="Search any field" value={booksSearch} onChange={(e) => { setBooksSearch(e.target.value); setBooksPage(1); }} />
-        <select value={booksSortBy} onChange={(e) => setBooksSortBy(e.target.value)}>
-          <option value="invoice_no">Invoice No</option>
-          <option value="party_name">Party Name</option>
-          <option value="voucher_type">Voucher Type</option>
-          <option value="accounting_date">Accounting Date</option>
-        </select>
-        <select value={booksSortDir} onChange={(e) => setBooksSortDir(e.target.value as 'asc' | 'desc')}>
-          <option value="asc">Asc</option>
-          <option value="desc">Desc</option>
-        </select>
-      </div>
-      <div style={{ maxHeight: 320, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 10 }}>
-        <GridTable
-          columns={['Row', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Taxable', 'GST', 'Other', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Errors']}
-          rows={pagedBooks.map((row) => ({
-            Row: row._row_no || '-',
-            'Accounting Date': row.accounting_date || '-',
-            'Voucher Type': row.voucher_type || '-',
-            'Voucher No': row.voucher_no || '-',
-            'Invoice Date': row.invoice_date || '-',
-            'Invoice No': row.invoice_no || '-',
-            'Party Name': row.party_name || '-',
-            PAN: row.party_pan || '-',
-            TAN: row.party_tan || '-',
-            Taxable: fmt(Number(row.taxable_value || 0)),
-            GST: fmt(Number(row.gst_amount || 0)),
-            Other: fmt(Number(row.other || 0)),
-            'Invoice Total': fmt(Number(row.total_invoice_amount || 0)),
-            'TDS Payable': fmt(Number(row.tds_payable_amount || 0)),
-            'TDS Receivable': fmt(Number(row.tds_receivable_amount || 0)),
-            Errors: row._errors?.length ? row._errors.join('; ') : 'OK',
-            __rowClass: row._errors?.length ? 'row-error' : ''
-          }))}
-        />
-      </div>
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-        <Badge label={`Records: ${filteredBooks.length}`} kind="info" />
-        <Badge label={`Total Amount: ${fmt(booksTotals.amount)}`} kind="ok" />
-        <Badge label={`Total TDS/TCS: ${fmt(booksTotals.tax)}`} kind="warn" />
-        <Badge label={`Total Deposited: ${fmt(booksTotals.deposited)}`} kind="ok" />
-        <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.max(1, p - 1))}>Prev</button>
-        <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => p + 1)}>Next</button>
-      </div>
-      </>
+
+      {activeDockSection === 'books' ? (
+      <Card title="Books Upload & Review">
+        <section className="preview-section">
+          <div className="quick-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+            <div className="portal-badge-row">
+              <Badge label={`Books files: ${booksFiles.length}`} kind="info" />
+              <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
+              <Badge label={`Valid: ${booksValidCount}`} kind="ok" />
+              <Badge label={`Invalid: ${booksInvalidCount}`} kind={booksInvalidCount ? 'risk' : 'ok'} />
+            </div>
+            <button className={`preview-toggle ${showBooksWorkspace ? 'expanded' : 'collapsed'}`} onClick={() => setShowBooksWorkspace((value) => !value)}>
+              <span className="preview-toggle-label">{showBooksWorkspace ? 'Hide Books Workspace' : 'Show Books Workspace'}</span>
+              <span className="preview-toggle-icon">{showBooksWorkspace ? '^' : 'v'}</span>
+            </button>
+          </div>
+
+          {showBooksWorkspace ? (
+            <>
+              <div className="quick-row" style={{ flexWrap: 'wrap' }}>
+                <input type="file" multiple onChange={(e) => setBooksFiles(Array.from(e.target.files || []))} />
+                <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
+                <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
+                <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
+                <button className="btn-primary dd-btn" onClick={() => setSaveBooksPopupOpen(true)} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Save Books Data'}</button>
+              </div>
+
+              <h4 className="dd-subtitle">Books Preview</h4>
+              <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
+                <input placeholder="Search any field" value={booksSearch} onChange={(e) => { setBooksSearch(e.target.value); setBooksPage(1); }} />
+                <select value={booksSortBy} onChange={(e) => setBooksSortBy(e.target.value)}>
+                  <option value="invoice_no">Invoice No</option>
+                  <option value="party_name">Party Name</option>
+                  <option value="voucher_type">Voucher Type</option>
+                  <option value="accounting_date">Accounting Date</option>
+                </select>
+                <select value={booksSortDir} onChange={(e) => setBooksSortDir(e.target.value as 'asc' | 'desc')}>
+                  <option value="asc">Asc</option>
+                  <option value="desc">Desc</option>
+                </select>
+              </div>
+
+              <div style={{ maxHeight: 320, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 10 }}>
+                <GridTable
+                  columns={['Row', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Taxable', 'GST', 'Other', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Errors']}
+                  rows={pagedBooks.map((row) => ({
+                    Row: row._row_no || '-',
+                    'Accounting Date': row.accounting_date || '-',
+                    'Voucher Type': row.voucher_type || '-',
+                    'Voucher No': row.voucher_no || '-',
+                    'Invoice Date': row.invoice_date || '-',
+                    'Invoice No': row.invoice_no || '-',
+                    'Party Name': row.party_name || '-',
+                    PAN: row.party_pan || '-',
+                    TAN: row.party_tan || '-',
+                    Taxable: fmt(Number(row.taxable_value || 0)),
+                    GST: fmt(Number(row.gst_amount || 0)),
+                    Other: fmt(Number(row.other || 0)),
+                    'Invoice Total': fmt(Number(row.total_invoice_amount || 0)),
+                    'TDS Payable': fmt(Number(row.tds_payable_amount || 0)),
+                    'TDS Receivable': fmt(Number(row.tds_receivable_amount || 0)),
+                    Errors: row._errors?.length ? row._errors.join('; ') : 'OK',
+                    __rowClass: row._errors?.length ? 'row-error' : ''
+                  }))}
+                />
+              </div>
+
+              <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
+                <Badge label={`Records: ${filteredBooks.length}`} kind="info" />
+                <Badge label={`Total Amount: ${fmt(booksTotals.amount)}`} kind="ok" />
+                <Badge label={`Total TDS/TCS: ${fmt(booksTotals.tax)}`} kind="warn" />
+                <Badge label={`Total Deposited: ${fmt(booksTotals.deposited)}`} kind="ok" />
+                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.max(1, p - 1))}>Prev</button>
+                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => p + 1)}>Next</button>
+              </div>
+
+              <h4 className="dd-subtitle">Saved Books Data</h4>
+              <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
+                <input type="date" value={booksFilterFromDate} onChange={(e) => setBooksFilterFromDate(e.target.value)} />
+                <input type="date" value={booksFilterToDate} onChange={(e) => setBooksFilterToDate(e.target.value)} />
+                <input placeholder="Party name" value={booksFilterPartyName} onChange={(e) => setBooksFilterPartyName(e.target.value)} />
+                <input placeholder="PAN" value={booksFilterPan} onChange={(e) => setBooksFilterPan(e.target.value)} />
+                <input placeholder="Invoice no" value={booksFilterInvoiceNo} onChange={(e) => setBooksFilterInvoiceNo(e.target.value)} />
+                <input placeholder="Voucher type" value={booksFilterVoucherType} onChange={(e) => setBooksFilterVoucherType(e.target.value)} />
+                <button className="btn-secondary dd-btn" onClick={() => loadSavedBooksData()}>Apply Filters</button>
+                <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('csv')}>Export CSV</button>
+                <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('xlsx')}>Export Excel</button>
+              </div>
+
+              <div className="portal-badge-row">
+                <Badge label={`Taxable: ${fmt(Number(booksSavedTotals.taxable_value || 0))}`} kind="ok" />
+                <Badge label={`GST: ${fmt(Number(booksSavedTotals.gst_amount || 0))}`} kind="ok" />
+                <Badge label={`Invoice Amount: ${fmt(Number(booksSavedTotals.total_invoice_amount || 0))}`} kind="info" />
+                <Badge label={`TDS Payable: ${fmt(Number(booksSavedTotals.tds_payable_amount || 0))}`} kind="warn" />
+                <Badge label={`TDS Receivable: ${fmt(Number(booksSavedTotals.tds_receivable_amount || 0))}`} kind="warn" />
+              </div>
+
+              <GridTable
+                columns={['ID', 'Date', 'Voucher', 'Invoice', 'Party', 'PAN', 'Taxable', 'GST', 'Total', 'Payable', 'Receivable']}
+                rows={booksSavedRows.slice(0, 200).map((row) => ({
+                  ID: row.id,
+                  Date: row.accounting_date,
+                  Voucher: `${row.voucher_type} / ${row.voucher_no}`,
+                  Invoice: row.invoice_no,
+                  Party: row.party_name,
+                  PAN: row.party_pan,
+                  Taxable: fmt(Number(row.taxable_value || 0)),
+                  GST: fmt(Number(row.gst_amount || 0)),
+                  Total: fmt(Number(row.total_invoice_amount || 0)),
+                  Payable: fmt(Number(row.tds_payable_amount || 0)),
+                  Receivable: fmt(Number(row.tds_receivable_amount || 0))
+                }))}
+              />
+
+              <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
+                <select value={booksEditId} onChange={(e) => setBooksEditId(e.target.value)}>
+                  <option value="">Select row ID</option>
+                  {booksSavedRows.slice(0, 200).map((row) => <option key={row.id} value={row.id}>{row.id.slice(0, 8)} | {row.invoice_no}</option>)}
+                </select>
+                <select value={booksEditField} onChange={(e) => setBooksEditField(e.target.value)}>
+                  <option value="narration">Narration</option>
+                  <option value="party_name">Party Name</option>
+                  <option value="party_pan">Party PAN</option>
+                  <option value="voucher_type">Voucher Type</option>
+                  <option value="taxable_value">Taxable Value</option>
+                  <option value="gst_amount">GST Amount</option>
+                  <option value="other">Other</option>
+                  <option value="total_invoice_amount">Total Invoice Amount</option>
+                  <option value="tds_payable_amount">TDS Payable Amount</option>
+                  <option value="tds_receivable_amount">TDS Receivable Amount</option>
+                </select>
+                <input placeholder="New value" value={booksEditValue} onChange={(e) => setBooksEditValue(e.target.value)} />
+                <button className="btn-secondary dd-btn" onClick={() => updateSavedBooksRow()}>Edit Row</button>
+                <button className="btn-warning dd-btn" onClick={() => booksEditId && deleteSavedBooksRow(booksEditId)}>Delete Row</button>
+              </div>
+            </>
+          ) : null}
+        </section>
+      </Card>
       ) : null}
-    </section></Card>
-    <Card title="Saved Books Data View">
-      <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-        <input type="date" value={booksFilterFromDate} onChange={(e) => setBooksFilterFromDate(e.target.value)} />
-        <input type="date" value={booksFilterToDate} onChange={(e) => setBooksFilterToDate(e.target.value)} />
-        <input placeholder="Party name" value={booksFilterPartyName} onChange={(e) => setBooksFilterPartyName(e.target.value)} />
-        <input placeholder="PAN" value={booksFilterPan} onChange={(e) => setBooksFilterPan(e.target.value)} />
-        <input placeholder="Invoice no" value={booksFilterInvoiceNo} onChange={(e) => setBooksFilterInvoiceNo(e.target.value)} />
-        <input placeholder="Voucher type" value={booksFilterVoucherType} onChange={(e) => setBooksFilterVoucherType(e.target.value)} />
-        <button className="btn-secondary dd-btn" onClick={() => loadSavedBooksData()}>Apply Filters</button>
-        <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('csv')}>Export CSV</button>
-        <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('xlsx')}>Export Excel</button>
-      </div>
-      <div className="portal-badge-row">
-        <Badge label={`Taxable: ${fmt(Number(booksSavedTotals.taxable_value || 0))}`} kind="ok" />
-        <Badge label={`GST: ${fmt(Number(booksSavedTotals.gst_amount || 0))}`} kind="ok" />
-        <Badge label={`Invoice Amount: ${fmt(Number(booksSavedTotals.total_invoice_amount || 0))}`} kind="info" />
-        <Badge label={`TDS Payable: ${fmt(Number(booksSavedTotals.tds_payable_amount || 0))}`} kind="warn" />
-        <Badge label={`TDS Receivable: ${fmt(Number(booksSavedTotals.tds_receivable_amount || 0))}`} kind="warn" />
-      </div>
-      <GridTable
-        columns={['ID', 'Date', 'Voucher', 'Invoice', 'Party', 'PAN', 'Taxable', 'GST', 'Total', 'Payable', 'Receivable']}
-        rows={booksSavedRows.slice(0, 200).map((row) => ({
-          ID: row.id,
-          Date: row.accounting_date,
-          Voucher: `${row.voucher_type} / ${row.voucher_no}`,
-          Invoice: row.invoice_no,
-          Party: row.party_name,
-          PAN: row.party_pan,
-          Taxable: fmt(Number(row.taxable_value || 0)),
-          GST: fmt(Number(row.gst_amount || 0)),
-          Total: fmt(Number(row.total_invoice_amount || 0)),
-          Payable: fmt(Number(row.tds_payable_amount || 0)),
-          Receivable: fmt(Number(row.tds_receivable_amount || 0))
-        }))}
-      />
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-        <select value={booksEditId} onChange={(e) => setBooksEditId(e.target.value)}>
-          <option value="">Select row ID</option>
-          {booksSavedRows.slice(0, 200).map((row) => <option key={row.id} value={row.id}>{row.id.slice(0, 8)} | {row.invoice_no}</option>)}
-        </select>
-        <select value={booksEditField} onChange={(e) => setBooksEditField(e.target.value)}>
-          <option value="narration">Narration</option>
-          <option value="party_name">Party Name</option>
-          <option value="party_pan">Party PAN</option>
-          <option value="voucher_type">Voucher Type</option>
-          <option value="taxable_value">Taxable Value</option>
-          <option value="gst_amount">GST Amount</option>
-          <option value="other">Other</option>
-          <option value="total_invoice_amount">Total Invoice Amount</option>
-          <option value="tds_payable_amount">TDS Payable Amount</option>
-          <option value="tds_receivable_amount">TDS Receivable Amount</option>
-        </select>
-        <input placeholder="New value" value={booksEditValue} onChange={(e) => setBooksEditValue(e.target.value)} />
-        <button className="btn-secondary dd-btn" onClick={() => updateSavedBooksRow()}>Edit Row</button>
-        <button className="btn-warning dd-btn" onClick={() => booksEditId && deleteSavedBooksRow(booksEditId)}>Delete Row</button>
-      </div>
-    </Card>
-  </div>;
+
+      {save26asPopupOpen ? (
+        <div className="dd-modal-backdrop">
+          <div className="dd-modal-card">
+            <div className="dd-modal-header">
+              <h4>26AS Save Summary</h4>
+              <p>Confirm save for selected entity and FY scope.</p>
+            </div>
+            <div className="dd-modal-body">
+              <div className="portal-badge-row">
+                <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
+                <Badge label={`FY: ${financialYear}`} kind="ok" />
+                <Badge label={`AY: ${assessmentYear}`} kind="ok" />
+                <Badge label={`Rows: ${previewRows.length}`} kind="warn" />
+                <Badge label={`Batch: ${importBatchId || '-'}`} kind="warn" />
+              </div>
+              <div className="quick-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+                <label className="dd-modal-label">Duplicate Handling</label>
+                <select value={duplicateAction} onChange={(e) => setDuplicateAction(e.target.value)}>
+                  <option value="skip">Skip duplicates</option>
+                  <option value="replace">Replace existing batch</option>
+                  <option value="new_version">Save as new version</option>
+                </select>
+              </div>
+            </div>
+            <div className="dd-modal-actions">
+              <button className="btn-secondary" onClick={() => setSave26asPopupOpen(false)} disabled={busy}>Cancel</button>
+              <button className="btn-primary" onClick={performSaveRecords} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Confirm Save'}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {saveBooksPopupOpen ? (
+        <div className="dd-modal-backdrop">
+          <div className="dd-modal-card">
+            <div className="dd-modal-header">
+              <h4>Books Save Summary</h4>
+              <p>Confirm save for selected entity and FY scope.</p>
+            </div>
+            <div className="dd-modal-body">
+              <div className="portal-badge-row">
+                <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
+                <Badge label={`FY: ${financialYear}`} kind="ok" />
+                <Badge label={`AY: ${assessmentYear}`} kind="ok" />
+                <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
+                <Badge label={`Rows: ${booksPreviewRows.length}`} kind="warn" />
+                <Badge label={`Valid: ${booksValidCount}`} kind="ok" />
+                <Badge label={`Invalid: ${booksInvalidCount}`} kind={booksInvalidCount ? 'risk' : 'ok'} />
+              </div>
+            </div>
+            <div className="dd-modal-actions">
+              <button className="btn-secondary" onClick={() => setSaveBooksPopupOpen(false)} disabled={booksBusy}>Cancel</button>
+              <button className="btn-primary" onClick={performSaveBooksData} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Confirm Save'}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
 }
+
 
 export function ImportHistory() {
   const [data, setData] = useState<any>({ batches: [], documents: [] });
@@ -2483,3 +2765,4 @@ export const screenRegistry: Record<string, React.ComponentType> = {
   'Audit Trail': AuditTrail,
   'Bulk Operations': BulkOperations
 };
+

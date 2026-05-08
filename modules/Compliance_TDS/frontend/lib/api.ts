@@ -28,7 +28,73 @@ export const tdsApi = {
     section?: string;
     threshold_status?: string;
     computation_status?: string;
+    financial_year?: string;
+    nature_of_transaction?: string;
+    person_type?: string;
+    residential_status?: string;
+    tds_applicable?: string;
+    date_from?: string;
+    date_to?: string;
+    status?: string;
+    deductee?: string;
+    amount_min?: number;
+    amount_max?: number;
+    global_search?: string;
+    ingestion_batch?: string;
+    ingestion_book?: string;
+    exceptions_only?: boolean;
+    page?: number;
+    page_size?: number;
+    sort_by?: string;
+    sort_dir?: "asc" | "desc";
+    include_deleted?: boolean;
   }) => (await api.get("/compliance/tds/compute/transactions", { params })).data,
+  exportComputedTransactions: async (
+    format: "xlsx" | "csv" | "pdf" | "json",
+    params?: {
+      vendor?: string;
+      pan?: string;
+      section?: string;
+      threshold_status?: string;
+      computation_status?: string;
+      financial_year?: string;
+      nature_of_transaction?: string;
+      person_type?: string;
+      residential_status?: string;
+      tds_applicable?: string;
+      date_from?: string;
+      date_to?: string;
+      status?: string;
+      deductee?: string;
+      amount_min?: number;
+      amount_max?: number;
+      global_search?: string;
+      ingestion_batch?: string;
+      ingestion_book?: string;
+      exceptions_only?: boolean;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+      include_deleted?: boolean;
+    },
+  ) =>
+    (
+      await api.get("/compliance/tds/compute/transactions/export", {
+        params: { format, ...(params || {}) },
+        responseType: "blob",
+      })
+    ).data,
+  computedTransactionDetail: async (transaction_key: string) =>
+    (await api.get(`/compliance/tds/compute/transactions/${encodeURIComponent(transaction_key)}`)).data,
+  computedTransactionAudit: async (transaction_key: string) =>
+    (await api.get(`/compliance/tds/compute/transactions/${encodeURIComponent(transaction_key)}/audit`)).data,
+  computedTransactionAction: async (payload: {
+    action: "edit" | "override" | "recompute" | "approve" | "reject" | "delete" | "restore";
+    transaction_keys: string[];
+    remarks?: string;
+    override?: Record<string, unknown>;
+    tolerance?: number;
+    round_off?: number;
+  }) => (await api.post("/compliance/tds/compute/transactions/action", payload)).data,
   sectionOverride: async (transaction_key: string, section: string) =>
     (await api.post("/compliance/tds/mapping/override-section", { transaction_key, section })).data,
   sectionMappingTransactions: async (params?: {
@@ -158,8 +224,11 @@ export const tdsApi = {
     section?: string;
     quarter?: string;
   }) => (await api.get("/compliance/tds/reports/drilldown", { params })).data,
+  // Transaction-like ingestion modes share UI behavior but can persist to separate record types.
+  // `transactions` -> `transaction`, `tds_working` -> `tds_working`.
+  // Keep unions explicit for safer call sites.
   validateIngestion: async (
-    ingestion_type: "transactions" | "ledger" | "traces",
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working",
     file: File,
     options?: Record<string, string | boolean>,
     onUploadProgress?: (percent: number) => void,
@@ -236,20 +305,25 @@ export const tdsApi = {
     ).data,
   deleteSavedTraces: async (params: { fy: string; ay: string; quarter: string; return_type: string }) =>
     (await api.delete("/compliance/tds/traces/saved", { params })).data,
-  getSavedTransactionOptions: async () => (await api.get("/compliance/tds/ingestion/transactions/saved/options")).data,
-  loadSavedTransactions: async (params?: { fy?: string; basis?: "accounting" | "invoice" }) =>
-    (await api.get("/compliance/tds/ingestion/transactions/saved", { params })).data,
-  getTransactionSaveSummary: async (rows: Record<string, unknown>[]) =>
-    (await api.post("/compliance/tds/ingestion/transactions/save-summary", { rows })).data,
-  deleteSavedTransactions: async (record_keys: string[]) =>
-    (await api.delete("/compliance/tds/ingestion/transactions/saved", { data: { record_keys } })).data,
+  getSavedTransactionOptions: async (ingestion_type: "transactions" | "tds_working" = "transactions") =>
+    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved/options`)).data,
+  loadSavedTransactions: async (
+    ingestion_type: "transactions" | "tds_working" = "transactions",
+    params?: { fy?: string; basis?: "accounting" | "invoice" },
+  ) => (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved`, { params })).data,
+  getTransactionSaveSummary: async (
+    ingestion_type: "transactions" | "tds_working" = "transactions",
+    rows: Record<string, unknown>[],
+  ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/save-summary`, { rows })).data,
+  deleteSavedTransactions: async (ingestion_type: "transactions" | "tds_working" = "transactions", record_keys: string[]) =>
+    (await api.delete(`/compliance/tds/ingestion/${ingestion_type}/saved`, { data: { record_keys } })).data,
   commitIngestion: async (
-    ingestion_type: "transactions" | "ledger" | "traces",
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working",
     upload_id: string,
     rows: Record<string, unknown>[],
     mode: "prompt" | "overwrite" | "append" = "prompt",
   ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/commit`, { upload_id, rows, mode })).data,
-  downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces") =>
+  downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces" | "tds_working") =>
     (await api.get(`/compliance/tds/ingestion/${ingestion_type}/template`, { responseType: "blob" })).data,
   listIgnoredLedger: async () => (await api.get("/compliance/tds/ingestion/ledger/ignored")).data,
   listMaster: async (
@@ -272,6 +346,8 @@ export const tdsApi = {
     area: "deductor" | "vendor" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
     rows: Record<string, unknown>[],
   ) => (await api.post(`/compliance/tds/masters/${area}/upload-commit`, { rows })).data,
+  downloadVendorTemplate: async () =>
+    (await api.get("/compliance/tds/masters/vendor/template", { responseType: "blob" })).data,
   downloadDeducteeTemplate: async () =>
     (await api.get("/compliance/tds/masters/deductee/template", { responseType: "blob" })).data,
   uploadDeducteeFile: async (file: File) => {

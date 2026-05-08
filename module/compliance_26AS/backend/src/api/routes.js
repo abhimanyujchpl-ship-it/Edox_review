@@ -266,9 +266,19 @@ router.post('/data-dock/books/save', (req, res) => {
   if (!draft) return res.status(404).json({ error: 'Upload draft not found' });
   const invalid = (draft.rows || []).filter((row) => !row._is_valid);
   if (invalid.length) return res.status(400).json({ error: 'Resolve validation errors before saving', invalid_rows: invalid.length });
+  const scopeClientId = String(req.body.clientId || draft.clientId || '');
+  const scopeClientYearId = String(req.body.clientYearId || draft.clientYearId || '');
+  const scopeFinancialYear = String(req.body.financial_year || '');
+  const scopeAssessmentYear = String(req.body.assessment_year || '');
+  const scopeEntityId = String(req.body.entity_id || '');
+  const scopeEntityName = String(req.body.entity_name || '');
   const saved = draft.rows.map((row) => createEntity({
-    clientId: req.body.clientId || draft.clientId || '',
-    clientYearId: req.body.clientYearId || draft.clientYearId || '',
+    clientId: scopeClientId,
+    clientYearId: scopeClientYearId,
+    entity_id: scopeEntityId,
+    entity_name: scopeEntityName,
+    financial_year: scopeFinancialYear,
+    assessment_year: scopeAssessmentYear,
     accounting_date: row.accounting_date,
     voucher_type: row.voucher_type,
     voucher_no: row.voucher_no,
@@ -291,13 +301,19 @@ router.post('/data-dock/books/save', (req, res) => {
     narration: row.narration
   }));
   db.booksDataEntries.push(...saved);
-  pushAudit(req.headers['x-user-id'] || 'system', 'BOOKS_DATA_SAVE', 'BooksData', draft.id, null, { saved: saved.length });
-  return res.status(201).json({ saved_count: saved.length });
+  pushAudit(req.headers['x-user-id'] || 'system', 'BOOKS_DATA_SAVE', 'BooksData', draft.id, null, {
+    saved: saved.length,
+    clientId: scopeClientId,
+    clientYearId: scopeClientYearId
+  });
+  return res.status(201).json({ saved_count: saved.length, clientId: scopeClientId, clientYearId: scopeClientYearId });
 });
 
 router.get('/data-dock/books/saved', (req, res) => {
   let rows = [...db.booksDataEntries];
   const q = req.query || {};
+  if (q.client_id) rows = rows.filter((x) => String(x.clientId || '') === String(q.client_id));
+  if (q.client_year_id) rows = rows.filter((x) => String(x.clientYearId || '') === String(q.client_year_id));
   if (q.from_date) rows = rows.filter((x) => String(x.accounting_date || '') >= String(q.from_date));
   if (q.to_date) rows = rows.filter((x) => String(x.accounting_date || '') <= String(q.to_date));
   if (q.party_name) rows = rows.filter((x) => String(x.party_name || '').toLowerCase().includes(String(q.party_name).toLowerCase()));
@@ -328,7 +344,12 @@ router.delete('/data-dock/books/saved/:id', (req, res) => {
 });
 
 router.get('/data-dock/books/export/:format', (req, res) => {
-  const rows = db.booksDataEntries;
+  const q = req.query || {};
+  const rows = db.booksDataEntries.filter((row) => {
+    if (q.client_id && String(row.clientId || '') !== String(q.client_id)) return false;
+    if (q.client_year_id && String(row.clientYearId || '') !== String(q.client_year_id)) return false;
+    return true;
+  });
   const header = BOOKS_COLUMNS;
   const csvRows = rows.map((row) => ([
     row.accounting_date, row.voucher_type, row.voucher_no, row.invoice_date, row.invoice_no, row.party_name, row.party_pan, row.party_tan,
@@ -367,7 +388,13 @@ router.post('/data-dock/26as/save', (req, res) => {
   try {
     return res.status(201).json(form26asZipService.savePreview({
       import_batch_id: req.body.import_batch_id,
-      duplicate_action: req.body.duplicate_action
+      duplicate_action: req.body.duplicate_action,
+      entity_id: req.body.entity_id,
+      entity_name: req.body.entity_name,
+      client_id: req.body.client_id,
+      client_year_id: req.body.client_year_id,
+      financial_year: req.body.financial_year,
+      assessment_year: req.body.assessment_year
     }, req.headers['x-user-id'] || 'system'));
   } catch (error) {
     return res.status(400).json({ error: error.message });

@@ -45,6 +45,7 @@ import {
 } from "./modules/compliance/pages/GstPages";
 import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
 import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
+import { CustomerMasterPage, VendorMasterPage } from "./modules/compliance/pages/MasterPages";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -188,6 +189,10 @@ function AppRoutes() {
         <Route path="tds" element={<Navigate to="landing" replace />} />
         <Route path="tds/workbench" element={<Navigate to="/module/compliance/tds/landing" replace />} />
         <Route path="tds/*" element={<TdsModulePage />} />
+        <Route path="master" element={<Navigate to="vendor" replace />} />
+        <Route path="master/vendor" element={<VendorMasterPage />} />
+        <Route path="master/customer" element={<CustomerMasterPage />} />
+        <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
         <Route index element={<Navigate to="gst/dashboard" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />

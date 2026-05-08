@@ -505,6 +505,7 @@ export const form26asZipService = {
       entity_id: payload.entity_id || '',
       entity_name: payload.entity_name || parsed.header.name_of_assessee || '',
       client_id: payload.client_id || '',
+      client_year_id: payload.client_year_id || '',
       pan: payload.pan || parsed.header.pan || '',
       financial_year: payload.financial_year || parsed.header.financial_year || '',
       assessment_year: payload.assessment_year || parsed.header.assessment_year || '',
@@ -526,9 +527,24 @@ export const form26asZipService = {
     pushAudit(actorId, 'FORM26AS_FILE_PARSED', 'Form26ASImportBatch', importBatchId, null, { records: parsed.summary.reduce((count, part) => count + part.record_count, 0) });
     return { import_batch_id: importBatchId, header: parsed.header, candidates, selected_file: selected, parts: parsed.parts, summary: parsed.summary, preview_rows: [...parsed.normalized.tds, ...parsed.normalized.tcs, ...parsed.normalized.defaults] };
   },
-  savePreview({ import_batch_id, duplicate_action }, actorId = 'system') {
+  savePreview({
+    import_batch_id,
+    duplicate_action,
+    entity_id,
+    entity_name,
+    client_id,
+    client_year_id,
+    financial_year,
+    assessment_year
+  }, actorId = 'system') {
     const batch = db.form26ASImportBatch.find((x) => x.import_batch_id === import_batch_id);
     if (!batch) throw new Error('Import batch not found');
+    if (entity_id !== undefined) batch.entity_id = entity_id;
+    if (entity_name !== undefined) batch.entity_name = entity_name;
+    if (client_id !== undefined) batch.client_id = client_id;
+    if (client_year_id !== undefined) batch.client_year_id = client_year_id;
+    if (financial_year !== undefined) batch.financial_year = financial_year;
+    if (assessment_year !== undefined) batch.assessment_year = assessment_year;
     const docs = db.form26ASDocument.find((x) => x.import_batch_id === import_batch_id);
     if (!docs) throw new Error('Parsed document not found');
     const parsed = parse26AS(docs.raw_text);
@@ -594,7 +610,7 @@ export const form26asZipService = {
     for (const row of parsed.normalized.tds) {
       if (skipSet.has(duplicateKey(row, batch))) continue;
       db.form26ASData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_type: 'ZIP Upload', source_file_name: batch.uploaded_file_name, import_batch_id, deductor_name: row.deductor_name, tan: row.tan, section_code: row.section_code,
         transaction_date: row.transaction_date, booking_status: row.booking_status, booking_date: row.booking_date, remarks: row.remarks,
         amount_paid_or_credited: row.amount_paid_or_credited, tds_deducted: row.tds_deducted, tds_deposited: row.tds_deposited, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
@@ -603,7 +619,7 @@ export const form26asZipService = {
     for (const row of parsed.normalized.tcs) {
       if (skipSet.has(duplicateKey({ ...row, amount: row.amount_paid_or_debited, tax_value: row.tax_collected }, batch))) continue;
       db.form26ASTCSData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_type: 'ZIP Upload', source_file_name: batch.uploaded_file_name, import_batch_id, collector_name: row.collector_name, tan: row.tan, section_code: row.section_code,
         transaction_date: row.transaction_date, booking_status: row.booking_status, booking_date: row.booking_date, remarks: row.remarks,
         amount_paid_or_debited: row.amount_paid_or_debited, tax_collected: row.tax_collected, tcs_deposited: row.tcs_deposited, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
@@ -611,7 +627,7 @@ export const form26asZipService = {
     }
     for (const row of parsed.normalized.defaults) {
       db.form26ASDefaultData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_file_name: batch.uploaded_file_name, import_batch_id, tan: row.tan, ...row, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       }));
     }

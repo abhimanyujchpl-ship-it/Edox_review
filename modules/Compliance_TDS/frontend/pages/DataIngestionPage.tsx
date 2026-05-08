@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 
-type IngestionType = "transactions" | "ledger" | "traces";
+type IngestionType = "transactions" | "ledger" | "traces" | "tds_working";
 type ValidateResponse = {
   upload_id: string;
   total_rows: number;
@@ -40,6 +40,11 @@ type TxSaveSummaryItem = {
   new_data: Record<string, unknown>;
 };
 
+type TxPreviewRow = Record<string, unknown> & {
+  __row_id: string;
+  __row_deleted?: boolean;
+};
+
 const TX_SAVE_SUMMARY_CATEGORY_META: Record<TxSaveSummaryCategory, { label: string; card: string; chip: string; row: string }> = {
   new: {
     label: "New",
@@ -71,6 +76,7 @@ const tabs: Array<{ key: IngestionType; label: string; hint: string }> = [
   { key: "transactions", label: "Transaction Upload", hint: "CSV/Excel with section and category checks" },
   { key: "ledger", label: "Ledger Upload", hint: "Classifies Opening, Deduction, Payment, Transfer, Others" },
   { key: "traces", label: "TRACES Upload", hint: "Upload -> Parse -> Preview -> Save with structured view" },
+  { key: "tds_working", label: "TDS Working", hint: "Same upload flow as Transaction Upload" },
 ];
 
 const deductorColumns: Array<{ key: string; label: string }> = [
@@ -142,6 +148,54 @@ const transactionDefaultColumns = [
   "narration",
   "status",
 ];
+const txTemplateHeaders = [
+  "Accounting date",
+  "Vch typ",
+  "vch no",
+  "Invoice date",
+  "Invoice no",
+  "Party name",
+  "Party PAN",
+  "Party TAN",
+  "Party A/cs Classification",
+  "Party - Head Classification",
+  "Books Ledger Name",
+  "Expense A/cs Classification",
+  "Expense - Head Classification",
+  "taxable value",
+  "gst amount",
+  "other",
+  "Total invoice amount",
+  "TDS Payable amount",
+  "TDS Receivable amount",
+  "narration",
+];
+const txInternalKeys = new Set(["__row_id", "__row_deleted"]);
+const txCanonicalToTemplate: Record<string, string> = {
+  accounting_date: "Accounting date",
+  vch_typ: "Vch typ",
+  voucher_no: "vch no",
+  invoice_date: "Invoice date",
+  invoice_no: "Invoice no",
+  party_name: "Party name",
+  party_pan: "Party PAN",
+  party_tan: "Party TAN",
+  party_acs_classification: "Party A/cs Classification",
+  party_head_classification: "Party - Head Classification",
+  books_ledger_name: "Books Ledger Name",
+  expense_acs_classification: "Expense A/cs Classification",
+  expense_head_classification: "Expense - Head Classification",
+  taxable_value: "taxable value",
+  gst_amount: "gst amount",
+  other: "other",
+  total_invoice_amount: "Total invoice amount",
+  tds_payable_amount: "TDS Payable amount",
+  tds_receivable_amount: "TDS Receivable amount",
+  narration: "narration",
+};
+const txTemplateToCanonical: Record<string, string> = Object.fromEntries(
+  Object.entries(txCanonicalToTemplate).map(([canonical, template]) => [template, canonical]),
+);
 const txColumnLabels: Record<string, string> = {
   accounting_date: "Accounting date",
   vch_typ: "Vch typ",
@@ -165,6 +219,69 @@ const txColumnLabels: Record<string, string> = {
   narration: "narration",
   status: "status",
 };
+
+function hasValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "number") return Number.isFinite(value);
+  return String(value).trim().length > 0;
+}
+
+function normalizeTxRowShape(row: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = { ...(row || {}) };
+  Object.entries(txCanonicalToTemplate).forEach(([canonicalKey, templateKey]) => {
+    const canonicalValue = normalized[canonicalKey];
+    const templateValue = normalized[templateKey];
+    const resolved = hasValue(canonicalValue) ? canonicalValue : templateValue;
+    if (resolved !== undefined) {
+      normalized[canonicalKey] = resolved;
+      normalized[templateKey] = resolved;
+    }
+  });
+  if (!hasValue(normalized.amount)) normalized.amount = normalized.taxable_value ?? normalized["taxable value"] ?? 0;
+  if (!hasValue(normalized.books_tds)) normalized.books_tds = normalized.tds_payable_amount ?? normalized["TDS Payable amount"] ?? 0;
+  return normalized;
+}
+
+function syncTxAliasField(row: Record<string, unknown>, key: string, value: unknown): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(row || {}), [key]: value };
+  const canonicalKey = txTemplateToCanonical[key] || key;
+  next[canonicalKey] = value;
+  const templateKey = txCanonicalToTemplate[canonicalKey];
+  if (templateKey) next[templateKey] = value;
+  return next;
+}
+
+function toNumber(value: unknown): number {
+  const text = String(value ?? "").replace(/,/g, "").trim();
+  const num = Number(text);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function createTxRowId(row: Record<string, unknown>, index: number): string {
+  const key = String(row.record_key || row.voucher_no || row["vch no"] || row.id || `row-${index + 1}`);
+  return `tx-${index + 1}-${key}`;
+}
+
+function withTxUiRows(rows: Record<string, unknown>[]): TxPreviewRow[] {
+  return (rows || []).map((row, index) => {
+    const normalized = normalizeTxRowShape(row || {});
+    const existing = String((row as any)?.__row_id || "").trim();
+    return {
+      ...normalized,
+      __row_id: existing || createTxRowId(row || {}, index),
+      __row_deleted: Boolean((row as any)?.__row_deleted),
+    } as TxPreviewRow;
+  });
+}
+
+function stripTxUiRow(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  Object.entries(row || {}).forEach(([k, v]) => {
+    if (txInternalKeys.has(k)) return;
+    out[k] = v;
+  });
+  return normalizeTxRowShape(out);
+}
 
 export default function DataIngestionPage() {
   const normalizeFilterValue = (v: unknown): string => String(v ?? "").trim();
@@ -218,7 +335,16 @@ export default function DataIngestionPage() {
   const [txSummaryPage, setTxSummaryPage] = useState(1);
   const [txSummaryPageSize, setTxSummaryPageSize] = useState(10);
   const [txDuplicateSaveMode, setTxDuplicateSaveMode] = useState<"overwrite" | "append">("overwrite");
+  const [txSummarySourceRows, setTxSummarySourceRows] = useState<TxPreviewRow[]>([]);
+  const [txRowEditing, setTxRowEditing] = useState<Record<string, boolean>>({});
+  const [txRowDrafts, setTxRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [txRowBaselines, setTxRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
   const txPageSize = 25;
+  const isTracesMode = active === "traces";
+  const isLedgerMode = active === "ledger";
+  const isTransactionMode = active === "transactions" || active === "tds_working";
+  const ingestionApiType: "transactions" | "ledger" | "traces" | "tds_working" = active;
+  const transactionIngestionType: "transactions" | "tds_working" = active === "tds_working" ? "tds_working" : "transactions";
 
   const fyToAy = (fy: string): string => {
     const m = /^(\d{4})-(\d{2})$/.exec((fy || "").trim());
@@ -379,8 +505,8 @@ export default function DataIngestionPage() {
   }, [filterPopup, filterSearch, challanRows, deducteeRows, previewRows]);
 
   const txRows = useMemo(() => {
-    if (active !== "transactions") return [];
-    const rows = (previewRows || []) as any[];
+    if (!isTransactionMode) return [];
+    const rows = (previewRows || []) as TxPreviewRow[];
     const filtered = rows.filter((r) => {
       if (txSearch && !JSON.stringify(r).toLowerCase().includes(txSearch.toLowerCase())) return false;
       for (const [k, selected] of Object.entries(txFilters)) {
@@ -395,23 +521,27 @@ export default function DataIngestionPage() {
       const bv = String(b?.[txSortBy] ?? "");
       return txSortDir === "asc" ? av.localeCompare(bv, undefined, { numeric: true }) : bv.localeCompare(av, undefined, { numeric: true });
     });
-  }, [active, previewRows, txSearch, txSortBy, txSortDir, txFilters]);
+  }, [isTransactionMode, previewRows, txSearch, txSortBy, txSortDir, txFilters]);
 
   const txColumns = useMemo(() => {
     const first = txRows[0] || {};
-    const preferred = transactionDefaultColumns;
-    const keys = Object.keys(first);
-    const merged = [...preferred.filter((k) => keys.includes(k)), ...keys.filter((k) => !preferred.includes(k))];
-    return merged.length ? merged : transactionDefaultColumns;
+    const keys = Object.keys(first).filter((k) => !txInternalKeys.has(k));
+    if (!keys.length) return transactionDefaultColumns;
+    const templateColumns = txTemplateHeaders.filter((header) => keys.includes(header));
+    if (templateColumns.length >= Math.min(8, txTemplateHeaders.length)) {
+      const tail = keys.filter((k) => !templateColumns.includes(k) && (k === "status" || k === "errors"));
+      return [...templateColumns, ...tail];
+    }
+    return keys;
   }, [txRows]);
 
   const txPagedRows = useMemo(() => txRows.slice((txPage - 1) * txPageSize, txPage * txPageSize), [txRows, txPage]);
   const txTotals = useMemo(
     () => ({
-      amount: txRows.reduce((s, r: any) => s + Number(r?.amount || 0), 0),
-      booksTds: txRows.reduce((s, r: any) => s + Number(r?.books_tds || 0), 0),
-      valid: txRows.filter((r: any) => String(r?.status || "") === "valid").length,
-      invalid: txRows.filter((r: any) => String(r?.status || "") === "invalid").length,
+      amount: txRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.amount ?? r?.["taxable value"] ?? r?.taxable_value)), 0),
+      booksTds: txRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.books_tds ?? r?.["TDS Payable amount"] ?? r?.tds_payable_amount)), 0),
+      valid: txRows.filter((r: any) => !r?.__row_deleted && String(r?.status || "") === "valid").length,
+      invalid: txRows.filter((r: any) => !r?.__row_deleted && String(r?.status || "") === "invalid").length,
     }),
     [txRows],
   );
@@ -473,8 +603,8 @@ export default function DataIngestionPage() {
     setProgress(5);
     setMessage("");
     try {
-      const response = (await tdsApi.validateIngestion(active, file, {}, setProgress)) as ValidateResponse;
-      if (active === "transactions") {
+      const response = (await tdsApi.validateIngestion(ingestionApiType, file, {}, setProgress)) as ValidateResponse;
+      if (isTransactionMode) {
         const allErrors = response.errors || [];
         const filteredErrors = allErrors.filter((err) => {
           const code = String(err?.error_code || "").toUpperCase();
@@ -504,13 +634,16 @@ export default function DataIngestionPage() {
           invalid_rows: invalidRows,
           error_count: filteredErrors.length,
         });
-        setPreviewRows(normalizedRows);
+        setPreviewRows(withTxUiRows(normalizedRows));
+        setTxRowEditing({});
+        setTxRowDrafts({});
+        setTxRowBaselines({});
       } else {
         setValidation(response);
         setPreviewRows(response.preview_rows || []);
       }
       setStructuredData(response.structured_data || null);
-      if (active === "ledger") setIgnoredCount((response.ignored_rows || []).length);
+      if (isLedgerMode) setIgnoredCount((response.ignored_rows || []).length);
       setProgress(100);
     } catch (error: any) {
       const detail = error?.response?.data?.detail;
@@ -571,6 +704,52 @@ export default function DataIngestionPage() {
     link.click();
     link.parentNode?.removeChild(link);
     window.URL.revokeObjectURL(url);
+  };
+
+  const extractApiErrorMessage = async (error: any, fallback: string): Promise<string> => {
+    const detail = error?.response?.data?.detail;
+    if (typeof detail === "string" && detail.trim()) return detail;
+    if (detail) return JSON.stringify(detail);
+    const payload = error?.response?.data;
+    if (payload instanceof Blob) {
+      try {
+        const text = await payload.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text);
+            const parsedDetail = parsed?.detail ?? parsed?.message ?? parsed;
+            if (typeof parsedDetail === "string" && parsedDetail.trim()) return parsedDetail;
+            return JSON.stringify(parsedDetail);
+          } catch {
+            return text;
+          }
+        }
+      } catch {
+        // no-op
+      }
+    }
+    return error?.message || fallback;
+  };
+
+  const downloadTemplateFile = async () => {
+    const templateName = `tds_${active}_template.xlsx`;
+    const templateTypes: Array<"transactions" | "ledger" | "traces" | "tds_working"> =
+      active === "tds_working" ? ["tds_working", "transactions"] : [ingestionApiType];
+    let lastError: any = null;
+    for (const templateType of templateTypes) {
+      try {
+        const blob = await tdsApi.downloadTemplate(templateType);
+        downloadBlob(blob, templateName);
+        if (templateType !== ingestionApiType) {
+          setMessage("TDS Working template endpoint is unavailable in current backend. Downloaded transaction template as fallback.");
+        }
+        return;
+      } catch (error: any) {
+        lastError = error;
+      }
+    }
+    const msg = await extractApiErrorMessage(lastError, "Template download failed.");
+    setMessage(msg);
   };
 
   const saveParsedTraces = async (mode: "prompt" | "overwrite" | "append" | unknown = "prompt") => {
@@ -722,15 +901,15 @@ export default function DataIngestionPage() {
     const name = picked.name.toLowerCase();
     const validForTraces = name.endsWith(".tds");
     const validForNonTraces = name.endsWith(".csv") || name.endsWith(".xlsx") || name.endsWith(".xls");
-    if ((active === "traces" && !validForTraces) || (active !== "traces" && !validForNonTraces)) {
-      setMessage(active === "traces" ? "Only .tds files are allowed." : "Only .csv/.xlsx/.xls files are allowed.");
+    if ((isTracesMode && !validForTraces) || (!isTracesMode && !validForNonTraces)) {
+      setMessage(isTracesMode ? "Only .tds files are allowed." : "Only .csv/.xlsx/.xls files are allowed.");
       return;
     }
     setFile(picked);
   };
 
   useEffect(() => {
-    if (active !== "traces") return;
+    if (!isTracesMode) return;
     (async () => {
       try {
         const options = await tdsApi.getSavedTracesOptions();
@@ -744,19 +923,19 @@ export default function DataIngestionPage() {
         // keep UI usable even if options endpoint fails
       }
     })();
-  }, [active]);
+  }, [isTracesMode]);
 
   useEffect(() => {
-    if (active !== "transactions") return;
+    if (!isTransactionMode) return;
     (async () => {
       try {
-        const options = await tdsApi.getSavedTransactionOptions();
+        const options = await tdsApi.getSavedTransactionOptions(transactionIngestionType);
         setTxFyOptions(options?.fy || []);
       } catch {
         // keep page usable
       }
     })();
-  }, [active]);
+  }, [isTransactionMode, transactionIngestionType]);
   useEffect(() => {
     if (txSummaryPage !== txSummarySafePage) setTxSummaryPage(txSummarySafePage);
   }, [txSummaryPage, txSummarySafePage]);
@@ -777,16 +956,19 @@ export default function DataIngestionPage() {
       setMessage("Please validate an upload first, then save to database.");
       return null;
     }
-    if (!rowsToSave.length) {
+    const preparedRows = (rowsToSave || [])
+      .filter((row) => !Boolean((row as any)?.__row_deleted))
+      .map((row) => stripTxUiRow(row));
+    if (!preparedRows.length) {
       setMessage("No preview rows available to save.");
       return null;
     }
     setSaving(true);
     setMessage("");
     try {
-      const response = await tdsApi.commitIngestion(active, validation.upload_id, rowsToSave, mode);
+      const response = await tdsApi.commitIngestion(ingestionApiType, validation.upload_id, preparedRows, mode);
       setMessage(`Saved. Inserted ${response.inserted}, skipped ${response.skipped}.`);
-      if (active === "ledger") {
+      if (isLedgerMode) {
         const ignored = await tdsApi.listIgnoredLedger();
         setIgnoredCount(ignored.count || 0);
       }
@@ -804,15 +986,17 @@ export default function DataIngestionPage() {
       setMessage("Please validate an upload first, then open save summary.");
       return;
     }
-    if (!previewRows.length) {
+    const activeRows = (previewRows as TxPreviewRow[]).filter((row) => !row.__row_deleted);
+    if (!activeRows.length) {
       setMessage("No preview rows available to summarize.");
       return;
     }
     try {
       setTxSummarySubmitting(true);
       setMessage("");
-      const res = await tdsApi.getTransactionSaveSummary(previewRows);
+      const res = await tdsApi.getTransactionSaveSummary(transactionIngestionType, activeRows.map((row) => stripTxUiRow(row)));
       const items = (res?.items || []) as TxSaveSummaryItem[];
+      setTxSummarySourceRows(activeRows);
       setTxSummaryItems(items);
       setTxSummaryFailures({});
       setTxSummarySearch("");
@@ -855,13 +1039,78 @@ export default function DataIngestionPage() {
     });
   };
 
+  const startTxRowEdit = (rowId: string) => {
+    const source = (previewRows as TxPreviewRow[]).find((row) => row.__row_id === rowId);
+    if (!source || source.__row_deleted) return;
+    const baseline = stripTxUiRow(source);
+    setTxRowEditing((prev) => ({ ...prev, [rowId]: true }));
+    setTxRowBaselines((prev) => ({ ...prev, [rowId]: baseline }));
+    setTxRowDrafts((prev) => ({ ...prev, [rowId]: { ...baseline } }));
+  };
+
+  const updateTxRowDraft = (rowId: string, key: string, value: string) => {
+    setTxRowDrafts((prev) => {
+      const base = prev[rowId] || {};
+      return { ...prev, [rowId]: syncTxAliasField(base, key, value) };
+    });
+  };
+
+  const cancelTxRowEdit = (rowId: string) => {
+    setTxRowEditing((prev) => ({ ...prev, [rowId]: false }));
+    setTxRowDrafts((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    setTxRowBaselines((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+  };
+
+  const commitTxRowEdit = (rowId: string) => {
+    const draft = txRowDrafts[rowId];
+    if (!draft) {
+      cancelTxRowEdit(rowId);
+      return;
+    }
+    setPreviewRows((prev) =>
+      (prev as TxPreviewRow[]).map((row) =>
+        row.__row_id === rowId
+          ? ({
+              ...row,
+              ...draft,
+            } as TxPreviewRow)
+          : row,
+      ),
+    );
+    cancelTxRowEdit(rowId);
+  };
+
+  const toggleTxRowDelete = (rowId: string) => {
+    setPreviewRows((prev) =>
+      (prev as TxPreviewRow[]).map((row) =>
+        row.__row_id === rowId
+          ? ({
+              ...row,
+              __row_deleted: !row.__row_deleted,
+            } as TxPreviewRow)
+          : row,
+      ),
+    );
+    if (txRowEditing[rowId]) {
+      cancelTxRowEdit(rowId);
+    }
+  };
+
   const confirmTransactionSaveSelected = async () => {
     const selected = txSummaryItems.filter((item) => txSummarySelection[item.local_id] && item.saveable);
     if (!selected.length || txSummarySubmitting) return;
     if (!window.confirm(`Confirm save for ${selected.length} selected valid transaction row(s)?`)) return;
 
     const selectedKeys = new Set(selected.map((x) => x.local_id));
-    const rowsToSave = previewRows.filter((_, index) => {
+    const rowsToSave = txSummarySourceRows.filter((_, index) => {
       const item = txSummaryItems[index];
       return item ? selectedKeys.has(item.local_id) : false;
     });
@@ -875,6 +1124,7 @@ export default function DataIngestionPage() {
       if (response) {
         setTxSummaryOpen(false);
         setTxSummarySelection({});
+        setTxSummarySourceRows([]);
       }
     } catch (error: any) {
       setMessage(error?.response?.data?.detail || error?.message || "Save failed.");
@@ -885,39 +1135,64 @@ export default function DataIngestionPage() {
 
   const loadSavedTransactions = async () => {
     try {
-      const data = await tdsApi.loadSavedTransactions({ fy: txFy || undefined, basis: txBasis });
-      setPreviewRows(data?.rows || []);
-      setValidation(null);
+      const modeLabel = transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
+      const data = await tdsApi.loadSavedTransactions(transactionIngestionType, { fy: txFy || undefined, basis: txBasis });
+      const loadedRows = withTxUiRows(data?.rows || []);
+      setPreviewRows(loadedRows);
+      if (loadedRows.length) {
+        const invalidRows = loadedRows.filter((row: any) => String(row?.status || "").trim().toLowerCase() === "invalid").length;
+        const totalRows = loadedRows.length;
+        const validRows = totalRows - invalidRows;
+        const syntheticUploadId = `saved-${transactionIngestionType}-${Date.now()}`;
+        setValidation({
+          upload_id: syntheticUploadId,
+          total_rows: totalRows,
+          valid_rows: validRows,
+          invalid_rows: invalidRows,
+          error_count: invalidRows,
+          preview_rows: loadedRows.map((row) => stripTxUiRow(row)),
+          errors: [],
+        });
+      } else {
+        setValidation(null);
+      }
+      setTxRowEditing({});
+      setTxRowDrafts({});
+      setTxRowBaselines({});
       setTxLoadedKeys((data?.rows || []).map((x: any) => String(x?.record_key || x?.voucher_no || "")).filter(Boolean));
       if (data?.found) {
-        setMessage(`Loaded saved transaction data (FY/Tax Year=${txFy || "ALL"}, basis=${txBasis}). Rows: ${data?.count || 0}.`);
+        setMessage(`Loaded saved ${modeLabel} data (FY/Tax Year=${txFy || "ALL"}, basis=${txBasis}). Rows: ${data?.count || 0}.`);
       } else {
-        setMessage(txFy ? "Data not found for selected FY/Tax Year and basis." : "No saved transaction data found.");
+        setMessage(txFy ? "Data not found for selected FY/Tax Year and basis." : `No saved ${modeLabel} data found.`);
       }
     } catch (error: any) {
-      setMessage(error?.response?.data?.detail || "Failed to load saved transaction data.");
+      setMessage(error?.response?.data?.detail || "Failed to load saved data.");
     }
   };
 
   const deleteLoadedTransactions = async () => {
     if (!txLoadedKeys.length) {
-      setMessage("Load saved transaction data first, then delete viewed data.");
+      setMessage("Load saved data first, then delete viewed data.");
       return;
     }
     try {
-      const resp = await tdsApi.deleteSavedTransactions(txLoadedKeys);
-      setMessage(`Deleted viewed transaction rows: ${resp?.deleted || 0}.`);
+      const modeLabel = transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
+      const resp = await tdsApi.deleteSavedTransactions(transactionIngestionType, txLoadedKeys);
+      setMessage(`Deleted viewed ${modeLabel} rows: ${resp?.deleted || 0}.`);
       setPreviewRows([]);
+      setTxRowEditing({});
+      setTxRowDrafts({});
+      setTxRowBaselines({});
       setTxLoadedKeys([]);
     } catch (error: any) {
-      setMessage(error?.response?.data?.detail || "Failed to delete viewed transaction data.");
+      setMessage(error?.response?.data?.detail || "Failed to delete viewed data.");
     }
   };
 
   return (
     <div className="space-y-4">
       <PageCard title="Data Ingestion" subtitle="Upload, validate, preview, correct, and save TDS ingestion files">
-        <div className="grid gap-2 md:grid-cols-3">
+        <div className="grid gap-2 md:grid-cols-4">
           {tabs.map((tab) => (
             <button
               key={tab.key}
@@ -925,12 +1200,16 @@ export default function DataIngestionPage() {
                 setActive(tab.key);
                 setValidation(null);
                 setPreviewRows([]);
+                setTxRowEditing({});
+                setTxRowDrafts({});
+                setTxRowBaselines({});
                 setStructuredData(null);
                 setMessage("");
                 setProgress(0);
                 setTxSummaryOpen(false);
                 setTxSummaryItems([]);
                 setTxSummarySelection({});
+                setTxSummarySourceRows([]);
               }}
               className={`rounded-xl border p-3 text-left transition-all duration-200 ${
                 active === tab.key ? "border-cyan-400 bg-cyan-50 shadow-sm" : "border-slate-200 hover:border-cyan-200 hover:bg-slate-50"
@@ -952,15 +1231,15 @@ export default function DataIngestionPage() {
             <input
               type="file"
               className="hidden"
-              accept={active === "traces" ? ".tds,text/plain" : ".csv,.xlsx,.xls"}
+              accept={isTracesMode ? ".tds,text/plain" : ".csv,.xlsx,.xls"}
               onChange={(e) => {
                 const picked = e.target.files?.[0] || null;
                 if (picked) {
                   const name = picked.name.toLowerCase();
                   const validForTraces = name.endsWith(".tds");
                   const validForNonTraces = name.endsWith(".csv") || name.endsWith(".xlsx") || name.endsWith(".xls");
-                  if ((active === "traces" && !validForTraces) || (active !== "traces" && !validForNonTraces)) {
-                    setMessage(active === "traces" ? "Only .tds files are allowed." : "Only .csv/.xlsx/.xls files are allowed.");
+                  if ((isTracesMode && !validForTraces) || (!isTracesMode && !validForNonTraces)) {
+                    setMessage(isTracesMode ? "Only .tds files are allowed." : "Only .csv/.xlsx/.xls files are allowed.");
                     return;
                   }
                 }
@@ -969,28 +1248,19 @@ export default function DataIngestionPage() {
             />
             <span>{file ? file.name : "Choose file"}</span>
             <p className="mt-1 text-xs text-slate-500">
-              {active === "traces" ? "Drag and drop .tds file here" : "Drag and drop .csv/.xlsx/.xls file here"}
+              {isTracesMode ? "Drag and drop .tds file here" : "Drag and drop .csv/.xlsx/.xls file here"}
             </p>
           </label>
           <button onClick={runValidation} disabled={uploading || !file} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">
             {uploading ? "Validating..." : "Validate Upload"}
           </button>
           <button
-            onClick={async () => {
-              try {
-                const blob = await tdsApi.downloadTemplate(active);
-                downloadBlob(blob, `tds_${active}_template.xlsx`);
-              } catch (error: any) {
-                const detail = error?.response?.data?.detail;
-                const msg = typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : "Template download failed.";
-                setMessage(msg);
-              }
-            }}
+            onClick={() => void downloadTemplateFile()}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700"
           >
             Download Template
           </button>
-          {active === "traces" && (
+          {isTracesMode && (
             <>
               <button onClick={parseTraces} disabled={uploading || !file} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-40">
                 Parse TRACES
@@ -1006,15 +1276,15 @@ export default function DataIngestionPage() {
               </button>
             </>
           )}
-          {active !== "transactions" && (
+          {!isTransactionMode && (
             <button onClick={() => void saveRows()} disabled={saving || !validation?.upload_id} className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">
               Commit Valid Rows
             </button>
           )}
-          {active === "ledger" && <StatusPill tone="amber" label={`Ignored entries: ${ignoredCount}`} />}
+          {isLedgerMode && <StatusPill tone="amber" label={`Ignored entries: ${ignoredCount}`} />}
         </div>
 
-        {active === "traces" && (
+        {isTracesMode && (
           <div className="mt-3 grid gap-2 md:grid-cols-4">
             <select
               value={meta.fy}
@@ -1044,7 +1314,7 @@ export default function DataIngestionPage() {
             <button onClick={deleteSaved} className="rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700">Delete Loaded Data</button>
           </div>
         )}
-        {active === "transactions" && (
+        {isTransactionMode && (
           <div className="mt-3 grid gap-2 md:grid-cols-3">
             <select value={txFy} onChange={(e) => setTxFy(e.target.value)} className="rounded border border-slate-300 px-2 py-1 text-sm">
               <option value="">FY / Tax Year (All)</option>
@@ -1068,7 +1338,7 @@ export default function DataIngestionPage() {
         {message && <p className="mt-3 text-sm text-slate-700">{typeof message === "string" ? message : JSON.stringify(message)}</p>}
       </PageCard>
 
-      {active === "traces" && (
+      {isTracesMode && (
         <PageCard title="TRACES Summary" subtitle="Live parsed summary and structured preview">
           <div className="mb-3 flex flex-wrap gap-2 text-xs">
             <StatusPill tone="emerald" label={`Challans: ${tracesSummary.challans}`} />
@@ -1161,8 +1431,8 @@ export default function DataIngestionPage() {
           )}
         </PageCard>
       )}
-      {active === "transactions" && (
-        <PageCard title="Transactions Preview" subtitle="Books-style upload preview table">
+      {isTransactionMode && (
+        <PageCard title={active === "tds_working" ? "TDS Working Preview" : "Transactions Preview"} subtitle="Books-style upload preview table">
           {validation && (
             <div className="mb-3 flex flex-wrap gap-2 text-xs">
               <StatusPill tone="slate" label={`Total Rows: ${validation.total_rows || 0}`} />
@@ -1172,7 +1442,7 @@ export default function DataIngestionPage() {
             </div>
           )}
           <div className="mb-3 flex flex-wrap gap-2 text-xs">
-            <StatusPill tone="slate" label={`Rows: ${txRows.length}`} />
+            <StatusPill tone="slate" label={`Rows: ${txRows.filter((r: any) => !r?.__row_deleted).length}`} />
             <StatusPill tone="emerald" label={`Valid: ${txTotals.valid}`} />
             <StatusPill tone="rose" label={`Invalid: ${txTotals.invalid}`} />
             <StatusPill tone="amber" label={`Amount: ${txTotals.amount.toFixed(2)}`} />
@@ -1202,20 +1472,59 @@ export default function DataIngestionPage() {
                         </button>
                       </th>
                     ))}
+                    <th className="px-2 py-2 text-left">Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {txPagedRows.map((r: any, i) => (
-                    <tr key={`tx-${i}`} className={String(r?.status || "") === "invalid" ? "bg-rose-50" : "bg-white"}>
-                      {txColumns.map((c) => <td key={c} className="border-t border-slate-100 px-2 py-1">{String(r?.[c] ?? "")}</td>)}
-                    </tr>
-                  ))}
+                  {txPagedRows.map((r: any, i) => {
+                    const rowId = String(r?.__row_id || `tx-${i}`);
+                    const isDeleted = Boolean(r?.__row_deleted);
+                    const isEditing = Boolean(txRowEditing[rowId]) && !isDeleted;
+                    const draft = txRowDrafts[rowId] || {};
+                    return (
+                      <tr key={rowId} className={`${String(r?.status || "") === "invalid" ? "bg-rose-50" : "bg-white"} ${isDeleted ? "opacity-60" : ""}`}>
+                        {txColumns.map((c) => (
+                          <td key={`${rowId}-${c}`} className="border-t border-slate-100 px-2 py-1">
+                            {isEditing ? (
+                              <input
+                                value={String(draft?.[c] ?? r?.[c] ?? "")}
+                                onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                              />
+                            ) : (
+                              String(r?.[c] ?? "")
+                            )}
+                          </td>
+                        ))}
+                        <td className="border-t border-slate-100 px-2 py-1">
+                          <div className="flex items-center gap-2">
+                            {isDeleted ? (
+                              <>
+                                <span className="text-[11px] text-slate-500">Deleted</span>
+                                <button onClick={() => toggleTxRowDelete(rowId)} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Undo Delete</button>
+                              </>
+                            ) : isEditing ? (
+                              <>
+                                <button onClick={() => commitTxRowEdit(rowId)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">Done</button>
+                                <button onClick={() => cancelTxRowEdit(rowId)} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">Cancel</button>
+                              </>
+                            ) : (
+                              <>
+                                <button onClick={() => startTxRowEdit(rowId)} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
+                                <button onClick={() => toggleTxRowDelete(rowId)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">Delete</button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
             <div className="rounded border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-sm text-slate-600">
-              No transaction rows to preview yet. Upload a populated transaction file or use <strong>Download Template</strong> first.
+              No rows to preview yet. Upload a populated file or use <strong>Download Template</strong> first.
             </div>
           )}
           {Boolean(validation?.errors?.length) && (
@@ -1324,7 +1633,7 @@ export default function DataIngestionPage() {
         <div className="fixed inset-0 z-[90] bg-black/45 p-1 sm:p-2">
           <div className="mx-auto flex h-[calc(100vh-8px)] w-[calc(100vw-8px)] max-w-none flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:h-[calc(100vh-16px)] sm:w-[calc(100vw-16px)]">
             <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 p-4">
-              <h4 className="text-lg font-semibold text-slate-900">Transaction Save Summary</h4>
+              <h4 className="text-lg font-semibold text-slate-900">{active === "tds_working" ? "TDS Working Save Summary" : "Transaction Save Summary"}</h4>
               <p className="mt-1 text-xs text-slate-500">Confirm Save will process only selected valid items.</p>
             </div>
             <div className="flex-1 overflow-auto p-4 md:p-5">

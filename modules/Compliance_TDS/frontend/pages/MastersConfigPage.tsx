@@ -316,6 +316,18 @@ function normalizeKeywordCsv(value: string): string {
   return keywordCsvToList(value).join(", ");
 }
 
+function mergeKeywordCsv(baseCsv: string, incomingCsv: string): string {
+  const merged = keywordCsvToList(baseCsv);
+  const seen = new Set(merged.map((item) => item.toLowerCase()));
+  keywordCsvToList(incomingCsv).forEach((item) => {
+    const key = item.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(item);
+  });
+  return merged.join(", ");
+}
+
 function normalizeKeywordStatus(value: unknown): "active" | "inactive" | "deleted" {
   const normalized = String(value || "").trim().toLowerCase();
   if (normalized === "inactive") return "inactive";
@@ -408,6 +420,7 @@ export default function MastersConfigPage() {
   const [keywordEditableRows, setKeywordEditableRows] = useState<KeywordEditableRow[]>([]);
   const [keywordNatureOptions, setKeywordNatureOptions] = useState<string[]>([]);
   const [keywordSaving, setKeywordSaving] = useState(false);
+  const [keywordInputDrafts, setKeywordInputDrafts] = useState<Record<string, string>>({});
 
   async function loadData() {
     setLoading(true);
@@ -420,30 +433,7 @@ export default function MastersConfigPage() {
       }
       if (area === "keyword") {
         const res = await tdsApi.listMaster("keyword", { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
-        const keywordRows = res.rows || [];
-        if (keywordRows.length) {
-          setRows(keywordRows);
-        } else {
-          const legacy = await tdsApi.listMaster("applicability", { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
-          const legacyRows = (legacy.rows || []).map((row: RecordRow) => {
-            const nature = pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"], "");
-            const keywords = pick(row.payload, ["keywords", "keyword_set", "nature_keywords", "keyword"], "");
-            const financialYear = pick(row.payload, ["financial_year", "financialYear"], selectedYear);
-            return {
-              ...row,
-              record_key: row.record_key || `legacy-${slugifyKey(`${financialYear}-${nature}`)}`,
-              payload: {
-                nature_of_transaction: nature,
-                keywords,
-                financial_year: financialYear,
-              },
-            };
-          });
-          setRows(legacyRows);
-          if (legacyRows.length) {
-            setMessage("Loaded keyword mappings from applicability fallback. Save once to move them to Keyword master.");
-          }
-        }
+        setRows(res.rows || []);
         return;
       }
       const res = await tdsApi.listMaster(area, { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
@@ -747,6 +737,7 @@ export default function MastersConfigPage() {
         } as KeywordEditableRow;
       });
     setKeywordEditableRows(mapped);
+    setKeywordInputDrafts({});
   }, [active, rows, selectedYear]);
 
   useEffect(() => {
@@ -755,13 +746,13 @@ export default function MastersConfigPage() {
 
     async function loadKeywordNatureOptions() {
       try {
-        const res = await tdsApi.listMaster("applicability", { entity_id: entity.entityId || undefined });
+        const res = await tdsApi.listMaster("keyword", { entity_id: entity.entityId || undefined });
         const optionSet = new Set<string>();
         (res.rows || []).forEach((row: RecordRow) => {
           if (String(row.status || "").trim().toLowerCase() === "deleted") return;
           const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
           if (selectedYear && !isSameFinancialYear(fy, selectedYear)) return;
-          const nature = pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"], "").trim();
+          const nature = pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], "").trim();
           if (nature) optionSet.add(nature);
         });
         const fallbackNatures = ["Work Contract", "Commission", "Profession fees"];
@@ -976,6 +967,35 @@ export default function MastersConfigPage() {
     );
   }
 
+  function setKeywordInputDraft(localId: string, value: string) {
+    setKeywordInputDrafts((prev) => ({ ...prev, [localId]: value }));
+  }
+
+  function addKeywordTokens(localId: string, rawValue: string) {
+    const incoming = normalizeKeywordCsv(rawValue);
+    if (!incoming) return;
+    setKeywordEditableRows((prev) =>
+      prev.map((row) =>
+        row.local_id === localId
+          ? { ...row, keywords: mergeKeywordCsv(row.keywords, incoming) }
+          : row,
+      ),
+    );
+    setKeywordInputDrafts((prev) => ({ ...prev, [localId]: "" }));
+  }
+
+  function removeKeywordToken(localId: string, tokenIndex: number) {
+    setKeywordEditableRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        const tokens = keywordCsvToList(row.keywords);
+        if (tokenIndex < 0 || tokenIndex >= tokens.length) return row;
+        tokens.splice(tokenIndex, 1);
+        return { ...row, keywords: tokens.join(", ") };
+      }),
+    );
+  }
+
   function startKeywordRowEdit(localId: string) {
     setKeywordEditableRows((prev) =>
       prev.map((row) => {
@@ -1011,21 +1031,24 @@ export default function MastersConfigPage() {
         };
       }),
     );
+    setKeywordInputDrafts((prev) => ({ ...prev, [localId]: "" }));
   }
 
   function commitKeywordRowEdit(localId: string) {
+    const inlineDraft = keywordInputDrafts[localId] || "";
     setKeywordEditableRows((prev) =>
       prev.map((row) =>
         row.local_id === localId
           ? {
               ...row,
-              keywords: normalizeKeywordCsv(row.keywords),
+              keywords: normalizeKeywordCsv(mergeKeywordCsv(row.keywords, inlineDraft)),
               is_editing: false,
               edit_snapshot: undefined,
             }
           : row,
       ),
     );
+    setKeywordInputDrafts((prev) => ({ ...prev, [localId]: "" }));
   }
 
   function toggleKeywordRowDelete(localId: string) {
@@ -1348,7 +1371,7 @@ export default function MastersConfigPage() {
               </div>
             </div>
           ) : active === "keyword" ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-3">
+            <div className="rounded-xl bg-white p-3">
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <p className="text-xs font-semibold text-slate-700">Nature of Transaction Keywords</p>
                 <div className="ml-auto flex items-center gap-2">
@@ -1362,25 +1385,32 @@ export default function MastersConfigPage() {
                       <option key={year} value={year}>{year}</option>
                     ))}
                   </select>
-                  <button onClick={addKeywordRow} className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Add Row</button>
+                  <button
+                    onClick={addKeywordRow}
+                    className="min-w-[84px] rounded border border-sky-300 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-95"
+                    style={{ background: "linear-gradient(90deg, #7dd3fc 0%, #38bdf8 55%, #0ea5e9 100%)" }}
+                  >
+                    Add Row
+                  </button>
                   <button
                     onClick={saveKeywordMappings}
                     disabled={keywordSaving}
-                    className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                    className="min-w-[84px] rounded border border-emerald-300 px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
+                    style={{ background: "linear-gradient(90deg, #86efac 0%, #4ade80 55%, #22c55e 100%)" }}
                   >
-                    {keywordSaving ? "Saving..." : "Save Keywords (Entity-wise)"}
+                    Save
                   </button>
                 </div>
               </div>
               <p className="mb-2 text-[11px] text-slate-600">
-                Nature options are sourced from Applicability Rules for {selectedYear}.
+                Nature options are sourced from Keyword master for {selectedYear}.
               </p>
-              <div className="overflow-auto rounded-xl border border-slate-200">
+              <div className="overflow-auto rounded-xl">
                 <table className="min-w-[1000px] text-xs">
                   <thead>
                     <tr className="bg-slate-50 text-left text-slate-600">
                       <th className="px-2 py-2">Nature of Transaction</th>
-                      <th className="px-2 py-2">Keywords (comma-separated)</th>
+                      <th className="px-2 py-2">Keywords (Tag / Flat Type)</th>
                       <th className="px-2 py-2">Financial Year</th>
                       <th className="px-2 py-2">Status</th>
                       <th className="px-2 py-2">Action</th>
@@ -1406,6 +1436,8 @@ export default function MastersConfigPage() {
                         (option) => option.trim().toLowerCase() === row.nature.trim().toLowerCase(),
                       );
                       const disabledRow = row.status === "deleted" || !row.is_editing;
+                      const keywordTags = keywordCsvToList(row.keywords);
+                      const keywordDraft = keywordInputDrafts[row.local_id] || "";
 
                       return (
                         <tr key={row.local_id} className={`border-t border-slate-100 ${row.status === "deleted" ? "bg-slate-100/60 opacity-75" : ""}`}>
@@ -1428,15 +1460,56 @@ export default function MastersConfigPage() {
                             </select>
                           </td>
                           <td className="px-2 py-2">
-                            <textarea
-                              value={row.keywords}
-                              onChange={(e) => updateKeywordRow(row.local_id, { keywords: e.target.value })}
-                              onBlur={(e) => updateKeywordRow(row.local_id, { keywords: normalizeKeywordCsv(e.target.value) })}
-                              placeholder="rent, contract, professional fee"
-                              rows={2}
-                              disabled={disabledRow}
-                              className={fieldBaseClasses("resize-none disabled:bg-slate-100 disabled:text-slate-600")}
-                            />
+                            <div
+                              className={`flex min-h-[72px] flex-wrap items-start gap-1.5 rounded-2xl border border-slate-300 px-2 py-2 text-xs shadow-sm ${
+                                disabledRow ? "bg-slate-100 text-slate-600" : "bg-white"
+                              }`}
+                            >
+                              {keywordTags.length ? (
+                                keywordTags.map((keyword, tokenIndex) => (
+                                  <span
+                                    key={`${row.local_id}-keyword-${tokenIndex}`}
+                                    className="inline-flex items-center rounded-md border border-slate-300 bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700"
+                                  >
+                                    {keyword}
+                                    {!disabledRow ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeKeywordToken(row.local_id, tokenIndex)}
+                                        className="ml-1 text-[11px] font-semibold text-slate-400 hover:text-slate-700"
+                                        aria-label={`Remove ${keyword}`}
+                                      >
+                                        x
+                                      </button>
+                                    ) : null}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="px-1 pt-1 text-[11px] text-slate-400">
+                                  {disabledRow ? "No keywords added" : "Type and press Enter or comma"}
+                                </span>
+                              )}
+                              {!disabledRow ? (
+                                <input
+                                  value={keywordDraft}
+                                  onChange={(e) => setKeywordInputDraft(row.local_id, e.target.value)}
+                                  onBlur={() => addKeywordTokens(row.local_id, keywordDraft)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === ",") {
+                                      e.preventDefault();
+                                      addKeywordTokens(row.local_id, keywordDraft);
+                                      return;
+                                    }
+                                    if (e.key === "Backspace" && !keywordDraft.trim() && keywordTags.length) {
+                                      e.preventDefault();
+                                      removeKeywordToken(row.local_id, keywordTags.length - 1);
+                                    }
+                                  }}
+                                  placeholder={keywordTags.length ? "Add more" : "Add keyword"}
+                                  className="min-w-[120px] flex-1 bg-transparent px-1 py-1 text-xs text-slate-700 outline-none placeholder:text-slate-400"
+                                />
+                              ) : null}
+                            </div>
                           </td>
                           <td className="px-2 py-2">
                             <input
@@ -3359,7 +3432,7 @@ function DeducteeManagementPanel() {
                       type="password"
                       value={panCheckPassword}
                       onChange={(e) => setPanCheckPassword(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") handleCheckPanStatus(); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") captureCaptchaScreenshot(); }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                       placeholder="Enter TRACES portal password"
                       autoFocus
@@ -3389,7 +3462,7 @@ function DeducteeManagementPanel() {
                   </button>
                   {captchaScreenshot ? (
                     <button
-                      onClick={downloadCaptchaScreenshot}
+                      onClick={() => downloadCaptchaScreenshot()}
                       className="flex-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:from-emerald-600 hover:to-teal-600"
                     >
                       Download Screenshot
