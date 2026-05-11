@@ -1,4 +1,4 @@
-import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog } from "lucide-react";
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog, ReceiptText } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -30,6 +30,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/compliance",
     icon: ShieldCheck,
     description: "Compliance and GST workflows"
+  },
+  {
+    key: "gst-portal",
+    label: "GST Portal",
+    to: "/module/gst-portal/workspace/companies-branches",
+    icon: ReceiptText,
+    description: "Direct access to GST portal workflows"
   },
   {
     key: "finance-reporting",

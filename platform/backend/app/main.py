@@ -47,8 +47,8 @@ from app.modules.finance_reporting.api import (
     trial_balance as trial_balance_api,
     validation_api,
 )
-from app.modules.compliance.api import gst_proxy
 from app.modules.compliance.api import tds_bridge
+from app.modules.gst_portal.api import gst_proxy
 
 settings = get_settings()
 
