@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import api from "../../../lib/api";
-import CompaniesPage from "../../connectors/pages/CompaniesPage";
+import api from "../../../../../platform/frontend/src/lib/api";
+import CompaniesPage from "../../../../../platform/frontend/src/modules/connectors/pages/CompaniesPage";
 
 type Primitive = string | number | boolean | null;
 type TableRow = Record<string, Primitive>;

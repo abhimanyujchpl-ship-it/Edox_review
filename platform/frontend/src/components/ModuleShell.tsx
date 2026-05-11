@@ -119,7 +119,7 @@ export default function ModuleShell({
   const [loadingCompanies, setLoadingCompanies] = useState(true);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
-  const isGstComplianceRoute = location.pathname.startsWith("/module/compliance/gst");
+  const isGstPortalRoute = location.pathname.startsWith("/module/gst-portal");
 
   const moduleMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -228,7 +228,7 @@ export default function ModuleShell({
     try {
       const response = await api.get<Company[]>("/companies");
       const list = response.data || [];
-      if (list.length === 0 && isGstComplianceRoute) {
+      if (list.length === 0 && isGstPortalRoute) {
         const fallbackLoaded = await loadGstEntitiesFallback(selectedCompanyId);
         if (fallbackLoaded) {
           return;
@@ -245,7 +245,7 @@ export default function ModuleShell({
         setSelectedCompanyId(fallback);
       }
     } catch {
-      if (isGstComplianceRoute) {
+      if (isGstPortalRoute) {
         const fallbackLoaded = await loadGstEntitiesFallback(selectedCompanyId);
         if (fallbackLoaded) {
           return;
@@ -261,7 +261,7 @@ export default function ModuleShell({
   useEffect(() => {
     loadCompanies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showCompanySelector, selectedLicenseId, isGstComplianceRoute]);
+  }, [showCompanySelector, selectedLicenseId, isGstPortalRoute]);
 
   useEffect(() => {
     if (!showCompanySelector) return;

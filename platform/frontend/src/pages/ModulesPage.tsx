@@ -31,6 +31,13 @@ const MODULE_ROWS: ModuleRow[] = [
     remarks: "Top-level module scaffold ready"
   },
   {
+    module: "GST Portal",
+    slug: "gst-portal",
+    submodules: "Dashboard, Returns, Reconciliation",
+    status: "Active",
+    remarks: "Direct route to GST portal workflows"
+  },
+  {
     module: "Finance Reporting",
     slug: "finance-reporting",
     submodules: "P&L, Balance Sheet, MIS (planned)",
