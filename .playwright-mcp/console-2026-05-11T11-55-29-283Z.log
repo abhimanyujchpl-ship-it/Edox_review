@@ -1,0 +1,6 @@
+[     982ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[    1203ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:5013/favicon.ico:0
+[    1279ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://localhost:5013/login:0
+[  301627ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5013/api/compliance/gst/platform/context?_ts=1778500830586:0
+[  302095ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://localhost:5013/api/compliance/gst/platform/context?_ts=1778500830586:0
+[  414365ms] [WARNING] The specified value "10-Apr-2025" does not conform to the required format, "yyyy-MM-dd". @ :7143

@@ -1,0 +1,233 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Workspace" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e97]: Workspace
+      - button "Masters" [ref=e98]:
+        - img [ref=e99]
+        - generic [ref=e103]: Masters
+      - button "Reports" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: Reports
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Connectors
+      - paragraph [ref=e118]: Workspace
+    - navigation [ref=e119]:
+      - link "Companies & Branches" [ref=e121] [cursor=pointer]:
+        - /url: /module/connectors/companies
+        - generic "Companies & Branches" [ref=e122]:
+          - img [ref=e123]
+          - generic [ref=e127]: Companies & Branches
+      - link "Sync" [active] [ref=e129] [cursor=pointer]:
+        - /url: /module/connectors/sync
+        - generic "Sync" [ref=e130]:
+          - img [ref=e131]
+          - generic [ref=e136]: Sync
+  - generic [ref=e137]:
+    - banner [ref=e138]:
+      - generic [ref=e139]:
+        - generic [ref=e140]: Edox
+        - generic [ref=e141]: ·
+        - generic [ref=e142]: Connectors
+      - generic [ref=e143]:
+        - combobox "Bananaclub Invogue Primate Limited" [ref=e267]:
+          - option "Bananaclub Invogue Primate Limited (Bananaclub Invogue Primate Limited)" [selected]
+          - option "BCVIPL - HYD (Banana Club In Vogue Private Limited -Hyderabad)"
+          - option "BCVIPL - MH (Banana Club In Vogue Private Limited - Maharastra)"
+          - option "BCVIPL - TN (Banana Club In Vogue Private Limited-TN)"
+          - option "BCVIPL MP (Banana CLub In Vogue Private Limited-MP)"
+        - combobox "Bananaclub Invogue Primate Limited" [ref=e266]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED"
+          - option "Bananaclub Invogue Primate Limited" [selected]
+          - option "Jaeshaa Clasyic Vogue Private Limited"
+        - button "Top-Level Modules" [ref=e146]:
+          - img [ref=e147]
+        - button "Profile" [ref=e151]:
+          - img [ref=e152]
+    - main [ref=e156]:
+      - generic [ref=e268]:
+        - heading "Sync Management" [level=1] [ref=e269]
+        - generic [ref=e271]:
+          - generic [ref=e272]:
+            - generic [ref=e273]: Company
+            - combobox [ref=e274]:
+              - option "testing"
+              - option "Metalco Extrusions Global LLP - (2025-27)"
+              - option "Testing M Branches"
+              - option "Allozen Pharma Private Limited"
+              - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED"
+              - option "Bananaclub Invogue Primate Limited" [selected]
+              - option "Jaeshaa Clasyic Vogue Private Limited"
+          - generic [ref=e275]:
+            - generic [ref=e276]: Book / Tally
+            - combobox [ref=e277]:
+              - option "Bananaclub Invogue Primate Limited (Bananaclub Invogue Primate Limited)" [selected]
+              - option "BCVIPL - HYD (Banana Club In Vogue Private Limited -Hyderabad)"
+              - option "BCVIPL - MH (Banana Club In Vogue Private Limited - Maharastra)"
+              - option "BCVIPL - TN (Banana Club In Vogue Private Limited-TN)"
+              - option "BCVIPL MP (Banana CLub In Vogue Private Limited-MP)"
+          - button "Test Connection" [ref=e278]
+          - generic [ref=e279]:
+            - generic [ref=e280]: From
+            - textbox [ref=e281]
+          - generic [ref=e282]:
+            - generic [ref=e283]: To
+            - textbox [ref=e284]
+          - generic [ref=e285]:
+            - generic [ref=e286]: Strategy
+            - combobox [ref=e287]:
+              - option "hybrid" [selected]
+              - option "live_only"
+          - generic [ref=e288]:
+            - generic [ref=e289]:
+              - generic [ref=e290]: Offline XML
+              - button "Choose File" [ref=e291]
+            - button "Upload XML" [disabled] [ref=e292]
+          - button "Sync Masters" [ref=e293]:
+            - img [ref=e294]
+            - text: Sync Masters
+          - button "Sync Vouchers" [ref=e296]:
+            - img [ref=e297]
+            - text: Sync Vouchers
+          - button "Full Sync" [ref=e299]:
+            - img [ref=e300]
+            - text: Full Sync
+        - generic [ref=e302]:
+          - generic [ref=e303]:
+            - generic [ref=e304]:
+              - heading "Sync History" [level=3] [ref=e305]
+              - paragraph [ref=e306]: "Showing: Bananaclub Invogue Primate Limited / Bananaclub Invogue Primate Limited"
+            - button "Refresh" [ref=e307]:
+              - img [ref=e308]
+              - text: Refresh
+          - generic [ref=e314]:
+            - generic [ref=e315]:
+              - generic [ref=e316]: Status
+              - combobox [ref=e317]:
+                - option "All" [selected]
+                - option "Queued"
+                - option "Running"
+                - option "Success"
+                - option "Partial"
+                - option "Failed"
+                - option "Cancelled"
+            - generic [ref=e318]:
+              - generic [ref=e319]: Module
+              - combobox [ref=e320]:
+                - option "All" [selected]
+                - option "All"
+                - option "Masters"
+                - option "Vouchers"
+            - generic [ref=e321]:
+              - generic [ref=e322]: From
+              - textbox [ref=e323]
+            - generic [ref=e324]:
+              - generic [ref=e325]: To
+              - textbox [ref=e326]
+            - generic [ref=e327]:
+              - generic [ref=e328]: Agent
+              - textbox "agent id" [ref=e329]
+            - button "Apply" [ref=e330]
+            - button "Clear" [ref=e331]
+          - table [ref=e333]:
+            - rowgroup [ref=e334]:
+              - row "ID Company Type Module Date Range Status Processed Failed Started Duration By" [ref=e335]:
+                - columnheader "ID" [ref=e336]
+                - columnheader "Company" [ref=e337]
+                - columnheader "Type" [ref=e338]
+                - columnheader "Module" [ref=e339]
+                - columnheader "Date Range" [ref=e340]
+                - columnheader "Status" [ref=e341]
+                - columnheader "Processed" [ref=e342]
+                - columnheader "Failed" [ref=e343]
+                - columnheader "Started" [ref=e344]
+                - columnheader "Duration" [ref=e345]
+                - columnheader "By" [ref=e346]
+            - rowgroup [ref=e347]:
+              - row "#47 Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited manual vouchers 2025-05-01 - 2026-03-31 partial 0 1 11 May 2026, 05:57 pm 3m 38s manual" [ref=e348] [cursor=pointer]:
+                - cell "#47" [ref=e349]
+                - cell "Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited" [ref=e350]:
+                  - generic [ref=e351]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e352]: Bananaclub Invogue Primate Limited
+                - cell "manual" [ref=e353]
+                - cell "vouchers" [ref=e354]
+                - cell "2025-05-01 - 2026-03-31" [ref=e355]
+                - cell "partial" [ref=e356]:
+                  - generic [ref=e357]:
+                    - img [ref=e358]
+                    - generic [ref=e360]: partial
+                    - img [ref=e361]
+                - cell "0" [ref=e363]
+                - cell "1" [ref=e364]
+                - cell "11 May 2026, 05:57 pm" [ref=e365]
+                - cell "3m 38s" [ref=e366]
+                - cell "manual" [ref=e367]
+              - row "#43 Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited manual vouchers 2025-04-01 - 2025-04-30 cancelled 0 0 11 May 2026, 05:33 pm 4m 0s manual" [ref=e368]:
+                - cell "#43" [ref=e369]
+                - cell "Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited" [ref=e370]:
+                  - generic [ref=e371]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e372]: Bananaclub Invogue Primate Limited
+                - cell "manual" [ref=e373]
+                - cell "vouchers" [ref=e374]
+                - cell "2025-04-01 - 2025-04-30" [ref=e375]
+                - cell "cancelled" [ref=e376]:
+                  - generic [ref=e377]:
+                    - img [ref=e378]
+                    - generic [ref=e381]: cancelled
+                - cell "0" [ref=e382]
+                - cell "0" [ref=e383]
+                - cell "11 May 2026, 05:33 pm" [ref=e384]
+                - cell "4m 0s" [ref=e385]
+                - cell "manual" [ref=e386]
+              - row "#42 Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited manual vouchers 2025-04-01 - 2025-04-30 failed 0 0 11 May 2026, 05:09 pm 26s manual" [ref=e387] [cursor=pointer]:
+                - cell "#42" [ref=e388]
+                - cell "Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited" [ref=e389]:
+                  - generic [ref=e390]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e391]: Bananaclub Invogue Primate Limited
+                - cell "manual" [ref=e392]
+                - cell "vouchers" [ref=e393]
+                - cell "2025-04-01 - 2025-04-30" [ref=e394]
+                - cell "failed" [ref=e395]:
+                  - generic [ref=e396]:
+                    - img [ref=e397]
+                    - generic [ref=e401]: failed
+                    - img [ref=e402]
+                - cell "0" [ref=e404]
+                - cell "0" [ref=e405]
+                - cell "11 May 2026, 05:09 pm" [ref=e406]
+                - cell "26s" [ref=e407]
+                - cell "manual" [ref=e408]
+              - row "#31 Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited manual all 2025-04-01 - 2026-03-31 partial 0 1 11 May 2026, 03:37 pm 3s manual" [ref=e409] [cursor=pointer]:
+                - cell "#31" [ref=e410]
+                - cell "Bananaclub Invogue Primate Limited Bananaclub Invogue Primate Limited" [ref=e411]:
+                  - generic [ref=e412]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e413]: Bananaclub Invogue Primate Limited
+                - cell "manual" [ref=e414]
+                - cell "all" [ref=e415]
+                - cell "2025-04-01 - 2026-03-31" [ref=e416]
+                - cell "partial" [ref=e417]:
+                  - generic [ref=e418]:
+                    - img [ref=e419]
+                    - generic [ref=e421]: partial
+                    - img [ref=e422]
+                - cell "0" [ref=e424]
+                - cell "1" [ref=e425]
+                - cell "11 May 2026, 03:37 pm" [ref=e426]
+                - cell "3s" [ref=e427]
+                - cell "manual" [ref=e428]
+          - generic [ref=e429]:
+            - generic [ref=e430]: Page 1
+            - generic [ref=e431]:
+              - button "Prev" [disabled] [ref=e432]
+              - button "Next" [disabled] [ref=e433]

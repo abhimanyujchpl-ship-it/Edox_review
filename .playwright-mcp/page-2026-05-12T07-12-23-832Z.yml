@@ -1,0 +1,86 @@
+- generic [ref=e4]:
+  - navigation [ref=e5]:
+    - generic [ref=e6]:
+      - generic [ref=e7]:
+        - generic [ref=e8]: ER
+        - heading "EcomReco" [level=6] [ref=e9]
+      - generic [ref=e10]:
+        - button "Log in" [ref=e11] [cursor=pointer]
+        - button "Get Started" [ref=e12] [cursor=pointer]
+  - generic [ref=e14]:
+    - generic [ref=e16]: Trusted by 100+ D2C brands
+    - heading "Reconcile Orders, Payments & Returns — Effortlessly" [level=2] [ref=e17]
+    - heading "Stop losing money to payment discrepancies. EcomReco connects all your e-commerce platforms and flags every mismatch — so you collect what you're owed." [level=6] [ref=e18]
+    - generic [ref=e19]:
+      - button "Start Free" [ref=e20] [cursor=pointer]
+      - button "Sign In" [ref=e21] [cursor=pointer]
+  - generic [ref=e24]:
+    - generic [ref=e25]:
+      - heading "10M+" [level=3] [ref=e26]
+      - paragraph [ref=e27]: Rows Processed
+    - generic [ref=e28]:
+      - heading "6" [level=3] [ref=e29]
+      - paragraph [ref=e30]: Platforms Supported
+    - generic [ref=e31]:
+      - heading "99.9%" [level=3] [ref=e32]
+      - paragraph [ref=e33]: Uptime
+    - generic [ref=e34]:
+      - heading "<2s" [level=3] [ref=e35]
+      - paragraph [ref=e36]: Avg Response
+  - generic [ref=e38]:
+    - generic [ref=e39]:
+      - heading "Everything You Need to Reconcile" [level=4] [ref=e40]
+      - paragraph [ref=e41]: From imports to analytics — a complete toolkit for e-commerce financial operations.
+    - generic [ref=e42]:
+      - generic [ref=e45]:
+        - img [ref=e47]
+        - heading "Multi-Platform Imports" [level=6] [ref=e49]
+        - paragraph [ref=e50]: Shopify, Myntra, Unicommerce, Tally — import data from all your platforms in one place.
+      - generic [ref=e53]:
+        - img [ref=e55]
+        - heading "Smart Delta Engine" [level=6] [ref=e57]
+        - paragraph [ref=e58]: Intelligent row-level comparison detects new, changed, and deleted records automatically.
+      - generic [ref=e61]:
+        - img [ref=e63]
+        - heading "Order Journey Tracking" [level=6] [ref=e65]
+        - paragraph [ref=e66]: Track every order from placement to delivery with health flags and exception alerts.
+      - generic [ref=e69]:
+        - img [ref=e71]
+        - heading "Full Reconciliation" [level=6] [ref=e73]
+        - paragraph [ref=e74]: Match payments, returns, and delivery data against orders to find discrepancies instantly.
+      - generic [ref=e77]:
+        - img [ref=e79]
+        - heading "Built for Scale" [level=6] [ref=e81]
+        - paragraph [ref=e82]: Handle crores of rows with async processing, BigQuery analytics, and optimized queries.
+      - generic [ref=e85]:
+        - img [ref=e87]
+        - heading "Enterprise Security" [level=6] [ref=e89]
+        - paragraph [ref=e90]: Role-based access, JWT auth, audit logging, and workspace isolation for every team.
+  - generic [ref=e92]:
+    - heading "How It Works" [level=4] [ref=e94]
+    - generic [ref=e95]:
+      - generic [ref=e97]:
+        - img [ref=e99]
+        - generic [ref=e101]:
+          - heading "Import Data" [level=6] [ref=e102]
+          - paragraph [ref=e103]: Upload CSV/Excel from Shopify, Myntra, Unicommerce, or Tally Books.
+      - generic [ref=e105]:
+        - img [ref=e107]
+        - generic [ref=e109]:
+          - heading "Smart Delta & Validate" [level=6] [ref=e110]
+          - paragraph [ref=e111]: Automatic validation, row-level dedup, and intelligent change detection.
+      - generic [ref=e113]:
+        - img [ref=e115]
+        - generic [ref=e117]:
+          - heading "Reconcile & Track" [level=6] [ref=e118]
+          - paragraph [ref=e119]: Match orders with payments and returns. Health flags highlight every issue.
+      - generic [ref=e121]:
+        - img [ref=e123]
+        - generic [ref=e125]:
+          - heading "Collaborate & Export" [level=6] [ref=e126]
+          - paragraph [ref=e127]: Share workspaces with your team. Export reports and analytics to act fast.
+  - generic [ref=e129]:
+    - heading "Ready to stop losing revenue?" [level=4] [ref=e130]
+    - paragraph [ref=e131]: Join hundreds of D2C brands that trust EcomReco to reconcile their sales data across every platform.
+    - button "Get Started Free" [ref=e132] [cursor=pointer]
+  - paragraph [ref=e135]: © 2026 EcomReco. Built for Indian D2C brands.

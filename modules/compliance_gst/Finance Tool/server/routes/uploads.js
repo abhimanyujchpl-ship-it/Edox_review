@@ -3,12 +3,23 @@ const path = require('path');
 const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
 // Helper to verify client access
-const verifyAccess = async (clientId, userId) => {
+const verifyAccess = async (clientId, req) => {
+  if (req?.trustedGateway) {
+    const scopedClientId = Number(req?.platformContext?.clientId || req?.platformContext?.companyId || 0);
+    if (Number.isInteger(scopedClientId) && scopedClientId > 0) {
+      return Number(clientId) === scopedClientId;
+    }
+    return false;
+  }
+
+  const userId = req?.user?.id;
   const result = await pool.query(
     `SELECT c.id FROM clients c
      JOIN workspace_members wm ON c.workspace_id = wm.workspace_id
@@ -35,7 +46,17 @@ const getStatusCategory = (status, row) => {
 // Get all uploads for a client
 router.get('/client/:clientId', async (req, res) => {
   try {
-    const { clientId } = req.params;
+    const requestedClientId = Number(req.params.clientId);
+    const scopedClientId = req?.trustedGateway
+      ? Number(req?.platformContext?.clientId || req?.platformContext?.companyId || 0)
+      : null;
+    const effectiveClientId =
+      Number.isInteger(scopedClientId) && scopedClientId > 0 ? scopedClientId : requestedClientId;
+
+    if (!Number.isInteger(effectiveClientId) || effectiveClientId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid client id.' });
+    }
+
     const {
       financialYearId,
       uploadType,
@@ -50,7 +71,7 @@ router.get('/client/:clientId', async (req, res) => {
       pageSize = 50,
     } = req.query;
     
-    if (!await verifyAccess(clientId, req.user.id)) {
+    if (!await verifyAccess(effectiveClientId, req)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
@@ -76,7 +97,7 @@ router.get('/client/:clientId', async (req, res) => {
       END
     `;
 
-    const params = [clientId];
+    const params = [effectiveClientId];
     const filters = ['u.client_id = $1'];
 
     if (financialYearId) {
@@ -214,7 +235,7 @@ router.get('/:uploadId', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Upload not found.' });
     }
 
-    if (!await verifyAccess(upload.rows[0].client_id, req.user.id)) {
+    if (!await verifyAccess(upload.rows[0].client_id, req)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
@@ -252,7 +273,7 @@ router.get('/:uploadId/download', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Upload not found.' });
     }
 
-    if (!await verifyAccess(upload.rows[0].client_id, req.user.id)) {
+    if (!await verifyAccess(upload.rows[0].client_id, req)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
@@ -262,14 +283,21 @@ router.get('/:uploadId/download', async (req, res) => {
       return res.status(404).json({ success: false, message: 'File not available.' });
     }
 
-    const safeName = path.basename(storedName);
-    const filePath = path.join(__dirname, '../uploads', safeName);
+    const uploadsRoot = path.resolve(path.join(__dirname, '../uploads'));
+    const normalizedStoredName = String(storedName).replace(/\\/g, '/');
+    const allowImportsSubdir = normalizedStoredName.startsWith('imports/');
+    const relativeStoredPath = allowImportsSubdir ? normalizedStoredName : path.basename(normalizedStoredName);
+    const filePath = path.resolve(path.join(uploadsRoot, relativeStoredPath));
+
+    if (!filePath.startsWith(uploadsRoot + path.sep) && filePath !== uploadsRoot) {
+      return res.status(400).json({ success: false, message: 'Invalid stored file path.' });
+    }
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ success: false, message: 'File not found on server.' });
     }
 
-    const downloadName = row.original_filename || row.file_name || safeName;
+    const downloadName = row.original_filename || row.file_name || path.basename(normalizedStoredName);
     return res.download(filePath, downloadName);
   } catch (error) {
     console.error('Download upload error:', error);
@@ -288,7 +316,7 @@ router.patch('/:uploadId/status', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Upload not found.' });
     }
 
-    if (!await verifyAccess(upload.rows[0].client_id, req.user.id)) {
+    if (!await verifyAccess(upload.rows[0].client_id, req)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
@@ -314,7 +342,7 @@ router.delete('/:uploadId', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Upload not found.' });
     }
 
-    if (!await verifyAccess(upload.rows[0].client_id, req.user.id)) {
+    if (!await verifyAccess(upload.rows[0].client_id, req)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 

@@ -1,0 +1,216 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "IMS" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/ims
+        - generic "IMS" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: IMS
+      - link "GSTR-3B" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: GSTR-3B
+      - link "E-Invoice" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e88]: E-Invoice
+      - link "Books Sales" [ref=e90] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e91]:
+          - img [ref=e92]
+          - generic [ref=e94]: Books Sales
+      - link "Books Purchases" [ref=e96] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e97]:
+          - img [ref=e98]
+          - generic [ref=e100]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [active] [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e128]: GSTR-3B Control
+      - link "Reports" [ref=e130] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e131]:
+          - img [ref=e132]
+          - generic [ref=e134]: Reports
+      - link "Uploads" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e141]: Uploads
+      - link "Ledgers" [ref=e143] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e144]:
+          - img [ref=e145]
+          - generic [ref=e147]: Ledgers
+      - link "Settings" [ref=e149] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e150]:
+          - img [ref=e151]
+          - generic [ref=e154]: Settings
+  - generic [ref=e155]:
+    - banner [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Edox
+        - generic [ref=e159]: ·
+        - generic [ref=e160]: Compliance
+      - generic [ref=e161]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e454]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+        - button "Top-Level Modules" [ref=e164]:
+          - img [ref=e165]
+        - button "Profile" [ref=e169]:
+          - img [ref=e170]
+    - main [ref=e174]:
+      - generic [ref=e5015]:
+        - generic [ref=e5016]:
+          - generic [ref=e5017]:
+            - generic [ref=e5018]:
+              - heading "GSTR-3B Reconciliation Control" [level=1] [ref=e5019]
+              - paragraph [ref=e5020]: Cross-check GSTR-3B with GSTR-1 and GSTR-2B summaries.
+            - button "Refresh Context" [ref=e5021]
+          - generic [ref=e5023]:
+            - generic [ref=e5024]:
+              - generic [ref=e5025]: Financial Year
+              - combobox [ref=e5026]:
+                - option "Select FY"
+                - option "2027-28"
+                - option "2026-27"
+                - option "2025-26 (Active)" [selected]
+                - option "2024-25"
+                - option "2023-24"
+                - option "2022-23"
+                - option "2021-22"
+                - option "2020-21"
+                - option "2019-20"
+                - option "2018-19"
+                - option "2017-18"
+            - generic [ref=e5027]:
+              - generic [ref=e5028]: Return Period
+              - combobox [ref=e5029]:
+                - option "Select Period"
+                - option "APR-2025 (042025)"
+                - option "MAY-2025 (052025)"
+                - option "JUN-2025 (062025)"
+                - option "JUL-2025 (072025)"
+                - option "AUG-2025 (082025)"
+                - option "SEP-2025 (092025)"
+                - option "OCT-2025 (102025)"
+                - option "NOV-2025 (112025)" [selected]
+                - option "DEC-2025 (122025)"
+                - option "JAN-2026 (012026)"
+                - option "FEB-2026 (022026)"
+                - option "MAR-2026 (032026)"
+            - generic [ref=e5030]:
+              - generic [ref=e5031]: Start Date
+              - textbox [ref=e5032]
+            - generic [ref=e5033]:
+              - generic [ref=e5034]: End Date
+              - textbox [ref=e5035]
+            - button "Refresh Data" [ref=e5036]
+        - generic [ref=e5037]:
+          - generic [ref=e5039]:
+            - heading "Summary" [level=2] [ref=e5040]
+            - paragraph [ref=e5041]: Computed reconciliation status
+          - generic [ref=e5044]:
+            - paragraph [ref=e5045]: Gstr3b Exists
+            - paragraph [ref=e5046]: "Yes"
+        - generic [ref=e5047]:
+          - generic [ref=e5049]:
+            - heading "Reconciliation Details" [level=2] [ref=e5050]
+            - paragraph [ref=e5051]: Matched/mismatched and exception buckets
+          - generic [ref=e5053]:
+            - generic [ref=e5054]:
+              - button "Gstr1Summary (2)" [ref=e5055]
+              - button "Gstr2b Summary (1)" [ref=e5056]
+              - button "Outward Comparisons (3)" [ref=e5057]
+              - button "Tax Liability Comparisons (3)" [ref=e5058]
+            - table [ref=e5061]:
+              - rowgroup [ref=e5062]:
+                - row "invoice type taxable value igst cgst sgst cess invoice count" [ref=e5063]:
+                  - columnheader "invoice type" [ref=e5064]
+                  - columnheader "taxable value" [ref=e5065]
+                  - columnheader "igst" [ref=e5066]
+                  - columnheader "cgst" [ref=e5067]
+                  - columnheader "sgst" [ref=e5068]
+                  - columnheader "cess" [ref=e5069]
+                  - columnheader "invoice count" [ref=e5070]
+              - rowgroup [ref=e5071]:
+                - row "B2B 8428081.21 0.00 210702.27 210702.27 0.00 18" [ref=e5072]:
+                  - cell "B2B" [ref=e5073]
+                  - cell "8428081.21" [ref=e5074]
+                  - cell "0.00" [ref=e5075]
+                  - cell "210702.27" [ref=e5076]
+                  - cell "210702.27" [ref=e5077]
+                  - cell "0.00" [ref=e5078]
+                  - cell "18" [ref=e5079]
+                - row "CDNR-C 9200.00 460.00 0.00 0.00 0.00 1" [ref=e5080]:
+                  - cell "CDNR-C" [ref=e5081]
+                  - cell "9200.00" [ref=e5082]
+                  - cell "460.00" [ref=e5083]
+                  - cell "0.00" [ref=e5084]
+                  - cell "0.00" [ref=e5085]
+                  - cell "0.00" [ref=e5086]
+                  - cell "1" [ref=e5087]

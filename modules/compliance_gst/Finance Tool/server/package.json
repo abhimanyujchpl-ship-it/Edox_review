@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
+    "test": "node --test --test-isolation=none \"tests/*.test.js\"",
     "db:init": "node scripts/initDb.js",
     "db:optimize": "node scripts/advancedOptimization.js",
     "db:indexes": "node scripts/createCriticalIndexes.js",

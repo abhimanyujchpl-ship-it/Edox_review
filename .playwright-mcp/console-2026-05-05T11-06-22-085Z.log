@@ -1,0 +1,125 @@
+[    1239ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[    1375ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5013/favicon.ico:0
+[    1485ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/auth/me:0
+[    1599ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/auth/me:0
+[    1730ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[   27111ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[   27140ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[   27170ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:135
+[   27170ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:135
+[   27171ms] TypeError: Cannot read properties of null (reading 'useState')
+    at useState (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:1066:29)
+    at AuthProvider (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:92:27)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3680:22)
+    at Object.invokeGuardedCallbackDev (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3705:24)
+    at invokeGuardedCallback (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3739:39)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19818:15)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+[   27172ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:135
+[   27172ms] [ERROR] Warning: Invalid hook call. Hooks can only be called inside of the body of a function component. This could happen for one of the following reasons:
+1. You might have mismatching versions of React and the renderer (such as React DOM)
+2. You might be breaking the Rules of Hooks
+3. You might have more than one copy of React in the same app
+See https://reactjs.org/link/invalid-hook-call for tips about how to debug and fix this problem. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:135
+[   27172ms] TypeError: Cannot read properties of null (reading 'useState')
+    at useState (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:1066:29)
+    at AuthProvider (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:92:27)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3680:22)
+    at Object.invokeGuardedCallbackDev (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3705:24)
+    at invokeGuardedCallback (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3739:39)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19818:15)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+[   27174ms] [ERROR] The above error occurred in the <AuthProvider> component:
+
+    at AuthProvider (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:90:32)
+    at Router (http://127.0.0.1:5013/node_modules/.vite/deps/react-router-dom.js?v=443a9cb3:7229:13)
+    at BrowserRouter (http://127.0.0.1:5013/node_modules/.vite/deps/react-router-dom.js?v=443a9cb3:10524:3)
+    at App
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14079
+[   27174ms] TypeError: Cannot read properties of null (reading 'useState')
+    at useState (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-RLJ2RCJQ.js?v=6d06e383:1066:29)
+    at AuthProvider (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:92:27)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19806:22)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+    at workLoopSync (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19190:13)
+    at renderRootSync (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19169:15)
+    at recoverFromConcurrentError (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:18786:28)
+[19932431ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[19932442ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[19947033ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[19947276ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[23807404ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[23807409ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[25445014ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[25445165ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[25445929ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[25445930ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[25452893ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[25453034ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[29132446ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[29132450ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[33057058ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[33057201ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[33057972ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[33057973ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[52167715ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[52167716ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/MappingEnginePage.tsx:0
+[52167716ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/GlobalSearchPage.tsx:0
+[52167717ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/NotesToAccountsPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/ProfitLossPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/SchedulesPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/SignificantAccountingPoliciesPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/TrialBalancePage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/finance-reporting/app/pages/ValidationDashboardPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/LedgersPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/RegistersPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/ReportsPage.tsx:0
+[52167718ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/StockItemsPage.tsx:0
+[52167719ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/StockReconciliationPage.tsx:0
+[52167719ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/modules/connectors/pages/SyncPage.tsx:0
+[52167719ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/lib/api.ts:0
+[52167719ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@vite/client:1034
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/lib/authStorage.ts:0
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/src/components/ModuleShell.tsx:0
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/dashboard/TrackerDashboardPage.tsx:0
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/insurance/TrackerInsurancePage.tsx:0
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/prepaid-expenses/TrackerPrepaidExpensesPage.tsx:0
+[52167723ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/loans/TrackerLoansPage.tsx:0
+[52167724ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/investments/TrackerInvestmentsPage.tsx:0
+[52167724ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/deposits/TrackerDepositsPage.tsx:0
+[52167724ms] [ERROR] Failed to load resource: net::ERR_NETWORK_IO_SUSPENDED @ http://127.0.0.1:5013/@fs/C:/Projects/Edox%202.0/modules/tracker/frontend/src/submodules/provisions/TrackerProvisionsPage.tsx:0
+[63577463ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[63577578ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[64286634ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[64288677ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:5013/@vite/client:1034
+[64291702ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:5013/@vite/client:1034
+[64294721ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:5013/@vite/client:1034
+[64300003ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[64300177ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[65152156ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[65154211ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:5013/@vite/client:1034
+[65161444ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[65161602ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0

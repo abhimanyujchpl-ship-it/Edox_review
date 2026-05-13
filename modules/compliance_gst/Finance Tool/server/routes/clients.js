@@ -13,39 +13,7 @@ const validateGSTIN = (gstin) => {
   return gstinRegex.test(gstin);
 };
 
-// Ensure gstin_id columns exist for GSTIN-level linkage (lazy - only runs once)
-let gstinLinkColumnsEnsured = false;
-const ensureGstinLinkColumns = async () => {
-  if (gstinLinkColumnsEnsured) return;
-  gstinLinkColumnsEnsured = true;
-  await pool.query(`
-    DO $$ 
-    BEGIN 
-      IF to_regclass('public.gstr1_data') IS NOT NULL THEN
-        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'gstin_id') THEN
-          ALTER TABLE gstr1_data ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-        END IF;
-      END IF;
-      IF to_regclass('public.gstr2b_data') IS NOT NULL THEN
-        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'gstin_id') THEN
-          ALTER TABLE gstr2b_data ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-        END IF;
-      END IF;
-      IF to_regclass('public.books_sales') IS NOT NULL THEN
-        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'books_sales' AND column_name = 'gstin_id') THEN
-          ALTER TABLE books_sales ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-        END IF;
-      END IF;
-      IF to_regclass('public.books_purchases') IS NOT NULL THEN
-        IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'books_purchases' AND column_name = 'gstin_id') THEN
-          ALTER TABLE books_purchases ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-        END IF;
-      END IF;
-    END $$;
-  `);
-};
-// Run lazily - don't block startup
-setTimeout(() => ensureGstinLinkColumns().catch(e => console.error('ensureGstinLinkColumns:', e.message)), 9000);
+// Schema column guarantees are handled by centralized startup migrations.
 
 // Get all clients for a workspace
 router.get('/workspace/:workspaceId', async (req, res) => {

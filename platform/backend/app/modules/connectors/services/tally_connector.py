@@ -176,6 +176,54 @@ class TallyConnector:
         )
 
     @staticmethod
+    def _voucher_fetch_fields_no_stock(compact: bool = False) -> str:
+        """Voucher fetch list optimized for non-stock entities."""
+        if compact:
+            return (
+                "GUID, DATE, EFFECTIVEDATE, VOUCHERTYPENAME, VOUCHERNUMBER, PARTYLEDGERNAME, PARTYNAME, "
+                "PARTYGSTIN, PLACEOFSUPPLY, PLACEOFPARTY, BILLTOPLACE, SHIPTOPLACE, REFERENCE, NARRATION, ISCANCELLED, ISOPTIONAL, "
+                "IRN, IRNACKNO, EWAYBILLNUMBER, EWAYBILLNO, VATWAYBILLNO, VATWAYBILLNUMBER, "
+                "ISEWAYBILLAPPLICABLE, EWAYBILLSTATUS, EWAYBILLSTATUSTEXT, EWAYBILLDATE, EWAYBILLGENDATE, "
+                "VEHICLENUMBER, GOODSVEHICLENUMBER, VATVEHICLENUMBER, VATVEHICLENO, VEHICLETYPE, TRANSPORTMODE, "
+                "TRANSPORTERNAME, TRANSPORTERID, TRANSPORTERGSTIN, DISPATCHFROM, DISPATCHFROMPLACE, DISPATCHFROMLOCATION, "
+                "DISPATCHFROMNAME, DISPATCHFROMSTATENAME, DISPATCHFROMPINCODE, DISPATCHEDTHROUGH, DISPATCHTHROUGH, "
+                "DISPATCHDATE, DESTINATION, DISPATCHDESTINATION, DISPATCHDOCNO, DISPATCHDOCUMENTNO, "
+                "CARRIERNAME, CARRIERNAMEAGENT, AGENTNAME, BILLOFLADINGNO, BILLOFLADINGLRRRNO, LRRRNO, LORRYRECEIPTNO, "
+                "BILLOFLADINGDATE, LRRRDATE, LORRYRECPTDATE, AIRWAYBILLDATE, PARTBMODE, TRANSPORTMODEPARTB, "
+                "PARTBDOCNO, PARTBDOCUMENTNO, PARTBDOCDATE, PARTBDOCUMENTDATE, "
+                "ALLLEDGERENTRIES.LEDGERNAME, ALLLEDGERENTRIES.AMOUNT, "
+                "ALLLEDGERENTRIES.BILLALLOCATIONS.NAME, ALLLEDGERENTRIES.BILLALLOCATIONS.BILLTYPE, "
+                "ALLLEDGERENTRIES.BILLALLOCATIONS.BILLCREDITPERIOD, ALLLEDGERENTRIES.BILLALLOCATIONS.BILLDUEDATE, "
+                "ALLLEDGERENTRIES.BILLALLOCATIONS.AMOUNT, "
+                "ALLLEDGERENTRIES.COSTCENTREALLOCATIONS.NAME, ALLLEDGERENTRIES.COSTCENTREALLOCATIONS.AMOUNT, "
+                "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.CATEGORY, "
+                "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.COSTCENTREALLOCATIONS.NAME, "
+                "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.COSTCENTREALLOCATIONS.AMOUNT"
+            )
+        return (
+            "GUID, DATE, EFFECTIVEDATE, VOUCHERTYPENAME, VOUCHERNUMBER, PARTYLEDGERNAME, "
+            "PARTYNAME, PARTYMAILINGNAME, PARTYPINCODE, PARTYADDRESSTYPE, PARTYGSTIN, "
+            "PLACEOFSUPPLY, BILLTOPLACE, SHIPTOPLACE, REFERENCE, NARRATION, ISCANCELLED, ISOPTIONAL, "
+            "IRN, IRNACKNO, EWAYBILLNUMBER, EWAYBILLNO, VATWAYBILLNO, VATWAYBILLNUMBER, "
+            "ISEWAYBILLAPPLICABLE, EWAYBILLSTATUS, EWAYBILLSTATUSTEXT, EWAYBILLDATE, EWAYBILLGENDATE, "
+            "VEHICLENUMBER, GOODSVEHICLENUMBER, VATVEHICLENUMBER, VATVEHICLENO, TRANSPORTMODE, "
+            "TRANSPORTERNAME, TRANSPORTERID, TRANSPORTERGSTIN, BUYERNAME, BASICBUYERNAME, CONSIGNEENAME, "
+            "DISPATCHFROM, DISPATCHFROMPLACE, DISPATCHFROMLOCATION, DISPATCHFROMNAME, DISPATCHFROMSTATENAME, DISPATCHFROMPINCODE, "
+            "DISPATCHEDTHROUGH, DISPATCHTHROUGH, DISPATCHDATE, DESTINATION, DISPATCHDESTINATION, DISPATCHDOCNO, DISPATCHDOCUMENTNO, "
+            "CARRIERNAME, CARRIERNAMEAGENT, AGENTNAME, BILLOFLADINGNO, BILLOFLADINGLRRRNO, LRRRNO, LORRYRECEIPTNO, "
+            "BILLOFLADINGDATE, LRRRDATE, LORRYRECPTDATE, AIRWAYBILLDATE, PARTBMODE, TRANSPORTMODEPARTB, PARTBDOCNO, PARTBDOCUMENTNO, PARTBDOCDATE, PARTBDOCUMENTDATE, "
+            "ALLLEDGERENTRIES.LEDGERNAME, ALLLEDGERENTRIES.AMOUNT, "
+            "ALLLEDGERENTRIES.BILLALLOCATIONS.NAME, ALLLEDGERENTRIES.BILLALLOCATIONS.BILLTYPE, "
+            "ALLLEDGERENTRIES.BILLALLOCATIONS.BILLCREDITPERIOD, ALLLEDGERENTRIES.BILLALLOCATIONS.BILLDUEDATE, "
+            "ALLLEDGERENTRIES.BILLALLOCATIONS.AMOUNT, "
+            "ALLLEDGERENTRIES.COSTCENTREALLOCATIONS.NAME, "
+            "ALLLEDGERENTRIES.COSTCENTREALLOCATIONS.AMOUNT, "
+            "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.CATEGORY, "
+            "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.COSTCENTREALLOCATIONS.NAME, "
+            "ALLLEDGERENTRIES.CATEGORYALLOCATIONS.COSTCENTREALLOCATIONS.AMOUNT"
+        )
+
+    @staticmethod
     def _parse_xml_root(raw_xml: str):
         """Parse possibly dirty XML (invalid char refs/control chars) safely."""
         try:
@@ -423,6 +471,7 @@ class TallyConnector:
         voucher_type: Optional[str] = None,
         force_legacy: bool = False,
         force_compact: bool = False,
+        include_stock: bool = True,
     ) -> str:
         """Fetch vouchers via TDL Collection — much faster than Voucher Register report
         since Tally does no report computation, only a raw data export of the fields we need.
@@ -432,23 +481,50 @@ class TallyConnector:
         if force_legacy:
             return self._fetch_vouchers_legacy(company_name, from_date, to_date, voucher_type)
         if force_compact:
-            return self._fetch_vouchers_tdl(company_name, from_date, to_date, voucher_type, compact=True)
+            return self._fetch_vouchers_tdl(
+                company_name,
+                from_date,
+                to_date,
+                voucher_type,
+                compact=True,
+                include_stock=include_stock,
+            )
 
         legacy_result: str | None = None
         try:
-            result = self._fetch_vouchers_tdl(company_name, from_date, to_date, voucher_type)
+            result = self._fetch_vouchers_tdl(
+                company_name,
+                from_date,
+                to_date,
+                voucher_type,
+                include_stock=include_stock,
+            )
             # Some Tally instances return an empty envelope for date-filtered
             # TDL calls even when vouchers exist in the period.
             if result and "<ENVELOPE>" in result and self._voucher_nodes_count(result) > 0:
                 return result
             logger.warning("TDL response empty/invalid, trying compact TDL before legacy fallback")
-            compact = self._fetch_vouchers_tdl(company_name, from_date, to_date, voucher_type, compact=True)
+            compact = self._fetch_vouchers_tdl(
+                company_name,
+                from_date,
+                to_date,
+                voucher_type,
+                compact=True,
+                include_stock=include_stock,
+            )
             if compact and "<ENVELOPE>" in compact and self._voucher_nodes_count(compact) > 0:
                 return compact
         except Exception as e:
             logger.warning(f"TDL full voucher fetch failed ({e}), trying compact TDL")
             try:
-                compact = self._fetch_vouchers_tdl(company_name, from_date, to_date, voucher_type, compact=True)
+                compact = self._fetch_vouchers_tdl(
+                    company_name,
+                    from_date,
+                    to_date,
+                    voucher_type,
+                    compact=True,
+                    include_stock=include_stock,
+                )
                 if compact and "<ENVELOPE>" in compact and self._voucher_nodes_count(compact) > 0:
                     return compact
             except Exception as ce:
@@ -463,14 +539,24 @@ class TallyConnector:
             logger.warning(f"Legacy voucher fetch failed ({le}), trying unfiltered collection fallback")
 
         try:
-            unfiltered = self._fetch_vouchers_tdl_unfiltered(company_name, voucher_type=voucher_type, compact=True)
+            unfiltered = self._fetch_vouchers_tdl_unfiltered(
+                company_name,
+                voucher_type=voucher_type,
+                compact=True,
+                include_stock=include_stock,
+            )
             if unfiltered and "<ENVELOPE>" in unfiltered and self._voucher_nodes_count(unfiltered) > 0:
                 return unfiltered
         except Exception as ue:
             logger.warning(f"Unfiltered compact fallback failed ({ue}), trying unfiltered full fetch")
 
         try:
-            unfiltered_full = self._fetch_vouchers_tdl_unfiltered(company_name, voucher_type=voucher_type, compact=False)
+            unfiltered_full = self._fetch_vouchers_tdl_unfiltered(
+                company_name,
+                voucher_type=voucher_type,
+                compact=False,
+                include_stock=include_stock,
+            )
             if unfiltered_full and "<ENVELOPE>" in unfiltered_full and self._voucher_nodes_count(unfiltered_full) > 0:
                 return unfiltered_full
         except Exception as ue2:
@@ -480,7 +566,13 @@ class TallyConnector:
             return legacy_result
         return self._fetch_vouchers_legacy(company_name, from_date, to_date, voucher_type)
 
-    def fetch_all_vouchers(self, company_name: str, compact: bool = False, timeout: int = 900) -> str:
+    def fetch_all_vouchers(
+        self,
+        company_name: str,
+        compact: bool = False,
+        timeout: int = 900,
+        include_stock: bool = True,
+    ) -> str:
         """Fetch ALL vouchers without any date filter via TDL Collection.
 
         Some Tally installations have broken $$ISBETWEEN date filter in TDL
@@ -490,7 +582,11 @@ class TallyConnector:
         Uses a full or compact FETCH list including ledger and inventory lines.
         """
         company = self._xml_escape(company_name)
-        fetch_fields = self._voucher_fetch_fields(compact=compact)
+        fetch_fields = (
+            self._voucher_fetch_fields(compact=compact)
+            if include_stock
+            else self._voucher_fetch_fields_no_stock(compact=compact)
+        )
         xml = f"""<ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>VouchersExport</ID></HEADER>
 <BODY><DESC>
@@ -525,6 +621,7 @@ class TallyConnector:
         to_date: str,
         voucher_type: Optional[str] = None,
         compact: bool = False,
+        include_stock: bool = True,
     ) -> str:
         """Fast voucher export using TDL Collection with only required fields.
 
@@ -543,7 +640,11 @@ class TallyConnector:
             vt = self._xml_escape(voucher_type)
             vtype_formula = f"""<SYSTEM TYPE="Formulae" NAME="VoucherTypeFilter">$VOUCHERTYPENAME="{vt}"</SYSTEM>"""
 
-        fetch_fields = self._voucher_fetch_fields(compact=compact)
+        fetch_fields = (
+            self._voucher_fetch_fields(compact=compact)
+            if include_stock
+            else self._voucher_fetch_fields_no_stock(compact=compact)
+        )
         xml = f"""<ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>VouchersExport</ID></HEADER>
 <BODY><DESC>
@@ -570,6 +671,7 @@ class TallyConnector:
         company_name: str,
         voucher_type: Optional[str] = None,
         compact: bool = False,
+        include_stock: bool = True,
     ) -> str:
         """Collection export without DateRange filter.
 
@@ -582,7 +684,11 @@ class TallyConnector:
             vt = self._xml_escape(voucher_type)
             vtype_formula = f"""<SYSTEM TYPE="Formulae" NAME="VoucherTypeFilter">$VOUCHERTYPENAME="{vt}"</SYSTEM>"""
 
-        fetch_fields = self._voucher_fetch_fields(compact=compact)
+        fetch_fields = (
+            self._voucher_fetch_fields(compact=compact)
+            if include_stock
+            else self._voucher_fetch_fields_no_stock(compact=compact)
+        )
         xml = f"""<ENVELOPE>
 <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>VouchersExport</ID></HEADER>
 <BODY><DESC>

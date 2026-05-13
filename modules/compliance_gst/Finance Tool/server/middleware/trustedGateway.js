@@ -44,7 +44,9 @@ function toEmailLocalToken(value) {
 
 function isTrustedGatewayRequest(req) {
   const expected = String(
-    process.env.TRUSTED_GATEWAY_TOKEN || process.env.COMPLIANCE_GST_GATEWAY_TOKEN || 'change-me-gst-gateway-token'
+    process.env.TRUSTED_GATEWAY_TOKEN ||
+      process.env.COMPLIANCE_GST_GATEWAY_TOKEN ||
+      'change-me-gst-gateway-token'
   ).trim();
   if (!expected) return false;
   const provided = readHeader(req, 'x-platform-gateway-token');

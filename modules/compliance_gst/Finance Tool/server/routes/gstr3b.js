@@ -5,10 +5,14 @@ const fs = require('fs');
 const PDFParser = require('pdf2json');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
+const { safeUnlink } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
+const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
 // Configure multer for file uploads
 const storage = multer.diskStorage({
@@ -37,292 +41,7 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
-// Create/update GSTR-3B table with is_frozen column
-const ensureTable = async () => {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS gstr3b_data (
-      id SERIAL PRIMARY KEY,
-      client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
-      financial_year_id INTEGER REFERENCES financial_years(id),
-      return_period VARCHAR(10) NOT NULL,
-      
-      -- Table 3.1 - Outward supplies
-      outward_taxable_value DECIMAL(15, 2) DEFAULT 0,
-      outward_taxable_igst DECIMAL(15, 2) DEFAULT 0,
-      outward_taxable_cgst DECIMAL(15, 2) DEFAULT 0,
-      outward_taxable_sgst DECIMAL(15, 2) DEFAULT 0,
-      outward_taxable_cess DECIMAL(15, 2) DEFAULT 0,
-      outward_zero_rated_value DECIMAL(15, 2) DEFAULT 0,
-      outward_zero_rated_igst DECIMAL(15, 2) DEFAULT 0,
-      outward_zero_rated DECIMAL(15, 2) DEFAULT 0,
-      outward_nil_rated DECIMAL(15, 2) DEFAULT 0,
-      outward_exempt DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge_value DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge_igst DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge_cgst DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge_sgst DECIMAL(15, 2) DEFAULT 0,
-      inward_reverse_charge_cess DECIMAL(15, 2) DEFAULT 0,
-      non_gst_outward DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Table 3.2 - Interstate supplies to unregistered
-      interstate_unreg_taxable DECIMAL(15, 2) DEFAULT 0,
-      interstate_unreg_igst DECIMAL(15, 2) DEFAULT 0,
-      interstate_comp_taxable DECIMAL(15, 2) DEFAULT 0,
-      interstate_comp_igst DECIMAL(15, 2) DEFAULT 0,
-      interstate_uin_taxable DECIMAL(15, 2) DEFAULT 0,
-      interstate_uin_igst DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Table 4 - Eligible ITC
-      itc_import_goods_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_goods_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_goods_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_goods_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_import_services_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_services_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_services_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_import_services_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_reverse_charge_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_reverse_charge_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reverse_charge_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reverse_charge_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_isd_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_isd_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_isd_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_isd_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_other_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_other_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_other_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_other_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_other_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_other_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_other_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_reversed_other_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_net_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_net_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_net_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_net_cess DECIMAL(15, 2) DEFAULT 0,
-      itc_ineligible_igst DECIMAL(15, 2) DEFAULT 0,
-      itc_ineligible_cgst DECIMAL(15, 2) DEFAULT 0,
-      itc_ineligible_sgst DECIMAL(15, 2) DEFAULT 0,
-      itc_ineligible_cess DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Table 5 - Exempt, Nil, Non-GST inward supplies
-      exempt_inter DECIMAL(15, 2) DEFAULT 0,
-      exempt_intra DECIMAL(15, 2) DEFAULT 0,
-      nil_inter DECIMAL(15, 2) DEFAULT 0,
-      nil_intra DECIMAL(15, 2) DEFAULT 0,
-      non_gst_inter DECIMAL(15, 2) DEFAULT 0,
-      non_gst_intra DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Interest and late fee
-      interest_igst DECIMAL(15, 2) DEFAULT 0,
-      interest_cgst DECIMAL(15, 2) DEFAULT 0,
-      interest_sgst DECIMAL(15, 2) DEFAULT 0,
-      interest_cess DECIMAL(15, 2) DEFAULT 0,
-      late_fee_cgst DECIMAL(15, 2) DEFAULT 0,
-      late_fee_sgst DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Table 6.1 - Payment of tax
-      tax_payable_igst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_cgst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_sgst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_cess DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_igst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_cgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_sgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_cess DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_itc_igst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_itc_cgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_itc_sgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_itc_cess DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_rcm_igst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_rcm_cgst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_rcm_sgst DECIMAL(15, 2) DEFAULT 0,
-      tax_payable_rcm_cess DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_rcm_igst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_rcm_cgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_rcm_sgst DECIMAL(15, 2) DEFAULT 0,
-      tax_paid_cash_rcm_cess DECIMAL(15, 2) DEFAULT 0,
-      interest DECIMAL(15, 2) DEFAULT 0,
-      late_fee DECIMAL(15, 2) DEFAULT 0,
-      
-      -- Filing info
-      filing_status VARCHAR(20) DEFAULT 'Not Filed',
-      filing_date DATE,
-      arn VARCHAR(50),
-      gstin VARCHAR(15),
-      legal_name VARCHAR(255),
-      trade_name VARCHAR(255),
-      
-      -- Freeze status
-      is_frozen BOOLEAN DEFAULT FALSE,
-      
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      
-      UNIQUE(client_id, return_period)
-    );
-  `);
-  
-  // Add is_frozen column if not exists
-  await pool.query(`
-    DO $$ 
-    BEGIN 
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'is_frozen') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN is_frozen BOOLEAN DEFAULT FALSE;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'gstin') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN gstin VARCHAR(15);
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'legal_name') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN legal_name VARCHAR(255);
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'trade_name') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN trade_name VARCHAR(255);
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_taxable_value') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_taxable_value DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'inward_reverse_charge_value') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN inward_reverse_charge_value DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'inward_reverse_charge_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN inward_reverse_charge_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'inward_reverse_charge_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN inward_reverse_charge_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'non_gst_outward') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN non_gst_outward DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      -- Section 3.1.1 ECO columns
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_taxable_value_i') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_taxable_value_i DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_igst_i') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_igst_i DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_cgst_i') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_cgst_i DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_sgst_i') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_sgst_i DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_cess_i') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_cess_i DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_taxable_value_ii') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_taxable_value_ii DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_igst_ii') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_igst_ii DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_cgst_ii') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_cgst_ii DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_sgst_ii') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_sgst_ii DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'eco_cess_ii') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN eco_cess_ii DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      -- Additional missing columns
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_zero_rated_value') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_zero_rated_value DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_nil_rated_value') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_nil_rated_value DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_nil_rated_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_nil_rated_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_nil_rated_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_nil_rated_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_nil_rated_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_nil_rated_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'outward_nil_rated_cess') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN outward_nil_rated_cess DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'interstate_uin_taxable') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN interstate_uin_taxable DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'interstate_uin_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN interstate_uin_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_reversed_other_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_reversed_other_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_reversed_other_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_reversed_other_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_reversed_other_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_reversed_other_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_reversed_other_cess') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_reversed_other_cess DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_ineligible_other_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_ineligible_other_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_ineligible_other_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_ineligible_other_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_ineligible_other_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_ineligible_other_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'itc_ineligible_other_cess') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN itc_ineligible_other_cess DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_payable_rcm_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_payable_rcm_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_payable_rcm_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_payable_rcm_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_payable_rcm_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_payable_rcm_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_payable_rcm_cess') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_payable_rcm_cess DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_paid_cash_rcm_igst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_paid_cash_rcm_igst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_paid_cash_rcm_cgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_paid_cash_rcm_cgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_paid_cash_rcm_sgst') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_paid_cash_rcm_sgst DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr3b_data' AND column_name = 'tax_paid_cash_rcm_cess') THEN
-        ALTER TABLE gstr3b_data ADD COLUMN tax_paid_cash_rcm_cess DECIMAL(15, 2) DEFAULT 0;
-      END IF;
-    END $$;
-  `);
-};
-
-let gstr3bSchemaReadyPromise = ensureTable().catch((error) => {
-  console.error('gstr3b ensureTable:', error);
-});
-
-router.use(async (req, res, next) => {
-  if (gstr3bSchemaReadyPromise) {
-    await gstr3bSchemaReadyPromise;
-    gstr3bSchemaReadyPromise = null;
-  }
-  next();
-});
+// GSTR-3B schema is created/updated by centralized startup migrations.
 
 // Parse number from string
 const parseNumber = (str) => {
@@ -1259,6 +978,15 @@ router.post('/import', upload.single('file'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Client ID is required.' });
     }
 
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    const financialYear = await loadFinancialYearById(pool, financialYearId);
+    if (!financialYear) {
+      return res.status(400).json({ success: false, message: 'Invalid financial year.' });
+    }
+
     uploadRecord = await createUploadRecord({
       clientId,
       financialYearId,
@@ -1290,6 +1018,23 @@ router.post('/import', upload.single('file'), async (req, res) => {
         return res.status(400).json({
           success: false,
           message: 'Could not detect return period from PDF. Please provide it manually.',
+        });
+      }
+
+      if (!isReturnPeriodInFinancialYear(finalReturnPeriod, financialYear)) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: `Return period ${finalReturnPeriod} is outside financial year ${financialYear.name}.`,
+            returnPeriod: finalReturnPeriod,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `Return period ${finalReturnPeriod} is outside financial year ${financialYear.name}.`,
         });
       }
       
@@ -1479,6 +1224,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
     }
     console.error('Import GSTR-3B error:', error);
     res.status(500).json({ success: false, message: 'Server error: ' + error.message });
+  } finally {
+    safeUnlink(req.file?.path);
   }
 });
 

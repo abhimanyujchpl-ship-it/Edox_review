@@ -1,0 +1,38 @@
+- generic [ref=e144]:
+  - generic [ref=e145]:
+    - generic [ref=e146]: ER
+    - heading "EcomReco" [level=4] [ref=e147]
+    - paragraph [ref=e148]: Sign in to your account
+  - button "Continue with Google" [ref=e149] [cursor=pointer]:
+    - img [ref=e151]
+    - text: Continue with Google
+  - separator [ref=e153]:
+    - generic [ref=e154]: or
+  - generic [ref=e155]:
+    - generic [ref=e156]:
+      - generic [ref=e157]:
+        - text: Email Address
+        - generic [ref=e158]: "*"
+      - generic [ref=e159]:
+        - img [ref=e161]
+        - textbox "Email Address" [ref=e163]
+        - group:
+          - generic: Email Address *
+    - generic [ref=e164]:
+      - generic [ref=e165]:
+        - text: Password
+        - generic [ref=e166]: "*"
+      - generic [ref=e167]:
+        - img [ref=e169]
+        - textbox "Password" [ref=e171]
+        - button [ref=e173] [cursor=pointer]:
+          - img [ref=e174]
+        - group:
+          - generic: Password *
+    - button "Sign In" [ref=e176] [cursor=pointer]: Sign In
+  - link "Forgot password?" [ref=e178] [cursor=pointer]:
+    - /url: /forgot-password
+  - paragraph [ref=e180]:
+    - text: Don't have an account?
+    - link "Sign up" [ref=e181] [cursor=pointer]:
+      - /url: /signup

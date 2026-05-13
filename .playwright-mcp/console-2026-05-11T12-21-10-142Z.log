@@ -1,0 +1,6 @@
+[     567ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[  192480ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://localhost:5013/api/compliance/gst/gstr1/client/7?financialYearId=16&company_id=7&returnPeriod=042025&_ts=1778502262611:0
+[  192800ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://localhost:5013/api/compliance/gst/gstr1/client/7?financialYearId=16&company_id=7&returnPeriod=112025&_ts=1778502262612:0
+[  229891ms] [WARNING] The specified value "25-Nov-2025" does not conform to the required format, "yyyy-MM-dd". @ :7143
+[  264980ms] [ERROR] Failed to load resource: the server responded with a status of 500 (Internal Server Error) @ http://localhost:5013/api/compliance/gst/platform/context?_ts=1778502334619&company_id=7:0
+[  264984ms] [ERROR] Failed to load resource: the server responded with a status of 500 (Internal Server Error) @ http://localhost:5013/api/compliance/gst/platform/context?_ts=1778502334619&company_id=7:0

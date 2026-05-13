@@ -23,7 +23,9 @@ from app.models import (  # noqa: F401
     mapping,
     masters,
     raw_xml,
+    retail_mis,
     stock_cache,
+    stock_value_adjustment,
     sync,
     system_setting,
     tenancy,
@@ -42,6 +44,7 @@ from app.modules.finance_reporting.api import (
     export_api,
     financials,
     mapping_api,
+    retail_mis,
     schedules,
     search_api,
     trial_balance as trial_balance_api,
@@ -96,6 +99,7 @@ app.include_router(analytics_api.router)
 app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
+app.include_router(retail_mis.router)
 app.include_router(gst_proxy.router)
 app.include_router(tds_bridge.router)
 
@@ -581,6 +585,52 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_date ON daily_stock_movements (company_id, movement_date)",
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
+        """
+        CREATE TABLE IF NOT EXISTS stock_value_adjustment_tags (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            source_signature_hash VARCHAR(128) NOT NULL,
+            source_signature JSON NOT NULL,
+            mode VARCHAR(20) NOT NULL DEFAULT 'manual',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            notes TEXT,
+            created_by VARCHAR(120),
+            updated_by VARCHAR(120),
+            last_matched_status VARCHAR(30) NOT NULL DEFAULT 'matched',
+            last_matched_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_id ON stock_value_adjustment_tags (company_id)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_source_hash ON stock_value_adjustment_tags (source_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_active ON stock_value_adjustment_tags (company_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_source_active ON stock_value_adjustment_tags (company_id, source_signature_hash, is_active)",
+        """
+        CREATE TABLE IF NOT EXISTS stock_value_adjustment_allocations (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            source_signature_hash VARCHAR(128) NOT NULL,
+            source_signature JSON NOT NULL,
+            target_signature_hash VARCHAR(128) NOT NULL,
+            target_signature JSON NOT NULL,
+            allocation_value NUMERIC(18,2) NOT NULL,
+            mode VARCHAR(20) NOT NULL DEFAULT 'manual',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            notes TEXT,
+            created_by VARCHAR(120),
+            updated_by VARCHAR(120),
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE stock_value_adjustment_allocations ADD COLUMN IF NOT EXISTS tag_id INTEGER REFERENCES stock_value_adjustment_tags(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_id ON stock_value_adjustment_allocations (company_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_tag_id ON stock_value_adjustment_allocations (tag_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_source_hash ON stock_value_adjustment_allocations (source_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_target_hash ON stock_value_adjustment_allocations (target_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_active ON stock_value_adjustment_allocations (company_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_source_target_active ON stock_value_adjustment_allocations (company_id, source_signature_hash, target_signature_hash, is_active)",
     ]
     try:
         with engine.connect() as conn:
@@ -693,22 +743,38 @@ def seed_workspace_access() -> None:
 
 @app.on_event("startup")
 def cleanup_orphaned_sync_runs() -> None:
-    """Mark non-agent running/queued sync rows as failed after restart.
+    """Mark non-agent running/queued sync rows after restart.
 
     Offline collector jobs can continue after API restarts, so we must not
     force-fail runs that still have an active agent job.
     """
     db = SessionLocal()
+    stale_minutes = max(1, int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10))
     try:
         result = db.execute(
             text(
                 """
                 UPDATE sync_runs
-                SET status = :status,
-                    stage_status = :stage_status,
+                SET status = CASE
+                        WHEN COALESCE(records_processed, 0) > 0 THEN 'partial'
+                        ELSE :failed_status
+                    END,
+                    stage_status = CASE
+                        WHEN COALESCE(records_processed, 0) > 0 THEN 'partial'
+                        ELSE :failed_stage_status
+                    END,
                     finished_at = NOW(),
-                    error_summary = :msg
+                    error_summary = CASE
+                        WHEN COALESCE(records_processed, 0) > 0 THEN :partial_msg
+                        ELSE :failed_msg
+                    END,
+                    progress_note = CASE
+                        WHEN COALESCE(records_processed, 0) > 0
+                        THEN CONCAT('Startup recovery preserved ', COALESCE(records_processed, 0), ' imported records; use Resume to continue.')
+                        ELSE progress_note
+                    END
                 WHERE status IN ('running', 'queued')
+                  AND COALESCE(last_activity_at, started_at) <= NOW() - (:stale_minutes * INTERVAL '1 minute')
                   AND NOT (
                     module = 'vouchers'
                     AND strategy = 'offline_only'
@@ -722,9 +788,11 @@ def cleanup_orphaned_sync_runs() -> None:
                 """
             ),
             {
-                "status": "failed",
-                "stage_status": "failed",
-                "msg": "Sync interrupted: server restarted while sync was in progress. Please re-trigger.",
+                "failed_status": "failed",
+                "failed_stage_status": "failed",
+                "failed_msg": "Sync stalled or interrupted while worker was inactive. Resume from checkpoint or re-trigger.",
+                "partial_msg": "Sync stalled after partial import while worker was inactive. Use Resume from checkpoint to continue.",
+                "stale_minutes": stale_minutes,
             },
         )
         db.commit()
@@ -760,10 +828,12 @@ def health() -> dict:
 if __name__ == "__main__":
     import uvicorn
 
+    reload_enabled = bool(getattr(settings, "BACKEND_AUTO_RELOAD", False))
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",
         port=8016,
-        reload=settings.ENVIRONMENT == "development",
+        reload=reload_enabled,
+        reload_dirs=["app"] if reload_enabled else None,
     )
 

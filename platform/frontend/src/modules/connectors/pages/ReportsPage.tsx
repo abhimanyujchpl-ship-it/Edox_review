@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Filter, Search } from "lucide-react";
 import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatDate, formatNumber } from "../../../lib/utils";
+import { useToast } from "../../../contexts/ToastContext";
+import { useSelectedBookId, useSelectedCompanyId } from "../lib/selection";
 
 type ReportBlockKey = "duties_taxes";
 
@@ -167,6 +169,9 @@ function toDutiesTaxesRow(raw: BookDataRow, serialNo: number): DutiesTaxesRow {
 }
 
 export default function ReportsPage() {
+  const toast = useToast();
+  const selectedCompanyId = useSelectedCompanyId();
+  const selectedBookId = useSelectedBookId();
   const [activeBlock, setActiveBlock] = useState<ReportBlockKey>("duties_taxes");
   const [rows, setRows] = useState<DutiesTaxesRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -180,10 +185,17 @@ export default function ReportsPage() {
   });
 
   async function loadData(nextPage = page, nextPageSize = pageSize) {
+    if (!selectedCompanyId) {
+      setRows([]);
+      setTotal(0);
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get<BookDataResponse>("/reports/book-data", {
         params: {
+          company_id: selectedCompanyId,
+          entity_book_id: selectedBookId || undefined,
           page: nextPage,
           page_size: nextPageSize,
           search: filters.search || undefined,
@@ -206,12 +218,15 @@ export default function ReportsPage() {
   );
 
   async function fetchAllRowsForExport(): Promise<DutiesTaxesRow[]> {
+    if (!selectedCompanyId) return [];
     const chunk = 500;
     let nextPage = 1;
     const allRows: DutiesTaxesRow[] = [];
     while (true) {
       const response = await api.get<BookDataResponse>("/reports/book-data", {
         params: {
+          company_id: selectedCompanyId,
+          entity_book_id: selectedBookId || undefined,
           page: nextPage,
           page_size: chunk,
           search: filters.search || undefined,
@@ -237,13 +252,24 @@ export default function ReportsPage() {
     exportExcel(`duties_taxes_report_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
   }
 
+  useEffect(() => {
+    setPage(1);
+    void loadData(1, pageSize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCompanyId, selectedBookId]);
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div className="space-y-4 max-w-[1800px]">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">Report</h1>
-        <div className="text-xs text-slate-500">{formatNumber(total)} row(s)</div>
+        <div className="text-right">
+          <div className="text-xs text-slate-500">{formatNumber(total)} row(s)</div>
+          <div className="text-[10px] text-slate-400">
+            Scope: Company {selectedCompanyId || "-"} / Book {selectedBookId || "All"}
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-2">
@@ -301,6 +327,10 @@ export default function ReportsPage() {
 
               <button
                 onClick={() => {
+                  if (!selectedCompanyId) {
+                    toast.warning("Select a company from the top bar first.");
+                    return;
+                  }
                   setPage(1);
                   loadData(1, pageSize);
                 }}
@@ -310,7 +340,11 @@ export default function ReportsPage() {
                 Run
               </button>
 
-              <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || total === 0} />
+              <ExportButtons
+                onExportCsv={onExportCsv}
+                onExportExcel={onExportExcel}
+                disabled={loading || total === 0 || !selectedCompanyId}
+              />
             </div>
           </div>
 

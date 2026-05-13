@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, Save, Search, Sparkles, Trash2 } from "lucide-react";
 import api from "../../../lib/api";
+import { useToast } from "../../../contexts/ToastContext";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 type Company = {
   id: number;
@@ -45,6 +47,7 @@ function labelizeTag(value: string | null | undefined): string {
 }
 
 export default function LedgerTaxMappingPage() {
+  const toast = useToast();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
   const [loadingCompanies, setLoadingCompanies] = useState(true);
@@ -54,6 +57,7 @@ export default function LedgerTaxMappingPage() {
   const [search, setSearch] = useState("");
   const [payload, setPayload] = useState<MappingResponse | null>(null);
   const [editedMap, setEditedMap] = useState<Record<string, string>>({});
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   async function loadCompanies() {
     setLoadingCompanies(true);
@@ -159,9 +163,13 @@ export default function LedgerTaxMappingPage() {
   }
 
   function clearAllMappings() {
-    const confirmed = window.confirm("Clear all ledger tax tags for this company?");
-    if (!confirmed) return;
+    setShowClearConfirm(true);
+  }
+
+  function confirmClearAllMappings() {
+    setShowClearConfirm(false);
     setEditedMap({});
+    toast.info("Ledger tag entries cleared. Save to persist changes.");
   }
 
   async function saveMappings() {
@@ -328,6 +336,15 @@ export default function LedgerTaxMappingPage() {
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        open={showClearConfirm}
+        title="Clear Ledger Tags"
+        message="Clear all ledger tax tags for this company?"
+        confirmLabel="Clear All"
+        destructive
+        onCancel={() => setShowClearConfirm(false)}
+        onConfirm={confirmClearAllMappings}
+      />
     </div>
   );
 }

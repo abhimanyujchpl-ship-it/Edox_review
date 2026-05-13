@@ -1,0 +1,187 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "GSTR-3B" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: GSTR-3B
+      - link "E-Invoice" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: E-Invoice
+      - link "Books Sales" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e87]: Books Sales
+      - link "Books Purchases" [ref=e89] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e90]:
+          - img [ref=e91]
+          - generic [ref=e93]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e95] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e96]:
+          - img [ref=e97]
+          - generic [ref=e100]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: GSTR-3B Control
+      - link "Reports" [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e127]: Reports
+      - link "Uploads" [ref=e129] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e130]:
+          - img [ref=e131]
+          - generic [ref=e134]: Uploads
+      - link "Ledgers" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e140]: Ledgers
+      - link "Settings" [ref=e142] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e143]:
+          - img [ref=e144]
+          - generic [ref=e147]: Settings
+  - generic [ref=e148]:
+    - banner [ref=e149]:
+      - generic [ref=e150]: Edox
+      - generic [ref=e151]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e152]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+        - button "Top-Level Modules" [ref=e154]:
+          - img [ref=e155]
+        - button "Profile" [ref=e159]:
+          - img [ref=e160]
+    - main [ref=e164]:
+      - generic [ref=e166]:
+        - generic [ref=e167]:
+          - generic [ref=e168]:
+            - generic [ref=e169]:
+              - heading "GSTR-1" [level=1] [ref=e170]
+              - paragraph [ref=e171]: JSON/Excel import, period cleanup, and section-wise views.
+            - button "Refresh Context" [ref=e172]
+          - generic [ref=e173]:
+            - generic [ref=e174]:
+              - generic [ref=e175]:
+                - generic [ref=e176]: Financial Year
+                - combobox [ref=e177]:
+                  - option "Select FY"
+                  - option "2027-28"
+                  - option "2026-27"
+                  - option "2025-26 (Active)" [selected]
+                  - option "2024-25"
+                  - option "2023-24"
+                  - option "2022-23"
+                  - option "2021-22"
+                  - option "2020-21"
+                  - option "2019-20"
+                  - option "2018-19"
+                  - option "2017-18"
+              - generic [ref=e178]:
+                - generic [ref=e179]: Return Period
+                - combobox [ref=e180]:
+                  - option "Select Period"
+                  - option "APR-2025 (042025)"
+                  - option "MAY-2025 (052025)"
+                  - option "JUN-2025 (062025)"
+                  - option "JUL-2025 (072025)"
+                  - option "AUG-2025 (082025)"
+                  - option "SEP-2025 (092025)"
+                  - option "OCT-2025 (102025)"
+                  - option "NOV-2025 (112025)" [selected]
+                  - option "DEC-2025 (122025)"
+                  - option "JAN-2026 (012026)"
+                  - option "FEB-2026 (022026)"
+                  - option "MAR-2026 (032026)"
+              - generic [ref=e181]:
+                - generic [ref=e182]: Start Date
+                - textbox [ref=e183]
+              - generic [ref=e184]:
+                - generic [ref=e185]: End Date
+                - textbox [ref=e186]
+              - button "Refreshing..." [disabled] [ref=e215]
+            - button "Import JSON / Excel" [ref=e188]
+            - button "Export CSV" [disabled] [ref=e189]
+            - button "Delete Selected Period" [disabled] [ref=e190]
+        - generic [ref=e191]:
+          - generic [ref=e193]:
+            - heading "Summary" [level=2] [ref=e194]
+            - paragraph [ref=e195]: "Total records: 0"
+          - paragraph [ref=e197]: No summary metrics available.
+        - generic [ref=e198]:
+          - generic [ref=e200]:
+            - heading "Sections" [level=2] [ref=e201]
+            - paragraph [ref=e202]: View data by return section
+          - generic [ref=e204]:
+            - generic [ref=e205]:
+              - button "All (0)" [ref=e206]
+              - button "B2B (0)" [ref=e207]
+              - button "B2C (0)" [ref=e208]
+              - button "CDNR (0)" [ref=e209]
+              - button "CDNUR (0)" [ref=e210]
+              - button "EXP (0)" [ref=e211]
+              - button "AT/ATADJ (0)" [ref=e212]
+              - button "HSN (0)" [ref=e213]
+            - paragraph [ref=e214]: Loading records...

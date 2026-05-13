@@ -42,7 +42,15 @@ from app.modules.connectors.services.sync_engine import _upsert_vouchers_from_pa
 
 router = APIRouter(prefix="/api/sync", tags=["Sync"])
 settings = get_settings()
-STARTUP_INTERRUPTED_MSG = "Sync interrupted: server restarted while sync was in progress. Please re-trigger."
+STARTUP_INTERRUPTED_MSG = "Sync interrupted: server restarted while sync was in progress. Resume from checkpoint or re-trigger."
+STARTUP_INTERRUPTED_MSG_LEGACY = "Sync interrupted: server restarted while sync was in progress. Please re-trigger."
+STALE_INTERRUPTED_MSG = "Sync stalled or interrupted while worker was inactive. Resume from checkpoint or re-trigger."
+STALE_INTERRUPTED_PARTIAL_MSG = "Sync stalled after partial import while worker was inactive. Use Resume from checkpoint to continue."
+
+
+def _is_startup_interrupted_error(message: str | None) -> bool:
+    txt = (message or "").strip()
+    return txt in {STARTUP_INTERRUPTED_MSG, STARTUP_INTERRUPTED_MSG_LEGACY}
 
 
 def _resolve_api_base_url(request: Request) -> str:
@@ -111,6 +119,63 @@ def _expire_stale_jobs(db: Session) -> None:
             run.finished_at = now
             run.last_activity_at = now
         touched = True
+
+    # Repair older startup-interrupted failed runs that already imported data.
+    recover_rows = (
+        db.query(SyncRun)
+        .filter(SyncRun.status == "failed")
+        .filter(sqlfunc.coalesce(SyncRun.records_processed, 0) > 0)
+        .all()
+    )
+    for run in recover_rows:
+        if not _is_startup_interrupted_error(run.error_summary):
+            continue
+        run.status = "partial"
+        run.stage_status = "partial"
+        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG
+        run.finished_at = run.finished_at or now
+        run.last_activity_at = now
+        if not run.progress_note or "accepted partial import" not in run.progress_note.lower():
+            run.progress_note = (
+                f"Auto-recovered as partial ({run.records_processed:,} processed); use Resume to continue."
+            )
+        touched = True
+
+    # Mark non-agent queued/running runs as stale only after inactivity timeout.
+    active_agent_run_ids = {
+        run_id
+        for (run_id,) in db.query(SyncAgentJob.sync_run_id)
+        .filter(SyncAgentJob.status.in_(["queued", "running"]))
+        .all()
+    }
+    stale_sync_rows = (
+        db.query(SyncRun)
+        .filter(SyncRun.status.in_(["queued", "running"]))
+        .all()
+    )
+    for run in stale_sync_rows:
+        if run.id in active_agent_run_ids:
+            continue
+        last_activity = run.last_activity_at or run.started_at
+        if not last_activity:
+            continue
+        if last_activity.tzinfo is None:
+            continue
+        if (now - last_activity).total_seconds() <= timeout_minutes * 60:
+            continue
+
+        processed = int(run.records_processed or 0)
+        run.status = "partial" if processed > 0 else "failed"
+        run.stage_status = "partial" if processed > 0 else "failed"
+        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG if processed > 0 else STALE_INTERRUPTED_MSG
+        run.finished_at = now
+        run.last_activity_at = now
+        if processed > 0:
+            run.progress_note = (
+                f"Stale-run recovery preserved {processed:,} imported records; use Resume to continue."
+            )
+        touched = True
+
     if touched:
         db.commit()
 
@@ -130,7 +195,7 @@ def _recover_runs_from_active_agent_jobs(db: Session) -> None:
         run.finished_at = None
         run.stage = "offline_import"
         run.stage_status = "running" if job.status == "running" else "queued"
-        if run.error_summary == STARTUP_INTERRUPTED_MSG:
+        if _is_startup_interrupted_error(run.error_summary):
             run.error_summary = None
         touched = True
     if touched:
@@ -346,12 +411,55 @@ def _expire_stale_pairings(db: Session) -> None:
 
 
 @router.get("/history", response_model=list[SyncRunOut])
-def sync_history(company_id: int | None = None, limit: int = 50, db: Session = Depends(get_db)):
+def sync_history(
+    company_id: int | None = None,
+    entity_book_id: int | None = None,
+    status: str | None = None,
+    module: str | None = None,
+    agent_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    page: int = 1,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
     _expire_stale_jobs(db)
-    q = db.query(SyncRun).order_by(SyncRun.id.desc())
+    page = max(1, int(page or 1))
+    limit = max(1, min(int(limit or 50), 200))
+
+    q = db.query(SyncRun)
     if company_id:
         q = q.filter(SyncRun.company_id == company_id)
-    return [SyncRunOut.model_validate(s) for s in q.limit(limit).all()]
+    if entity_book_id:
+        q = q.filter(SyncRun.entity_book_id == entity_book_id)
+
+    status_norm = (status or "").strip().lower()
+    if status_norm:
+        q = q.filter(sqlfunc.lower(SyncRun.status) == status_norm)
+
+    module_norm = (module or "").strip().lower()
+    if module_norm:
+        q = q.filter(sqlfunc.lower(sqlfunc.coalesce(SyncRun.module, "all")) == module_norm)
+
+    agent_norm = (agent_id or "").strip()
+    if agent_norm:
+        job_run_ids = (
+            db.query(SyncAgentJob.sync_run_id)
+            .filter(SyncAgentJob.agent_id.ilike(f"%{agent_norm}%"))
+            .subquery()
+        )
+        q = q.filter(SyncRun.id.in_(db.query(job_run_ids.c.sync_run_id)))
+
+    from_dt = _parse_any_date(date_from)
+    if from_dt:
+        q = q.filter(sqlfunc.date(SyncRun.started_at) >= from_dt)
+    to_dt = _parse_any_date(date_to)
+    if to_dt:
+        q = q.filter(sqlfunc.date(SyncRun.started_at) <= to_dt)
+
+    offset = (page - 1) * limit
+    rows = q.order_by(SyncRun.id.desc()).offset(offset).limit(limit).all()
+    return [SyncRunOut.model_validate(s) for s in rows]
 
 
 @router.get("/history/{run_id}", response_model=SyncRunOut)
@@ -657,17 +765,18 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
     selected_book_id: int | None = None
+    selected_book: EntityBook | None = None
     if req.entity_book_id is not None:
-        book = (
+        selected_book = (
             db.query(EntityBook)
             .filter(EntityBook.id == req.entity_book_id, EntityBook.entity_id == req.company_id)
             .first()
         )
-        if not book:
+        if not selected_book:
             raise HTTPException(status_code=404, detail="Book not found for selected entity")
-        if not book.is_active:
+        if not selected_book.is_active:
             raise HTTPException(status_code=400, detail="Selected book is inactive")
-        selected_book_id = book.id
+        selected_book_id = selected_book.id
 
     module = (req.module or "all").strip().lower()
     if module not in ("all", "masters", "vouchers"):
@@ -679,9 +788,29 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     if strategy not in ("hybrid", "live_only", "offline_only"):
         strategy = "hybrid"
 
+    stock_enabled = bool(getattr(company, "enable_stock", True))
+    if stock_enabled and strategy == "live_only":
+        raise HTTPException(
+            status_code=400,
+            detail="live_only strategy is available only when stock extraction is disabled for this entity.",
+        )
+    if (not stock_enabled) and strategy == "offline_only":
+        raise HTTPException(
+            status_code=400,
+            detail="offline_only strategy is available only when stock extraction is enabled for this entity.",
+        )
+
     # Masters sync never needs voucher/offline strategy routing.
     if module == "masters":
         strategy = "hybrid"
+
+    # Offline-only mode is currently voucher-only. Full sync contains masters,
+    # so it must not be routed as offline-only.
+    if module == "all" and strategy == "offline_only":
+        raise HTTPException(
+            status_code=400,
+            detail="offline_only strategy is supported only for Vouchers sync. Use Sync Vouchers or switch strategy to hybrid/live_only for Full Sync.",
+        )
 
     if strategy == "offline_only" and (not req.date_from or not req.date_to):
         raise HTTPException(
@@ -689,8 +818,95 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
             detail="For offline_only strategy, date_from and date_to are required.",
         )
 
+    # Guardrail for collector path: avoid queueing offline voucher jobs when the
+    # selected company/book is not actually loaded in the active Tally listener.
+    if module == "vouchers" and strategy == "offline_only" and not req.offline_source_id:
+        tally_company_name = (
+            (selected_book.tally_company_name if selected_book and selected_book.tally_company_name else None)
+            or company.tally_company_name
+        )
+        tally_host = (
+            (selected_book.tally_host if selected_book and selected_book.tally_host else None)
+            or company.tally_host
+        )
+        tally_port = (
+            (selected_book.tally_port if selected_book and selected_book.tally_port else None)
+            or company.tally_port
+        )
+        from app.modules.connectors.services.tally_connector import TallyConnector
+
+        precheck = TallyConnector(tally_host, tally_port).test_connection(tally_company_name)
+        if not precheck.get("connected"):
+            err = precheck.get("error") or "Unable to connect to Tally XML listener"
+            raise HTTPException(
+                status_code=400,
+                detail=f"Tally connection failed for selected company/book ({tally_company_name} @ {tally_host}:{tally_port}): {err}",
+            )
+        if precheck.get("company_loaded") is False or int(precheck.get("ledgers_found") or 0) <= 0:
+            loaded_candidates: list[str] = []
+            try:
+                candidate_books = (
+                    db.query(EntityBook)
+                    .filter(EntityBook.entity_id == req.company_id, EntityBook.is_active == True)  # noqa: E712
+                    .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
+                    .limit(20)
+                    .all()
+                )
+                for b in candidate_books:
+                    b_name = (b.tally_company_name or company.tally_company_name or "").strip()
+                    b_host = (b.tally_host or company.tally_host or "").strip() or "localhost"
+                    b_port = int(b.tally_port or company.tally_port or 9000)
+                    probe = TallyConnector(b_host, b_port).test_connection(b_name)
+                    if probe.get("connected") and probe.get("company_loaded") and int(probe.get("ledgers_found") or 0) > 0:
+                        loaded_candidates.append(f"#{b.id}: {b_name} ({b_host}:{b_port})")
+            except Exception:
+                loaded_candidates = []
+
+            hint = (
+                f" Loaded mapped books on listener: {', '.join(loaded_candidates)}."
+                if loaded_candidates
+                else " No mapped books appear loaded on the configured Tally listener."
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Selected company/book is not loaded in Tally XML listener: {tally_company_name} "
+                    f"(@ {tally_host}:{tally_port}). Open this exact company in Tally and retry.{hint}"
+                ),
+            )
+
     # Backend-enforced mode: always run in full extraction mode.
     load_mode = "full"
+
+    # Idempotency guard for rapid re-clicks: if an equivalent queued/running run
+    # already exists, reuse it instead of creating a duplicate run id.
+    duplicate_q = (
+        db.query(SyncRun)
+        .filter(SyncRun.company_id == req.company_id)
+        .filter(SyncRun.module == module)
+        .filter(SyncRun.strategy == strategy)
+        .filter(SyncRun.status.in_(["queued", "running"]))
+    )
+    if selected_book_id is None:
+        duplicate_q = duplicate_q.filter(SyncRun.entity_book_id.is_(None))
+    else:
+        duplicate_q = duplicate_q.filter(SyncRun.entity_book_id == selected_book_id)
+    if req.date_from:
+        duplicate_q = duplicate_q.filter(SyncRun.date_from == req.date_from)
+    else:
+        duplicate_q = duplicate_q.filter(SyncRun.date_from.is_(None))
+    if req.date_to:
+        duplicate_q = duplicate_q.filter(SyncRun.date_to == req.date_to)
+    else:
+        duplicate_q = duplicate_q.filter(SyncRun.date_to.is_(None))
+    if req.offline_source_id is not None:
+        duplicate_q = duplicate_q.filter(SyncRun.offline_source_id == req.offline_source_id)
+    else:
+        duplicate_q = duplicate_q.filter(SyncRun.offline_source_id.is_(None))
+
+    duplicate_run = duplicate_q.order_by(SyncRun.id.desc()).first()
+    if duplicate_run:
+        return SyncRunOut.model_validate(duplicate_run)
 
     run = SyncRun(
         company_id=req.company_id,
@@ -811,7 +1027,7 @@ def pull_agent_job(
     run.finished_at = None
     run.stage = "offline_import"
     run.stage_status = "running"
-    if run.error_summary == STARTUP_INTERRUPTED_MSG:
+    if _is_startup_interrupted_error(run.error_summary):
         run.error_summary = None
     run.progress_note = f"Agent {agent_id} picked job #{job.id}"
     run.last_activity_at = datetime.now(timezone.utc)
@@ -819,6 +1035,17 @@ def pull_agent_job(
     company = db.query(Company).filter(Company.id == job.company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
+    selected_book = None
+    if getattr(job, "entity_book_id", None):
+        selected_book = (
+            db.query(EntityBook)
+            .filter(EntityBook.id == job.entity_book_id, EntityBook.entity_id == job.company_id)
+            .first()
+        )
+    resolved_tally_company_name = (
+        (selected_book.tally_company_name if selected_book and selected_book.tally_company_name else None)
+        or company.tally_company_name
+    )
     include_stock, include_cost_centres = _resolve_job_extraction_flags(job, company)
     return AgentJobOut(
         id=job.id,
@@ -827,7 +1054,7 @@ def pull_agent_job(
         status=job.status,
         date_from=job.date_from,
         date_to=job.date_to,
-        tally_company_name=company.tally_company_name,
+        tally_company_name=resolved_tally_company_name,
         display_name=company.display_name,
         include_stock=include_stock,
         include_cost_centres=include_cost_centres,
@@ -871,7 +1098,7 @@ def agent_heartbeat(
         run.last_activity_at = datetime.now(timezone.utc)
         run.stage = "offline_import"
         run.stage_status = "running"
-        if run.error_summary == STARTUP_INTERRUPTED_MSG:
+        if _is_startup_interrupted_error(run.error_summary):
             run.error_summary = None
     db.commit()
     return {"ok": True}
@@ -932,7 +1159,7 @@ def agent_push_batch(
     run.stage_status = "running"
     run.progress_note = f"Agent import running ({run.records_processed:,} done)"
     run.last_activity_at = datetime.now(timezone.utc)
-    if run.error_summary == STARTUP_INTERRUPTED_MSG:
+    if _is_startup_interrupted_error(run.error_summary):
         run.error_summary = None
     run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
     run.checkpoint_token = json.dumps(
@@ -1026,7 +1253,7 @@ def agent_push_xml_batch(
     run.stage_status = "running"
     run.progress_note = f"Agent import running ({run.records_processed:,} done)"
     run.last_activity_at = datetime.now(timezone.utc)
-    if run.error_summary == STARTUP_INTERRUPTED_MSG:
+    if _is_startup_interrupted_error(run.error_summary):
         run.error_summary = None
     run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
     last_voucher_date = _extract_last_voucher_date(vouchers)
@@ -1135,6 +1362,8 @@ def accept_partial_sync_run(run_id: int, db: Session = Depends(get_db)):
     run.stage_status = "partial"
     run.finished_at = run.finished_at or now_utc
     run.last_activity_at = now_utc
+    if _is_startup_interrupted_error(run.error_summary):
+        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG
     run.progress_note = f"User accepted partial import ({run.records_processed:,} processed)"
 
     db.query(SyncAgentJob).filter(
@@ -1148,14 +1377,27 @@ def accept_partial_sync_run(run_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/history/{run_id}/resume", response_model=SyncRunOut)
-def resume_sync_run(run_id: int, req: SyncResumeIn, db: Session = Depends(get_db)):
-    source_run = db.query(SyncRun).filter(SyncRun.id == run_id).first()
+def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    source_run = db.query(SyncRun).filter(SyncRun.id == run_id).with_for_update().first()
     if not source_run:
         raise HTTPException(status_code=404, detail="Sync run not found")
     if source_run.status not in ("failed", "partial", "cancelled"):
         raise HTTPException(status_code=400, detail=f"Run status '{source_run.status}' is not eligible for resume")
-    if (source_run.module or "all").strip().lower() != "vouchers" or (source_run.strategy or "").strip().lower() != "offline_only":
-        raise HTTPException(status_code=400, detail="Resume is currently supported only for offline_only voucher runs")
+    if (source_run.module or "all").strip().lower() != "vouchers":
+        raise HTTPException(status_code=400, detail="Resume is currently supported only for voucher runs")
+
+    # Idempotency guard: do not create parallel resume runs from the same source run.
+    existing_resume = (
+        db.query(SyncRun)
+        .filter(SyncRun.company_id == source_run.company_id)
+        .filter(SyncRun.module == "vouchers")
+        .filter(SyncRun.triggered_by == f"resume:{source_run.id}")
+        .filter(SyncRun.status.in_(["queued", "running"]))
+        .order_by(SyncRun.id.desc())
+        .first()
+    )
+    if existing_resume:
+        return SyncRunOut.model_validate(existing_resume)
 
     company = db.query(Company).filter(Company.id == source_run.company_id).first()
     if not company:
@@ -1179,6 +1421,17 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, db: Session = Depends(get_db
     if original_to and to_dt > original_to:
         raise HTTPException(status_code=400, detail=f"Resume end must be on/before {original_to.isoformat()}")
 
+    strategy = (source_run.strategy or "hybrid").strip().lower()
+    if strategy == "online_only":
+        strategy = "live_only"
+    if strategy not in ("hybrid", "live_only", "offline_only"):
+        strategy = "hybrid"
+    stock_enabled = bool(getattr(company, "enable_stock", True))
+    if stock_enabled and strategy == "live_only":
+        strategy = "hybrid"
+    if (not stock_enabled) and strategy == "offline_only":
+        strategy = "live_only"
+
     resumed_run = SyncRun(
         company_id=source_run.company_id,
         entity_book_id=source_run.entity_book_id,
@@ -1188,33 +1441,68 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, db: Session = Depends(get_db
         triggered_by=f"resume:{source_run.id}",
         date_from=from_dt.isoformat(),
         date_to=to_dt.isoformat(),
-        strategy="offline_only",
+        strategy=strategy,
         load_mode=source_run.load_mode or "full",
-        offline_source_id=None,
+        offline_source_id=source_run.offline_source_id,
         stage="queued",
         stage_status="queued",
-        progress_note=f"Resume requested from run #{source_run.id}",
+        progress_note=f"Resume requested from run #{source_run.id} ({strategy})",
     )
     db.add(resumed_run)
     db.commit()
     db.refresh(resumed_run)
 
-    _enqueue_offline_agent_job(db, resumed_run, company)
-    db.commit()
-    db.refresh(resumed_run)
+    if strategy == "offline_only" and not resumed_run.offline_source_id:
+        _enqueue_offline_agent_job(db, resumed_run, company)
+        db.commit()
+        db.refresh(resumed_run)
+    else:
+        from app.modules.connectors.services.sync_engine import execute_sync
+
+        background_tasks.add_task(execute_sync, resumed_run.id)
     return SyncRunOut.model_validate(resumed_run)
 
 
 @router.post("/test-connection")
-def test_tally_connection(company_id: int, db: Session = Depends(get_db)):
+def test_tally_connection(company_id: int, entity_book_id: int | None = None, db: Session = Depends(get_db)):
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
 
+    selected_book = None
+    if entity_book_id is not None:
+        selected_book = (
+            db.query(EntityBook)
+            .filter(EntityBook.id == entity_book_id, EntityBook.entity_id == company_id)
+            .first()
+        )
+        if not selected_book:
+            raise HTTPException(status_code=404, detail="Book not found for selected entity")
+        if not selected_book.is_active:
+            raise HTTPException(status_code=400, detail="Selected book is inactive")
+
+    tally_company_name = (
+        (selected_book.tally_company_name if selected_book and selected_book.tally_company_name else None)
+        or company.tally_company_name
+    )
+    tally_host = (
+        (selected_book.tally_host if selected_book and selected_book.tally_host else None)
+        or company.tally_host
+    )
+    tally_port = (
+        (selected_book.tally_port if selected_book and selected_book.tally_port else None)
+        or company.tally_port
+    )
+
     from app.modules.connectors.services.tally_connector import TallyConnector
 
-    connector = TallyConnector(company.tally_host, company.tally_port)
-    return connector.test_connection(company.tally_company_name)
+    connector = TallyConnector(tally_host, tally_port)
+    result = connector.test_connection(tally_company_name)
+    result["resolved_tally_company_name"] = tally_company_name
+    result["resolved_tally_host"] = tally_host
+    result["resolved_tally_port"] = tally_port
+    result["resolved_entity_book_id"] = selected_book.id if selected_book else None
+    return result
 
 
 @router.get("/company-stats/{company_id}")

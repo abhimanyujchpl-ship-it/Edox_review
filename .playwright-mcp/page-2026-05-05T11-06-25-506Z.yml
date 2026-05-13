@@ -1,0 +1,43 @@
+- generic [ref=e6]:
+  - complementary [ref=e7]:
+    - generic [ref=e8]:
+      - generic [ref=e9]:
+        - img [ref=e10]
+        - text: Edox Platform
+      - heading "One workspace for every finance module." [level=2] [ref=e13]
+      - paragraph [ref=e14]: Manage Connectors, Compliance, Finance Reporting, and operational workflows in one secure SaaS experience.
+    - generic [ref=e15]:
+      - generic [ref=e16]:
+        - img [ref=e17]
+        - generic [ref=e21]: Multi-entity workspace support
+      - generic [ref=e22]:
+        - img [ref=e23]
+        - generic [ref=e26]: Role-based license access
+      - generic [ref=e27]:
+        - img [ref=e28]
+        - generic [ref=e30]: Unified modules for operations
+  - generic [ref=e32]:
+    - generic [ref=e33]:
+      - paragraph [ref=e34]: Sign In
+      - heading "Welcome to Edox" [level=1] [ref=e35]
+      - paragraph [ref=e36]: Sign in with your global account to access your licensed workspace.
+    - generic [ref=e37]:
+      - generic [ref=e38]:
+        - generic [ref=e39]: Username or Email
+        - textbox "Enter your username or email" [active] [ref=e40]
+      - generic [ref=e41]:
+        - generic [ref=e42]:
+          - generic [ref=e43]: Password
+          - link "Forgot password?" [ref=e44] [cursor=pointer]:
+            - /url: /forgot-password
+        - generic [ref=e45]:
+          - textbox "Enter your password" [ref=e46]
+          - button "Show password" [ref=e47]:
+            - img [ref=e48]
+      - button "Sign In" [ref=e51]:
+        - img [ref=e52]
+        - text: Sign In
+    - paragraph [ref=e56]:
+      - text: Do not have an account?
+      - link "Create account" [ref=e57] [cursor=pointer]:
+        - /url: /signup

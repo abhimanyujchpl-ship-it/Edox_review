@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
     ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
     ENVIRONMENT: str = "development"
+    BACKEND_AUTO_RELOAD: bool = False
     LOG_LEVEL: str = "INFO"
     AGENT_SHARED_TOKEN: str = "change-me-agent-token"
     AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20

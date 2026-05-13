@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../config/database');
 const { ensureLedgersSchema } = require('../utils/ensureLedgersSchema');
+const authMiddleware = require('../middleware/auth');
+const { userHasClientAccess, gatewayHasClientAccess } = require('../middleware/clientAccess');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs').promises;
@@ -14,6 +16,265 @@ const upload = multer({ dest: 'uploads/' });
 // Ensure schema on startup
 ensureLedgersSchema().catch(console.error);
 
+router.use(authMiddleware);
+
+const ALLOWED_LEDGER_TABLES = new Set(['credit_ledger', 'cash_ledger', 'liability_ledger']);
+const ALLOWED_LEDGER_TYPES = new Set(['credit', 'cash', 'liability']);
+
+function toPositiveInt(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isIsoDate(value) {
+  if (!value) return true;
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value).trim());
+}
+
+function normalizeReturnPeriod(value) {
+  if (!value) return null;
+  const raw = String(value).trim().toUpperCase();
+  if (!raw) return null;
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (/^\d{6}$/.test(digits)) return digits;
+
+  const monthMap = {
+    JAN: '01',
+    FEB: '02',
+    MAR: '03',
+    APR: '04',
+    MAY: '05',
+    JUN: '06',
+    JUL: '07',
+    AUG: '08',
+    SEP: '09',
+    OCT: '10',
+    NOV: '11',
+    DEC: '12',
+  };
+
+  const monYY = /^([A-Z]{3})[-\s]?(\d{2,4})$/.exec(raw);
+  if (!monYY) return null;
+  const mm = monthMap[monYY[1]];
+  if (!mm) return null;
+  const yyRaw = monYY[2];
+  const yyyy = yyRaw.length === 2 ? `20${yyRaw}` : yyRaw;
+  return `${mm}${yyyy}`;
+}
+
+function toLedgerPeriodExpression(columnRef) {
+  return `(
+    CASE
+      WHEN ${columnRef} IS NULL OR TRIM(${columnRef}) = '' THEN NULL
+      WHEN REGEXP_REPLACE(${columnRef}, '[^0-9]', '', 'g') ~ '^\\d{6}$'
+        THEN REGEXP_REPLACE(${columnRef}, '[^0-9]', '', 'g')
+      WHEN UPPER(${columnRef}) ~ '^[A-Z]{3}[- ]?\\d{2}$'
+        THEN TO_CHAR(TO_DATE(REPLACE(UPPER(${columnRef}), ' ', '-'), 'MON-YY'), 'MMYYYY')
+      WHEN UPPER(${columnRef}) ~ '^[A-Z]{3}[- ]?\\d{4}$'
+        THEN TO_CHAR(TO_DATE(REPLACE(UPPER(${columnRef}), ' ', '-'), 'MON-YYYY'), 'MMYYYY')
+      ELSE NULL
+    END
+  )`;
+}
+
+function buildLedgerFilters({ returnPeriod, startDate, endDate }, params, { periodColumnRef, dateExpr }) {
+  let sql = '';
+  const normalizedPeriod = normalizeReturnPeriod(returnPeriod);
+  if (normalizedPeriod) {
+    params.push(normalizedPeriod);
+    sql += ` AND ${toLedgerPeriodExpression(periodColumnRef)} = $${params.length}`;
+  }
+  if (startDate) {
+    params.push(startDate);
+    sql += ` AND ${dateExpr} >= $${params.length}::date`;
+  }
+  if (endDate) {
+    params.push(endDate);
+    sql += ` AND ${dateExpr} <= $${params.length}::date`;
+  }
+  return sql;
+}
+
+function toCsvCell(value) {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+function toCsv(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return '';
+  const columns = Array.from(
+    rows.reduce((set, row) => {
+      Object.keys(row || {}).forEach((key) => set.add(key));
+      return set;
+    }, new Set())
+  );
+  const header = columns.join(',');
+  const body = rows
+    .map((row) => columns.map((column) => toCsvCell(row?.[column])).join(','))
+    .join('\n');
+  return `${header}\n${body}`;
+}
+
+function rowsToXlsxBuffer(rows, sheetName = 'Sheet1') {
+  const workbook = XLSX.utils.book_new();
+  const sheet = XLSX.utils.json_to_sheet(Array.isArray(rows) ? rows : []);
+  XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+async function hasClientAccess(req, clientId) {
+  if (req.trustedGateway) {
+    return gatewayHasClientAccess(clientId, req.platformContext || null);
+  }
+  const userId = toPositiveInt(req.user?.id);
+  if (!userId) return false;
+  return userHasClientAccess(clientId, userId);
+}
+
+async function assertClientAccess(req, res, clientIdRaw) {
+  const clientId = toPositiveInt(clientIdRaw);
+  if (!clientId) {
+    res.status(400).json({ error: 'Valid clientId is required.' });
+    return null;
+  }
+  const allowed = await hasClientAccess(req, clientId);
+  if (!allowed) {
+    res.status(403).json({ error: 'Access denied.' });
+    return null;
+  }
+  return clientId;
+}
+
+async function assertLedgerRecordAccess(req, res, tableName, rowIdRaw) {
+  if (!ALLOWED_LEDGER_TABLES.has(tableName)) {
+    res.status(500).json({ error: 'Invalid ledger table access.' });
+    return false;
+  }
+  const rowId = toPositiveInt(rowIdRaw);
+  if (!rowId) {
+    res.status(400).json({ error: 'Valid record id is required.' });
+    return false;
+  }
+  const ownerResult = await pool.query(`SELECT client_id FROM ${tableName} WHERE id = $1`, [rowId]);
+  if (ownerResult.rows.length === 0) {
+    res.status(404).json({ error: 'Record not found' });
+    return false;
+  }
+  const ownerClientId = toPositiveInt(ownerResult.rows[0].client_id);
+  if (!ownerClientId) {
+    res.status(400).json({ error: 'Invalid record scope.' });
+    return false;
+  }
+  const allowed = await hasClientAccess(req, ownerClientId);
+  if (!allowed) {
+    res.status(403).json({ error: 'Access denied.' });
+    return false;
+  }
+  return true;
+}
+
+function getLedgerConfig(ledgerType) {
+  if (ledgerType === 'credit') {
+    return {
+      tableName: 'credit_ledger',
+      periodColumnRef: 'tax_period',
+      dateExpr: `COALESCE(date, TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY'))`,
+      orderBy: 'date ASC NULLS LAST, sr_no ASC NULLS LAST, id ASC',
+    };
+  }
+  if (ledgerType === 'cash') {
+    return {
+      tableName: 'cash_ledger',
+      periodColumnRef: 'tax_period',
+      dateExpr: `COALESCE(reporting_date, date_of_deposit, TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY'))`,
+      orderBy: 'date_of_deposit ASC NULLS LAST, sr_no ASC NULLS LAST, id ASC',
+    };
+  }
+  if (ledgerType === 'liability') {
+    return {
+      tableName: 'liability_ledger',
+      periodColumnRef: 'tax_period',
+      dateExpr: `TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY')`,
+      orderBy: 'tax_period ASC NULLS LAST, id ASC',
+    };
+  }
+  return null;
+}
+
+/**
+ * GET /api/ledgers/:ledgerType/export/:clientId/:financialYearId
+ * Export filtered ledger rows as CSV
+ */
+router.get('/:ledgerType/export/:clientId/:financialYearId', async (req, res) => {
+  try {
+    const { ledgerType, clientId, financialYearId } = req.params;
+    if (!ALLOWED_LEDGER_TYPES.has(ledgerType)) {
+      return res.status(400).json({ error: 'Invalid ledger type.' });
+    }
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
+    const financialYearIdInt = toPositiveInt(financialYearId);
+    if (!financialYearIdInt) {
+      return res.status(400).json({ error: 'Valid financialYearId is required.' });
+    }
+    const returnPeriod = String(req.query.returnPeriod || '').trim();
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    const config = getLedgerConfig(ledgerType);
+    if (!config) {
+      return res.status(400).json({ error: 'Invalid ledger type.' });
+    }
+
+    const params = [allowedClientId, financialYearIdInt];
+    const filterSql = buildLedgerFilters(
+      { returnPeriod, startDate, endDate },
+      params,
+      { periodColumnRef: config.periodColumnRef, dateExpr: config.dateExpr }
+    );
+
+    const result = await pool.query(
+      `SELECT * FROM ${config.tableName}
+       WHERE client_id = $1
+         AND financial_year_id = $2${filterSql}
+       ORDER BY ${config.orderBy}`,
+      params
+    );
+
+    const format = String(req.query.format || 'csv').trim().toLowerCase();
+    if (format !== 'csv' && format !== 'xlsx') {
+      return res.status(400).json({ error: 'Unsupported export format. Use csv or xlsx.' });
+    }
+
+    const safePeriod = normalizeReturnPeriod(returnPeriod) || 'all';
+    const filename = `ledger_${ledgerType}_fy${financialYearIdInt}_${safePeriod}.${format}`;
+    if (format === 'xlsx') {
+      const buffer = rowsToXlsxBuffer(result.rows || [], `${ledgerType}_ledger`);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      return res.send(buffer);
+    }
+
+    const csv = toCsv(result.rows || []);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(csv);
+  } catch (error) {
+    console.error('Ledger export error:', error);
+    return res.status(500).json({ error: 'Failed to export ledger data.' });
+  }
+});
+
 // ============== CREDIT LEDGER ==============
 
 /**
@@ -23,12 +284,36 @@ ensureLedgersSchema().catch(console.error);
 router.get('/credit/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
-    
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
+    const returnPeriod = String(req.query.returnPeriod || '').trim();
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    const financialYearIdInt = toPositiveInt(financialYearId);
+    if (!financialYearIdInt) {
+      return res.status(400).json({ error: 'Valid financialYearId is required.' });
+    }
+
+    const params = [allowedClientId, financialYearIdInt];
+    const filterSql = buildLedgerFilters(
+      { returnPeriod, startDate, endDate },
+      params,
+      {
+        periodColumnRef: 'tax_period',
+        dateExpr: `COALESCE(date, TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY'))`,
+      }
+    );
+
     const result = await pool.query(
-      `SELECT * FROM credit_ledger 
-       WHERE client_id = $1 AND financial_year_id = $2
-       ORDER BY date ASC, sr_no ASC`,
-      [clientId, financialYearId]
+      `SELECT * FROM credit_ledger
+       WHERE client_id = $1
+         AND financial_year_id = $2${filterSql}
+       ORDER BY date ASC NULLS LAST, sr_no ASC NULLS LAST, id ASC`,
+      params
     );
 
     // Calculate summary
@@ -93,6 +378,8 @@ router.post('/credit/import', upload.single('file'), async (req, res) => {
   const client = await pool.connect();
   try {
     const { clientId, financialYearId, gstin } = req.body;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
@@ -103,7 +390,7 @@ router.post('/credit/import', upload.single('file'), async (req, res) => {
       `INSERT INTO uploads (client_id, financial_year_id, file_type, file_name, upload_type, status)
        VALUES ($1, $2, 'CREDIT_LEDGER', $3, 'CREDIT_LEDGER', 'processing')
        RETURNING id`,
-      [clientId, financialYearId, req.file.originalname]
+      [allowedClientId, financialYearId, req.file.originalname]
     );
     const uploadId = uploadResult.rows[0].id;
 
@@ -181,7 +468,7 @@ router.post('/credit/import', upload.single('file'), async (req, res) => {
           balance_igst, balance_cgst, balance_sgst, balance_cess, balance_total
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
         [
-          clientId, financialYearId, uploadId, gstin,
+          allowedClientId, financialYearId, uploadId, gstin,
           record.sr_no, record.date, record.reference_no, record.tax_period, 
           record.description, record.transaction_type,
           record.credit_igst, record.credit_cgst, record.credit_sgst, record.credit_cess, record.credit_total,
@@ -221,12 +508,14 @@ router.post('/credit/import', upload.single('file'), async (req, res) => {
 router.delete('/credit/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `DELETE FROM credit_ledger 
        WHERE client_id = $1 AND financial_year_id = $2 AND is_frozen = FALSE
       RETURNING id`,
-      [clientId, financialYearId]
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -247,12 +536,14 @@ router.delete('/credit/:clientId/:financialYearId', async (req, res) => {
 router.put('/credit/freeze/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `UPDATE credit_ledger 
        SET is_frozen = TRUE 
        WHERE client_id = $1 AND financial_year_id = $2`,
-      [clientId, financialYearId]
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -273,6 +564,8 @@ router.put('/credit/freeze/:clientId/:financialYearId', async (req, res) => {
 router.put('/credit/update/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    const hasRowAccess = await assertLedgerRecordAccess(req, res, 'credit_ledger', id);
+    if (!hasRowAccess) return;
     const {
       date,
       reference_no,
@@ -350,12 +643,36 @@ router.put('/credit/update/:id', async (req, res) => {
 router.get('/cash/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
-    
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
+    const returnPeriod = String(req.query.returnPeriod || '').trim();
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    const financialYearIdInt = toPositiveInt(financialYearId);
+    if (!financialYearIdInt) {
+      return res.status(400).json({ error: 'Valid financialYearId is required.' });
+    }
+
+    const params = [allowedClientId, financialYearIdInt];
+    const filterSql = buildLedgerFilters(
+      { returnPeriod, startDate, endDate },
+      params,
+      {
+        periodColumnRef: 'tax_period',
+        dateExpr: `COALESCE(reporting_date, date_of_deposit, TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY'))`,
+      }
+    );
+
     const result = await pool.query(
-      `SELECT * FROM cash_ledger 
-       WHERE client_id = $1 AND financial_year_id = $2
-       ORDER BY date_of_deposit ASC, sr_no ASC`,
-      [clientId, financialYearId]
+      `SELECT * FROM cash_ledger
+       WHERE client_id = $1
+         AND financial_year_id = $2${filterSql}
+       ORDER BY date_of_deposit ASC NULLS LAST, sr_no ASC NULLS LAST, id ASC`,
+      params
     );
 
     // Calculate summary
@@ -404,6 +721,8 @@ router.post('/cash/import', upload.single('file'), async (req, res) => {
   const client = await pool.connect();
   try {
     const { clientId, financialYearId, gstin } = req.body;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
@@ -414,7 +733,7 @@ router.post('/cash/import', upload.single('file'), async (req, res) => {
       `INSERT INTO uploads (client_id, financial_year_id, file_type, file_name, upload_type, status)
        VALUES ($1, $2, 'CASH_LEDGER', $3, 'CASH_LEDGER', 'processing')
        RETURNING id`,
-      [clientId, financialYearId, req.file.originalname]
+      [allowedClientId, financialYearId, req.file.originalname]
     );
     const uploadId = uploadResult.rows[0].id;
 
@@ -562,7 +881,7 @@ router.post('/cash/import', upload.single('file'), async (req, res) => {
           cess_tax_balance, cess_interest_balance, cess_penalty_balance, cess_fee_balance, cess_others_balance, cess_total_balance
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60)`,
         [
-          clientId, financialYearId, uploadId, gstin,
+          allowedClientId, financialYearId, uploadId, gstin,
           record.sr_no, record.date_of_deposit, record.time_of_deposit, record.reporting_date, 
           record.reference_no, record.tax_period, record.description, record.transaction_type,
           record.igst_tax_debit, record.igst_interest_debit, record.igst_penalty_debit, record.igst_fee_debit, record.igst_others_debit, record.igst_total_debit,
@@ -607,12 +926,14 @@ router.post('/cash/import', upload.single('file'), async (req, res) => {
 router.delete('/cash/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `DELETE FROM cash_ledger 
        WHERE client_id = $1 AND financial_year_id = $2 AND is_frozen = FALSE
-       RETURNING id`,
-      [clientId, financialYearId]
+      RETURNING id`,
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -632,12 +953,14 @@ router.delete('/cash/:clientId/:financialYearId', async (req, res) => {
 router.put('/cash/freeze/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `UPDATE cash_ledger 
        SET is_frozen = TRUE 
        WHERE client_id = $1 AND financial_year_id = $2`,
-      [clientId, financialYearId]
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -658,6 +981,8 @@ router.put('/cash/freeze/:clientId/:financialYearId', async (req, res) => {
 router.put('/cash/update/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    const hasRowAccess = await assertLedgerRecordAccess(req, res, 'cash_ledger', id);
+    if (!hasRowAccess) return;
     const {
       date_of_deposit,
       reference_no,
@@ -729,12 +1054,36 @@ router.put('/cash/update/:id', async (req, res) => {
 router.get('/liability/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
-    
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
+    const returnPeriod = String(req.query.returnPeriod || '').trim();
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    const financialYearIdInt = toPositiveInt(financialYearId);
+    if (!financialYearIdInt) {
+      return res.status(400).json({ error: 'Valid financialYearId is required.' });
+    }
+
+    const params = [allowedClientId, financialYearIdInt];
+    const filterSql = buildLedgerFilters(
+      { returnPeriod, startDate, endDate },
+      params,
+      {
+        periodColumnRef: 'tax_period',
+        dateExpr: `TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY')`,
+      }
+    );
+
     const result = await pool.query(
-      `SELECT * FROM liability_ledger 
-       WHERE client_id = $1 AND financial_year_id = $2
-       ORDER BY tax_period ASC`,
-      [clientId, financialYearId]
+      `SELECT * FROM liability_ledger
+       WHERE client_id = $1
+         AND financial_year_id = $2${filterSql}
+       ORDER BY TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY') ASC NULLS LAST, id ASC`,
+      params
     );
 
     // Calculate summary
@@ -770,6 +1119,111 @@ router.get('/liability/:clientId/:financialYearId', async (req, res) => {
 });
 
 /**
+ * GET /api/ledgers/controls/:clientId/:financialYearId
+ * Period-wise ledger reconciliation controls
+ */
+router.get('/controls/:clientId/:financialYearId', async (req, res) => {
+  try {
+    const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
+    const financialYearIdInt = toPositiveInt(financialYearId);
+    if (!financialYearIdInt) {
+      return res.status(400).json({ error: 'Valid financialYearId is required.' });
+    }
+
+    const returnPeriod = String(req.query.returnPeriod || '').trim();
+    const startDate = String(req.query.start_date || '').trim();
+    const endDate = String(req.query.end_date || '').trim();
+    if (!isIsoDate(startDate) || !isIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Invalid date format. Use YYYY-MM-DD.' });
+    }
+
+    const params = [allowedClientId, financialYearIdInt];
+    const filterSql = buildLedgerFilters(
+      { returnPeriod, startDate, endDate },
+      params,
+      {
+        periodColumnRef: 'tax_period',
+        dateExpr: `TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY')`,
+      }
+    );
+
+    const liabilityRows = await pool.query(
+      `SELECT * FROM liability_ledger
+       WHERE client_id = $1
+         AND financial_year_id = $2${filterSql}
+       ORDER BY TO_DATE(${toLedgerPeriodExpression('tax_period')}, 'MMYYYY') ASC NULLS LAST, id ASC`,
+      params
+    );
+
+    const rows = liabilityRows.rows.map((row) => {
+      const gstr3bTotal =
+        Number(row.gstr3b_igst || 0) +
+        Number(row.gstr3b_cgst || 0) +
+        Number(row.gstr3b_sgst || 0) +
+        Number(row.gstr3b_cess || 0);
+      const gstr2bTotal =
+        Number(row.gstr2b_igst || 0) +
+        Number(row.gstr2b_cgst || 0) +
+        Number(row.gstr2b_sgst || 0) +
+        Number(row.gstr2b_cess || 0);
+      const diffTotal =
+        Number(row.diff_igst || 0) +
+        Number(row.diff_cgst || 0) +
+        Number(row.diff_sgst || 0) +
+        Number(row.diff_cess || 0);
+      const cumulativeTotal =
+        Number(row.cumulative_igst || 0) +
+        Number(row.cumulative_cgst || 0) +
+        Number(row.cumulative_sgst || 0) +
+        Number(row.cumulative_cess || 0);
+      const absoluteDiff = Math.abs(diffTotal);
+      const controlStatus = absoluteDiff <= 1 ? 'Balanced' : absoluteDiff <= 100 ? 'Review' : 'Critical';
+
+      return {
+        id: row.id,
+        tax_period: row.tax_period,
+        return_period_code: normalizeReturnPeriod(row.tax_period),
+        gstr3b_total: gstr3bTotal,
+        gstr2b_total: gstr2bTotal,
+        diff_total: diffTotal,
+        cumulative_diff_total: cumulativeTotal,
+        is_frozen: row.is_frozen,
+        control_status: controlStatus,
+      };
+    });
+
+    const summary = rows.reduce(
+      (acc, row) => {
+        acc.totalPeriods += 1;
+        acc.totalGstr3b += Number(row.gstr3b_total || 0);
+        acc.totalGstr2b += Number(row.gstr2b_total || 0);
+        acc.totalDiff += Number(row.diff_total || 0);
+        if (row.control_status === 'Balanced') acc.balancedPeriods += 1;
+        if (row.control_status === 'Review') acc.reviewPeriods += 1;
+        if (row.control_status === 'Critical') acc.criticalPeriods += 1;
+        return acc;
+      },
+      {
+        totalPeriods: 0,
+        balancedPeriods: 0,
+        reviewPeriods: 0,
+        criticalPeriods: 0,
+        totalGstr3b: 0,
+        totalGstr2b: 0,
+        totalDiff: 0,
+      }
+    );
+
+    return res.json({ data: rows, summary });
+  } catch (error) {
+    console.error('Error fetching ledger controls:', error);
+    return res.status(500).json({ error: 'Failed to fetch ledger controls' });
+  }
+});
+
+/**
  * POST /api/ledgers/liability/import
  * Import liability ledger from Excel
  */
@@ -777,6 +1231,8 @@ router.post('/liability/import', upload.single('file'), async (req, res) => {
   const client = await pool.connect();
   try {
     const { clientId, financialYearId, gstin } = req.body;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
@@ -787,7 +1243,7 @@ router.post('/liability/import', upload.single('file'), async (req, res) => {
       `INSERT INTO uploads (client_id, financial_year_id, file_type, file_name, upload_type, status)
        VALUES ($1, $2, 'LIABILITY_LEDGER', $3, 'LIABILITY_LEDGER', 'processing')
        RETURNING id`,
-      [clientId, financialYearId, req.file.originalname]
+      [allowedClientId, financialYearId, req.file.originalname]
     );
     const uploadId = uploadResult.rows[0].id;
 
@@ -911,7 +1367,7 @@ router.post('/liability/import', upload.single('file'), async (req, res) => {
           upload_id = EXCLUDED.upload_id,
           updated_at = CURRENT_TIMESTAMP`,
         [
-          clientId, financialYearId, uploadId, gstin, record.tax_period,
+          allowedClientId, financialYearId, uploadId, gstin, record.tax_period,
           record.gstr3b_igst, record.gstr3b_cgst, record.gstr3b_sgst, record.gstr3b_cess,
           record.gstr2b_igst, record.gstr2b_cgst, record.gstr2b_sgst, record.gstr2b_cess,
           record.diff_igst, record.diff_cgst, record.diff_sgst, record.diff_cess,
@@ -951,12 +1407,14 @@ router.post('/liability/import', upload.single('file'), async (req, res) => {
 router.delete('/liability/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `DELETE FROM liability_ledger 
        WHERE client_id = $1 AND financial_year_id = $2 AND is_frozen = FALSE
        RETURNING id`,
-      [clientId, financialYearId]
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -976,12 +1434,14 @@ router.delete('/liability/:clientId/:financialYearId', async (req, res) => {
 router.put('/liability/freeze/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const allowedClientId = await assertClientAccess(req, res, clientId);
+    if (!allowedClientId) return;
     
     const result = await pool.query(
       `UPDATE liability_ledger 
        SET is_frozen = TRUE 
        WHERE client_id = $1 AND financial_year_id = $2`,
-      [clientId, financialYearId]
+      [allowedClientId, financialYearId]
     );
 
     res.json({ 
@@ -1002,6 +1462,8 @@ router.put('/liability/freeze/:clientId/:financialYearId', async (req, res) => {
 router.put('/liability/update/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    const hasRowAccess = await assertLedgerRecordAccess(req, res, 'liability_ledger', id);
+    if (!hasRowAccess) return;
     const {
       tax_period,
       gstr3b_igst,

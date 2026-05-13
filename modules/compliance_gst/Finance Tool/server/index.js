@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const session = require('express-session');
+const crypto = require('crypto');
 require('dotenv').config();
 
 // Import passport config
@@ -14,6 +15,9 @@ const { ensureTaggingSchema } = require('./utils/ensureTaggingSchema');
 const { ensureGstinsSchema } = require('./utils/ensureGstinsSchema');
 const { ensureAuthSchema } = require('./utils/ensureAuthSchema');
 const { ensureLedgersSchema } = require('./utils/ensureLedgersSchema');
+const { runSchemaMigrations } = require('./utils/runSchemaMigrations');
+const { cleanupOldUploads } = require('./utils/cleanupUploads');
+const { createBooksImportSchema } = require('./scripts/createBooksImportSchema');
 
 // Performance middleware
 const {
@@ -34,6 +38,12 @@ try {
 }
 
 const app = express();
+const sessionSecret =
+  process.env.SESSION_SECRET ||
+  (process.env.NODE_ENV === 'production' ? '' : `dev-session-${crypto.randomUUID()}`);
+if (!sessionSecret) {
+  throw new Error('SESSION_SECRET is required in production.');
+}
 
 // Sequential schema initialization to avoid connection pool exhaustion
 // Run after app is created but before routes are loaded
@@ -45,6 +55,13 @@ const initializeSchemas = async () => {
     await ensureGstinsSchema();
     await ensureAuthSchema();
     await ensureLedgersSchema();
+    await createBooksImportSchema();
+    await runSchemaMigrations();
+
+    const cleanupResult = cleanupOldUploads();
+    if (cleanupResult.removed > 0) {
+      console.log(`Upload cleanup removed ${cleanupResult.removed}/${cleanupResult.scanned} old file(s).`);
+    }
   } catch (err) {
     console.error('Schema initialization error:', err.message);
     // Non-fatal - continue starting the server
@@ -79,8 +96,15 @@ const ensureCriticalIndexes = async () => {
   }
 };
 
-// Start schema initialization (runs in background)
-initializeSchemas();
+const startUploadCleanupInterval = () => {
+  setInterval(() => {
+    try {
+      cleanupOldUploads();
+    } catch (_) {
+      // non-fatal
+    }
+  }, 6 * 60 * 60 * 1000);
+};
 
 const allowedOrigins = [
   ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : []),
@@ -98,8 +122,8 @@ if (process.env.NODE_ENV !== 'production') {
 }
 
 // Rate limiting for API routes
-app.use('/api/', rateLimiters.api);
 app.use('/api/auth', rateLimiters.auth);
+app.use('/api/', rateLimiters.smartApi);
 
 // Middleware
 app.use(cors({
@@ -128,7 +152,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'your-session-secret',
+  secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
   cookie: {
@@ -163,6 +187,7 @@ const filingReportsRoutes = require('./routes/filingReports');
 const booksImportRoutes = require('./routes/booksImport');
 const reconciliationOptimizedRoutes = require('./routes/reconciliationOptimized');
 const ledgersRoutes = require('./routes/ledgers');
+const imsRoutes = require('./routes/ims');
 const platformRoutes = require('./routes/platform');
 
 app.use('/api/auth', authRoutes);
@@ -185,6 +210,7 @@ app.use('/api/reports', filingReportsRoutes);
 app.use('/api/books-import', booksImportRoutes);
 app.use('/api/reconciliation-v2', reconciliationOptimizedRoutes); // Optimized pagination routes
 app.use('/api/ledgers', ledgersRoutes);
+app.use('/api/ims', imsRoutes);
 app.use('/api/platform', platformRoutes);
 
 // Health check
@@ -246,11 +272,15 @@ const warmupDatabase = async () => {
   }
 };
 
-app.listen(PORT, async () => {
-  // Warm up database connections after server starts
-  await warmupDatabase();
-  
-  console.log(`
+const startServer = async () => {
+  await initializeSchemas();
+  startUploadCleanupInterval();
+
+  app.listen(PORT, async () => {
+    // Warm up database connections after server starts
+    await warmupDatabase();
+
+    console.log(`
   🚀 GST Reconciliation Server is running!
   
   📍 Server: http://localhost:${PORT}
@@ -258,7 +288,13 @@ app.listen(PORT, async () => {
   
   Environment: ${process.env.NODE_ENV || 'development'}
   `);
-  
-  // Create critical indexes in background (don't block startup)
-  setTimeout(() => ensureCriticalIndexes(), 15000);
+
+    // Create critical indexes in background (don't block startup)
+    setTimeout(() => ensureCriticalIndexes(), 15000);
+  });
+};
+
+startServer().catch((error) => {
+  console.error('Fatal startup error:', error);
+  process.exit(1);
 });

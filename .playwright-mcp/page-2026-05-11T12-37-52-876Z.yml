@@ -1,0 +1,355 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "IMS" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/ims
+        - generic "IMS" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: IMS
+      - link "GSTR-3B" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: GSTR-3B
+      - link "E-Invoice" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e88]: E-Invoice
+      - link "Books Sales" [ref=e90] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e91]:
+          - img [ref=e92]
+          - generic [ref=e94]: Books Sales
+      - link "Books Purchases" [ref=e96] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e97]:
+          - img [ref=e98]
+          - generic [ref=e100]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e128]: GSTR-3B Control
+      - link "Reports" [ref=e130] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e131]:
+          - img [ref=e132]
+          - generic [ref=e134]: Reports
+      - link "Uploads" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e141]: Uploads
+      - link "Ledgers" [ref=e143] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e144]:
+          - img [ref=e145]
+          - generic [ref=e147]: Ledgers
+      - link "Settings" [ref=e149] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e150]:
+          - img [ref=e151]
+          - generic [ref=e154]: Settings
+  - generic [ref=e155]:
+    - banner [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Edox
+        - generic [ref=e159]: ·
+        - generic [ref=e160]: Compliance
+      - generic [ref=e161]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e454]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+        - button "Top-Level Modules" [ref=e164]:
+          - img [ref=e165]
+        - button "Profile" [ref=e169]:
+          - img [ref=e170]
+    - main [ref=e174]:
+      - generic [ref=e1843]:
+        - generic [ref=e1844]:
+          - generic [ref=e1845]:
+            - generic [ref=e1846]:
+              - heading "Books Purchases" [level=1] [ref=e1847]
+              - paragraph [ref=e1848]: Books Purchases with staged import validation and categorization workflow.
+            - button "Refresh Context" [ref=e1849]
+          - generic [ref=e1850]:
+            - generic [ref=e1851]:
+              - generic [ref=e1852]:
+                - generic [ref=e1853]: Financial Year
+                - combobox [ref=e1854]:
+                  - option "Select FY"
+                  - option "2027-28"
+                  - option "2026-27"
+                  - option "2025-26 (Active)" [selected]
+                  - option "2024-25"
+                  - option "2023-24"
+                  - option "2022-23"
+                  - option "2021-22"
+                  - option "2020-21"
+                  - option "2019-20"
+                  - option "2018-19"
+                  - option "2017-18"
+              - generic [ref=e1855]:
+                - generic [ref=e1856]: Return Period
+                - combobox [ref=e1857]:
+                  - option "Select Period"
+                  - option "APR-2025 (042025)"
+                  - option "MAY-2025 (052025)"
+                  - option "JUN-2025 (062025)"
+                  - option "JUL-2025 (072025)"
+                  - option "AUG-2025 (082025)"
+                  - option "SEP-2025 (092025)"
+                  - option "OCT-2025 (102025)"
+                  - option "NOV-2025 (112025)" [selected]
+                  - option "DEC-2025 (122025)"
+                  - option "JAN-2026 (012026)"
+                  - option "FEB-2026 (022026)"
+                  - option "MAR-2026 (032026)"
+              - generic [ref=e1858]:
+                - generic [ref=e1859]: Start Date
+                - textbox [ref=e1860]: 2025-11-25
+              - generic [ref=e1861]:
+                - generic [ref=e1862]: End Date
+                - textbox [ref=e1863]: 2025-11-27
+              - button "Refresh Data" [ref=e2726]
+            - button "Import with Validation" [ref=e1865]
+            - button "Download Template" [ref=e1866]
+            - button "Export CSV" [ref=e1867]
+            - button "Delete Selected Period" [ref=e1868]
+        - generic [ref=e1869]:
+          - generic [ref=e1871]:
+            - heading "Books Purchases Summary" [level=2] [ref=e1872]
+            - paragraph [ref=e1873]: Aggregated from current filter selection
+          - generic [ref=e1875]:
+            - generic [ref=e1876]:
+              - paragraph [ref=e1877]: Total Invoices
+              - paragraph [ref=e1878]: "1"
+            - generic [ref=e1879]:
+              - paragraph [ref=e1880]: Total Taxable
+              - paragraph [ref=e1881]: 5,000
+            - generic [ref=e1882]:
+              - paragraph [ref=e1883]: Total Igst
+              - paragraph [ref=e1884]: "0"
+            - generic [ref=e1885]:
+              - paragraph [ref=e1886]: Total Cgst
+              - paragraph [ref=e1887]: "450"
+            - generic [ref=e1888]:
+              - paragraph [ref=e1889]: Total Sgst
+              - paragraph [ref=e1890]: "450"
+            - generic [ref=e1891]:
+              - paragraph [ref=e1892]: Total Cess
+              - paragraph [ref=e1893]: "0"
+            - generic [ref=e1894]:
+              - paragraph [ref=e1895]: Total Value
+              - paragraph [ref=e1896]: 5,900
+            - generic [ref=e1897]:
+              - paragraph [ref=e1898]: Eligible Itc
+              - paragraph [ref=e1899]: "900"
+        - generic [ref=e1900]:
+          - generic [ref=e1902]:
+            - heading "Books Purchases Records" [level=2] [ref=e1903]
+            - paragraph [ref=e1904]: Live rows from sidecar
+          - table [ref=e1908]:
+            - rowgroup [ref=e1909]:
+              - row "id client id financial year id invoice number invoice date supplier name supplier gstin place of supply invoice value taxable value igst cgst sgst cess rate hsn code" [ref=e1910]:
+                - columnheader "id" [ref=e1911]
+                - columnheader "client id" [ref=e1912]
+                - columnheader "financial year id" [ref=e1913]
+                - columnheader "invoice number" [ref=e1914]
+                - columnheader "invoice date" [ref=e1915]
+                - columnheader "supplier name" [ref=e1916]
+                - columnheader "supplier gstin" [ref=e1917]
+                - columnheader "place of supply" [ref=e1918]
+                - columnheader "invoice value" [ref=e1919]
+                - columnheader "taxable value" [ref=e1920]
+                - columnheader "igst" [ref=e1921]
+                - columnheader "cgst" [ref=e1922]
+                - columnheader "sgst" [ref=e1923]
+                - columnheader "cess" [ref=e1924]
+                - columnheader "rate" [ref=e1925]
+                - columnheader "hsn code" [ref=e1926]
+            - rowgroup [ref=e1927]:
+              - row "17,485 7 16 44473 2025-11-27 IIGM Private Limited 29AAACI0110N1ZS - 5900.00 5000.00 0.00 450.00 450.00 0.00 0.00 -" [ref=e2727]:
+                - cell "17,485" [ref=e2728]
+                - cell "7" [ref=e1930]
+                - cell "16" [ref=e1931]
+                - cell "44473" [ref=e2729]
+                - cell "2025-11-27" [ref=e2730]
+                - cell "IIGM Private Limited" [ref=e2731]
+                - cell "29AAACI0110N1ZS" [ref=e2732]
+                - cell "-" [ref=e1936]
+                - cell "5900.00" [ref=e2733]
+                - cell "5000.00" [ref=e2734]
+                - cell "0.00" [ref=e1939]
+                - cell "450.00" [ref=e2735]
+                - cell "450.00" [ref=e2736]
+                - cell "0.00" [ref=e1942]
+                - cell "0.00" [ref=e1943]
+                - cell "-" [ref=e1944]
+        - generic [ref=e2361]:
+          - generic [ref=e2362]:
+            - generic [ref=e2363]:
+              - heading "Import Batch History" [level=2] [ref=e2364]
+              - paragraph [ref=e2365]: Batch list, rollback, delete, and details
+            - button "Refresh Batches" [ref=e2367]
+          - table [ref=e2371]:
+            - rowgroup [ref=e2372]:
+              - row "Batch Status Rows Inserted Updated Created Actions" [ref=e2373]:
+                - columnheader "Batch" [ref=e2374]
+                - columnheader "Status" [ref=e2375]
+                - columnheader "Rows" [ref=e2376]
+                - columnheader "Inserted" [ref=e2377]
+                - columnheader "Updated" [ref=e2378]
+                - columnheader "Created" [ref=e2379]
+                - columnheader "Actions" [ref=e2380]
+            - rowgroup [ref=e2381]:
+              - row "IMP-MLKUQHYT-4AV8AE staged 445 0 0 2026-02-13 17:46:27.512737 Details Rollback Delete" [ref=e2382]:
+                - cell "IMP-MLKUQHYT-4AV8AE" [ref=e2383]
+                - cell "staged" [ref=e2384]:
+                  - generic [ref=e2385]: staged
+                - cell "445" [ref=e2386]
+                - cell "0" [ref=e2387]
+                - cell "0" [ref=e2388]
+                - cell "2026-02-13 17:46:27.512737" [ref=e2389]
+                - cell "Details Rollback Delete" [ref=e2390]:
+                  - generic [ref=e2391]:
+                    - button "Details" [ref=e2392]
+                    - button "Rollback" [disabled] [ref=e2393]
+                    - button "Delete" [ref=e2394]
+              - row "IMP-MLKTVXRZ-TF1PI6 staged 445 0 0 2026-02-13 17:22:41.665628 Details Rollback Delete" [ref=e2395]:
+                - cell "IMP-MLKTVXRZ-TF1PI6" [ref=e2396]
+                - cell "staged" [ref=e2397]:
+                  - generic [ref=e2398]: staged
+                - cell "445" [ref=e2399]
+                - cell "0" [ref=e2400]
+                - cell "0" [ref=e2401]
+                - cell "2026-02-13 17:22:41.665628" [ref=e2402]
+                - cell "Details Rollback Delete" [ref=e2403]:
+                  - generic [ref=e2404]:
+                    - button "Details" [ref=e2405]
+                    - button "Rollback" [disabled] [ref=e2406]
+                    - button "Delete" [ref=e2407]
+              - row "IMP-MLKTQNIF-EHN1P9 staged 445 0 0 2026-02-13 17:18:35.080395 Details Rollback Delete" [ref=e2408]:
+                - cell "IMP-MLKTQNIF-EHN1P9" [ref=e2409]
+                - cell "staged" [ref=e2410]:
+                  - generic [ref=e2411]: staged
+                - cell "445" [ref=e2412]
+                - cell "0" [ref=e2413]
+                - cell "0" [ref=e2414]
+                - cell "2026-02-13 17:18:35.080395" [ref=e2415]
+                - cell "Details Rollback Delete" [ref=e2416]:
+                  - generic [ref=e2417]:
+                    - button "Details" [ref=e2418]
+                    - button "Rollback" [disabled] [ref=e2419]
+                    - button "Delete" [ref=e2420]
+              - row "IMP-MLKQSF83-58D1MY completed 445 445 0 2026-02-13 15:55:58.803647 Details Rollback Delete" [ref=e2421]:
+                - cell "IMP-MLKQSF83-58D1MY" [ref=e2422]
+                - cell "completed" [ref=e2423]:
+                  - generic [ref=e2424]: completed
+                - cell "445" [ref=e2425]
+                - cell "445" [ref=e2426]
+                - cell "0" [ref=e2427]
+                - cell "2026-02-13 15:55:58.803647" [ref=e2428]
+                - cell "Details Rollback Delete" [ref=e2429]:
+                  - generic [ref=e2430]:
+                    - button "Details" [ref=e2431]
+                    - button "Rollback" [ref=e2432]
+                    - button "Delete" [ref=e2433]
+              - row "IMP-MLKPQLMA-L2K99H completed 445 445 0 2026-02-13 15:26:34.165014 Details Rollback Delete" [ref=e2434]:
+                - cell "IMP-MLKPQLMA-L2K99H" [ref=e2435]
+                - cell "completed" [ref=e2436]:
+                  - generic [ref=e2437]: completed
+                - cell "445" [ref=e2438]
+                - cell "445" [ref=e2439]
+                - cell "0" [ref=e2440]
+                - cell "2026-02-13 15:26:34.165014" [ref=e2441]
+                - cell "Details Rollback Delete" [ref=e2442]:
+                  - generic [ref=e2443]:
+                    - button "Details" [ref=e2444]
+                    - button "Rollback" [ref=e2445]
+                    - button "Delete" [ref=e2446]
+              - row "IMP-MLKNTA9F-HBB4E6 completed 445 445 0 2026-02-13 14:32:40.180491 Details Rollback Delete" [ref=e2447]:
+                - cell "IMP-MLKNTA9F-HBB4E6" [ref=e2448]
+                - cell "completed" [ref=e2449]:
+                  - generic [ref=e2450]: completed
+                - cell "445" [ref=e2451]
+                - cell "445" [ref=e2452]
+                - cell "0" [ref=e2453]
+                - cell "2026-02-13 14:32:40.180491" [ref=e2454]
+                - cell "Details Rollback Delete" [ref=e2455]:
+                  - generic [ref=e2456]:
+                    - button "Details" [ref=e2457]
+                    - button "Rollback" [ref=e2458]
+                    - button "Delete" [ref=e2459]
+              - row "IMP-MLKNNBBT-UZSJJK processing 0 0 0 2026-02-13 14:28:01.627403 Details Rollback Delete" [ref=e2460]:
+                - cell "IMP-MLKNNBBT-UZSJJK" [ref=e2461]
+                - cell "processing" [ref=e2462]:
+                  - generic [ref=e2463]: processing
+                - cell "0" [ref=e2464]
+                - cell "0" [ref=e2465]
+                - cell "0" [ref=e2466]
+                - cell "2026-02-13 14:28:01.627403" [ref=e2467]
+                - cell "Details Rollback Delete" [ref=e2468]:
+                  - generic [ref=e2469]:
+                    - button "Details" [ref=e2470]
+                    - button "Rollback" [disabled] [ref=e2471]
+                    - button "Delete" [ref=e2472]

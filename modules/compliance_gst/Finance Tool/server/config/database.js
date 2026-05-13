@@ -9,6 +9,10 @@ types.setTypeParser(1184, (val) => val); // TIMESTAMPTZ: return as string
 
 // Prefer a single DATABASE_URL (e.g., Render/Supabase) else fall back to discrete vars
 const connectionString = process.env.DATABASE_URL;
+const explicitPassword = process.env.DB_PASSWORD;
+if (!connectionString && process.env.NODE_ENV === 'production' && !explicitPassword) {
+  throw new Error('DB_PASSWORD is required in production when DATABASE_URL is not set.');
+}
 
 // Connection pool configuration optimized for Supabase free tier (limited connections)
 // Supabase free tier typically allows 10-15 max connections
@@ -42,7 +46,7 @@ const pool = connectionString
       port: process.env.DB_PORT || 5432,
       database: process.env.DB_NAME || 'gst_reconciliation',
       user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD || 'Sai2.0',
+      password: explicitPassword,
       ...poolConfig,
       ssl: process.env.DB_SSL === 'false'
         ? false

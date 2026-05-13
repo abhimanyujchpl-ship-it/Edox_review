@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5013 --strictPort",
-    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
+    "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5013 --strictPort"
   },
   "dependencies": {

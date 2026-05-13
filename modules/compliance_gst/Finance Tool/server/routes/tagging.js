@@ -41,9 +41,28 @@ const similarity = (a, b) => {
   return ((maxLen - levenshtein(a.toString().toUpperCase(), b.toString().toUpperCase())) / maxLen) * 100;
 };
 
+const normalizeInvoiceNumber = (invoiceNo) => {
+  if (!invoiceNo) return '';
+  return invoiceNo.toString().trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+};
+
+const normalizeGstin = (gstin) => {
+  if (!gstin) return '';
+  return gstin.toString().trim().toUpperCase();
+};
+
 // Helper to append period filters to queries
-const appendPeriodFilters = (query, params, returnPeriod, startDate, endDate, prefix = '') => {
+const appendPeriodFilters = (
+  query,
+  params,
+  returnPeriod,
+  startDate,
+  endDate,
+  prefix = '',
+  dateExprOverride = ''
+) => {
   const col = prefix ? `${prefix}.return_period` : 'return_period';
+  const dateExpr = dateExprOverride || `to_date(${col}, 'MMYYYY')`;
   let nextQuery = query;
   if (returnPeriod) {
     params.push(returnPeriod);
@@ -51,11 +70,11 @@ const appendPeriodFilters = (query, params, returnPeriod, startDate, endDate, pr
   }
   if (startDate) {
     params.push(startDate);
-    nextQuery += ` AND to_date(${col}, 'MMYYYY') >= date_trunc('month', $${params.length}::date)`;
+    nextQuery += ` AND ${dateExpr} >= $${params.length}::date`;
   }
   if (endDate) {
     params.push(endDate);
-    nextQuery += ` AND to_date(${col}, 'MMYYYY') <= date_trunc('month', $${params.length}::date)`;
+    nextQuery += ` AND ${dateExpr} <= $${params.length}::date`;
   }
   return nextQuery;
 };
@@ -80,14 +99,30 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
        WHERE g.client_id = $1 AND g.financial_year_id = $2
        AND t.id IS NULL`;
     const gstr1Params = [clientId, financialYearId];
-    gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date, 'g');
+    gstr1Query = appendPeriodFilters(
+      gstr1Query,
+      gstr1Params,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
 
     let booksQuery = `SELECT b.* FROM books_sales b
        LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
        WHERE b.client_id = $1 AND b.financial_year_id = $2
        AND t.id IS NULL`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
 
     // Run both queries and fingerprint check in parallel
     const [gstr1, books, hasFingerprints] = await Promise.all([
@@ -106,23 +141,26 @@ router.post('/gstr1-books/auto-tag/:clientId', async (req, res) => {
     const usedGstr1 = new Set();
     const usedBooks = new Set();
 
-    // First pass: 100% exact matches on invoice number + GSTIN
+    // First pass: exact normalized invoice match. GSTIN strengthens the tag when present,
+    // but invoice-number parity should mirror reconciliation behavior.
     for (const g of gstr1.rows) {
       if (usedGstr1.has(g.id)) continue;
       
       for (const b of books.rows) {
         if (usedBooks.has(b.id)) continue;
         
-        const invMatch = g.invoice_number?.toUpperCase().trim() === b.invoice_number?.toUpperCase().trim();
-        const gstinMatch = (g.receiver_gstin || g.party_gstin)?.toUpperCase() === b.customer_gstin?.toUpperCase();
+        const invMatch = normalizeInvoiceNumber(g.invoice_number) === normalizeInvoiceNumber(b.invoice_number);
+        const gstr1Gstin = normalizeGstin(g.receiver_gstin || g.party_gstin);
+        const booksGstin = normalizeGstin(b.customer_gstin);
+        const gstinMatch = Boolean(gstr1Gstin) && Boolean(booksGstin) && gstr1Gstin === booksGstin;
         
-        if (invMatch && gstinMatch) {
+        if (invMatch) {
           exactMatches.push({
             gstr1_id: g.id,
             books_sales_id: b.id,
             match_type: 'exact',
             match_score: 100,
-            match_fields: { invoice_number: true, gstin: true }
+            match_fields: { invoice_number: true, gstin: gstinMatch }
           });
           usedGstr1.add(g.id);
           usedBooks.add(b.id);
@@ -230,12 +268,28 @@ router.get('/gstr1-books/summary/:clientId', async (req, res) => {
     // Build queries with period filters
     let gstr1Query = `SELECT COUNT(*) FROM gstr1_data WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr1Params = [clientId, financialYearId];
-    gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date);
+    gstr1Query = appendPeriodFilters(
+      gstr1Query,
+      gstr1Params,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const gstr1Count = await pool.query(gstr1Query, gstr1Params);
 
     let booksQuery = `SELECT COUNT(*) FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const booksCount = await pool.query(booksQuery, booksParams);
 
     let taggedQuery = `
@@ -248,7 +302,15 @@ router.get('/gstr1-books/summary/:clientId', async (req, res) => {
        JOIN gstr1_data g ON g.id = t.gstr1_id
        WHERE t.client_id = $1 AND t.financial_year_id = $2`;
     const taggedParams = [clientId, financialYearId];
-    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'g');
+    taggedQuery = appendPeriodFilters(
+      taggedQuery,
+      taggedParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
     const taggedCount = await pool.query(taggedQuery, taggedParams);
 
     const stats = taggedCount.rows[0];
@@ -401,7 +463,15 @@ router.get('/gstr1-books/untagged/:clientId', async (req, res) => {
          LEFT JOIN gstr1_books_tags t ON g.id = t.gstr1_id
          WHERE g.client_id = $1 AND g.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'g',
+        `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY g.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
@@ -410,7 +480,15 @@ router.get('/gstr1-books/untagged/:clientId', async (req, res) => {
          LEFT JOIN gstr1_books_tags t ON b.id = t.books_sales_id
          WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'b',
+        `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY b.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
@@ -485,6 +563,8 @@ router.get('/gstr1-books/tagged/:clientId', async (req, res) => {
 
     let query = `SELECT 
         t.id,
+        t.gstr1_id,
+        t.books_sales_id,
         t.match_type,
         t.match_score,
         t.match_fields,
@@ -512,7 +592,15 @@ router.get('/gstr1-books/tagged/:clientId', async (req, res) => {
        AND t.is_confirmed = true`;
     const params = [clientId, financialYearId];
     
-    query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+    query = appendPeriodFilters(
+      query,
+      params,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
     
     if (matchType) {
       params.push(matchType);
@@ -693,7 +781,15 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
        WHERE e.client_id = $1 AND e.financial_year_id = $2
        AND t.id IS NULL`;
     const einvoiceParams = [clientId, financialYearId];
-    einvoiceQuery = appendPeriodFilters(einvoiceQuery, einvoiceParams, returnPeriod, start_date, end_date, 'e');
+    einvoiceQuery = appendPeriodFilters(
+      einvoiceQuery,
+      einvoiceParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
+    );
     const einvoice = await pool.query(einvoiceQuery, einvoiceParams);
 
     // Get untagged Books Sales records
@@ -702,7 +798,15 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
        WHERE b.client_id = $1 AND b.financial_year_id = $2
        AND t.id IS NULL`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
     const books = await pool.query(booksQuery, booksParams);
 
     const exactMatches = [];
@@ -710,23 +814,25 @@ router.post('/einvoice-books/auto-tag/:clientId', async (req, res) => {
     const usedEinvoice = new Set();
     const usedBooks = new Set();
 
-    // First pass: 100% exact matches on invoice number + GSTIN
+    // First pass: exact normalized invoice match to mirror reconciliation behavior.
     for (const e of einvoice.rows) {
       if (usedEinvoice.has(e.id)) continue;
 
       for (const b of books.rows) {
         if (usedBooks.has(b.id)) continue;
 
-        const invMatch = e.invoice_number?.toUpperCase().trim() === b.invoice_number?.toUpperCase().trim();
-        const gstinMatch = e.receiver_gstin?.toUpperCase() === b.customer_gstin?.toUpperCase();
+        const invMatch = normalizeInvoiceNumber(e.invoice_number) === normalizeInvoiceNumber(b.invoice_number);
+        const einvoiceGstin = normalizeGstin(e.receiver_gstin);
+        const booksGstin = normalizeGstin(b.customer_gstin);
+        const gstinMatch = Boolean(einvoiceGstin) && Boolean(booksGstin) && einvoiceGstin === booksGstin;
 
-        if (invMatch && gstinMatch) {
+        if (invMatch) {
           exactMatches.push({
             einvoice_id: e.id,
             books_sales_id: b.id,
             match_type: 'exact',
             match_score: 100,
-            match_fields: { invoice_number: true, gstin: true }
+            match_fields: { invoice_number: true, gstin: gstinMatch }
           });
           usedEinvoice.add(e.id);
           usedBooks.add(b.id);
@@ -854,12 +960,28 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
 
     let einvoiceQuery = `SELECT COUNT(*) FROM e_invoice_data WHERE client_id = $1 AND financial_year_id = $2`;
     const einvoiceParams = [clientId, financialYearId];
-    einvoiceQuery = appendPeriodFilters(einvoiceQuery, einvoiceParams, returnPeriod, start_date, end_date);
+    einvoiceQuery = appendPeriodFilters(
+      einvoiceQuery,
+      einvoiceParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const einvoiceCount = await pool.query(einvoiceQuery, einvoiceParams);
 
     let booksQuery = `SELECT COUNT(*) FROM books_sales WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const booksCount = await pool.query(booksQuery, booksParams);
 
     let taggedQuery = `
@@ -872,7 +994,15 @@ router.get('/einvoice-books/summary/:clientId', async (req, res) => {
        JOIN e_invoice_data e ON e.id = t.einvoice_id
        WHERE t.client_id = $1 AND t.financial_year_id = $2`;
     const taggedParams = [clientId, financialYearId];
-    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'e');
+    taggedQuery = appendPeriodFilters(
+      taggedQuery,
+      taggedParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
+    );
     const taggedCount = await pool.query(taggedQuery, taggedParams);
 
     const stats = taggedCount.rows[0];
@@ -1025,7 +1155,15 @@ router.get('/einvoice-books/untagged/:clientId', async (req, res) => {
          LEFT JOIN einvoice_books_tags t ON e.id = t.einvoice_id
          WHERE e.client_id = $1 AND e.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'e');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'e',
+        `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY e.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
@@ -1034,13 +1172,88 @@ router.get('/einvoice-books/untagged/:clientId', async (req, res) => {
          LEFT JOIN einvoice_books_tags t ON b.id = t.books_sales_id
          WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'b',
+        `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY b.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
     }
   } catch (error) {
     console.error('Get e-invoice untagged error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Get tagged records with optional match type filter
+router.get('/einvoice-books/tagged/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, matchType, returnPeriod, start_date, end_date } = req.query;
+
+    if (!await verifyAccess(clientId, req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    let query = `SELECT 
+        t.id,
+        t.einvoice_id,
+        t.books_sales_id,
+        t.match_type,
+        t.match_score,
+        t.match_fields,
+        t.is_confirmed,
+        e.invoice_number as einvoice_invoice,
+        e.invoice_date as einvoice_date,
+        e.receiver_gstin as einvoice_gstin,
+        e.receiver_name as einvoice_party,
+        e.taxable_value as einvoice_taxable,
+        e.igst as einvoice_igst,
+        e.cgst as einvoice_cgst,
+        e.sgst as einvoice_sgst,
+        e.cess as einvoice_cess,
+        b.invoice_number as books_invoice,
+        b.invoice_date as books_date,
+        b.customer_gstin as books_gstin,
+        b.customer_name as books_party,
+        b.taxable_value as books_taxable,
+        b.igst as books_igst,
+        b.cgst as books_cgst,
+        b.sgst as books_sgst,
+        b.cess as books_cess
+       FROM einvoice_books_tags t
+       JOIN e_invoice_data e ON t.einvoice_id = e.id
+       JOIN books_sales b ON t.books_sales_id = b.id
+       WHERE t.client_id = $1 AND t.financial_year_id = $2
+       AND t.is_confirmed = true`;
+    const params = [clientId, financialYearId];
+
+    query = appendPeriodFilters(
+      query,
+      params,
+      returnPeriod,
+      start_date,
+      end_date,
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
+    );
+
+    if (matchType) {
+      params.push(matchType);
+      query += ` AND t.match_type = $${params.length}`;
+    }
+    query += ` ORDER BY e.invoice_date DESC`;
+
+    const result = await pool.query(query, params);
+    res.json({ success: true, data: { records: result.rows } });
+  } catch (error) {
+    console.error('Get e-invoice tagged error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
   }
 });
@@ -1065,7 +1278,15 @@ router.post('/gstr2b-purchases/auto-tag/:clientId', async (req, res) => {
        WHERE g.client_id = $1 AND g.financial_year_id = $2
        AND t.id IS NULL`;
     const gstr2bParams = [clientId, financialYearId];
-    gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date, 'g');
+    gstr2bQuery = appendPeriodFilters(
+      gstr2bQuery,
+      gstr2bParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
     const gstr2b = await pool.query(gstr2bQuery, gstr2bParams);
 
     // Get untagged Books Purchases records
@@ -1074,7 +1295,15 @@ router.post('/gstr2b-purchases/auto-tag/:clientId', async (req, res) => {
        WHERE b.client_id = $1 AND b.financial_year_id = $2
        AND t.id IS NULL`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date, 'b');
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_voucher_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
     const books = await pool.query(booksQuery, booksParams);
 
     const exactMatches = [];
@@ -1229,12 +1458,28 @@ router.get('/gstr2b-purchases/summary/:clientId', async (req, res) => {
     // Build queries with period filters
     let gstr2bQuery = `SELECT COUNT(*) FROM gstr2b_data WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr2bParams = [clientId, financialYearId];
-    gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date);
+    gstr2bQuery = appendPeriodFilters(
+      gstr2bQuery,
+      gstr2bParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const gstr2bCount = await pool.query(gstr2bQuery, gstr2bParams);
 
     let booksQuery = `SELECT COUNT(*) FROM books_purchases WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_voucher_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     const booksCount = await pool.query(booksQuery, booksParams);
 
     let taggedQuery = `
@@ -1247,7 +1492,15 @@ router.get('/gstr2b-purchases/summary/:clientId', async (req, res) => {
        JOIN gstr2b_data g ON g.id = t.gstr2b_id
        WHERE t.client_id = $1 AND t.financial_year_id = $2`;
     const taggedParams = [clientId, financialYearId];
-    taggedQuery = appendPeriodFilters(taggedQuery, taggedParams, returnPeriod, start_date, end_date, 'g');
+    taggedQuery = appendPeriodFilters(
+      taggedQuery,
+      taggedParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
     const taggedCount = await pool.query(taggedQuery, taggedParams);
 
     const stats = taggedCount.rows[0];
@@ -1392,7 +1645,15 @@ router.get('/gstr2b-purchases/untagged/:clientId', async (req, res) => {
          LEFT JOIN gstr2b_purchases_tags t ON g.id = t.gstr2b_id
          WHERE g.client_id = $1 AND g.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'g',
+        `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY g.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
@@ -1401,7 +1662,15 @@ router.get('/gstr2b-purchases/untagged/:clientId', async (req, res) => {
          LEFT JOIN gstr2b_purchases_tags t ON b.id = t.books_purchases_id
          WHERE b.client_id = $1 AND b.financial_year_id = $2 AND t.id IS NULL`;
       const params = [clientId, financialYearId];
-      query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'b');
+      query = appendPeriodFilters(
+        query,
+        params,
+        returnPeriod,
+        start_date,
+        end_date,
+        'b',
+        `COALESCE(b.book_voucher_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+      );
       query += ` ORDER BY b.invoice_date DESC`;
       const result = await pool.query(query, params);
       res.json({ success: true, data: { records: result.rows } });
@@ -1475,6 +1744,8 @@ router.get('/gstr2b-purchases/tagged/:clientId', async (req, res) => {
 
     let query = `SELECT 
         t.id,
+        t.gstr2b_id,
+        t.books_purchases_id,
         t.match_type,
         t.match_score,
         t.match_fields,
@@ -1502,7 +1773,15 @@ router.get('/gstr2b-purchases/tagged/:clientId', async (req, res) => {
        AND t.is_confirmed = true`;
     const params = [clientId, financialYearId];
     
-    query = appendPeriodFilters(query, params, returnPeriod, start_date, end_date, 'g');
+    query = appendPeriodFilters(
+      query,
+      params,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
     
     if (matchType) {
       params.push(matchType);

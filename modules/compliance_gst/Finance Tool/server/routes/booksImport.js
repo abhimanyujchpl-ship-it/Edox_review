@@ -6,19 +6,100 @@ const path = require('path');
 const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
-const { createBooksImportSchema } = require('../scripts/createBooksImportSchema');
+const { enforceClientAccess, userHasClientAccess, gatewayHasClientAccess } = require('../middleware/clientAccess');
+const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
-// Lazy initialization - defer schema check to avoid connection pool exhaustion at startup
-let booksImportSchemaEnsured = false;
-setTimeout(() => {
-  if (!booksImportSchemaEnsured) {
-    booksImportSchemaEnsured = true;
-    createBooksImportSchema().catch(console.error);
+function toPositiveInt(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+const TABLE_VARCHAR_LIMIT_CACHE = new Map();
+
+async function getTableVarcharLimits(db, tableName) {
+  const cacheKey = String(tableName || '').trim();
+  if (!cacheKey) return {};
+  if (TABLE_VARCHAR_LIMIT_CACHE.has(cacheKey)) {
+    return TABLE_VARCHAR_LIMIT_CACHE.get(cacheKey);
   }
-}, 12000);
+  const limitsQuery = await db.query(
+    `SELECT column_name, character_maximum_length
+       FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = $1
+        AND data_type = 'character varying'
+        AND character_maximum_length IS NOT NULL`,
+    [cacheKey]
+  );
+  const limits = {};
+  for (const row of limitsQuery.rows) {
+    if (row?.column_name && Number.isInteger(row?.character_maximum_length)) {
+      limits[row.column_name] = row.character_maximum_length;
+    }
+  }
+  TABLE_VARCHAR_LIMIT_CACHE.set(cacheKey, limits);
+  return limits;
+}
+
+function fitToVarcharLimit(value, columnName, limits) {
+  if (value === null || value === undefined) return value;
+  const maxLength = Number(limits?.[columnName] || 0);
+  if (!maxLength) return value;
+  const text = String(value);
+  if (text.length <= maxLength) return text;
+  return text.slice(0, maxLength);
+}
+
+async function assertClientScopeForRequest({ req, clientId }) {
+  if (!clientId) return false;
+  if (req.trustedGateway) {
+    return gatewayHasClientAccess(clientId, req.platformContext || null);
+  }
+  const userId = toPositiveInt(req.user?.id);
+  if (!userId) return false;
+  return userHasClientAccess(clientId, userId);
+}
+
+async function getBatchWithScope({
+  db = pool,
+  req,
+  batchId,
+  forUpdate = false,
+}) {
+  const parsedBatchId = toPositiveInt(batchId);
+  if (!parsedBatchId) {
+    const error = new Error('Invalid batch id.');
+    error.status = 400;
+    throw error;
+  }
+
+  const query = `
+    SELECT b.*, c.workspace_id
+    FROM books_import_batches b
+    LEFT JOIN clients c ON c.id = b.client_id
+    WHERE b.id = $1
+    ${forUpdate ? 'FOR UPDATE' : ''}`;
+  const result = await db.query(query, [parsedBatchId]);
+  if (!result.rows.length) {
+    const error = new Error('Batch not found');
+    error.status = 404;
+    throw error;
+  }
+
+  const batch = result.rows[0];
+  const allowed = await assertClientScopeForRequest({ req, clientId: batch.client_id });
+  if (!allowed) {
+    const error = new Error('Access denied for client scope.');
+    error.status = 403;
+    throw error;
+  }
+
+  return batch;
+}
 
 // Configure multer for file uploads
 const storage = multer.diskStorage({
@@ -1039,8 +1120,12 @@ router.post('/analyze-columns', upload.single('file'), async (req, res) => {
  * Step 1: Upload file and create import batch
  */
 router.post('/upload', upload.single('file'), async (req, res) => {
+  let uploadRecord = null;
+  let batchId = null;
   try {
     const { clientId, financialYearId, module, importMode, periodType, returnPeriod, startDate, endDate, gstinId } = req.body;
+    const rawImportMode = String(importMode || 'strict').trim().toLowerCase();
+    const normalizedImportMode = rawImportMode === 'relaxed' ? 'flexible' : rawImportMode;
     
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
@@ -1052,6 +1137,25 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     
     if (!['sales', 'purchases'].includes(module)) {
       return res.status(400).json({ success: false, message: 'Module must be sales or purchases' });
+    }
+    if (!['strict', 'flexible'].includes(normalizedImportMode)) {
+      return res.status(400).json({ success: false, message: "Import mode must be 'strict' or 'flexible'" });
+    }
+
+    try {
+      uploadRecord = await createUploadRecord({
+        clientId,
+        financialYearId,
+        userId: req.user?.id,
+        uploadType: module === 'sales' ? 'books_sales_import' : 'books_purchases_import',
+        returnPeriod: periodType === 'month' ? (returnPeriod || null) : null,
+        file: {
+          ...req.file,
+          filename: path.posix.join('imports', req.file.filename),
+        },
+      });
+    } catch (trackingError) {
+      console.error('books-import upload tracking create failed:', trackingError);
     }
     
     const batchCode = generateBatchCode();
@@ -1071,7 +1175,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         req.user?.id,
         batchCode,
         module,
-        importMode || 'strict',
+        normalizedImportMode,
         periodType || 'month',
         returnPeriod || null,
         startDate || null,
@@ -1083,6 +1187,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     );
     
     const batch = batchResult.rows[0];
+    batchId = batch?.id || null;
     
     // Parse file — auto-detects header row and returns { data, headerRowIdx }
     const { data: rawData, headerRowIdx } = parseExcelFile(req.file.path);
@@ -1092,6 +1197,16 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         `UPDATE books_import_batches SET status = 'error', error_message = 'No data found in file' WHERE id = $1`,
         [batch.id]
       );
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          processed: 0,
+          success: 0,
+          failed: 1,
+          status: 'error',
+          errorMessage: 'No data found in file',
+          returnPeriod: periodType === 'month' ? (returnPeriod || null) : null,
+        });
+      }
       return res.status(400).json({ success: false, message: 'No data found in file' });
     }
     
@@ -1128,15 +1243,24 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 
     if (missingCritical.length === criticalFields.length) {
       // None of the critical columns matched — likely completely wrong format
+      const errorMessage =
+        `Column headers in the uploaded file do not match any recognised format. ` +
+        `Detected columns: ${rawHeaders.slice(0, 10).join(', ')}. ` +
+        `Expected columns like: Invoice Date, Party Name, GSTIN, Taxable Value, IGST, CGST, SGST.`;
       await pool.query(
         `UPDATE books_import_batches SET status = 'error', error_message = $1 WHERE id = $2`,
-        [
-          `Column headers in the uploaded file do not match any recognised format. ` +
-          `Detected columns: ${rawHeaders.slice(0, 10).join(', ')}. ` +
-          `Expected columns like: Invoice Date, Party Name, GSTIN, Taxable Value, IGST, CGST, SGST.`,
-          batch.id
-        ]
+        [errorMessage, batch.id]
       );
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          processed: 0,
+          success: 0,
+          failed: 1,
+          status: 'error',
+          errorMessage,
+          returnPeriod: periodType === 'month' ? (returnPeriod || null) : null,
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'The uploaded file columns could not be recognised.',
@@ -1326,6 +1450,30 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         batch.id
       ]
     );
+
+    const totalRows = module === 'sales' ? salesRows.length : purchaseRows.length;
+    const validationErrorCount = validationIssues.length;
+    const validationEntries = validationIssues.flatMap((issue) => {
+      const issueErrors = Array.isArray(issue.errors) ? issue.errors : [];
+      return issueErrors.map((item) => ({
+        row_number: issue.row || null,
+        field_name: item?.field || null,
+        error_value: null,
+        error: item?.message || 'Validation error',
+      }));
+    });
+
+    if (uploadRecord?.id) {
+      if (validationEntries.length) {
+        await recordValidationErrors(uploadRecord.id, validationEntries);
+      }
+      await finalizeUpload(uploadRecord.id, {
+        processed: totalRows,
+        success: Math.max(totalRows - validationErrorCount, 0),
+        failed: validationErrorCount,
+        returnPeriod: periodType === 'month' ? (returnPeriod || null) : null,
+      });
+    }
     
     res.json({
       success: true,
@@ -1333,7 +1481,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
       data: {
         batchId: batch.id,
         batchCode: batch.batch_code,
-        totalRows: module === 'sales' ? salesRows.length : purchaseRows.length,
+        totalRows,
         matched: matchResults.matched,
         conflicts: matchResults.conflict,
         missingInUpload: matchResults.missing,
@@ -1358,6 +1506,29 @@ router.post('/upload', upload.single('file'), async (req, res) => {
     
   } catch (error) {
     console.error('Upload error:', error);
+    if (batchId) {
+      try {
+        await pool.query(
+          `UPDATE books_import_batches SET status = 'error', error_message = $1 WHERE id = $2`,
+          [error.message, batchId]
+        );
+      } catch (batchUpdateError) {
+        console.error('books-import batch finalize failed:', batchUpdateError);
+      }
+    }
+    if (uploadRecord?.id) {
+      try {
+        await finalizeUpload(uploadRecord.id, {
+          processed: 0,
+          success: 0,
+          failed: 1,
+          status: 'error',
+          errorMessage: error.message,
+        });
+      } catch (trackingError) {
+        console.error('books-import upload tracking finalize failed:', trackingError);
+      }
+    }
     res.status(500).json({ success: false, message: 'Failed to upload file', error: error.message });
   }
 });
@@ -1368,26 +1539,24 @@ router.post('/upload', upload.single('file'), async (req, res) => {
  */
 router.get('/batch/:batchId', async (req, res) => {
   try {
-    const { batchId } = req.params;
-    
-    const batch = await pool.query(
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const decorated = await pool.query(
       `SELECT b.*, u.name as user_name, u.email as user_email
        FROM books_import_batches b
        LEFT JOIN users u ON u.id = b.user_id
        WHERE b.id = $1`,
-      [batchId]
+      [batch.id]
     );
-    
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
     
     res.json({
       success: true,
-      data: batch.rows[0]
+      data: decorated.rows[0] || batch
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Get batch error:', error);
     res.status(500).json({ success: false, message: 'Failed to get batch details' });
   }
@@ -1399,25 +1568,21 @@ router.get('/batch/:batchId', async (req, res) => {
  */
 router.get('/batch/:batchId/staged', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     const { category, page = 1, limit = 50, search, showOnlyIssues } = req.query;
-    
-    // Get batch info
-    const batch = await pool.query(`SELECT module FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    const module = batch.rows[0].module;
+
+    const module = batch.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
     
-    let query = `SELECT s.*, 
+    let query = `SELECT s.*,
+                  u.name AS decision_by_name,
                   CASE WHEN s.matched_existing_id IS NOT NULL THEN row_to_json(e.*) ELSE NULL END as existing_record
                  FROM ${stagingTable} s
                  LEFT JOIN ${module === 'sales' ? 'books_sales' : 'books_purchases'} e 
                    ON e.id = s.matched_existing_id
+                 LEFT JOIN users u ON u.id = s.decision_by
                  WHERE s.batch_id = $1`;
-    const params = [batchId];
+    const params = [batch.id];
     
     if (category && category !== 'all') {
       params.push(category);
@@ -1463,7 +1628,7 @@ router.get('/batch/:batchId/staged', async (req, res) => {
       WHERE batch_id = $1
       GROUP BY match_category
     `;
-    const summary = await pool.query(summaryQuery, [batchId]);
+    const summary = await pool.query(summaryQuery, [batch.id]);
     
     res.json({
       success: true,
@@ -1488,6 +1653,9 @@ router.get('/batch/:batchId/staged', async (req, res) => {
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Get staged error:', error);
     res.status(500).json({ success: false, message: 'Failed to get staged records' });
   }
@@ -1496,19 +1664,13 @@ router.get('/batch/:batchId/staged', async (req, res) => {
 // IDs only for staged (for bulk selection)
 router.get('/batch/:batchId/staged/ids', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     const { category, search, showOnlyIssues } = req.query;
-
-    const batch = await pool.query(`SELECT module FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-
-    const module = batch.rows[0].module;
+    const module = batch.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
 
     let query = `SELECT s.id FROM ${stagingTable} s WHERE s.batch_id = $1`;
-    const params = [batchId];
+    const params = [batch.id];
 
     if (category && category !== 'all') {
       params.push(category);
@@ -1531,6 +1693,9 @@ router.get('/batch/:batchId/staged/ids', async (req, res) => {
     const idsResult = await pool.query(query, params);
     res.json({ success: true, data: { ids: idsResult.rows.map(r => r.id) } });
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Get staged ids error:', error);
     res.status(500).json({ success: false, message: 'Failed to get staged ids' });
   }
@@ -1542,22 +1707,25 @@ router.get('/batch/:batchId/staged/ids', async (req, res) => {
  */
 router.get('/batch/:batchId/missing', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     const { page = 1, limit = 50, search } = req.query;
     
-    let query = `SELECT * FROM books_import_missing_items WHERE batch_id = $1`;
-    const params = [batchId];
+    let query = `SELECT m.*, u.name AS decision_by_name
+                 FROM books_import_missing_items m
+                 LEFT JOIN users u ON u.id = m.decision_by
+                 WHERE m.batch_id = $1`;
+    const params = [batch.id];
     
     if (search) {
       params.push(`%${search}%`);
-      query += ` AND (invoice_number ILIKE $${params.length} OR party_name ILIKE $${params.length} OR party_gstin ILIKE $${params.length})`;
+      query += ` AND (m.invoice_number ILIKE $${params.length} OR m.party_name ILIKE $${params.length} OR m.party_gstin ILIKE $${params.length})`;
     }
     
     const countResult = await pool.query(`SELECT COUNT(*) FROM (${query}) sq`, params);
     const total = parseInt(countResult.rows[0].count);
     
     const offset = (parseInt(page) - 1) * parseInt(limit);
-    query += ` ORDER BY invoice_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    query += ` ORDER BY m.invoice_date DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
     params.push(parseInt(limit), offset);
     
     const records = await pool.query(query, params);
@@ -1567,7 +1735,7 @@ router.get('/batch/:batchId/missing', async (req, res) => {
       `SELECT COUNT(*) as count, SUM(taxable_value) as taxable, SUM(igst) as igst, 
               SUM(cgst) as cgst, SUM(sgst) as sgst, SUM(invoice_value) as total
        FROM books_import_missing_items WHERE batch_id = $1`,
-      [batchId]
+      [batch.id]
     );
     
     res.json({
@@ -1582,6 +1750,9 @@ router.get('/batch/:batchId/missing', async (req, res) => {
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Get missing error:', error);
     res.status(500).json({ success: false, message: 'Failed to get missing records' });
   }
@@ -1590,18 +1761,13 @@ router.get('/batch/:batchId/missing', async (req, res) => {
 // IDs only for missing records (for bulk selection)
 router.get('/batch/:batchId/missing/ids', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     const { search } = req.query;
-
-    const batch = await pool.query(`SELECT module FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
 
     const missingTable = 'books_import_missing_items';
 
     let query = `SELECT id FROM ${missingTable} WHERE batch_id = $1`;
-    const params = [batchId];
+    const params = [batch.id];
 
     if (search) {
       params.push(`%${search}%`);
@@ -1613,6 +1779,9 @@ router.get('/batch/:batchId/missing/ids', async (req, res) => {
     const idsResult = await pool.query(query, params);
     res.json({ success: true, data: { ids: idsResult.rows.map(r => r.id) } });
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Get missing ids error:', error);
     res.status(500).json({ success: false, message: 'Failed to get missing ids' });
   }
@@ -1624,28 +1793,16 @@ router.get('/batch/:batchId/missing/ids', async (req, res) => {
  */
 router.put('/batch/:batchId/decision', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     const { recordIds, decision, reason, isMissing } = req.body;
     
     if (!recordIds || !Array.isArray(recordIds) || recordIds.length === 0) {
       return res.status(400).json({ success: false, message: 'Record IDs are required' });
     }
     
-    const batch = await pool.query(
-      `SELECT b.module, b.client_id, c.workspace_id
-       FROM books_import_batches b
-       LEFT JOIN clients c ON c.id = b.client_id
-       WHERE b.id = $1`,
-      [batchId]
-    );
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-
-    const batchRow = batch.rows[0];
     const table = isMissing 
       ? 'books_import_missing_items' 
-      : (batchRow.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
+      : (batch.module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases');
     
     await pool.query(
       `UPDATE ${table} SET
@@ -1654,7 +1811,7 @@ router.put('/batch/:batchId/decision', async (req, res) => {
         decision_by = $3,
         decision_at = NOW()
       WHERE id = ANY($4) AND batch_id = $5`,
-      [decision, reason || null, req.user?.id, recordIds, batchId]
+      [decision, reason || null, req.user?.id, recordIds, batch.id]
     );
     
     // Log audit
@@ -1663,10 +1820,10 @@ router.put('/batch/:batchId/decision', async (req, res) => {
         `INSERT INTO books_import_audit_log (batch_id, user_id, client_id, workspace_id, action, entity_type, entity_id, new_values)
          VALUES ($1, $2, $3, $4, 'decision_update', $5, $6, $7)`,
         [
-          batchId,
+          batch.id,
           req.user?.id,
-          batchRow.client_id || null,
-          batchRow.workspace_id || null,
+          batch.client_id || null,
+          batch.workspace_id || null,
           table,
           recordId,
           JSON.stringify({ decision, reason }),
@@ -1680,6 +1837,9 @@ router.put('/batch/:batchId/decision', async (req, res) => {
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Update decision error:', error);
     res.status(500).json({ success: false, message: 'Failed to update decisions' });
   }
@@ -1691,14 +1851,8 @@ router.put('/batch/:batchId/decision', async (req, res) => {
  */
 router.get('/batch/:batchId/dry-run', async (req, res) => {
   try {
-    const { batchId } = req.params;
-    
-    const batch = await pool.query(`SELECT * FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    const module = batch.rows[0].module;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const module = batch.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
     
     // Count by decision
@@ -1712,7 +1866,7 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
       FROM ${stagingTable}
       WHERE batch_id = $1
       GROUP BY decision, match_category
-    `, [batchId]);
+    `, [batch.id]);
     
     const missingCounts = await pool.query(`
       SELECT 
@@ -1723,7 +1877,7 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
       FROM books_import_missing_items
       WHERE batch_id = $1
       GROUP BY decision
-    `, [batchId]);
+    `, [batch.id]);
     
     // Calculate what will happen
     let willInsert = 0, willUpdate = 0, willIgnore = 0, willFlag = 0;
@@ -1771,6 +1925,9 @@ router.get('/batch/:batchId/dry-run', async (req, res) => {
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Dry run error:', error);
     res.status(500).json({ success: false, message: 'Failed to generate preview' });
   }
@@ -1784,23 +1941,16 @@ router.post('/batch/:batchId/apply', async (req, res) => {
   const client = await pool.connect();
   
   try {
-    const { batchId } = req.params;
-    
     await client.query('BEGIN');
-    
-    const batch = await client.query(`SELECT * FROM books_import_batches WHERE id = $1 FOR UPDATE`, [batchId]);
-    if (batch.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    const batchData = batch.rows[0];
-    const workspaceResult = await client.query(
-      `SELECT workspace_id FROM clients WHERE id = $1`,
-      [batchData.client_id]
-    );
-    const workspaceId = workspaceResult.rows[0]?.workspace_id || null;
-    
+    const batchData = await getBatchWithScope({
+      db: client,
+      req,
+      batchId: req.params.batchId,
+      forUpdate: true,
+    });
+    const batchId = batchData.id;
+    const workspaceId = batchData.workspace_id || null;
+
     if (batchData.status === 'completed') {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'Batch already applied' });
@@ -1839,12 +1989,12 @@ router.post('/batch/:batchId/apply', async (req, res) => {
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
           RETURNING id`,
           [
-            batchData.client_id, batchData.financial_year_id, row.computed_return_period, batchData.gstin_id,
-            row.invoice_number, row.invoice_date, row.book_date, row.customer_name, row.customer_gstin,
-            row.place_of_supply, row.reverse_charge, row.applicable_tax_rate_pct, row.invoice_type,
-            row.note_type, row.ecommerce_gstin, row.other_amount, row.sales_ledger_name, row.vch_type,
-            row.voucher_reference, row.invoice_value, row.taxable_value, row.igst, row.cgst, row.sgst,
-            row.cess, row.rate, row.hsn_code, row.description
+            batchData.client_id, batchData.financial_year_id, fitValue('return_period', row.computed_return_period), batchData.gstin_id,
+            fitValue('invoice_number', row.invoice_number), row.invoice_date, row.book_date, fitValue('customer_name', row.customer_name), fitValue('customer_gstin', row.customer_gstin),
+            fitValue('place_of_supply', row.place_of_supply), fitValue('reverse_charge', row.reverse_charge), row.applicable_tax_rate_pct, fitValue('invoice_type', row.invoice_type),
+            fitValue('note_type', row.note_type), fitValue('ecommerce_gstin', row.ecommerce_gstin), row.other_amount, fitValue('sales_ledger_name', row.sales_ledger_name), fitValue('vch_type', row.vch_type),
+            fitValue('voucher_reference', row.voucher_reference), row.invoice_value, row.taxable_value, row.igst, row.cgst, row.sgst,
+            row.cess, row.rate, fitValue('hsn_code', row.hsn_code), row.description
           ]
         );
       } else {
@@ -1859,11 +2009,11 @@ router.post('/batch/:batchId/apply', async (req, res) => {
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
           RETURNING id`,
           [
-            batchData.client_id, batchData.financial_year_id, row.computed_return_period, batchData.gstin_id,
-            row.invoice_number, row.invoice_date, row.supplier_name, row.supplier_gstin,
-            row.book_voucher_number, row.book_voucher_date, row.voucher_type, row.ledger_name,
-            row.expense_category, row.place_of_supply, row.reverse_charge, row.applicable_tax_rate_pct,
-            row.note_type, row.other_amount, row.boe_date, row.boe_number, row.invoice_value,
+            batchData.client_id, batchData.financial_year_id, fitValue('return_period', row.computed_return_period), batchData.gstin_id,
+            fitValue('invoice_number', row.invoice_number), row.invoice_date, fitValue('supplier_name', row.supplier_name), fitValue('supplier_gstin', row.supplier_gstin),
+            fitValue('book_voucher_number', row.book_voucher_number), row.book_voucher_date, fitValue('voucher_type', row.voucher_type), fitValue('ledger_name', row.ledger_name),
+            fitValue('expense_category', row.expense_category), fitValue('place_of_supply', row.place_of_supply), fitValue('reverse_charge', row.reverse_charge), row.applicable_tax_rate_pct,
+            fitValue('note_type', row.note_type), row.other_amount, row.boe_date, fitValue('boe_number', row.boe_number), row.invoice_value,
             row.taxable_value, row.igst, row.cgst, row.sgst, row.cess, row.rate, row.hsn_code,
             row.description, row.itc_eligible
           ]
@@ -1886,45 +2036,78 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     );
     
     for (const row of conflictsToUpdate.rows) {
+      const existingSnapshot = await client.query(
+        `SELECT to_jsonb(t.*) AS snapshot
+         FROM ${booksTable} t
+         WHERE t.id = $1
+         LIMIT 1`,
+        [row.matched_existing_id]
+      );
+      if (existingSnapshot.rows[0]?.snapshot) {
+        await client.query(
+          `INSERT INTO books_import_update_snapshots (
+             batch_id,
+             module,
+             target_table,
+             target_record_id,
+             old_data,
+             created_at
+           )
+           VALUES ($1, $2, $3, $4, $5::jsonb, NOW())
+           ON CONFLICT (batch_id, target_table, target_record_id)
+           DO NOTHING`,
+          [
+            batchId,
+            module,
+            booksTable,
+            row.matched_existing_id,
+            JSON.stringify(existingSnapshot.rows[0].snapshot),
+          ]
+        );
+      }
+
       if (module === 'sales') {
         await client.query(
           `UPDATE books_sales SET
-            invoice_date = $1, book_date = $2, customer_name = $3, customer_gstin = $4,
-            place_of_supply = $5, reverse_charge = $6, applicable_tax_rate_pct = $7,
-            invoice_type = $8, note_type = $9, ecommerce_gstin = $10, other_amount = $11,
-            sales_ledger_name = $12, vch_type = $13, voucher_reference = $14,
-            invoice_value = $15, taxable_value = $16, igst = $17, cgst = $18, sgst = $19,
-            cess = $20, rate = $21, hsn_code = $22, description = $23
-          WHERE id = $24`,
+            return_period = $1, gstin_id = $2, invoice_number = $3, invoice_date = $4,
+            book_date = $5, customer_name = $6, customer_gstin = $7, place_of_supply = $8,
+            reverse_charge = $9, applicable_tax_rate_pct = $10, invoice_type = $11,
+            note_type = $12, ecommerce_gstin = $13, other_amount = $14, sales_ledger_name = $15,
+            vch_type = $16, voucher_reference = $17, invoice_value = $18, taxable_value = $19,
+            igst = $20, cgst = $21, sgst = $22, cess = $23, rate = $24, hsn_code = $25,
+            description = $26
+          WHERE id = $27`,
           [
-            row.invoice_date, row.book_date, row.customer_name, row.customer_gstin,
-            row.place_of_supply, row.reverse_charge, row.applicable_tax_rate_pct,
-            row.invoice_type, row.note_type, row.ecommerce_gstin, row.other_amount,
-            row.sales_ledger_name, row.vch_type, row.voucher_reference,
-            row.invoice_value, row.taxable_value, row.igst, row.cgst, row.sgst,
-            row.cess, row.rate, row.hsn_code, row.description, row.matched_existing_id
+            fitValue('return_period', row.computed_return_period), batchData.gstin_id, fitValue('invoice_number', row.invoice_number), row.invoice_date,
+            row.book_date, fitValue('customer_name', row.customer_name), fitValue('customer_gstin', row.customer_gstin), fitValue('place_of_supply', row.place_of_supply),
+            fitValue('reverse_charge', row.reverse_charge), row.applicable_tax_rate_pct, fitValue('invoice_type', row.invoice_type),
+            fitValue('note_type', row.note_type), fitValue('ecommerce_gstin', row.ecommerce_gstin), row.other_amount, fitValue('sales_ledger_name', row.sales_ledger_name),
+            fitValue('vch_type', row.vch_type), fitValue('voucher_reference', row.voucher_reference), row.invoice_value, row.taxable_value,
+            row.igst, row.cgst, row.sgst, row.cess, row.rate, fitValue('hsn_code', row.hsn_code),
+            row.description, row.matched_existing_id
           ]
         );
       } else {
         await client.query(
           `UPDATE books_purchases SET
-            invoice_date = $1, supplier_name = $2, supplier_gstin = $3,
-            book_voucher_number = $4, book_voucher_date = $5, voucher_type = $6,
-            ledger_name = $7, expense_category = $8, place_of_supply = $9,
-            reverse_charge = $10, applicable_tax_rate_pct = $11, note_type = $12,
-            other_amount = $13, boe_date = $14, boe_number = $15, invoice_value = $16,
-            taxable_value = $17, igst = $18, cgst = $19, sgst = $20, cess = $21,
-            rate = $22, hsn_code = $23, description = $24, itc_eligible = $25
-          WHERE id = $26`,
+            return_period = $1, gstin_id = $2, invoice_number = $3, invoice_date = $4,
+            supplier_name = $5, supplier_gstin = $6, book_voucher_number = $7,
+            book_voucher_date = $8, voucher_type = $9, ledger_name = $10,
+            expense_category = $11, place_of_supply = $12, reverse_charge = $13,
+            applicable_tax_rate_pct = $14, note_type = $15, other_amount = $16,
+            boe_date = $17, boe_number = $18, invoice_value = $19, taxable_value = $20,
+            igst = $21, cgst = $22, sgst = $23, cess = $24, rate = $25, hsn_code = $26,
+            description = $27, itc_eligible = $28
+          WHERE id = $29`,
           [
-            row.invoice_date, row.supplier_name, row.supplier_gstin,
-            row.book_voucher_number, row.book_voucher_date, row.voucher_type,
-            row.ledger_name, row.expense_category, row.place_of_supply,
-            row.reverse_charge, row.applicable_tax_rate_pct, row.note_type,
-            row.other_amount, row.boe_date, row.boe_number, row.invoice_value,
-            row.taxable_value, row.igst, row.cgst, row.sgst, row.cess,
-            row.rate, row.hsn_code, row.description, row.itc_eligible,
-            row.matched_existing_id
+            fitValue('return_period', row.computed_return_period), batchData.gstin_id, fitValue('invoice_number', row.invoice_number), row.invoice_date,
+            fitValue('supplier_name', row.supplier_name), fitValue('supplier_gstin', row.supplier_gstin), fitValue('book_voucher_number', row.book_voucher_number),
+            row.book_voucher_date, fitValue('voucher_type', row.voucher_type), fitValue('ledger_name', row.ledger_name),
+            fitValue('expense_category', row.expense_category), fitValue('place_of_supply', row.place_of_supply), fitValue('reverse_charge', row.reverse_charge),
+            row.applicable_tax_rate_pct, fitValue('note_type', row.note_type), row.other_amount,
+            row.boe_date, fitValue('boe_number', row.boe_number), row.invoice_value, row.taxable_value,
+            row.igst, row.cgst, row.sgst, row.cess, row.rate, row.hsn_code,
+            row.description, row.itc_eligible, row.matched_existing_id
           ]
         );
       }
@@ -2003,6 +2186,9 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     
   } catch (error) {
     await client.query('ROLLBACK');
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Apply error:', error);
     res.status(500).json({ success: false, message: 'Failed to apply import', error: error.message });
   } finally {
@@ -2018,22 +2204,15 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
   const client = await pool.connect();
   
   try {
-    const { batchId } = req.params;
-    
     await client.query('BEGIN');
-    
-    const batch = await client.query(`SELECT * FROM books_import_batches WHERE id = $1 FOR UPDATE`, [batchId]);
-    if (batch.rows.length === 0) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    const batchData = batch.rows[0];
-    const workspaceResult = await client.query(
-      `SELECT workspace_id FROM clients WHERE id = $1`,
-      [batchData.client_id]
-    );
-    const workspaceId = workspaceResult.rows[0]?.workspace_id || null;
+    const batchData = await getBatchWithScope({
+      db: client,
+      req,
+      batchId: req.params.batchId,
+      forUpdate: true,
+    });
+    const batchId = batchData.id;
+    const workspaceId = batchData.workspace_id || null;
     
     if (batchData.status !== 'completed') {
       await client.query('ROLLBACK');
@@ -2043,6 +2222,8 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
     const module = batchData.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
     const booksTable = module === 'sales' ? 'books_sales' : 'books_purchases';
+    const varcharLimits = await getTableVarcharLimits(client, booksTable);
+    const fitValue = (columnName, value) => fitToVarcharLimit(value, columnName, varcharLimits);
     
     // Delete inserted records
     const inserted = await client.query(
@@ -2054,14 +2235,32 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
       await client.query(`DELETE FROM ${booksTable} WHERE id = $1`, [row.final_result_id]);
     }
     
-    // Note: We don't rollback updates as we don't have the original values stored
-    // In a production system, you'd want to store snapshots before updating
+    // Restore updated records using pre-update snapshots
+    const snapshots = await client.query(
+      `SELECT target_record_id, old_data
+       FROM books_import_update_snapshots
+       WHERE batch_id = $1
+         AND target_table = $2
+       ORDER BY id DESC`,
+      [batchId, booksTable]
+    );
+
+    for (const snapshot of snapshots.rows) {
+      if (!snapshot?.old_data || !snapshot?.target_record_id) continue;
+      await client.query(`DELETE FROM ${booksTable} WHERE id = $1`, [snapshot.target_record_id]);
+      await client.query(
+        `INSERT INTO ${booksTable}
+         SELECT (json_populate_record(NULL::${booksTable}, $1::json)).*`,
+        [JSON.stringify(snapshot.old_data)]
+      );
+    }
     
     // Reset staging table
     await client.query(
       `UPDATE ${stagingTable} SET final_status = NULL, final_result_id = NULL WHERE batch_id = $1`,
       [batchId]
     );
+    await client.query(`DELETE FROM books_import_update_snapshots WHERE batch_id = $1`, [batchId]);
     
     await client.query(
       `UPDATE books_import_batches SET 
@@ -2083,7 +2282,7 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
         req.user?.id,
         batchData.client_id || null,
         workspaceId,
-        JSON.stringify({ rolledBackInserts: inserted.rows.length }),
+        JSON.stringify({ rolledBackInserts: inserted.rows.length, restoredUpdates: snapshots.rows.length }),
       ]
     );
     
@@ -2091,11 +2290,14 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
     
     res.json({
       success: true,
-      message: `Rolled back ${inserted.rows.length} inserted records`
+      message: `Rolled back ${inserted.rows.length} inserted records and restored ${snapshots.rows.length} updated records`
     });
     
   } catch (error) {
     await client.query('ROLLBACK');
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Rollback error:', error);
     res.status(500).json({ success: false, message: 'Failed to rollback import' });
   } finally {
@@ -2109,22 +2311,20 @@ router.post('/batch/:batchId/rollback', async (req, res) => {
  */
 router.delete('/batch/:batchId', async (req, res) => {
   try {
-    const { batchId } = req.params;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
     
-    const batch = await pool.query(`SELECT * FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    if (batch.rows[0].status === 'completed') {
+    if (batch.status === 'completed') {
       return res.status(400).json({ success: false, message: 'Cannot delete completed batch. Use rollback first.' });
     }
     
-    await pool.query(`DELETE FROM books_import_batches WHERE id = $1`, [batchId]);
+    await pool.query(`DELETE FROM books_import_batches WHERE id = $1`, [batch.id]);
     
     res.json({ success: true, message: 'Batch deleted' });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Delete batch error:', error);
     res.status(500).json({ success: false, message: 'Failed to delete batch' });
   }
@@ -2136,7 +2336,18 @@ router.delete('/batch/:batchId', async (req, res) => {
  */
 router.get('/batches', async (req, res) => {
   try {
-    const { clientId, financialYearId, module, status, limit = 20 } = req.query;
+    const { clientId, financialYearId, module, status, search } = req.query;
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit || '20'), 10) || 20));
+    const parsedClientId = toPositiveInt(clientId);
+
+    if (!parsedClientId) {
+      return res.status(400).json({ success: false, message: 'clientId is required.' });
+    }
+    const allowed = await assertClientScopeForRequest({ req, clientId: parsedClientId });
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Access denied for client scope.' });
+    }
     
     let query = `SELECT b.*, u.name as user_name
                  FROM books_import_batches b
@@ -2144,10 +2355,8 @@ router.get('/batches', async (req, res) => {
                  WHERE 1=1`;
     const params = [];
     
-    if (clientId) {
-      params.push(clientId);
-      query += ` AND b.client_id = $${params.length}`;
-    }
+    params.push(parsedClientId);
+    query += ` AND b.client_id = $${params.length}`;
     
     if (financialYearId) {
       params.push(financialYearId);
@@ -2163,19 +2372,42 @@ router.get('/batches', async (req, res) => {
       params.push(status);
       query += ` AND b.status = $${params.length}`;
     }
+    if (search) {
+      params.push(`%${String(search).trim()}%`);
+      query += ` AND (b.batch_code ILIKE $${params.length} OR COALESCE(b.error_message, '') ILIKE $${params.length})`;
+    }
+
+    const countResult = await pool.query(`SELECT COUNT(*)::int AS total FROM (${query}) sq`, params);
+    const totalRecords = countResult.rows[0]?.total || 0;
+    const offset = (page - 1) * limit;
     
     query += ` ORDER BY b.created_at DESC`;
-    params.push(parseInt(limit));
-    query += ` LIMIT $${params.length}`;
+    params.push(limit);
+    const limitPosition = params.length;
+    params.push(offset);
+    const offsetPosition = params.length;
+    query += ` LIMIT $${limitPosition} OFFSET $${offsetPosition}`;
     
     const batches = await pool.query(query, params);
     
     res.json({
       success: true,
-      data: batches.rows
+      data: {
+        rows: batches.rows,
+        total: totalRecords,
+        paging: {
+          page,
+          limit,
+          totalRecords,
+          totalPages: Math.max(1, Math.ceil(totalRecords / limit)),
+        },
+      },
     });
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('List batches error:', error);
     res.status(500).json({ success: false, message: 'Failed to list batches' });
   }
@@ -2187,14 +2419,8 @@ router.get('/batches', async (req, res) => {
  */
 router.get('/batch/:batchId/export-conflicts', async (req, res) => {
   try {
-    const { batchId } = req.params;
-    
-    const batch = await pool.query(`SELECT * FROM books_import_batches WHERE id = $1`, [batchId]);
-    if (batch.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Batch not found' });
-    }
-    
-    const module = batch.rows[0].module;
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const module = batch.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
     
     const conflicts = await pool.query(
@@ -2204,7 +2430,7 @@ router.get('/batch/:batchId/export-conflicts', async (req, res) => {
        LEFT JOIN ${module === 'sales' ? 'books_sales' : 'books_purchases'} e ON e.id = s.matched_existing_id
        WHERE s.batch_id = $1 AND s.match_category = 'conflict'
        ORDER BY s.row_number`,
-      [batchId]
+      [batch.id]
     );
     
     // Build Excel data
@@ -2271,12 +2497,97 @@ router.get('/batch/:batchId/export-conflicts', async (req, res) => {
     const buffer = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
     
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename=conflicts_${batch.rows[0].batch_code}.xlsx`);
+    res.setHeader('Content-Disposition', `attachment; filename=conflicts_${batch.batch_code}.xlsx`);
     res.send(buffer);
     
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('Export conflicts error:', error);
     res.status(500).json({ success: false, message: 'Failed to export conflicts' });
+  }
+});
+
+router.get('/batch/:batchId/export-errors', async (req, res) => {
+  try {
+    const batch = await getBatchWithScope({ req, batchId: req.params.batchId });
+    const module = batch.module;
+    const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
+
+    const issues = await pool.query(
+      `SELECT
+         s.row_number,
+         s.match_category,
+         s.invoice_number,
+         s.invoice_date,
+         ${module === 'sales' ? 's.customer_name AS party_name, s.customer_gstin AS party_gstin' : 's.supplier_name AS party_name, s.supplier_gstin AS party_gstin'},
+         s.taxable_value,
+         s.igst,
+         s.cgst,
+         s.sgst,
+         s.cess,
+         s.invoice_value,
+         s.computed_return_period,
+         s.is_valid,
+         s.is_out_of_period,
+         s.is_duplicate_in_upload,
+         s.validation_errors,
+         s.validation_warnings,
+         s.decision,
+         s.decision_reason,
+         s.match_confidence
+       FROM ${stagingTable} s
+       WHERE s.batch_id = $1
+         AND (
+           s.is_valid = FALSE
+           OR s.is_out_of_period = TRUE
+           OR s.is_duplicate_in_upload = TRUE
+           OR jsonb_array_length(COALESCE(s.validation_errors, '[]'::jsonb)) > 0
+           OR jsonb_array_length(COALESCE(s.validation_warnings, '[]'::jsonb)) > 0
+         )
+       ORDER BY s.row_number`,
+      [batch.id]
+    );
+
+    const rows = issues.rows.map((row) => ({
+      row_number: row.row_number,
+      match_category: row.match_category,
+      invoice_number: row.invoice_number,
+      invoice_date: row.invoice_date,
+      party_name: row.party_name,
+      party_gstin: row.party_gstin,
+      taxable_value: row.taxable_value,
+      igst: row.igst,
+      cgst: row.cgst,
+      sgst: row.sgst,
+      cess: row.cess,
+      invoice_value: row.invoice_value,
+      computed_return_period: row.computed_return_period,
+      is_valid: row.is_valid,
+      is_out_of_period: row.is_out_of_period,
+      is_duplicate_in_upload: row.is_duplicate_in_upload,
+      validation_errors: JSON.stringify(row.validation_errors || []),
+      validation_warnings: JSON.stringify(row.validation_warnings || []),
+      decision: row.decision || 'pending',
+      decision_reason: row.decision_reason || '',
+      match_confidence: row.match_confidence,
+    }));
+
+    const ws = xlsx.utils.json_to_sheet(rows);
+    const wb = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(wb, ws, 'Import Issues');
+    const buffer = xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=import_issues_${batch.batch_code}.xlsx`);
+    res.send(buffer);
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Export errors error:', error);
+    res.status(500).json({ success: false, message: 'Failed to export import issues' });
   }
 });
 

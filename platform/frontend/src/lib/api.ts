@@ -28,8 +28,19 @@ function shouldAttachCompany(url: string): boolean {
   );
 }
 
+function resolveApiBaseUrl(): string {
+  const raw = String(import.meta.env.VITE_API_BASE_URL || "/api").trim();
+  if (!raw) return "/api";
+  const trimmed = raw.replace(/\/+$/, "");
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    if (trimmed.endsWith("/api")) return trimmed;
+    return `${trimmed}/api`;
+  }
+  return trimmed || "/api";
+}
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
+  baseURL: resolveApiBaseUrl(),
   timeout: 60_000
 });
 

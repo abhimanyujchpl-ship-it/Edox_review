@@ -1,0 +1,145 @@
+- generic [ref=e134]:
+  - complementary [ref=e135]:
+    - button "Switch to Hover Expand" [ref=e137]:
+      - img [ref=e138]
+    - navigation [ref=e139]:
+      - button "Workspace" [ref=e140]:
+        - img [ref=e141]
+        - generic [ref=e145]: Workspace
+      - button "Masters" [ref=e146]:
+        - img [ref=e147]
+        - generic [ref=e151]: Masters
+      - button "Reports" [ref=e152]:
+        - img [ref=e153]
+        - generic [ref=e155]: Reports
+    - button "Sign Out" [ref=e157]:
+      - img [ref=e158]
+      - generic [ref=e161]: Sign Out
+  - complementary [ref=e162]:
+    - generic [ref=e164]:
+      - paragraph [ref=e165]: Connectors
+      - paragraph [ref=e166]: Workspace
+    - navigation [ref=e167]:
+      - link "Companies & Branches" [ref=e169] [cursor=pointer]:
+        - /url: /module/connectors/companies
+        - generic "Companies & Branches" [ref=e170]:
+          - img [ref=e171]
+          - generic [ref=e175]: Companies & Branches
+      - link "Sync" [ref=e177] [cursor=pointer]:
+        - /url: /module/connectors/sync
+        - generic "Sync" [ref=e178]:
+          - img [ref=e179]
+          - generic [ref=e184]: Sync
+  - generic [ref=e185]:
+    - banner [ref=e186]:
+      - generic [ref=e187]:
+        - generic [ref=e188]: Edox
+        - generic [ref=e189]: ·
+        - generic [ref=e190]: Connectors
+      - generic [ref=e191]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e192]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+          - option "Jaeshaa Clasyic Vogue Private Limited"
+        - button "Top-Level Modules" [ref=e194]:
+          - img [ref=e195]
+        - button "Profile" [ref=e199]:
+          - img [ref=e200]
+    - main [ref=e204]:
+      - generic [ref=e206]:
+        - generic [ref=e207]:
+          - generic [ref=e208]:
+            - img [ref=e209]
+            - heading "License, Groups, Entities, Branches, GSTINs & Books" [level=1] [ref=e213]
+          - button "Refresh" [ref=e214]:
+            - img [ref=e215]
+            - text: Refresh
+        - generic [ref=e221]:
+          - generic [ref=e222]:
+            - paragraph [ref=e223]: License
+            - paragraph [ref=e224]: Default License
+          - generic [ref=e225]:
+            - paragraph [ref=e226]: Owner User
+            - paragraph [ref=e227]: sai
+          - generic [ref=e228]:
+            - paragraph [ref=e229]: Status
+            - paragraph [ref=e230]: Active
+        - generic [ref=e231]:
+          - generic [ref=e232]:
+            - button "Groups" [ref=e233]
+            - button "Entities" [ref=e234]
+            - button "Branches" [ref=e235]
+            - button "GSTINs" [ref=e236]
+            - button "Books" [ref=e237]
+            - button "Mappings" [ref=e238]
+          - generic [ref=e240]:
+            - button "Create Group" [ref=e242]:
+              - img [ref=e243]
+              - text: Create Group
+            - table [ref=e245]:
+              - rowgroup [ref=e246]:
+                - row "Name Series Code Status Entities Actions" [ref=e247]:
+                  - columnheader "Name" [ref=e248]
+                  - columnheader "Series Code" [ref=e249]
+                  - columnheader "Status" [ref=e250]
+                  - columnheader "Entities" [ref=e251]
+                  - columnheader "Actions" [ref=e252]
+              - rowgroup [ref=e253]:
+                - row "ABC TEST Active 3" [ref=e254]:
+                  - cell "ABC" [ref=e255]
+                  - cell "TEST" [ref=e256]
+                  - cell "Active" [ref=e257]
+                  - cell "3" [ref=e258]
+                  - cell [ref=e259]:
+                    - button "Delete group" [active] [ref=e260]:
+                      - img [ref=e261]
+                - row "Allozen Group SZ02 Active 1" [ref=e264]:
+                  - cell "Allozen Group" [ref=e265]
+                  - cell "SZ02" [ref=e266]
+                  - cell "Active" [ref=e267]
+                  - cell "1" [ref=e268]
+                  - cell [ref=e269]:
+                    - button "Delete group" [ref=e270]:
+                      - img [ref=e271]
+                - row "BananaClub BCVIPL Active 1" [ref=e274]:
+                  - cell "BananaClub" [ref=e275]
+                  - cell "BCVIPL" [ref=e276]
+                  - cell "Active" [ref=e277]
+                  - cell "1" [ref=e278]
+                  - cell [ref=e279]:
+                    - button "Delete group" [ref=e280]:
+                      - img [ref=e281]
+                - row "Default Group DEF Active 0" [ref=e284]:
+                  - cell "Default Group" [ref=e285]
+                  - cell "DEF" [ref=e286]
+                  - cell "Active" [ref=e287]
+                  - cell "0" [ref=e288]
+                  - cell [ref=e289]:
+                    - button "Delete group" [ref=e290]:
+                      - img [ref=e291]
+                - row "Komal Kothari KK001 Active 1" [ref=e294]:
+                  - cell "Komal Kothari" [ref=e295]
+                  - cell "KK001" [ref=e296]
+                  - cell "Active" [ref=e297]
+                  - cell "1" [ref=e298]
+                  - cell [ref=e299]:
+                    - button "Delete group" [ref=e300]:
+                      - img [ref=e301]
+                - row "Magnet group MG001 Active 1" [ref=e304]:
+                  - cell "Magnet group" [ref=e305]
+                  - cell "MG001" [ref=e306]
+                  - cell "Active" [ref=e307]
+                  - cell "1" [ref=e308]
+                  - cell [ref=e309]:
+                    - button "Delete group" [ref=e310]:
+                      - img [ref=e311]
+        - generic [ref=e315]:
+          - heading "Confirm Action" [level=3] [ref=e316]
+          - paragraph [ref=e317]: Delete this group?
+          - generic [ref=e318]:
+            - button "Cancel" [ref=e319]
+            - button "Confirm" [ref=e320]

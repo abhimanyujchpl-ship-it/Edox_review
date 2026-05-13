@@ -5,6 +5,15 @@
 
 const compression = require('compression');
 
+const defaultKeyGenerator = (req) => {
+  const authHeader = String(req.headers.authorization || '');
+  const tokenHint = authHeader.startsWith('Bearer ') ? authHeader.slice(7, 23) : 'anon';
+  const gatewayCompany = String(req.headers['x-platform-company-id'] || '');
+  const gatewayWorkspace = String(req.headers['x-platform-workspace-id'] || '');
+  const gatewayHint = gatewayCompany || gatewayWorkspace ? `${gatewayWorkspace}:${gatewayCompany}` : '';
+  return `${req.ip || 'anonymous'}|${gatewayHint || tokenHint}`;
+};
+
 /**
  * Compression middleware - gzip/deflate responses
  * Reduces response sizes by 60-80% for JSON data
@@ -35,7 +44,7 @@ const createRateLimiter = (options = {}) => {
   const {
     windowMs = 60 * 1000, // 1 minute window
     maxRequests = 100, // 100 requests per window
-    keyGenerator = (req) => req.ip || 'anonymous',
+    keyGenerator = defaultKeyGenerator,
     skipSuccessfulRequests = false,
     message = 'Too many requests, please try again later',
   } = options;
@@ -342,7 +351,7 @@ const rateLimiters = {
   // Standard API limit
   api: createRateLimiter({
     windowMs: 60 * 1000, // 1 minute
-    maxRequests: 100, // 100 requests per minute
+    maxRequests: 600, // 600 requests per minute per client key
   }),
   
   // Higher limit for read operations
@@ -363,6 +372,18 @@ const rateLimiters = {
     maxRequests: 5, // Only 5 exports per minute
     message: 'Export rate limit exceeded, please wait before generating another report',
   }),
+};
+
+rateLimiters.smartApi = (req, res, next) => {
+  const method = String(req.method || 'GET').toUpperCase();
+  const url = String(req.originalUrl || '');
+  if (url.includes('/export') || url.includes('/download')) {
+    return rateLimiters.export(req, res, next);
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    return rateLimiters.read(req, res, next);
+  }
+  return rateLimiters.write(req, res, next);
 };
 
 module.exports = {

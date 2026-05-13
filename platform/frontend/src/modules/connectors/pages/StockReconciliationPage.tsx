@@ -4,7 +4,6 @@ import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
-import DateRangePickerField from "../../../components/DateRangePickerField";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
 
@@ -103,22 +102,6 @@ function fyStartIso(): string {
   return `${y}-04-01`;
 }
 
-function monthStartIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  return `${y}-${m}-01`;
-}
-
-function addDaysIso(baseIso: string, days: number): string {
-  const base = new Date(`${baseIso}T00:00:00`);
-  base.setDate(base.getDate() + days);
-  const y = base.getFullYear();
-  const m = String(base.getMonth() + 1).padStart(2, "0");
-  const d = String(base.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 function readParam(params: URLSearchParams, key: string, fallback: string): string {
   const value = (params.get(key) || "").trim();
   return value || fallback;
@@ -177,6 +160,30 @@ export default function StockReconciliationPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function fetchAllRowsForExport(): Promise<RecoItem[]> {
+    const chunk = 2000;
+    let nextPage = 1;
+    const allRows: RecoItem[] = [];
+    while (true) {
+      const response = await api.get<RecoResponse>("/reports/stock-reconciliation", {
+        params: {
+          date_from: filters.date_from,
+          date_to: filters.date_to,
+          method: filters.method,
+          godown: filters.godown || undefined,
+          item_search: filters.item_search || undefined,
+          page: nextPage,
+          page_size: chunk
+        }
+      });
+      const batch = response.data.items || [];
+      allRows.push(...batch);
+      if (batch.length === 0 || allRows.length >= (response.data.total || 0) || nextPage > 10000) break;
+      nextPage += 1;
+    }
+    return allRows;
   }
 
   const exportColumns: ExportColumn<RecoItem>[] = [
@@ -271,94 +278,97 @@ export default function StockReconciliationPage() {
   }
 
   return (
-    <div className="space-y-4 max-w-[1800px]">
+    <div className="h-full min-h-0 max-w-[1800px] flex flex-col gap-3 overflow-hidden">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">Stock Reconciliation</h1>
         <div className="text-xs text-slate-500">{formatNumber(totalRows)} row(s)</div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 p-3">
-        <div className="flex flex-wrap gap-2 items-end">
-          <DateRangePickerField
-            label="Date Range"
-            from={filters.date_from}
-            to={filters.date_to}
-            onChange={(nextFrom, nextTo) => {
-              setFilters((prev) => ({
-                ...prev,
-                date_from: nextFrom,
-                date_to: nextTo
-              }));
-            }}
-            quickRanges={[
-              { label: "This FY", from: fyStartIso(), to: todayIso() },
-              { label: "This Month", from: monthStartIso(), to: todayIso() },
-              { label: "Last 30 Days", from: addDaysIso(todayIso(), -29), to: todayIso() }
-            ]}
-          />
+      <div className="space-y-3">
+        <div className="bg-white rounded-xl border border-slate-200 p-3">
+          <div className="flex flex-wrap gap-2 items-end">
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">From</label>
+              <input
+                type="date"
+                value={filters.date_from}
+                onChange={(event) => setFilters((prev) => ({ ...prev, date_from: event.target.value }))}
+                className="h-9 px-3 rounded-lg border border-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">To</label>
+              <input
+                type="date"
+                value={filters.date_to}
+                onChange={(event) => setFilters((prev) => ({ ...prev, date_to: event.target.value }))}
+                className="h-9 px-3 rounded-lg border border-slate-200 text-xs"
+              />
+            </div>
 
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">Method</label>
-            <select
-              value={filters.method}
-              onChange={(event) => setFilters((prev) => ({ ...prev, method: event.target.value }))}
-              className="h-9 min-w-[220px] px-3 rounded-lg border border-slate-200 text-xs bg-white"
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Method</label>
+              <select
+                value={filters.method}
+                onChange={(event) => setFilters((prev) => ({ ...prev, method: event.target.value }))}
+                className="h-9 min-w-[220px] px-3 rounded-lg border border-slate-200 text-xs bg-white"
+              >
+                {METHODS.map((method) => (
+                  <option key={method.value} value={method.value}>
+                    {method.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Godown (optional)</label>
+              <input
+                value={filters.godown}
+                onChange={(event) => setFilters((prev) => ({ ...prev, godown: event.target.value }))}
+                placeholder="Exact godown name"
+                className="h-9 px-3 rounded-lg border border-slate-200 text-xs min-w-[180px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Item search</label>
+              <input
+                value={filters.item_search}
+                onChange={(event) => setFilters((prev) => ({ ...prev, item_search: event.target.value }))}
+                placeholder="Item name"
+                className="h-9 px-3 rounded-lg border border-slate-200 text-xs min-w-[180px]"
+              />
+            </div>
+
+            <button
+              onClick={runReport}
+              className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition"
             >
-              {METHODS.map((method) => (
-                <option key={method.value} value={method.value}>
-                  {method.label}
-                </option>
-              ))}
-            </select>
-          </div>
+              Run
+            </button>
 
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">Godown (optional)</label>
-            <input
-              value={filters.godown}
-              onChange={(event) => setFilters((prev) => ({ ...prev, godown: event.target.value }))}
-              placeholder="Exact godown name"
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs min-w-[180px]"
+            <ExportButtons
+              onExportCsv={async () => exportCsv(exportBase, exportColumns, await fetchAllRowsForExport())}
+              onExportExcel={async () => exportExcel(exportBase, exportColumns, await fetchAllRowsForExport())}
+              disabled={loading || totalRows === 0}
             />
           </div>
-
-          <div>
-            <label className="block text-[10px] font-medium text-slate-500 mb-1">Item search</label>
-            <input
-              value={filters.item_search}
-              onChange={(event) => setFilters((prev) => ({ ...prev, item_search: event.target.value }))}
-              placeholder="Item name"
-              className="h-9 px-3 rounded-lg border border-slate-200 text-xs min-w-[180px]"
-            />
-          </div>
-
-          <button
-            onClick={runReport}
-            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition"
-          >
-            Run
-          </button>
-
-          <ExportButtons
-            onExportCsv={() => exportCsv(exportBase, exportColumns, items)}
-            onExportExcel={() => exportExcel(exportBase, exportColumns, items)}
-            disabled={loading || items.length === 0}
-          />
+          {note ? <div className="mt-2 text-[11px] text-slate-500">{note}</div> : null}
         </div>
-        {note ? <div className="mt-2 text-[11px] text-slate-500">{note}</div> : null}
-      </div>
 
-      <div className="grid grid-cols-4 gap-3">
-        <Metric label="Opening Qty / Value" value={`${formatNumber(totals.opening_qty)} / ${formatCurrency(totals.opening_value)}`} />
-        <Metric label="Inward Qty / Value" value={`${formatNumber(totals.inward_qty)} / ${formatCurrency(totals.inward_value)}`} />
-        <Metric label="Outward Qty / Value" value={`${formatNumber(totals.outward_qty)} / ${formatCurrency(totals.outward_value)}`} />
-        <Metric label="Closing Qty / Value" value={`${formatNumber(totals.closing_qty)} / ${formatCurrency(totals.closing_value)}`} />
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <Metric label="Opening Qty / Value" value={`${formatNumber(totals.opening_qty)} / ${formatCurrency(totals.opening_value)}`} />
+          <Metric label="Inward Qty / Value" value={`${formatNumber(totals.inward_qty)} / ${formatCurrency(totals.inward_value)}`} />
+          <Metric label="Outward Qty / Value" value={`${formatNumber(totals.outward_qty)} / ${formatCurrency(totals.outward_value)}`} />
+          <Metric label="Closing Qty / Value" value={`${formatNumber(totals.closing_qty)} / ${formatCurrency(totals.closing_value)}`} />
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="h-[460px] overflow-auto">
           <table className="w-full text-xs whitespace-nowrap">
-            <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase tracking-wider">
+            <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0 z-20">
               <tr>
                 <th className="px-3 py-2.5 text-left font-semibold">Item</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Godown</th>
@@ -467,7 +477,7 @@ export default function StockReconciliationPage() {
         meta={drilldownMeta}
         rows={drilldownRows}
         onOpenVoucher={(voucherId) => {
-          const returnTo = `/reports/stock-reconciliation?${new URLSearchParams({
+          const returnTo = `/module/connectors/reports/stock-reco?${new URLSearchParams({
             date_from: filters.date_from,
             date_to: filters.date_to,
             method: filters.method,
@@ -475,7 +485,7 @@ export default function StockReconciliationPage() {
             item_search: selectedRow?.item_name || filters.item_search || ""
           }).toString()}`;
           navigate(
-            `/day-book?page=1&from=${encodeURIComponent(filters.date_from)}&to=${encodeURIComponent(
+            `/module/connectors/reports/day-book?page=1&from=${encodeURIComponent(filters.date_from)}&to=${encodeURIComponent(
               filters.date_to
             )}&open_voucher=${voucherId}&return_to=${encodeURIComponent(returnTo)}`
           );
@@ -533,10 +543,13 @@ function StockRecoDrilldownModal({
     voucher_type: string | null;
     voucher_number: string | null;
     inward_qty: number | null;
+    inward_rate: number | null;
     inward_value: number | null;
     outward_qty: number | null;
+    outward_rate: number | null;
     outward_value: number | null;
     closing_qty: number;
+    closing_rate: number;
     closing_value: number;
   };
 
@@ -549,10 +562,13 @@ function StockRecoDrilldownModal({
       voucher_type: row.voucher_type,
       voucher_number: row.voucher_number,
       inward_qty: row.direction === "in" ? row.qty : null,
-      inward_value: row.direction === "in" ? row.effective_value : null,
+      inward_rate: row.direction === "in" ? row.input_rate : null,
+      inward_value: row.direction === "in" ? row.input_value : null,
       outward_qty: row.direction === "out" ? row.qty : null,
-      outward_value: row.direction === "out" ? row.effective_value : null,
+      outward_rate: row.direction === "out" ? row.input_rate : null,
+      outward_value: row.direction === "out" ? row.input_value : null,
       closing_qty: row.running_qty,
+      closing_rate: row.running_rate,
       closing_value: row.running_value
     }));
 
@@ -566,10 +582,13 @@ function StockRecoDrilldownModal({
         voucher_type: null,
         voucher_number: null,
         inward_qty: null,
+        inward_rate: null,
         inward_value: null,
         outward_qty: null,
+        outward_rate: null,
         outward_value: null,
         closing_qty: meta.opening_qty,
+        closing_rate: meta.opening_qty ? meta.opening_value / meta.opening_qty : 0,
         closing_value: meta.opening_value
       },
       ...movementRows
@@ -582,10 +601,13 @@ function StockRecoDrilldownModal({
     { header: "Voucher Type", value: (row) => row.voucher_type || "" },
     { header: "Voucher No", value: (row) => row.voucher_number || "" },
     { header: "Inwards Qty", value: (row) => row.inward_qty ?? "" },
+    { header: "Inwards Rate", value: (row) => row.inward_rate ?? "" },
     { header: "Inwards Value", value: (row) => row.inward_value ?? "" },
     { header: "Outwards Qty", value: (row) => row.outward_qty ?? "" },
+    { header: "Outwards Rate", value: (row) => row.outward_rate ?? "" },
     { header: "Outwards Value", value: (row) => row.outward_value ?? "" },
     { header: "Closing Qty", value: (row) => row.closing_qty },
+    { header: "Closing Rate", value: (row) => row.closing_rate },
     { header: "Closing Value", value: (row) => row.closing_value }
   ];
   const exportBase = `stock_reco_drilldown_${new Date().toISOString().slice(0, 10)}`;
@@ -626,8 +648,14 @@ function StockRecoDrilldownModal({
             value={meta ? `${formatDate(meta.date_from)} to ${formatDate(meta.date_to)}` : "-"}
           />
           <Meta
-            label="Opening Qty / Value"
-            value={meta ? `${formatNumber(meta.opening_qty)} / ${formatCurrency(meta.opening_value)}` : "-"}
+            label="Opening Qty / Rate / Value"
+            value={
+              meta
+                ? `${formatNumber(meta.opening_qty)} / ${formatCurrency(
+                    meta.opening_qty ? meta.opening_value / meta.opening_qty : 0
+                  )} / ${formatCurrency(meta.opening_value)}`
+                : "-"
+            }
           />
         </div>
 
@@ -641,28 +669,31 @@ function StockRecoDrilldownModal({
                 <th rowSpan={2} className="px-3 py-2.5 text-left font-semibold">Particulars</th>
                 <th rowSpan={2} className="px-3 py-2.5 text-left font-semibold">Vch Type</th>
                 <th rowSpan={2} className="px-3 py-2.5 text-left font-semibold">Vch No.</th>
-                <th colSpan={2} className="px-3 py-2.5 text-center font-semibold">Inwards</th>
-                <th colSpan={2} className="px-3 py-2.5 text-center font-semibold">Outwards</th>
-                <th colSpan={2} className="px-3 py-2.5 text-center font-semibold">Closing</th>
+                <th colSpan={3} className="px-3 py-2.5 text-center font-semibold">Inwards</th>
+                <th colSpan={3} className="px-3 py-2.5 text-center font-semibold">Outwards</th>
+                <th colSpan={3} className="px-3 py-2.5 text-center font-semibold">Closing</th>
                 <th rowSpan={2} className="px-3 py-2.5 text-center font-semibold">Action</th>
               </tr>
               <tr>
                 <th className="px-3 py-2 text-right font-semibold">Quantity</th>
+                <th className="px-3 py-2 text-right font-semibold">Rate</th>
                 <th className="px-3 py-2 text-right font-semibold">Value</th>
                 <th className="px-3 py-2 text-right font-semibold">Quantity</th>
+                <th className="px-3 py-2 text-right font-semibold">Rate</th>
                 <th className="px-3 py-2 text-right font-semibold">Value</th>
                 <th className="px-3 py-2 text-right font-semibold">Quantity</th>
+                <th className="px-3 py-2 text-right font-semibold">Rate</th>
                 <th className="px-3 py-2 text-right font-semibold">Value</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-center text-slate-400">Loading drilldown...</td>
+                  <td colSpan={14} className="px-3 py-6 text-center text-slate-400">Loading drilldown...</td>
                 </tr>
               ) : displayRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-center text-slate-400">No movements found for selection.</td>
+                  <td colSpan={14} className="px-3 py-6 text-center text-slate-400">No movements found for selection.</td>
                 </tr>
               ) : (
                 displayRows.map((row, idx) => (
@@ -675,10 +706,13 @@ function StockRecoDrilldownModal({
                     <td className="px-3 py-2.5">{row.voucher_type || "-"}</td>
                     <td className="px-3 py-2.5">{row.voucher_number || "-"}</td>
                     <td className="px-3 py-2.5 text-right">{row.inward_qty == null ? "" : formatNumber(row.inward_qty)}</td>
+                    <td className="px-3 py-2.5 text-right">{row.inward_rate == null ? "" : formatCurrency(row.inward_rate)}</td>
                     <td className="px-3 py-2.5 text-right">{row.inward_value == null ? "" : formatCurrency(row.inward_value)}</td>
                     <td className="px-3 py-2.5 text-right">{row.outward_qty == null ? "" : formatNumber(row.outward_qty)}</td>
+                    <td className="px-3 py-2.5 text-right">{row.outward_rate == null ? "" : formatCurrency(row.outward_rate)}</td>
                     <td className="px-3 py-2.5 text-right">{row.outward_value == null ? "" : formatCurrency(row.outward_value)}</td>
                     <td className="px-3 py-2.5 text-right">{formatNumber(row.closing_qty)}</td>
+                    <td className="px-3 py-2.5 text-right">{formatCurrency(row.closing_rate)}</td>
                     <td className="px-3 py-2.5 text-right">{formatCurrency(row.closing_value)}</td>
                     <td className="px-3 py-2.5 text-center">
                       {row.voucher_id ? (

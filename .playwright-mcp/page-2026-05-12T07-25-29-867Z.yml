@@ -1,0 +1,139 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Workspace" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e97]: Workspace
+      - button "Masters" [ref=e98]:
+        - img [ref=e99]
+        - generic [ref=e103]: Masters
+      - button "Reports" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: Reports
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Connectors
+      - paragraph [ref=e118]: Workspace
+    - navigation [ref=e119]:
+      - link "Companies & Branches" [ref=e121] [cursor=pointer]:
+        - /url: /module/connectors/companies
+        - generic "Companies & Branches" [ref=e122]:
+          - img [ref=e123]
+          - generic [ref=e127]: Companies & Branches
+      - link "Sync" [ref=e129] [cursor=pointer]:
+        - /url: /module/connectors/sync
+        - generic "Sync" [ref=e130]:
+          - img [ref=e131]
+          - generic [ref=e136]: Sync
+  - generic [ref=e137]:
+    - banner [ref=e138]:
+      - generic [ref=e139]:
+        - generic [ref=e140]: Edox
+        - generic [ref=e141]: ·
+        - generic [ref=e142]: Connectors
+      - generic [ref=e143]:
+        - combobox "testing" [ref=e144]:
+          - option "testing" [selected]
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED"
+          - option "Bananaclub Invogue Primate Limited"
+          - option "Jaeshaa Clasyic Vogue Private Limited"
+        - button "Top-Level Modules" [ref=e146]:
+          - img [ref=e147]
+        - button "Profile" [ref=e151]:
+          - img [ref=e152]
+    - main [ref=e156]:
+      - generic [ref=e158]:
+        - generic [ref=e159]:
+          - generic [ref=e160]:
+            - img [ref=e161]
+            - heading "License, Groups, Entities, Branches, GSTINs & Books" [level=1] [ref=e165]
+          - button "Refresh" [ref=e166]:
+            - img [ref=e167]
+            - text: Refresh
+        - generic [ref=e173]:
+          - generic [ref=e174]:
+            - paragraph [ref=e175]: License
+            - paragraph [ref=e176]: Default License
+          - generic [ref=e177]:
+            - paragraph [ref=e178]: Owner User
+            - paragraph [ref=e179]: sai
+          - generic [ref=e180]:
+            - paragraph [ref=e181]: Status
+            - paragraph [ref=e182]: Active
+        - generic [ref=e183]:
+          - generic [ref=e184]:
+            - button "Groups" [ref=e185]
+            - button "Entities" [ref=e186]
+            - button "Branches" [ref=e187]
+            - button "GSTINs" [ref=e188]
+            - button "Books" [ref=e189]
+            - button "Mappings" [ref=e190]
+          - generic [ref=e192]:
+            - button "Create Group" [ref=e194]:
+              - img [ref=e195]
+              - text: Create Group
+            - table [ref=e197]:
+              - rowgroup [ref=e198]:
+                - row "Name Series Code Status Entities Actions" [ref=e199]:
+                  - columnheader "Name" [ref=e200]
+                  - columnheader "Series Code" [ref=e201]
+                  - columnheader "Status" [ref=e202]
+                  - columnheader "Entities" [ref=e203]
+                  - columnheader "Actions" [ref=e204]
+              - rowgroup [ref=e205]:
+                - row "ABC TEST Active 3" [ref=e206]:
+                  - cell "ABC" [ref=e207]
+                  - cell "TEST" [ref=e208]
+                  - cell "Active" [ref=e209]
+                  - cell "3" [ref=e210]
+                  - cell [ref=e211]:
+                    - button "Delete group" [ref=e212]:
+                      - img [ref=e213]
+                - row "Allozen Group SZ02 Active 1" [ref=e216]:
+                  - cell "Allozen Group" [ref=e217]
+                  - cell "SZ02" [ref=e218]
+                  - cell "Active" [ref=e219]
+                  - cell "1" [ref=e220]
+                  - cell [ref=e221]:
+                    - button "Delete group" [ref=e222]:
+                      - img [ref=e223]
+                - row "BananaClub BCVIPL Active 1" [ref=e226]:
+                  - cell "BananaClub" [ref=e227]
+                  - cell "BCVIPL" [ref=e228]
+                  - cell "Active" [ref=e229]
+                  - cell "1" [ref=e230]
+                  - cell [ref=e231]:
+                    - button "Delete group" [ref=e232]:
+                      - img [ref=e233]
+                - row "Default Group DEF Active 0" [ref=e236]:
+                  - cell "Default Group" [ref=e237]
+                  - cell "DEF" [ref=e238]
+                  - cell "Active" [ref=e239]
+                  - cell "0" [ref=e240]
+                  - cell [ref=e241]:
+                    - button "Delete group" [ref=e242]:
+                      - img [ref=e243]
+                - row "Komal Kothari KK001 Active 1" [ref=e246]:
+                  - cell "Komal Kothari" [ref=e247]
+                  - cell "KK001" [ref=e248]
+                  - cell "Active" [ref=e249]
+                  - cell "1" [ref=e250]
+                  - cell [ref=e251]:
+                    - button "Delete group" [ref=e252]:
+                      - img [ref=e253]
+                - row "Magnet group MG001 Active 1" [ref=e256]:
+                  - cell "Magnet group" [ref=e257]
+                  - cell "MG001" [ref=e258]
+                  - cell "Active" [ref=e259]
+                  - cell "1" [ref=e260]
+                  - cell [ref=e261]:
+                    - button "Delete group" [ref=e262]:
+                      - img [ref=e263]

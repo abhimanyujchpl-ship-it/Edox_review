@@ -1,0 +1,683 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "IMS" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/ims
+        - generic "IMS" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: IMS
+      - link "GSTR-3B" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: GSTR-3B
+      - link "E-Invoice" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e88]: E-Invoice
+      - link "Books Sales" [ref=e90] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e91]:
+          - img [ref=e92]
+          - generic [ref=e94]: Books Sales
+      - link "Books Purchases" [ref=e96] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e97]:
+          - img [ref=e98]
+          - generic [ref=e100]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e128]: GSTR-3B Control
+      - link "Reports" [ref=e130] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e131]:
+          - img [ref=e132]
+          - generic [ref=e134]: Reports
+      - link "Uploads" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e141]: Uploads
+      - link "Ledgers" [ref=e143] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e144]:
+          - img [ref=e145]
+          - generic [ref=e147]: Ledgers
+      - link "Settings" [ref=e149] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e150]:
+          - img [ref=e151]
+          - generic [ref=e154]: Settings
+  - generic [ref=e155]:
+    - banner [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Edox
+        - generic [ref=e159]: ·
+        - generic [ref=e160]: Compliance
+      - generic [ref=e161]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e454]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+        - button "Top-Level Modules" [ref=e164]:
+          - img [ref=e165]
+        - button "Profile" [ref=e169]:
+          - img [ref=e170]
+    - main [ref=e174]:
+      - generic [ref=e457]:
+        - generic [ref=e458]:
+          - generic [ref=e459]:
+            - generic [ref=e460]:
+              - heading "GSTR-3B" [level=1] [ref=e461]
+              - paragraph [ref=e462]: PDF import, freeze/unfreeze, and single/monthly exports.
+            - button "Refresh Context" [ref=e463]
+          - generic [ref=e464]:
+            - generic [ref=e465]:
+              - generic [ref=e466]:
+                - generic [ref=e467]: Financial Year
+                - combobox [ref=e468]:
+                  - option "Select FY"
+                  - option "2027-28"
+                  - option "2026-27"
+                  - option "2025-26 (Active)" [selected]
+                  - option "2024-25"
+                  - option "2023-24"
+                  - option "2022-23"
+                  - option "2021-22"
+                  - option "2020-21"
+                  - option "2019-20"
+                  - option "2018-19"
+                  - option "2017-18"
+              - generic [ref=e469]:
+                - generic [ref=e470]: Return Period
+                - combobox [ref=e471]:
+                  - option "Select Period"
+                  - option "APR-2025 (042025)"
+                  - option "MAY-2025 (052025)"
+                  - option "JUN-2025 (062025)"
+                  - option "JUL-2025 (072025)"
+                  - option "AUG-2025 (082025)"
+                  - option "SEP-2025 (092025)"
+                  - option "OCT-2025 (102025)"
+                  - option "NOV-2025 (112025)" [selected]
+                  - option "DEC-2025 (122025)"
+                  - option "JAN-2026 (012026)"
+                  - option "FEB-2026 (022026)"
+                  - option "MAR-2026 (032026)"
+              - generic [ref=e472]:
+                - generic [ref=e473]: Start Date
+                - textbox [ref=e474]: 2025-11-01
+              - generic [ref=e475]:
+                - generic [ref=e476]: End Date
+                - textbox [ref=e477]: 2025-11-30
+              - button "Refresh Data" [ref=e1034]
+            - button "Import 3B PDF" [ref=e479]
+            - button "Toggle Freeze" [ref=e480]
+            - button "Export Single" [ref=e481]
+            - button "Export Monthly" [ref=e482]
+            - button "Delete Selected Period" [ref=e483]
+        - generic [ref=e484]:
+          - generic [ref=e486]:
+            - heading "Selected Period Snapshot" [level=2] [ref=e487]
+            - paragraph [ref=e488]: Portal view for period 112025
+          - generic [ref=e490]:
+            - generic [ref=e561]:
+              - generic [ref=e562]:
+                - paragraph [ref=e563]: Id
+                - paragraph [ref=e564]: "159"
+              - generic [ref=e565]:
+                - paragraph [ref=e566]: Client Id
+                - paragraph [ref=e567]: "7"
+              - generic [ref=e568]:
+                - paragraph [ref=e569]: Financial Year Id
+                - paragraph [ref=e570]: "16"
+              - generic [ref=e571]:
+                - paragraph [ref=e572]: Return Period
+                - paragraph [ref=e573]: 1,12,025
+              - generic [ref=e574]:
+                - paragraph [ref=e575]: Outward Taxable Igst
+                - paragraph [ref=e576]: "-460"
+              - generic [ref=e577]:
+                - paragraph [ref=e578]: Outward Taxable Cgst
+                - paragraph [ref=e579]: 2,10,702.27
+              - generic [ref=e580]:
+                - paragraph [ref=e581]: Outward Taxable Sgst
+                - paragraph [ref=e582]: 2,10,702.27
+              - generic [ref=e583]:
+                - paragraph [ref=e584]: Outward Taxable Cess
+                - paragraph [ref=e585]: "0"
+              - generic [ref=e586]:
+                - paragraph [ref=e587]: Outward Zero Rated
+                - paragraph [ref=e588]: "0"
+              - generic [ref=e589]:
+                - paragraph [ref=e590]: Outward Nil Rated
+                - paragraph [ref=e591]: "0"
+              - generic [ref=e592]:
+                - paragraph [ref=e593]: Outward Exempt
+                - paragraph [ref=e594]: "0"
+              - generic [ref=e595]:
+                - paragraph [ref=e596]: Inward Reverse Charge
+                - paragraph [ref=e597]: "0"
+              - generic [ref=e598]:
+                - paragraph [ref=e599]: Interstate Unreg Taxable
+                - paragraph [ref=e600]: "0"
+              - generic [ref=e601]:
+                - paragraph [ref=e602]: Interstate Unreg Igst
+                - paragraph [ref=e603]: "0"
+              - generic [ref=e604]:
+                - paragraph [ref=e605]: Interstate Comp Taxable
+                - paragraph [ref=e606]: "0"
+              - generic [ref=e607]:
+                - paragraph [ref=e608]: Interstate Comp Igst
+                - paragraph [ref=e609]: "0"
+            - generic [ref=e492]:
+              - button "Single Month Portal (1)" [ref=e610]
+              - button "Month on Month Portal (12)" [ref=e494]
+        - generic [ref=e611]:
+          - generic [ref=e613]:
+            - heading "3.1 Outward and Reverse Charge" [level=2] [ref=e614]
+            - paragraph [ref=e615]: Details of outward supplies and inward supplies liable to reverse charge
+          - table [ref=e619]:
+            - rowgroup [ref=e620]:
+              - row "Nature of Supplies Taxable Value IGST CGST SGST/UTGST CESS" [ref=e621]:
+                - columnheader "Nature of Supplies" [ref=e622]
+                - columnheader "Taxable Value" [ref=e623]
+                - columnheader "IGST" [ref=e624]
+                - columnheader "CGST" [ref=e625]
+                - columnheader "SGST/UTGST" [ref=e626]
+                - columnheader "CESS" [ref=e627]
+            - rowgroup [ref=e628]:
+              - row "(a) Outward taxable supplies (other than zero rated, nil rated and exempted) 84,18,881.21 -460.00 2,10,702.27 2,10,702.27 0.00" [ref=e629]:
+                - cell "(a) Outward taxable supplies (other than zero rated, nil rated and exempted)" [ref=e630]
+                - cell "84,18,881.21" [ref=e631]
+                - cell "-460.00" [ref=e632]
+                - cell "2,10,702.27" [ref=e633]
+                - cell "2,10,702.27" [ref=e634]
+                - cell "0.00" [ref=e635]
+              - row "(b) Outward taxable supplies (zero rated) 0.00 0.00 - - -" [ref=e636]:
+                - cell "(b) Outward taxable supplies (zero rated)" [ref=e637]
+                - cell "0.00" [ref=e638]
+                - cell "0.00" [ref=e639]
+                - cell "-" [ref=e640]
+                - cell "-" [ref=e641]
+                - cell "-" [ref=e642]
+              - row "(c) Other outward supplies (nil rated, exempted) 0.00 0.00 0.00 0.00 0.00" [ref=e643]:
+                - cell "(c) Other outward supplies (nil rated, exempted)" [ref=e644]
+                - cell "0.00" [ref=e645]
+                - cell "0.00" [ref=e646]
+                - cell "0.00" [ref=e647]
+                - cell "0.00" [ref=e648]
+                - cell "0.00" [ref=e649]
+              - row "(d) Inward supplies (liable to reverse charge) 1,13,793.00 0.00 10,241.37 10,241.37 0.00" [ref=e650]:
+                - cell "(d) Inward supplies (liable to reverse charge)" [ref=e651]
+                - cell "1,13,793.00" [ref=e652]
+                - cell "0.00" [ref=e653]
+                - cell "10,241.37" [ref=e654]
+                - cell "10,241.37" [ref=e655]
+                - cell "0.00" [ref=e656]
+              - row "(e) Non-GST outward supplies 0.00 - - - -" [ref=e657]:
+                - cell "(e) Non-GST outward supplies" [ref=e658]
+                - cell "0.00" [ref=e659]
+                - cell "-" [ref=e660]
+                - cell "-" [ref=e661]
+                - cell "-" [ref=e662]
+                - cell "-" [ref=e663]
+        - generic [ref=e664]:
+          - generic [ref=e666]:
+            - heading "3.1.1 Supplies u/s 9(5)" [level=2] [ref=e667]
+            - paragraph [ref=e668]: Supplies notified under section 9(5)
+          - table [ref=e672]:
+            - rowgroup [ref=e673]:
+              - row "Nature of Supplies Taxable Value IGST CGST SGST/UTGST CESS" [ref=e674]:
+                - columnheader "Nature of Supplies" [ref=e675]
+                - columnheader "Taxable Value" [ref=e676]
+                - columnheader "IGST" [ref=e677]
+                - columnheader "CGST" [ref=e678]
+                - columnheader "SGST/UTGST" [ref=e679]
+                - columnheader "CESS" [ref=e680]
+            - rowgroup [ref=e681]:
+              - row "(i) Taxable supplies on which electronic commerce operator pays tax u/s 9(5) 0.00 0.00 0.00 0.00 0.00" [ref=e682]:
+                - cell "(i) Taxable supplies on which electronic commerce operator pays tax u/s 9(5)" [ref=e683]
+                - cell "0.00" [ref=e684]
+                - cell "0.00" [ref=e685]
+                - cell "0.00" [ref=e686]
+                - cell "0.00" [ref=e687]
+                - cell "0.00" [ref=e688]
+              - row "(ii) Taxable supplies made by registered person through ECO 0.00 0.00 0.00 0.00 0.00" [ref=e689]:
+                - cell "(ii) Taxable supplies made by registered person through ECO" [ref=e690]
+                - cell "0.00" [ref=e691]
+                - cell "0.00" [ref=e692]
+                - cell "0.00" [ref=e693]
+                - cell "0.00" [ref=e694]
+                - cell "0.00" [ref=e695]
+        - generic [ref=e696]:
+          - generic [ref=e698]:
+            - heading "3.2 Inter-State Supplies" [level=2] [ref=e699]
+            - paragraph [ref=e700]: Supplies to unregistered persons, composition dealers and UIN holders
+          - table [ref=e704]:
+            - rowgroup [ref=e705]:
+              - row "Nature of Supplies Taxable Value IGST" [ref=e706]:
+                - columnheader "Nature of Supplies" [ref=e707]
+                - columnheader "Taxable Value" [ref=e708]
+                - columnheader "IGST" [ref=e709]
+            - rowgroup [ref=e710]:
+              - row "Supplies to Unregistered Persons 0.00 0.00" [ref=e711]:
+                - cell "Supplies to Unregistered Persons" [ref=e712]
+                - cell "0.00" [ref=e713]
+                - cell "0.00" [ref=e714]
+              - row "Supplies to Composition Dealers 0.00 0.00" [ref=e715]:
+                - cell "Supplies to Composition Dealers" [ref=e716]
+                - cell "0.00" [ref=e717]
+                - cell "0.00" [ref=e718]
+              - row "Supplies to UIN Holders 0.00 0.00" [ref=e719]:
+                - cell "Supplies to UIN Holders" [ref=e720]
+                - cell "0.00" [ref=e721]
+                - cell "0.00" [ref=e722]
+        - generic [ref=e723]:
+          - generic [ref=e725]:
+            - heading "4. Eligible ITC" [level=2] [ref=e726]
+            - paragraph [ref=e727]: Portal-style ITC sections (A), (B), (C), (D)
+          - generic [ref=e728]:
+            - table [ref=e731]:
+              - rowgroup [ref=e732]:
+                - row "Nature of Supplies IGST CGST SGST/UTGST CESS" [ref=e733]:
+                  - columnheader "Nature of Supplies" [ref=e734]
+                  - columnheader "IGST" [ref=e735]
+                  - columnheader "CGST" [ref=e736]
+                  - columnheader "SGST/UTGST" [ref=e737]
+                  - columnheader "CESS" [ref=e738]
+              - rowgroup [ref=e739]:
+                - row "(A) ITC Available (whether in full or part) - - - -" [ref=e740]:
+                  - cell "(A) ITC Available (whether in full or part)" [ref=e741]
+                  - cell "-" [ref=e742]
+                  - cell "-" [ref=e743]
+                  - cell "-" [ref=e744]
+                  - cell "-" [ref=e745]
+                - row "(1) Import of goods 0.00 0.00 0.00 0.00" [ref=e746]:
+                  - cell "(1) Import of goods" [ref=e747]
+                  - cell "0.00" [ref=e748]
+                  - cell "0.00" [ref=e749]
+                  - cell "0.00" [ref=e750]
+                  - cell "0.00" [ref=e751]
+                - row "(2) Import of services 0.00 0.00 0.00 0.00" [ref=e752]:
+                  - cell "(2) Import of services" [ref=e753]
+                  - cell "0.00" [ref=e754]
+                  - cell "0.00" [ref=e755]
+                  - cell "0.00" [ref=e756]
+                  - cell "0.00" [ref=e757]
+                - row "(3) Inward supplies liable to reverse charge (other than 1 & 2 above) 0.00 10,241.37 10,241.37 0.00" [ref=e758]:
+                  - cell "(3) Inward supplies liable to reverse charge (other than 1 & 2 above)" [ref=e759]
+                  - cell "0.00" [ref=e760]
+                  - cell "10,241.37" [ref=e761]
+                  - cell "10,241.37" [ref=e762]
+                  - cell "0.00" [ref=e763]
+                - row "(4) Inward supplies from ISD 0.00 0.00 0.00 0.00" [ref=e764]:
+                  - cell "(4) Inward supplies from ISD" [ref=e765]
+                  - cell "0.00" [ref=e766]
+                  - cell "0.00" [ref=e767]
+                  - cell "0.00" [ref=e768]
+                  - cell "0.00" [ref=e769]
+                - row "(5) All other ITC 0.00 32,378.22 32,378.22 0.00" [ref=e770]:
+                  - cell "(5) All other ITC" [ref=e771]
+                  - cell "0.00" [ref=e772]
+                  - cell "32,378.22" [ref=e773]
+                  - cell "32,378.22" [ref=e774]
+                  - cell "0.00" [ref=e775]
+                - row "(A) ITC Available (Total of 1 to 5) 0.00 0.00 0.00 0.00" [ref=e776]:
+                  - cell "(A) ITC Available (Total of 1 to 5)" [ref=e777]
+                  - cell "0.00" [ref=e778]
+                  - cell "0.00" [ref=e779]
+                  - cell "0.00" [ref=e780]
+                  - cell "0.00" [ref=e781]
+                - row "(B) ITC Reversed - - - -" [ref=e782]:
+                  - cell "(B) ITC Reversed" [ref=e783]
+                  - cell "-" [ref=e784]
+                  - cell "-" [ref=e785]
+                  - cell "-" [ref=e786]
+                  - cell "-" [ref=e787]
+                - row "(1) As per rules 42 & 43 0.00 0.00 0.00 0.00" [ref=e788]:
+                  - cell "(1) As per rules 42 & 43" [ref=e789]
+                  - cell "0.00" [ref=e790]
+                  - cell "0.00" [ref=e791]
+                  - cell "0.00" [ref=e792]
+                  - cell "0.00" [ref=e793]
+                - row "(2) Others 0.00 0.00 0.00 0.00" [ref=e794]:
+                  - cell "(2) Others" [ref=e795]
+                  - cell "0.00" [ref=e796]
+                  - cell "0.00" [ref=e797]
+                  - cell "0.00" [ref=e798]
+                  - cell "0.00" [ref=e799]
+                - row "(C) Net ITC Available (A) - (B) 0.00 42,619.59 42,619.59 0.00" [ref=e800]:
+                  - cell "(C) Net ITC Available (A) - (B)" [ref=e801]
+                  - cell "0.00" [ref=e802]
+                  - cell "42,619.59" [ref=e803]
+                  - cell "42,619.59" [ref=e804]
+                  - cell "0.00" [ref=e805]
+                - row "(D) Ineligible ITC - - - -" [ref=e806]:
+                  - cell "(D) Ineligible ITC" [ref=e807]
+                  - cell "-" [ref=e808]
+                  - cell "-" [ref=e809]
+                  - cell "-" [ref=e810]
+                  - cell "-" [ref=e811]
+                - row "(1) As per section 17(5) 0.00 0.00 0.00 0.00" [ref=e812]:
+                  - cell "(1) As per section 17(5)" [ref=e813]
+                  - cell "0.00" [ref=e814]
+                  - cell "0.00" [ref=e815]
+                  - cell "0.00" [ref=e816]
+                  - cell "0.00" [ref=e817]
+                - row "(2) Others 0.00 0.00 0.00 0.00" [ref=e818]:
+                  - cell "(2) Others" [ref=e819]
+                  - cell "0.00" [ref=e820]
+                  - cell "0.00" [ref=e821]
+                  - cell "0.00" [ref=e822]
+                  - cell "0.00" [ref=e823]
+            - generic [ref=e824]:
+              - generic [ref=e825]:
+                - paragraph [ref=e826]: ITC Available (A)
+                - paragraph [ref=e827]: 85,239.18
+              - generic [ref=e828]:
+                - paragraph [ref=e829]: ITC Reversed (B)
+                - paragraph [ref=e830]: "0.00"
+              - generic [ref=e831]:
+                - paragraph [ref=e832]: Net ITC (C)
+                - paragraph [ref=e833]: 85,239.18
+              - generic [ref=e834]:
+                - paragraph [ref=e835]: Ineligible ITC (D)
+                - paragraph [ref=e836]: "0.00"
+        - generic [ref=e837]:
+          - generic [ref=e839]:
+            - heading "5. Exempt / Nil / Non-GST Inward Supplies" [level=2] [ref=e840]
+            - paragraph [ref=e841]: Inter-state and intra-state values
+          - table [ref=e845]:
+            - rowgroup [ref=e846]:
+              - row "Nature of Supplies Inter-State Supplies Intra-State Supplies" [ref=e847]:
+                - columnheader "Nature of Supplies" [ref=e848]
+                - columnheader "Inter-State Supplies" [ref=e849]
+                - columnheader "Intra-State Supplies" [ref=e850]
+            - rowgroup [ref=e851]:
+              - row "From a supplier under composition scheme, exempt and nil-rated supply 0.00 0.00" [ref=e852]:
+                - cell "From a supplier under composition scheme, exempt and nil-rated supply" [ref=e853]
+                - cell "0.00" [ref=e854]
+                - cell "0.00" [ref=e855]
+              - row "Non-GST inward supplies 0.00 0.00" [ref=e856]:
+                - cell "Non-GST inward supplies" [ref=e857]
+                - cell "0.00" [ref=e858]
+                - cell "0.00" [ref=e859]
+        - generic [ref=e860]:
+          - generic [ref=e862]:
+            - heading "6.1 Payment of Tax" [level=2] [ref=e863]
+            - paragraph [ref=e864]: "Official portal layout: payable, ITC utilisation, cash, interest, and late fee"
+          - generic [ref=e865]:
+            - table [ref=e868]:
+              - rowgroup [ref=e869]:
+                - row "Nature of Supplies Tax Payable ITC-IGST ITC-CGST ITC-SGST ITC-CESS Tax paid in Cash Interest Late Fee" [ref=e870]:
+                  - columnheader "Nature of Supplies" [ref=e871]
+                  - columnheader "Tax Payable" [ref=e872]
+                  - columnheader "ITC-IGST" [ref=e873]
+                  - columnheader "ITC-CGST" [ref=e874]
+                  - columnheader "ITC-SGST" [ref=e875]
+                  - columnheader "ITC-CESS" [ref=e876]
+                  - columnheader "Tax paid in Cash" [ref=e877]
+                  - columnheader "Interest" [ref=e878]
+                  - columnheader "Late Fee" [ref=e879]
+              - rowgroup [ref=e880]:
+                - row "(A) Other than reverse charge - - - - - - - -" [ref=e881]:
+                  - cell "(A) Other than reverse charge" [ref=e882]
+                  - cell "-" [ref=e883]
+                  - cell "-" [ref=e884]
+                  - cell "-" [ref=e885]
+                  - cell "-" [ref=e886]
+                  - cell "-" [ref=e887]
+                  - cell "-" [ref=e888]
+                  - cell "-" [ref=e889]
+                  - cell "-" [ref=e890]
+                - row "Integrated tax 17,280.00 - - - - 0.00 2,10,702.00 -" [ref=e891]:
+                  - cell "Integrated tax" [ref=e892]
+                  - cell "17,280.00" [ref=e893]
+                  - cell "-" [ref=e894]
+                  - cell "-" [ref=e895]
+                  - cell "-" [ref=e896]
+                  - cell "-" [ref=e897]
+                  - cell "0.00" [ref=e898]
+                  - cell "2,10,702.00" [ref=e899]
+                  - cell "-" [ref=e900]
+                - row "Central tax 2,20,943.00 - 2,10,702.00 - - 10,241.00 0.00 0.00" [ref=e901]:
+                  - cell "Central tax" [ref=e902]
+                  - cell "2,20,943.00" [ref=e903]
+                  - cell "-" [ref=e904]
+                  - cell "2,10,702.00" [ref=e905]
+                  - cell "-" [ref=e906]
+                  - cell "-" [ref=e907]
+                  - cell "10,241.00" [ref=e908]
+                  - cell "0.00" [ref=e909]
+                  - cell "0.00" [ref=e910]
+                - row "State/UT tax 2,20,943.00 - - 2,10,702.00 - 10,241.00 0.00 0.00" [ref=e911]:
+                  - cell "State/UT tax" [ref=e912]
+                  - cell "2,20,943.00" [ref=e913]
+                  - cell "-" [ref=e914]
+                  - cell "-" [ref=e915]
+                  - cell "2,10,702.00" [ref=e916]
+                  - cell "-" [ref=e917]
+                  - cell "10,241.00" [ref=e918]
+                  - cell "0.00" [ref=e919]
+                  - cell "0.00" [ref=e920]
+                - row "Cess 0.00 - - - 0.00 0.00 0.00 -" [ref=e921]:
+                  - cell "Cess" [ref=e922]
+                  - cell "0.00" [ref=e923]
+                  - cell "-" [ref=e924]
+                  - cell "-" [ref=e925]
+                  - cell "-" [ref=e926]
+                  - cell "0.00" [ref=e927]
+                  - cell "0.00" [ref=e928]
+                  - cell "0.00" [ref=e929]
+                  - cell "-" [ref=e930]
+                - row "(B) Reverse charge and supplies made u/s 9(5) - - - - - - - -" [ref=e931]:
+                  - cell "(B) Reverse charge and supplies made u/s 9(5)" [ref=e932]
+                  - cell "-" [ref=e933]
+                  - cell "-" [ref=e934]
+                  - cell "-" [ref=e935]
+                  - cell "-" [ref=e936]
+                  - cell "-" [ref=e937]
+                  - cell "-" [ref=e938]
+                  - cell "-" [ref=e939]
+                  - cell "-" [ref=e940]
+                - row "Integrated tax 0.00 - - - - 0.00 - -" [ref=e941]:
+                  - cell "Integrated tax" [ref=e942]
+                  - cell "0.00" [ref=e943]
+                  - cell "-" [ref=e944]
+                  - cell "-" [ref=e945]
+                  - cell "-" [ref=e946]
+                  - cell "-" [ref=e947]
+                  - cell "0.00" [ref=e948]
+                  - cell "-" [ref=e949]
+                  - cell "-" [ref=e950]
+                - row "Central tax 10,241.00 - - - - 10,241.00 - -" [ref=e951]:
+                  - cell "Central tax" [ref=e952]
+                  - cell "10,241.00" [ref=e953]
+                  - cell "-" [ref=e954]
+                  - cell "-" [ref=e955]
+                  - cell "-" [ref=e956]
+                  - cell "-" [ref=e957]
+                  - cell "10,241.00" [ref=e958]
+                  - cell "-" [ref=e959]
+                  - cell "-" [ref=e960]
+                - row "State/UT tax 10,241.00 - - - - 10,241.00 - -" [ref=e961]:
+                  - cell "State/UT tax" [ref=e962]
+                  - cell "10,241.00" [ref=e963]
+                  - cell "-" [ref=e964]
+                  - cell "-" [ref=e965]
+                  - cell "-" [ref=e966]
+                  - cell "-" [ref=e967]
+                  - cell "10,241.00" [ref=e968]
+                  - cell "-" [ref=e969]
+                  - cell "-" [ref=e970]
+                - row "Cess 0.00 - - - - 0.00 - -" [ref=e971]:
+                  - cell "Cess" [ref=e972]
+                  - cell "0.00" [ref=e973]
+                  - cell "-" [ref=e974]
+                  - cell "-" [ref=e975]
+                  - cell "-" [ref=e976]
+                  - cell "-" [ref=e977]
+                  - cell "0.00" [ref=e978]
+                  - cell "-" [ref=e979]
+                  - cell "-" [ref=e980]
+            - generic [ref=e981]:
+              - generic [ref=e982]:
+                - paragraph [ref=e983]: Total Tax Payable
+                - paragraph [ref=e984]: 4,79,648.00
+              - generic [ref=e985]:
+                - paragraph [ref=e986]: Paid through ITC
+                - paragraph [ref=e987]: 4,21,404.00
+              - generic [ref=e988]:
+                - paragraph [ref=e989]: Paid in Cash
+                - paragraph [ref=e990]: 40,964.00
+              - generic [ref=e991]:
+                - paragraph [ref=e992]: Interest + Late Fee
+                - paragraph [ref=e993]: 2,10,702.00
+        - generic [ref=e502]:
+          - generic [ref=e504]:
+            - heading "Saved Returns" [level=2] [ref=e505]
+            - paragraph [ref=e506]: All returns for selected filters
+          - table [ref=e996]:
+            - rowgroup [ref=e997]:
+              - row "id client id financial year id return period outward taxable igst outward taxable cgst outward taxable sgst outward taxable cess outward zero rated outward nil rated outward exempt inward reverse charge interstate unreg taxable interstate unreg igst interstate comp taxable interstate comp igst" [ref=e998]:
+                - columnheader "id" [ref=e999]
+                - columnheader "client id" [ref=e1000]
+                - columnheader "financial year id" [ref=e1001]
+                - columnheader "return period" [ref=e1002]
+                - columnheader "outward taxable igst" [ref=e1003]
+                - columnheader "outward taxable cgst" [ref=e1004]
+                - columnheader "outward taxable sgst" [ref=e1005]
+                - columnheader "outward taxable cess" [ref=e1006]
+                - columnheader "outward zero rated" [ref=e1007]
+                - columnheader "outward nil rated" [ref=e1008]
+                - columnheader "outward exempt" [ref=e1009]
+                - columnheader "inward reverse charge" [ref=e1010]
+                - columnheader "interstate unreg taxable" [ref=e1011]
+                - columnheader "interstate unreg igst" [ref=e1012]
+                - columnheader "interstate comp taxable" [ref=e1013]
+                - columnheader "interstate comp igst" [ref=e1014]
+            - rowgroup [ref=e1015]:
+              - row "159 7 16 112025 -460.00 210702.27 210702.27 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00" [ref=e1016]:
+                - cell "159" [ref=e1017]
+                - cell "7" [ref=e1018]
+                - cell "16" [ref=e1019]
+                - cell "112025" [ref=e1020]
+                - cell "-460.00" [ref=e1021]
+                - cell "210702.27" [ref=e1022]
+                - cell "210702.27" [ref=e1023]
+                - cell "0.00" [ref=e1024]
+                - cell "0.00" [ref=e1025]
+                - cell "0.00" [ref=e1026]
+                - cell "0.00" [ref=e1027]
+                - cell "0.00" [ref=e1028]
+                - cell "0.00" [ref=e1029]
+                - cell "0.00" [ref=e1030]
+                - cell "0.00" [ref=e1031]
+                - cell "0.00" [ref=e1032]
+        - generic [ref=e509]:
+          - generic [ref=e511]:
+            - heading "Month-on-Month Coverage" [level=2] [ref=e512]
+            - paragraph [ref=e513]: Financial year periods available for consolidation
+          - table [ref=e517]:
+            - rowgroup [ref=e518]:
+              - row "period label" [ref=e519]:
+                - columnheader "period" [ref=e520]
+                - columnheader "label" [ref=e521]
+            - rowgroup [ref=e522]:
+              - row "042025 Apr'25" [ref=e523]:
+                - cell "042025" [ref=e524]
+                - cell "Apr'25" [ref=e525]
+              - row "052025 May'25" [ref=e526]:
+                - cell "052025" [ref=e527]
+                - cell "May'25" [ref=e528]
+              - row "062025 Jun'25" [ref=e529]:
+                - cell "062025" [ref=e530]
+                - cell "Jun'25" [ref=e531]
+              - row "072025 Jul'25" [ref=e532]:
+                - cell "072025" [ref=e533]
+                - cell "Jul'25" [ref=e534]
+              - row "082025 Aug'25" [ref=e535]:
+                - cell "082025" [ref=e536]
+                - cell "Aug'25" [ref=e537]
+              - row "092025 Sep'25" [ref=e538]:
+                - cell "092025" [ref=e539]
+                - cell "Sep'25" [ref=e540]
+              - row "102025 Oct'25" [ref=e541]:
+                - cell "102025" [ref=e542]
+                - cell "Oct'25" [ref=e543]
+              - row "112025 Nov'25" [ref=e544]:
+                - cell "112025" [ref=e545]
+                - cell "Nov'25" [ref=e546]
+              - row "122025 Dec'25" [ref=e547]:
+                - cell "122025" [ref=e548]
+                - cell "Dec'25" [ref=e549]
+              - row "012026 Jan'26" [ref=e550]:
+                - cell "012026" [ref=e551]
+                - cell "Jan'26" [ref=e552]
+              - row "022026 Feb'26" [ref=e553]:
+                - cell "022026" [ref=e554]
+                - cell "Feb'26" [ref=e555]
+              - row "032026 Mar'26" [ref=e556]:
+                - cell "032026" [ref=e557]
+                - cell "Mar'26" [ref=e558]

@@ -6,6 +6,9 @@
 
 const { Pool } = require('pg');
 require('dotenv').config();
+if (process.env.NODE_ENV === 'production' && !process.env.DB_PASSWORD) {
+  throw new Error('DB_PASSWORD is required in production for enhanced database config.');
+}
 
 // Connection pool configuration optimized for high throughput
 const poolConfig = {
@@ -13,7 +16,7 @@ const poolConfig = {
   port: parseInt(process.env.DB_PORT) || 5432,
   database: process.env.DB_NAME || 'gst_reconciliation',
   user: process.env.DB_USER || 'postgres',
-  password: process.env.DB_PASSWORD || 'Sai2.0',
+  password: process.env.DB_PASSWORD,
   
   // Connection pool settings for high concurrency
   max: parseInt(process.env.DB_POOL_MAX) || 20,           // Max connections in pool

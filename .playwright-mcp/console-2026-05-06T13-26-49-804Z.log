@@ -1,0 +1,18 @@
+[    1181ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[    1499ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5013/favicon.ico:0
+[    1514ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5013/favicon.ico:0
+[    1551ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[  350657ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074360003&company_id=4:0
+[  350678ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074360003&company_id=4:0
+[  362233ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074371851&company_id=7:0
+[  393150ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074402617&company_id=7:0
+[  415838ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/auth/logout:0
+[  415938ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[  443659ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074452910&company_id=7:0
+[  443678ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074452910&company_id=7:0
+[  455132ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074464903&company_id=7:0
+[  455175ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?_ts=1778074464903&company_id=7:0
+[ 1529989ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/gstr1/client/7?_ts=1778075539723&company_id=7:0
+[11631056ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/gstr1/client/7?financialYearId=16&returnPeriod=032026:0
+[11631066ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/gstr1/client/7?financialYearId=16:0
+[11631078ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/gstr1/client/7?financialYearId=16&return_period=032026:0

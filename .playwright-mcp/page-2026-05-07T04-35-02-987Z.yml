@@ -1,0 +1,295 @@
+- generic [ref=e2734]:
+  - complementary [ref=e2735]:
+    - button "Switch to Hover Expand" [ref=e2737]:
+      - img [ref=e2738]
+    - navigation [ref=e2739]:
+      - button "TDS" [ref=e2740]:
+        - img [ref=e2741]
+        - generic [ref=e2744]: TDS
+      - button "GST" [ref=e2745]:
+        - img [ref=e2746]
+        - generic [ref=e2748]: GST
+      - button "26AS" [ref=e2749]:
+        - img [ref=e2750]
+        - generic [ref=e2753]: 26AS
+    - button "Sign Out" [ref=e2755]:
+      - img [ref=e2756]
+      - generic [ref=e2759]: Sign Out
+  - complementary [ref=e2760]:
+    - generic [ref=e2762]:
+      - paragraph [ref=e2763]: Compliance
+      - paragraph [ref=e2764]: GST
+    - navigation [ref=e2765]:
+      - link "Dashboard" [ref=e2767] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e2768]:
+          - img [ref=e2769]
+          - generic [ref=e2774]: Dashboard
+      - link "Clients" [ref=e2776] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e2777]:
+          - img [ref=e2778]
+          - generic [ref=e2783]: Clients
+      - link "GSTR-1" [ref=e2785] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e2786]:
+          - img [ref=e2787]
+          - generic [ref=e2790]: GSTR-1
+      - link "GSTR-2B" [ref=e2792] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e2793]:
+          - img [ref=e2794]
+          - generic [ref=e2797]: GSTR-2B
+      - link "GSTR-3B" [ref=e2799] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e2800]:
+          - img [ref=e2801]
+          - generic [ref=e2804]: GSTR-3B
+      - link "E-Invoice" [ref=e2806] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e2807]:
+          - img [ref=e2808]
+          - generic [ref=e2811]: E-Invoice
+      - link "Books Sales" [ref=e2813] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e2814]:
+          - img [ref=e2815]
+          - generic [ref=e2817]: Books Sales
+      - link "Books Purchases" [ref=e2819] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e2820]:
+          - img [ref=e2821]
+          - generic [ref=e2823]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e2825] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e2826]:
+          - img [ref=e2827]
+          - generic [ref=e2830]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e2832] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e2833]:
+          - img [ref=e2834]
+          - generic [ref=e2837]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e2839] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e2840]:
+          - img [ref=e2841]
+          - generic [ref=e2844]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e2846] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e2847]:
+          - img [ref=e2848]
+          - generic [ref=e2851]: GSTR-3B Control
+      - link "Reports" [ref=e2853] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e2854]:
+          - img [ref=e2855]
+          - generic [ref=e2857]: Reports
+      - link "Uploads" [ref=e2859] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e2860]:
+          - img [ref=e2861]
+          - generic [ref=e2864]: Uploads
+      - link "Ledgers" [ref=e2866] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e2867]:
+          - img [ref=e2868]
+          - generic [ref=e2870]: Ledgers
+      - link "Settings" [ref=e2872] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e2873]:
+          - img [ref=e2874]
+          - generic [ref=e2877]: Settings
+  - generic [ref=e2878]:
+    - banner [ref=e2879]:
+      - generic [ref=e2880]: Edox
+      - generic [ref=e2881]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e2882]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+        - button "Top-Level Modules" [ref=e2884]:
+          - img [ref=e2885]
+        - button "Profile" [ref=e2889]:
+          - img [ref=e2890]
+    - main [ref=e2894]:
+      - generic [ref=e2896]:
+        - generic [ref=e2897]:
+          - generic [ref=e2898]:
+            - generic [ref=e2899]:
+              - heading "GST Dashboard" [level=1] [ref=e2900]
+              - paragraph [ref=e2901]: Compliance and reconciliation snapshot for selected entity.
+            - button "Refresh Context" [ref=e2902]
+          - generic [ref=e2903]:
+            - generic [ref=e2904]:
+              - generic [ref=e2905]: Financial Year
+              - combobox [ref=e2906]:
+                - option "Select FY"
+                - option "2027-28"
+                - option "2026-27"
+                - option "2025-26 (Active)" [selected]
+                - option "2024-25"
+                - option "2023-24"
+                - option "2022-23"
+                - option "2021-22"
+                - option "2020-21"
+                - option "2019-20"
+                - option "2018-19"
+                - option "2017-18"
+            - generic [ref=e2907]:
+              - generic [ref=e2908]: Return Period
+              - combobox [ref=e2909]:
+                - option "Select Period"
+                - option "APR-2025 (042025)" [selected]
+                - option "MAY-2025 (052025)"
+                - option "JUN-2025 (062025)"
+                - option "JUL-2025 (072025)"
+                - option "AUG-2025 (082025)"
+                - option "SEP-2025 (092025)"
+                - option "OCT-2025 (102025)"
+                - option "NOV-2025 (112025)"
+                - option "DEC-2025 (122025)"
+                - option "JAN-2026 (012026)"
+                - option "FEB-2026 (022026)"
+                - option "MAR-2026 (032026)"
+            - button "Refresh Data" [ref=e2910]
+        - generic [ref=e2911]:
+          - generic [ref=e2913]:
+            - heading "Dashboard Views" [level=2] [ref=e2914]
+            - paragraph [ref=e2915]: Client-level compliance and workspace-level analysis
+          - generic [ref=e2917]:
+            - button "Client Dashboard (1)" [ref=e2918]
+            - button "Overall Analysis (6)" [ref=e2919]
+        - generic [ref=e2920]:
+          - generic [ref=e2921]:
+            - generic [ref=e2923]:
+              - heading "Entity Dashboard Metrics" [level=2] [ref=e2924]
+              - paragraph [ref=e2925]: "Pulled from `/reports/dashboard/:clientId`"
+            - generic [ref=e2927]:
+              - generic [ref=e2928]:
+                - paragraph [ref=e2929]: Gstr1 Count
+                - paragraph [ref=e2930]: "0"
+              - generic [ref=e2931]:
+                - paragraph [ref=e2932]: Gstr1 Total
+                - paragraph [ref=e2933]: "0"
+              - generic [ref=e2934]:
+                - paragraph [ref=e2935]: Gstr2b Count
+                - paragraph [ref=e2936]: "0"
+              - generic [ref=e2937]:
+                - paragraph [ref=e2938]: Gstr2b Total
+                - paragraph [ref=e2939]: "0"
+              - generic [ref=e2940]:
+                - paragraph [ref=e2941]: Gstr2b Itc Available
+                - paragraph [ref=e2942]: "0"
+              - generic [ref=e2943]:
+                - paragraph [ref=e2944]: Books Sales Count
+                - paragraph [ref=e2945]: "0"
+              - generic [ref=e2946]:
+                - paragraph [ref=e2947]: Books Sales Total
+                - paragraph [ref=e2948]: "0"
+              - generic [ref=e2949]:
+                - paragraph [ref=e2950]: Books Purchases Count
+                - paragraph [ref=e2951]: "0"
+              - generic [ref=e2952]:
+                - paragraph [ref=e2953]: Books Purchases Total
+                - paragraph [ref=e2954]: "0"
+              - generic [ref=e2955]:
+                - paragraph [ref=e2956]: Gstr3b Months Filed
+                - paragraph [ref=e2957]: "0"
+          - generic [ref=e2958]:
+            - generic [ref=e2960]:
+              - heading "Compliance Status Matrix" [level=2] [ref=e2961]
+              - paragraph [ref=e2962]: Monthly filing and books status overview
+            - table [ref=e2965]:
+              - rowgroup [ref=e2966]:
+                - row "Particulars MAR26" [ref=e2967]:
+                  - columnheader "Particulars" [ref=e2968]
+                  - columnheader "MAR26" [ref=e2969]
+              - rowgroup [ref=e2970]:
+                - row "GSTR-1 Pending" [ref=e2971]:
+                  - cell "GSTR-1" [ref=e2972]
+                  - cell "Pending" [ref=e2973]:
+                    - generic [ref=e2974]: Pending
+                - row "GSTR-3B Pending" [ref=e2975]:
+                  - cell "GSTR-3B" [ref=e2976]
+                  - cell "Pending" [ref=e2977]:
+                    - generic [ref=e2978]: Pending
+                - row "GSTR-2B Not Available" [ref=e2979]:
+                  - cell "GSTR-2B" [ref=e2980]
+                  - cell "Not Available" [ref=e2981]:
+                    - generic [ref=e2982]: Not Available
+                - row "Sales (Books) Pending" [ref=e2983]:
+                  - cell "Sales (Books)" [ref=e2984]
+                  - cell "Pending" [ref=e2985]:
+                    - generic [ref=e2986]: Pending
+                - row "Purchases (Books) Pending" [ref=e2987]:
+                  - cell "Purchases (Books)" [ref=e2988]
+                  - cell "Pending" [ref=e2989]:
+                    - generic [ref=e2990]: Pending
+          - generic [ref=e2991]:
+            - generic [ref=e2993]:
+              - heading "Filing Dates and ARN" [level=2] [ref=e2994]
+              - paragraph [ref=e2995]: Period-wise filing dates, due dates, and ARN references
+            - table [ref=e2998]:
+              - rowgroup [ref=e2999]:
+                - row "Particulars MAR26" [ref=e3000]:
+                  - columnheader "Particulars" [ref=e3001]
+                  - columnheader "MAR26" [ref=e3002]
+              - rowgroup [ref=e3003]:
+                - 'row "GSTR-1 Filed: - Due: 11-Apr-2026 ARN: -" [ref=e3004]':
+                  - cell "GSTR-1" [ref=e3005]
+                  - 'cell "Filed: - Due: 11-Apr-2026 ARN: -" [ref=e3006]':
+                    - generic [ref=e3007]:
+                      - generic [ref=e3008]: "Filed: -"
+                      - generic [ref=e3009]: "Due: 11-Apr-2026"
+                      - generic "-" [ref=e3010]: "ARN: -"
+                - 'row "GSTR-3B Filed: - Due: 20-Apr-2026 ARN: -" [ref=e3011]':
+                  - cell "GSTR-3B" [ref=e3012]
+                  - 'cell "Filed: - Due: 20-Apr-2026 ARN: -" [ref=e3013]':
+                    - generic [ref=e3014]:
+                      - generic [ref=e3015]: "Filed: -"
+                      - generic [ref=e3016]: "Due: 20-Apr-2026"
+                      - generic "-" [ref=e3017]: "ARN: -"
+          - generic [ref=e3018]:
+            - generic [ref=e3020]:
+              - heading "Compliance List" [level=2] [ref=e3021]
+              - paragraph [ref=e3022]: Detailed list with status, ARN, and filed dates
+            - table [ref=e3026]:
+              - rowgroup [ref=e3027]:
+                - row "sno return period gstr1 status gstr1 arn gstr1 filed date gstr1 due date gstr2b status gstr2b generated date gstr3b status gstr3b arn gstr3b filed date gstr3b due date books status books sales count books purchases count books last uploaded" [ref=e3028]:
+                  - columnheader "sno" [ref=e3029]
+                  - columnheader "return period" [ref=e3030]
+                  - columnheader "gstr1 status" [ref=e3031]
+                  - columnheader "gstr1 arn" [ref=e3032]
+                  - columnheader "gstr1 filed date" [ref=e3033]
+                  - columnheader "gstr1 due date" [ref=e3034]
+                  - columnheader "gstr2b status" [ref=e3035]
+                  - columnheader "gstr2b generated date" [ref=e3036]
+                  - columnheader "gstr3b status" [ref=e3037]
+                  - columnheader "gstr3b arn" [ref=e3038]
+                  - columnheader "gstr3b filed date" [ref=e3039]
+                  - columnheader "gstr3b due date" [ref=e3040]
+                  - columnheader "books status" [ref=e3041]
+                  - columnheader "books sales count" [ref=e3042]
+                  - columnheader "books purchases count" [ref=e3043]
+                  - columnheader "books last uploaded" [ref=e3044]
+              - rowgroup [ref=e3045]:
+                - row "1 MAR26 Pending - - 11-Apr-2026 Not Available - Pending - - 20-Apr-2026 Pending 0 0 -" [ref=e3046]:
+                  - cell "1" [ref=e3047]
+                  - cell "MAR26" [ref=e3048]
+                  - cell "Pending" [ref=e3049]
+                  - cell "-" [ref=e3050]
+                  - cell "-" [ref=e3051]
+                  - cell "11-Apr-2026" [ref=e3052]
+                  - cell "Not Available" [ref=e3053]
+                  - cell "-" [ref=e3054]
+                  - cell "Pending" [ref=e3055]
+                  - cell "-" [ref=e3056]
+                  - cell "-" [ref=e3057]
+                  - cell "20-Apr-2026" [ref=e3058]
+                  - cell "Pending" [ref=e3059]
+                  - cell "0" [ref=e3060]
+                  - cell "0" [ref=e3061]
+                  - cell "-" [ref=e3062]

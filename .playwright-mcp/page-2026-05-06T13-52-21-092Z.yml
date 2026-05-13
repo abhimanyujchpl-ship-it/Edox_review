@@ -1,0 +1,646 @@
+- generic [ref=e484]:
+  - complementary [ref=e485]:
+    - button "Switch to Hover Expand" [ref=e487]:
+      - img [ref=e488]
+    - navigation [ref=e489]:
+      - button "TDS" [ref=e490]:
+        - img [ref=e491]
+        - generic [ref=e494]: TDS
+      - button "GST" [ref=e495]:
+        - img [ref=e496]
+        - generic [ref=e498]: GST
+      - button "26AS" [ref=e499]:
+        - img [ref=e500]
+        - generic [ref=e503]: 26AS
+    - button "Sign Out" [ref=e505]:
+      - img [ref=e506]
+      - generic [ref=e509]: Sign Out
+  - complementary [ref=e510]:
+    - generic [ref=e512]:
+      - paragraph [ref=e513]: Compliance
+      - paragraph [ref=e514]: GST
+    - navigation [ref=e515]:
+      - link "Dashboard" [ref=e517] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e518]:
+          - img [ref=e519]
+          - generic [ref=e524]: Dashboard
+      - link "Clients" [ref=e526] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e527]:
+          - img [ref=e528]
+          - generic [ref=e533]: Clients
+      - link "GSTR-1" [ref=e535] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e536]:
+          - img [ref=e537]
+          - generic [ref=e540]: GSTR-1
+      - link "GSTR-2B" [ref=e542] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e543]:
+          - img [ref=e544]
+          - generic [ref=e547]: GSTR-2B
+      - link "GSTR-3B" [ref=e549] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e550]:
+          - img [ref=e551]
+          - generic [ref=e554]: GSTR-3B
+      - link "E-Invoice" [ref=e556] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e557]:
+          - img [ref=e558]
+          - generic [ref=e561]: E-Invoice
+      - link "Books Sales" [ref=e563] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e564]:
+          - img [ref=e565]
+          - generic [ref=e567]: Books Sales
+      - link "Books Purchases" [ref=e569] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e570]:
+          - img [ref=e571]
+          - generic [ref=e573]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e575] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e576]:
+          - img [ref=e577]
+          - generic [ref=e580]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e582] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e583]:
+          - img [ref=e584]
+          - generic [ref=e587]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e589] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e590]:
+          - img [ref=e591]
+          - generic [ref=e594]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e596] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e597]:
+          - img [ref=e598]
+          - generic [ref=e601]: GSTR-3B Control
+      - link "Reports" [ref=e603] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e604]:
+          - img [ref=e605]
+          - generic [ref=e607]: Reports
+      - link "Uploads" [ref=e609] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e610]:
+          - img [ref=e611]
+          - generic [ref=e614]: Uploads
+      - link "Ledgers" [ref=e616] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e617]:
+          - img [ref=e618]
+          - generic [ref=e620]: Ledgers
+      - link "Settings" [ref=e622] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e623]:
+          - img [ref=e624]
+          - generic [ref=e627]: Settings
+  - generic [ref=e628]:
+    - banner [ref=e629]:
+      - generic [ref=e630]: Edox
+      - generic [ref=e631]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e632]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+        - button "Top-Level Modules" [ref=e634]:
+          - img [ref=e635]
+        - button "Profile" [ref=e639]:
+          - img [ref=e640]
+    - main [ref=e644]:
+      - generic [ref=e700]:
+        - generic [ref=e701]:
+          - generic [ref=e702]:
+            - generic [ref=e703]:
+              - heading "GSTR-1" [level=1] [ref=e704]
+              - paragraph [ref=e705]: JSON/Excel import, period cleanup, and section-wise views.
+            - button "Refresh Context" [ref=e706]
+          - generic [ref=e708]:
+            - generic [ref=e709]:
+              - generic [ref=e710]:
+                - generic [ref=e711]: Financial Year
+                - combobox [ref=e712]:
+                  - option "Select FY"
+                  - option "2027-28"
+                  - option "2026-27"
+                  - option "2025-26 (Active)" [selected]
+                  - option "2024-25"
+                  - option "2023-24"
+                  - option "2022-23"
+                  - option "2021-22"
+                  - option "2020-21"
+                  - option "2019-20"
+                  - option "2018-19"
+                  - option "2017-18"
+              - generic [ref=e713]:
+                - generic [ref=e714]: Return Period
+                - combobox [ref=e715]:
+                  - option "Select Period"
+                  - option "APR-2025 (042025)"
+                  - option "MAY-2025 (052025)"
+                  - option "JUN-2025 (062025)"
+                  - option "JUL-2025 (072025)"
+                  - option "AUG-2025 (082025)"
+                  - option "SEP-2025 (092025)"
+                  - option "OCT-2025 (102025)"
+                  - option "NOV-2025 (112025)"
+                  - option "DEC-2025 (122025)"
+                  - option "JAN-2026 (012026)"
+                  - option "FEB-2026 (022026)"
+                  - option "MAR-2026 (032026)" [selected]
+              - generic [ref=e716]:
+                - generic [ref=e717]: Start Date
+                - textbox [ref=e718]
+              - generic [ref=e719]:
+                - generic [ref=e720]: End Date
+                - textbox [ref=e721]
+              - button "Refresh Data" [ref=e722]
+            - button "Import JSON / Excel" [ref=e723]
+            - button "Export CSV" [ref=e724]
+            - button "Delete Selected Period" [ref=e725]
+        - generic [ref=e750]: Financial year is required.
+        - generic [ref=e726]:
+          - generic [ref=e728]:
+            - heading "Summary" [level=2] [ref=e729]
+            - paragraph [ref=e730]: "Total records: 197"
+          - paragraph [ref=e732]: No summary metrics available.
+        - generic [ref=e733]:
+          - generic [ref=e735]:
+            - heading "Sections" [level=2] [ref=e736]
+            - paragraph [ref=e737]: View data by return section
+          - generic [ref=e739]:
+            - generic [ref=e740]:
+              - button "All (197)" [ref=e751]
+              - button "B2B (184)" [ref=e752]
+              - button "B2C (5)" [ref=e753]
+              - button "CDNR (8)" [ref=e754]
+              - button "CDNUR (0)" [ref=e745]
+              - button "EXP (0)" [ref=e746]
+              - button "AT/ATADJ (0)" [ref=e747]
+              - button "HSN (0)" [ref=e748]
+            - generic [ref=e755]:
+              - table [ref=e757]:
+                - rowgroup [ref=e758]:
+                  - row "id client id financial year id return period invoice type supplier gstin receiver gstin receiver name invoice number invoice date invoice value place of supply reverse charge taxable value igst cgst" [ref=e759]:
+                    - columnheader "id" [ref=e760]
+                    - columnheader "client id" [ref=e761]
+                    - columnheader "financial year id" [ref=e762]
+                    - columnheader "return period" [ref=e763]
+                    - columnheader "invoice type" [ref=e764]
+                    - columnheader "supplier gstin" [ref=e765]
+                    - columnheader "receiver gstin" [ref=e766]
+                    - columnheader "receiver name" [ref=e767]
+                    - columnheader "invoice number" [ref=e768]
+                    - columnheader "invoice date" [ref=e769]
+                    - columnheader "invoice value" [ref=e770]
+                    - columnheader "place of supply" [ref=e771]
+                    - columnheader "reverse charge" [ref=e772]
+                    - columnheader "taxable value" [ref=e773]
+                    - columnheader "igst" [ref=e774]
+                    - columnheader "cgst" [ref=e775]
+                - rowgroup [ref=e776]:
+                  - row "16,389 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/195/25-26 2025-11-26 1479695.00 Karnataka N 1409232.69 0.00 35230.91" [ref=e777]:
+                    - cell "16,389" [ref=e778]
+                    - cell "7" [ref=e779]
+                    - cell "16" [ref=e780]
+                    - cell "112025" [ref=e781]
+                    - cell "B2B" [ref=e782]
+                    - cell "29AAJCB6740L1Z6" [ref=e783]
+                    - cell "29AALCB1787F1ZC" [ref=e784]
+                    - cell "29AALCB1787F1ZC" [ref=e785]
+                    - cell "MKCPL/195/25-26" [ref=e786]
+                    - cell "2025-11-26" [ref=e787]
+                    - cell "1479695.00" [ref=e788]
+                    - cell "Karnataka" [ref=e789]
+                    - cell "N" [ref=e790]
+                    - cell "1409232.69" [ref=e791]
+                    - cell "0.00" [ref=e792]
+                    - cell "35230.91" [ref=e793]
+                  - row "16,393 7 16 112025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/192/25-26 2025-11-22 235670.00 Karnataka N 224447.49 0.00 5611.12" [ref=e794]:
+                    - cell "16,393" [ref=e795]
+                    - cell "7" [ref=e796]
+                    - cell "16" [ref=e797]
+                    - cell "112025" [ref=e798]
+                    - cell "B2B" [ref=e799]
+                    - cell "29AAJCB6740L1Z6" [ref=e800]
+                    - cell "29ACCFM2759A1ZC" [ref=e801]
+                    - cell "29ACCFM2759A1ZC" [ref=e802]
+                    - cell "MKCPL/192/25-26" [ref=e803]
+                    - cell "2025-11-22" [ref=e804]
+                    - cell "235670.00" [ref=e805]
+                    - cell "Karnataka" [ref=e806]
+                    - cell "N" [ref=e807]
+                    - cell "224447.49" [ref=e808]
+                    - cell "0.00" [ref=e809]
+                    - cell "5611.12" [ref=e810]
+                  - row "16,391 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/193/25-26 2025-11-22 491070.00 Karnataka N 467685.10 0.00 11692.21" [ref=e811]:
+                    - cell "16,391" [ref=e812]
+                    - cell "7" [ref=e813]
+                    - cell "16" [ref=e814]
+                    - cell "112025" [ref=e815]
+                    - cell "B2B" [ref=e816]
+                    - cell "29AAJCB6740L1Z6" [ref=e817]
+                    - cell "29AALCB1787F1ZC" [ref=e818]
+                    - cell "29AALCB1787F1ZC" [ref=e819]
+                    - cell "MKCPL/193/25-26" [ref=e820]
+                    - cell "2025-11-22" [ref=e821]
+                    - cell "491070.00" [ref=e822]
+                    - cell "Karnataka" [ref=e823]
+                    - cell "N" [ref=e824]
+                    - cell "467685.10" [ref=e825]
+                    - cell "0.00" [ref=e826]
+                    - cell "11692.21" [ref=e827]
+                  - row "16,396 7 16 112025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/194/25-26 2025-11-22 2940.00 Karnataka N 2800.00 0.00 70.00" [ref=e828]:
+                    - cell "16,396" [ref=e829]
+                    - cell "7" [ref=e830]
+                    - cell "16" [ref=e831]
+                    - cell "112025" [ref=e832]
+                    - cell "B2B" [ref=e833]
+                    - cell "29AAJCB6740L1Z6" [ref=e834]
+                    - cell "29ACCFM2759A1ZC" [ref=e835]
+                    - cell "29ACCFM2759A1ZC" [ref=e836]
+                    - cell "MKCPL/194/25-26" [ref=e837]
+                    - cell "2025-11-22" [ref=e838]
+                    - cell "2940.00" [ref=e839]
+                    - cell "Karnataka" [ref=e840]
+                    - cell "N" [ref=e841]
+                    - cell "2800.00" [ref=e842]
+                    - cell "0.00" [ref=e843]
+                    - cell "70.00" [ref=e844]
+                  - row "16,383 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/191/25-26 2025-11-22 232325.00 Karnataka N 221261.90 0.00 5531.56" [ref=e845]:
+                    - cell "16,383" [ref=e846]
+                    - cell "7" [ref=e847]
+                    - cell "16" [ref=e848]
+                    - cell "112025" [ref=e849]
+                    - cell "B2B" [ref=e850]
+                    - cell "29AAJCB6740L1Z6" [ref=e851]
+                    - cell "29AALCB1787F1ZC" [ref=e852]
+                    - cell "29AALCB1787F1ZC" [ref=e853]
+                    - cell "MKCPL/191/25-26" [ref=e854]
+                    - cell "2025-11-22" [ref=e855]
+                    - cell "232325.00" [ref=e856]
+                    - cell "Karnataka" [ref=e857]
+                    - cell "N" [ref=e858]
+                    - cell "221261.90" [ref=e859]
+                    - cell "0.00" [ref=e860]
+                    - cell "5531.56" [ref=e861]
+                  - row "16,388 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/190/25-26 2025-11-18 801096.00 Karnataka N 762948.63 0.00 19073.73" [ref=e862]:
+                    - cell "16,388" [ref=e863]
+                    - cell "7" [ref=e864]
+                    - cell "16" [ref=e865]
+                    - cell "112025" [ref=e866]
+                    - cell "B2B" [ref=e867]
+                    - cell "29AAJCB6740L1Z6" [ref=e868]
+                    - cell "29AALCB1787F1ZC" [ref=e869]
+                    - cell "29AALCB1787F1ZC" [ref=e870]
+                    - cell "MKCPL/190/25-26" [ref=e871]
+                    - cell "2025-11-18" [ref=e872]
+                    - cell "801096.00" [ref=e873]
+                    - cell "Karnataka" [ref=e874]
+                    - cell "N" [ref=e875]
+                    - cell "762948.63" [ref=e876]
+                    - cell "0.00" [ref=e877]
+                    - cell "19073.73" [ref=e878]
+                  - row "16,398 7 16 112025 CDNR-C 29AAJCB6740L1Z6 27AALCB1787F1ZG 27AALCB1787F1ZG 13 2025-11-17 9660.00 Maharashtra N 9200.00 460.00 0.00" [ref=e879]:
+                    - cell "16,398" [ref=e880]
+                    - cell "7" [ref=e881]
+                    - cell "16" [ref=e882]
+                    - cell "112025" [ref=e883]
+                    - cell "CDNR-C" [ref=e884]
+                    - cell "29AAJCB6740L1Z6" [ref=e885]
+                    - cell "27AALCB1787F1ZG" [ref=e886]
+                    - cell "27AALCB1787F1ZG" [ref=e887]
+                    - cell "13" [ref=e888]
+                    - cell "2025-11-17" [ref=e889]
+                    - cell "9660.00" [ref=e890]
+                    - cell "Maharashtra" [ref=e891]
+                    - cell "N" [ref=e892]
+                    - cell "9200.00" [ref=e893]
+                    - cell "460.00" [ref=e894]
+                    - cell "0.00" [ref=e895]
+                  - row "16,397 7 16 112025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/189/25-26 2025-11-15 391923.00 Karnataka N 373260.40 0.00 9331.51" [ref=e896]:
+                    - cell "16,397" [ref=e897]
+                    - cell "7" [ref=e898]
+                    - cell "16" [ref=e899]
+                    - cell "112025" [ref=e900]
+                    - cell "B2B" [ref=e901]
+                    - cell "29AAJCB6740L1Z6" [ref=e902]
+                    - cell "29ACCFM2759A1ZC" [ref=e903]
+                    - cell "29ACCFM2759A1ZC" [ref=e904]
+                    - cell "MKCPL/189/25-26" [ref=e905]
+                    - cell "2025-11-15" [ref=e906]
+                    - cell "391923.00" [ref=e907]
+                    - cell "Karnataka" [ref=e908]
+                    - cell "N" [ref=e909]
+                    - cell "373260.40" [ref=e910]
+                    - cell "0.00" [ref=e911]
+                    - cell "9331.51" [ref=e912]
+                  - row "16,390 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/187/25-26 2025-11-15 1136941.00 Karnataka N 1082800.40 0.00 27070.07" [ref=e913]:
+                    - cell "16,390" [ref=e914]
+                    - cell "7" [ref=e915]
+                    - cell "16" [ref=e916]
+                    - cell "112025" [ref=e917]
+                    - cell "B2B" [ref=e918]
+                    - cell "29AAJCB6740L1Z6" [ref=e919]
+                    - cell "29AALCB1787F1ZC" [ref=e920]
+                    - cell "29AALCB1787F1ZC" [ref=e921]
+                    - cell "MKCPL/187/25-26" [ref=e922]
+                    - cell "2025-11-15" [ref=e923]
+                    - cell "1136941.00" [ref=e924]
+                    - cell "Karnataka" [ref=e925]
+                    - cell "N" [ref=e926]
+                    - cell "1082800.40" [ref=e927]
+                    - cell "0.00" [ref=e928]
+                    - cell "27070.07" [ref=e929]
+                  - row "16,385 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/188/25-26 2025-11-15 446067.00 Karnataka N 424825.60 0.00 10620.66" [ref=e930]:
+                    - cell "16,385" [ref=e931]
+                    - cell "7" [ref=e932]
+                    - cell "16" [ref=e933]
+                    - cell "112025" [ref=e934]
+                    - cell "B2B" [ref=e935]
+                    - cell "29AAJCB6740L1Z6" [ref=e936]
+                    - cell "29AALCB1787F1ZC" [ref=e937]
+                    - cell "29AALCB1787F1ZC" [ref=e938]
+                    - cell "MKCPL/188/25-26" [ref=e939]
+                    - cell "2025-11-15" [ref=e940]
+                    - cell "446067.00" [ref=e941]
+                    - cell "Karnataka" [ref=e942]
+                    - cell "N" [ref=e943]
+                    - cell "424825.60" [ref=e944]
+                    - cell "0.00" [ref=e945]
+                    - cell "10620.66" [ref=e946]
+                  - row "16,395 7 16 112025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/186/25-26 2025-11-13 1806958.00 Karnataka N 1720911.96 0.00 43022.83" [ref=e947]:
+                    - cell "16,395" [ref=e948]
+                    - cell "7" [ref=e949]
+                    - cell "16" [ref=e950]
+                    - cell "112025" [ref=e951]
+                    - cell "B2B" [ref=e952]
+                    - cell "29AAJCB6740L1Z6" [ref=e953]
+                    - cell "29ACCFM2759A1ZC" [ref=e954]
+                    - cell "29ACCFM2759A1ZC" [ref=e955]
+                    - cell "MKCPL/186/25-26" [ref=e956]
+                    - cell "2025-11-13" [ref=e957]
+                    - cell "1806958.00" [ref=e958]
+                    - cell "Karnataka" [ref=e959]
+                    - cell "N" [ref=e960]
+                    - cell "1720911.96" [ref=e961]
+                    - cell "0.00" [ref=e962]
+                    - cell "43022.83" [ref=e963]
+                  - row "16,394 7 16 112025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/185/25-26 2025-11-12 4410.00 Karnataka N 4200.00 0.00 105.00" [ref=e964]:
+                    - cell "16,394" [ref=e965]
+                    - cell "7" [ref=e966]
+                    - cell "16" [ref=e967]
+                    - cell "112025" [ref=e968]
+                    - cell "B2B" [ref=e969]
+                    - cell "29AAJCB6740L1Z6" [ref=e970]
+                    - cell "29ACCFM2759A1ZC" [ref=e971]
+                    - cell "29ACCFM2759A1ZC" [ref=e972]
+                    - cell "MKCPL/185/25-26" [ref=e973]
+                    - cell "2025-11-12" [ref=e974]
+                    - cell "4410.00" [ref=e975]
+                    - cell "Karnataka" [ref=e976]
+                    - cell "N" [ref=e977]
+                    - cell "4200.00" [ref=e978]
+                    - cell "0.00" [ref=e979]
+                    - cell "105.00" [ref=e980]
+                  - row "16,381 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/182/25-26 2025-11-10 276881.00 Karnataka N 263696.33 0.00 6592.41" [ref=e981]:
+                    - cell "16,381" [ref=e982]
+                    - cell "7" [ref=e983]
+                    - cell "16" [ref=e984]
+                    - cell "112025" [ref=e985]
+                    - cell "B2B" [ref=e986]
+                    - cell "29AAJCB6740L1Z6" [ref=e987]
+                    - cell "29AALCB1787F1ZC" [ref=e988]
+                    - cell "29AALCB1787F1ZC" [ref=e989]
+                    - cell "MKCPL/182/25-26" [ref=e990]
+                    - cell "2025-11-10" [ref=e991]
+                    - cell "276881.00" [ref=e992]
+                    - cell "Karnataka" [ref=e993]
+                    - cell "N" [ref=e994]
+                    - cell "263696.33" [ref=e995]
+                    - cell "0.00" [ref=e996]
+                    - cell "6592.41" [ref=e997]
+                  - row "16,382 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/183/25-26 2025-11-10 33577.00 Karnataka N 31978.00 0.00 799.45" [ref=e998]:
+                    - cell "16,382" [ref=e999]
+                    - cell "7" [ref=e1000]
+                    - cell "16" [ref=e1001]
+                    - cell "112025" [ref=e1002]
+                    - cell "B2B" [ref=e1003]
+                    - cell "29AAJCB6740L1Z6" [ref=e1004]
+                    - cell "29AALCB1787F1ZC" [ref=e1005]
+                    - cell "29AALCB1787F1ZC" [ref=e1006]
+                    - cell "MKCPL/183/25-26" [ref=e1007]
+                    - cell "2025-11-10" [ref=e1008]
+                    - cell "33577.00" [ref=e1009]
+                    - cell "Karnataka" [ref=e1010]
+                    - cell "N" [ref=e1011]
+                    - cell "31978.00" [ref=e1012]
+                    - cell "0.00" [ref=e1013]
+                    - cell "799.45" [ref=e1014]
+                  - row "16,386 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/181/25-26 2025-11-07 161169.00 Karnataka N 153494.40 0.00 3837.36" [ref=e1015]:
+                    - cell "16,386" [ref=e1016]
+                    - cell "7" [ref=e1017]
+                    - cell "16" [ref=e1018]
+                    - cell "112025" [ref=e1019]
+                    - cell "B2B" [ref=e1020]
+                    - cell "29AAJCB6740L1Z6" [ref=e1021]
+                    - cell "29AALCB1787F1ZC" [ref=e1022]
+                    - cell "29AALCB1787F1ZC" [ref=e1023]
+                    - cell "MKCPL/181/25-26" [ref=e1024]
+                    - cell "2025-11-07" [ref=e1025]
+                    - cell "161169.00" [ref=e1026]
+                    - cell "Karnataka" [ref=e1027]
+                    - cell "N" [ref=e1028]
+                    - cell "153494.40" [ref=e1029]
+                    - cell "0.00" [ref=e1030]
+                    - cell "3837.36" [ref=e1031]
+                  - row "16,387 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/180/25-26 2025-11-05 887174.00 Karnataka N 844927.59 0.00 21123.19" [ref=e1032]:
+                    - cell "16,387" [ref=e1033]
+                    - cell "7" [ref=e1034]
+                    - cell "16" [ref=e1035]
+                    - cell "112025" [ref=e1036]
+                    - cell "B2B" [ref=e1037]
+                    - cell "29AAJCB6740L1Z6" [ref=e1038]
+                    - cell "29AALCB1787F1ZC" [ref=e1039]
+                    - cell "29AALCB1787F1ZC" [ref=e1040]
+                    - cell "MKCPL/180/25-26" [ref=e1041]
+                    - cell "2025-11-05" [ref=e1042]
+                    - cell "887174.00" [ref=e1043]
+                    - cell "Karnataka" [ref=e1044]
+                    - cell "N" [ref=e1045]
+                    - cell "844927.59" [ref=e1046]
+                    - cell "0.00" [ref=e1047]
+                    - cell "21123.19" [ref=e1048]
+                  - row "16,380 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/179/25-26 2025-11-05 118745.00 Karnataka N 113090.44 0.00 2827.25" [ref=e1049]:
+                    - cell "16,380" [ref=e1050]
+                    - cell "7" [ref=e1051]
+                    - cell "16" [ref=e1052]
+                    - cell "112025" [ref=e1053]
+                    - cell "B2B" [ref=e1054]
+                    - cell "29AAJCB6740L1Z6" [ref=e1055]
+                    - cell "29AALCB1787F1ZC" [ref=e1056]
+                    - cell "29AALCB1787F1ZC" [ref=e1057]
+                    - cell "MKCPL/179/25-26" [ref=e1058]
+                    - cell "2025-11-05" [ref=e1059]
+                    - cell "118745.00" [ref=e1060]
+                    - cell "Karnataka" [ref=e1061]
+                    - cell "N" [ref=e1062]
+                    - cell "113090.44" [ref=e1063]
+                    - cell "0.00" [ref=e1064]
+                    - cell "2827.25" [ref=e1065]
+                  - row "16,384 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/178/25-26 2025-11-04 233565.00 Karnataka N 222443.08 0.00 5561.08" [ref=e1066]:
+                    - cell "16,384" [ref=e1067]
+                    - cell "7" [ref=e1068]
+                    - cell "16" [ref=e1069]
+                    - cell "112025" [ref=e1070]
+                    - cell "B2B" [ref=e1071]
+                    - cell "29AAJCB6740L1Z6" [ref=e1072]
+                    - cell "29AALCB1787F1ZC" [ref=e1073]
+                    - cell "29AALCB1787F1ZC" [ref=e1074]
+                    - cell "MKCPL/178/25-26" [ref=e1075]
+                    - cell "2025-11-04" [ref=e1076]
+                    - cell "233565.00" [ref=e1077]
+                    - cell "Karnataka" [ref=e1078]
+                    - cell "N" [ref=e1079]
+                    - cell "222443.08" [ref=e1080]
+                    - cell "0.00" [ref=e1081]
+                    - cell "5561.08" [ref=e1082]
+                  - row "16,392 7 16 112025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/177/25-26 2025-11-04 109281.00 Karnataka N 104077.20 0.00 2601.93" [ref=e1083]:
+                    - cell "16,392" [ref=e1084]
+                    - cell "7" [ref=e1085]
+                    - cell "16" [ref=e1086]
+                    - cell "112025" [ref=e1087]
+                    - cell "B2B" [ref=e1088]
+                    - cell "29AAJCB6740L1Z6" [ref=e1089]
+                    - cell "29AALCB1787F1ZC" [ref=e1090]
+                    - cell "29AALCB1787F1ZC" [ref=e1091]
+                    - cell "MKCPL/177/25-26" [ref=e1092]
+                    - cell "2025-11-04" [ref=e1093]
+                    - cell "109281.00" [ref=e1094]
+                    - cell "Karnataka" [ref=e1095]
+                    - cell "N" [ref=e1096]
+                    - cell "104077.20" [ref=e1097]
+                    - cell "0.00" [ref=e1098]
+                    - cell "2601.93" [ref=e1099]
+                  - row "16,371 7 16 102025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/176/25-26 2025-10-30 2520.00 Karnataka N 2400.00 0.00 60.00" [ref=e1100]:
+                    - cell "16,371" [ref=e1101]
+                    - cell "7" [ref=e1102]
+                    - cell "16" [ref=e1103]
+                    - cell "102025" [ref=e1104]
+                    - cell "B2B" [ref=e1105]
+                    - cell "29AAJCB6740L1Z6" [ref=e1106]
+                    - cell "29ACCFM2759A1ZC" [ref=e1107]
+                    - cell "29ACCFM2759A1ZC" [ref=e1108]
+                    - cell "MKCPL/176/25-26" [ref=e1109]
+                    - cell "2025-10-30" [ref=e1110]
+                    - cell "2520.00" [ref=e1111]
+                    - cell "Karnataka" [ref=e1112]
+                    - cell "N" [ref=e1113]
+                    - cell "2400.00" [ref=e1114]
+                    - cell "0.00" [ref=e1115]
+                    - cell "60.00" [ref=e1116]
+                  - row "16,365 7 16 102025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/174/25-26 2025-10-30 2034384.00 Karnataka N 1937509.04 0.00 48437.69" [ref=e1117]:
+                    - cell "16,365" [ref=e1118]
+                    - cell "7" [ref=e1119]
+                    - cell "16" [ref=e1120]
+                    - cell "102025" [ref=e1121]
+                    - cell "B2B" [ref=e1122]
+                    - cell "29AAJCB6740L1Z6" [ref=e1123]
+                    - cell "29AALCB1787F1ZC" [ref=e1124]
+                    - cell "29AALCB1787F1ZC" [ref=e1125]
+                    - cell "MKCPL/174/25-26" [ref=e1126]
+                    - cell "2025-10-30" [ref=e1127]
+                    - cell "2034384.00" [ref=e1128]
+                    - cell "Karnataka" [ref=e1129]
+                    - cell "N" [ref=e1130]
+                    - cell "1937509.04" [ref=e1131]
+                    - cell "0.00" [ref=e1132]
+                    - cell "48437.69" [ref=e1133]
+                  - row "16,367 7 16 102025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/175/25-26 2025-10-30 11706.00 Karnataka N 11148.84 0.00 278.74" [ref=e1134]:
+                    - cell "16,367" [ref=e1135]
+                    - cell "7" [ref=e1136]
+                    - cell "16" [ref=e1137]
+                    - cell "102025" [ref=e1138]
+                    - cell "B2B" [ref=e1139]
+                    - cell "29AAJCB6740L1Z6" [ref=e1140]
+                    - cell "29AALCB1787F1ZC" [ref=e1141]
+                    - cell "29AALCB1787F1ZC" [ref=e1142]
+                    - cell "MKCPL/175/25-26" [ref=e1143]
+                    - cell "2025-10-30" [ref=e1144]
+                    - cell "11706.00" [ref=e1145]
+                    - cell "Karnataka" [ref=e1146]
+                    - cell "N" [ref=e1147]
+                    - cell "11148.84" [ref=e1148]
+                    - cell "0.00" [ref=e1149]
+                    - cell "278.74" [ref=e1150]
+                  - row "16,373 7 16 102025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/173/25-26 2025-10-27 150510.00 Karnataka N 143343.04 0.00 3583.57" [ref=e1151]:
+                    - cell "16,373" [ref=e1152]
+                    - cell "7" [ref=e1153]
+                    - cell "16" [ref=e1154]
+                    - cell "102025" [ref=e1155]
+                    - cell "B2B" [ref=e1156]
+                    - cell "29AAJCB6740L1Z6" [ref=e1157]
+                    - cell "29ACCFM2759A1ZC" [ref=e1158]
+                    - cell "29ACCFM2759A1ZC" [ref=e1159]
+                    - cell "MKCPL/173/25-26" [ref=e1160]
+                    - cell "2025-10-27" [ref=e1161]
+                    - cell "150510.00" [ref=e1162]
+                    - cell "Karnataka" [ref=e1163]
+                    - cell "N" [ref=e1164]
+                    - cell "143343.04" [ref=e1165]
+                    - cell "0.00" [ref=e1166]
+                    - cell "3583.57" [ref=e1167]
+                  - row "16,366 7 16 102025 B2B 29AAJCB6740L1Z6 29AALCB1787F1ZC 29AALCB1787F1ZC MKCPL/172/25-26 2025-10-27 250378.00 Karnataka N 238455.00 0.00 5961.37" [ref=e1168]:
+                    - cell "16,366" [ref=e1169]
+                    - cell "7" [ref=e1170]
+                    - cell "16" [ref=e1171]
+                    - cell "102025" [ref=e1172]
+                    - cell "B2B" [ref=e1173]
+                    - cell "29AAJCB6740L1Z6" [ref=e1174]
+                    - cell "29AALCB1787F1ZC" [ref=e1175]
+                    - cell "29AALCB1787F1ZC" [ref=e1176]
+                    - cell "MKCPL/172/25-26" [ref=e1177]
+                    - cell "2025-10-27" [ref=e1178]
+                    - cell "250378.00" [ref=e1179]
+                    - cell "Karnataka" [ref=e1180]
+                    - cell "N" [ref=e1181]
+                    - cell "238455.00" [ref=e1182]
+                    - cell "0.00" [ref=e1183]
+                    - cell "5961.37" [ref=e1184]
+                  - row "16,370 7 16 102025 B2B 29AAJCB6740L1Z6 29ACCFM2759A1ZC 29ACCFM2759A1ZC MKCPL/170/25-26 2025-10-25 1837666.00 Karnataka N 1750157.64 0.00 43753.95" [ref=e1185]:
+                    - cell "16,370" [ref=e1186]
+                    - cell "7" [ref=e1187]
+                    - cell "16" [ref=e1188]
+                    - cell "102025" [ref=e1189]
+                    - cell "B2B" [ref=e1190]
+                    - cell "29AAJCB6740L1Z6" [ref=e1191]
+                    - cell "29ACCFM2759A1ZC" [ref=e1192]
+                    - cell "29ACCFM2759A1ZC" [ref=e1193]
+                    - cell "MKCPL/170/25-26" [ref=e1194]
+                    - cell "2025-10-25" [ref=e1195]
+                    - cell "1837666.00" [ref=e1196]
+                    - cell "Karnataka" [ref=e1197]
+                    - cell "N" [ref=e1198]
+                    - cell "1750157.64" [ref=e1199]
+                    - cell "0.00" [ref=e1200]
+                    - cell "43753.95" [ref=e1201]
+              - generic [ref=e1202]:
+                - generic [ref=e1203]: Showing 1-25 of 197
+                - generic [ref=e1204]:
+                  - generic [ref=e1205]:
+                    - text: Page size
+                    - combobox "Page size" [ref=e1206]:
+                      - option "10"
+                      - option "25" [selected]
+                      - option "50"
+                      - option "100"
+                  - button "Previous" [disabled] [ref=e1207]
+                  - generic [ref=e1208]: Page 1 of 8
+                  - button "Next" [ref=e1209]

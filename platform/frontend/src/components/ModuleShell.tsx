@@ -14,6 +14,15 @@ type Company = {
   is_active: boolean;
 };
 
+type Book = {
+  id: number;
+  entity_id: number;
+  book_name: string;
+  tally_company_name: string | null;
+  is_primary: boolean;
+  is_active: boolean;
+};
+
 export type SecondaryNavItem = {
   to: string;
   label: string;
@@ -43,15 +52,25 @@ type ModuleShellProps = {
   primaryItems: PrimaryNavItem[];
   moduleOptions: ModuleOption[];
   showCompanySelector?: boolean;
+  showBookSelector?: boolean;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_BOOK_KEY = "selected_book_id";
+const SELECTED_BOOK_EVENT = "selected-book-id-change";
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 const SECONDARY_NAV_MODE_PREFIX = "secondary-nav-mode";
 
 function getStoredCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getStoredBookId(): number | null {
+  const raw = localStorage.getItem(SELECTED_BOOK_KEY);
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -101,7 +120,8 @@ export default function ModuleShell({
   appIcon: AppIcon,
   primaryItems,
   moduleOptions,
-  showCompanySelector = false
+  showCompanySelector = false,
+  showBookSelector = false
 }: ModuleShellProps) {
   const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
@@ -117,9 +137,13 @@ export default function ModuleShell({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const [loadingCompanies, setLoadingCompanies] = useState(true);
+  const [loadingBooks, setLoadingBooks] = useState(false);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [books, setBooks] = useState<Book[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
+  const [selectedBookId, setSelectedBookId] = useState<number | null>(getStoredBookId());
   const isGstComplianceRoute = location.pathname.startsWith("/module/compliance/gst");
+  const shouldShowBookSelector = showCompanySelector && showBookSelector;
 
   const moduleMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -139,6 +163,10 @@ export default function ModuleShell({
     () => companies.find((company) => company.id === selectedCompanyId) || null,
     [companies, selectedCompanyId]
   );
+  const selectedBook = useMemo(
+    () => books.find((book) => book.id === selectedBookId) || null,
+    [books, selectedBookId]
+  );
 
   const accessibleLicenses = useMemo<AccessibleLicense[]>(
     () => user?.accessible_licenses || [],
@@ -154,10 +182,23 @@ export default function ModuleShell({
   }, [accessibleLicenses, selectedLicenseId]);
 
   const licenseName = selectedLicense?.license_name || user?.primary_license_name || "-";
+  const baseAppTitle = useMemo(() => String(appTitle || "").trim(), [appTitle]);
+  const topModuleTitle = useMemo(() => String(moduleLabel || "").trim(), [moduleLabel]);
+  const contextualAppTitle = useMemo(() => {
+    if (!topModuleTitle) return baseAppTitle;
+    return `${baseAppTitle} · ${topModuleTitle}`;
+  }, [baseAppTitle, topModuleTitle]);
 
   useEffect(() => {
     setSecondaryPinned(readSecondaryPinnedPreference(user?.id));
   }, [user?.id]);
+
+  useEffect(() => {
+    document.title = contextualAppTitle;
+    return () => {
+      document.title = appTitle;
+    };
+  }, [appTitle, contextualAppTitle]);
 
   useEffect(() => {
     localStorage.setItem(secondaryNavModeKey(user?.id), secondaryPinned ? "pinned" : "hover");
@@ -258,6 +299,30 @@ export default function ModuleShell({
     }
   }
 
+  async function loadBooks(entityId: number | null) {
+    if (!shouldShowBookSelector) return;
+    if (!entityId) {
+      setBooks([]);
+      setSelectedBookId(null);
+      return;
+    }
+    setLoadingBooks(true);
+    try {
+      const response = await api.get<Book[]>(`/companies/${entityId}/books`);
+      const list = (response.data || []).filter((book) => book.is_active);
+      setBooks(list);
+      const storedBookId = getStoredBookId();
+      const fallbackBookId = list.find((book) => book.is_primary)?.id || list[0]?.id || null;
+      const nextBookId = storedBookId && list.some((book) => book.id === storedBookId) ? storedBookId : fallbackBookId;
+      setSelectedBookId(nextBookId);
+    } catch {
+      setBooks([]);
+      setSelectedBookId(null);
+    } finally {
+      setLoadingBooks(false);
+    }
+  }
+
   useEffect(() => {
     loadCompanies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -272,6 +337,72 @@ export default function ModuleShell({
     return () => window.removeEventListener(ENTITIES_UPDATED_EVENT, onEntitiesUpdated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showCompanySelector]);
+
+  useEffect(() => {
+    if (!showCompanySelector) return;
+    const syncFromStorage = () => {
+      setSelectedCompanyId(getStoredCompanyId());
+      if (shouldShowBookSelector) {
+        setSelectedBookId(getStoredBookId());
+      }
+    };
+    const onSelectedCompanyChange = (event: Event) => {
+      const payload = (event as CustomEvent<{ companyId?: number | null }>).detail;
+      if (payload && typeof payload.companyId === "number") {
+        setSelectedCompanyId(payload.companyId);
+        return;
+      }
+      if (payload && payload.companyId === null) {
+        setSelectedCompanyId(null);
+        return;
+      }
+      syncFromStorage();
+    };
+    const onSelectedBookChange = (event: Event) => {
+      if (!shouldShowBookSelector) return;
+      const payload = (event as CustomEvent<{ bookId?: number | null }>).detail;
+      if (payload && typeof payload.bookId === "number") {
+        setSelectedBookId(payload.bookId);
+        return;
+      }
+      if (payload && payload.bookId === null) {
+        setSelectedBookId(null);
+        return;
+      }
+      syncFromStorage();
+    };
+    window.addEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
+    window.addEventListener("storage", syncFromStorage);
+    window.addEventListener("focus", syncFromStorage);
+    if (shouldShowBookSelector) {
+      window.addEventListener(SELECTED_BOOK_EVENT, onSelectedBookChange as EventListener);
+    }
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
+      window.removeEventListener("storage", syncFromStorage);
+      window.removeEventListener("focus", syncFromStorage);
+      if (shouldShowBookSelector) {
+        window.removeEventListener(SELECTED_BOOK_EVENT, onSelectedBookChange as EventListener);
+      }
+    };
+  }, [showCompanySelector, shouldShowBookSelector]);
+
+  useEffect(() => {
+    if (!shouldShowBookSelector) return;
+    loadBooks(selectedCompanyId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCompanyId, shouldShowBookSelector]);
+
+  useEffect(() => {
+    if (!shouldShowBookSelector) return;
+    if (selectedBookId) {
+      localStorage.setItem(SELECTED_BOOK_KEY, String(selectedBookId));
+      window.dispatchEvent(new CustomEvent(SELECTED_BOOK_EVENT, { detail: { bookId: selectedBookId } }));
+      return;
+    }
+    localStorage.removeItem(SELECTED_BOOK_KEY);
+    window.dispatchEvent(new CustomEvent(SELECTED_BOOK_EVENT, { detail: { bookId: null } }));
+  }, [selectedBookId, shouldShowBookSelector]);
 
   useEffect(() => {
     if (!showCompanySelector) return;
@@ -420,9 +551,34 @@ export default function ModuleShell({
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="h-14 border-b border-slate-200 bg-white px-3 flex items-center gap-2">
-          <div className="text-xs text-slate-500">{appTitle}</div>
+          <div className="text-xs text-slate-500 flex items-center">
+            <span className="leading-none">{baseAppTitle}</span>
+            {topModuleTitle ? (
+              <>
+                <span className="inline-flex h-3 w-3 items-center justify-center leading-none text-slate-400">&middot;</span>
+                <span className="leading-none">{topModuleTitle}</span>
+              </>
+            ) : null}
+          </div>
 
           <div className="ml-auto flex items-center gap-2">
+            {shouldShowBookSelector && books.length > 1 && (
+              <select
+                value={selectedBookId ?? ""}
+                onChange={(event) => setSelectedBookId(event.target.value ? Number(event.target.value) : null)}
+                className="h-8 min-w-[280px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                disabled={!selectedCompanyId || loadingBooks}
+                title={selectedBook?.book_name || selectedBook?.tally_company_name || ""}
+              >
+                {books.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.book_name}
+                    {book.tally_company_name ? ` (${book.tally_company_name})` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
+
             {showCompanySelector && (
               <select
                 value={selectedCompanyId ?? ""}

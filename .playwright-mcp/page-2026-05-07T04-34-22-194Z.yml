@@ -1,0 +1,34 @@
+- generic [ref=e2606]:
+  - generic [ref=e2608]:
+    - generic [ref=e2609]:
+      - generic [ref=e2613]: EDOX
+      - heading "Welcome to Edox" [level=1] [ref=e2614]
+      - paragraph [ref=e2615]: Sign in with your global account to access your licensed workspace.
+    - generic [ref=e2616]:
+      - generic [ref=e2617]:
+        - generic [ref=e2618]: User Name
+        - generic [ref=e2619]:
+          - img
+          - textbox "Enter Username" [active] [ref=e2620]
+      - generic [ref=e2621]:
+        - generic [ref=e2622]: Password
+        - generic [ref=e2623]:
+          - img
+          - textbox "Enter Password" [ref=e2624]
+          - button "Show password" [ref=e2625]:
+            - img [ref=e2626]
+        - link "Forgot Password" [ref=e2630] [cursor=pointer]:
+          - /url: /forgot-password
+      - button "Login" [ref=e2631]:
+        - img [ref=e2632]
+        - text: Login
+    - paragraph [ref=e2636]:
+      - text: Do not have an account?
+      - link "Create account" [ref=e2637] [cursor=pointer]:
+        - /url: /signup
+  - complementary [ref=e2638]:
+    - generic [ref=e2648]:
+      - heading "New Users?" [level=2] [ref=e2649]
+      - paragraph [ref=e2650]: Welcome to the account management system. Create your Edox account and continue into your licensed workspace with a cleaner first step.
+      - link "Sign Up" [ref=e2651] [cursor=pointer]:
+        - /url: /signup

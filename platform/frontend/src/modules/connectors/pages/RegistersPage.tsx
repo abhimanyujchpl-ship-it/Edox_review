@@ -5,6 +5,7 @@ import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
+import { useSelectedBookId, useSelectedCompanyId } from "../lib/selection";
 
 type RegisterType =
   | "sale"
@@ -67,8 +68,6 @@ type RegistersResponse = {
   items: RegisterRow[];
 };
 
-const SELECTED_COMPANY_KEY = "selected_company_id";
-const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const PAGE_SIZES = [50, 100, 250, 500];
 const TAX_REGISTERS = new Set<RegisterType>(["sale", "purchase", "debit_note", "credit_note"]);
 
@@ -84,13 +83,6 @@ const REGISTER_BLOCKS: Array<{ key: RegisterType; title: string; hint: string }>
   { key: "stock_journal", title: "Stock Journal Register", hint: "Stock transfer/consumption" },
 ];
 
-function getStoredCompanyId(): number | null {
-  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
 function fyStartIso(): string {
   const now = new Date();
   const year = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
@@ -103,7 +95,8 @@ function todayIso(): string {
 
 export default function RegistersPage() {
   const navigate = useNavigate();
-  const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(() => getStoredCompanyId());
+  const selectedCompanyId = useSelectedCompanyId();
+  const selectedBookId = useSelectedBookId();
   const [registerType, setRegisterType] = useState<RegisterType>("sale");
   const [filters, setFilters] = useState({
     date_from: fyStartIso(),
@@ -135,35 +128,10 @@ export default function RegistersPage() {
     params.set("open_voucher", String(voucherId));
     if (filters.date_from) params.set("from", filters.date_from);
     if (filters.date_to) params.set("to", filters.date_to);
-    const returnTo = "/registers";
+    const returnTo = "/module/connectors/reports/registers";
     params.set("return_to", returnTo);
-    navigate(`/day-book?${params.toString()}`);
+    navigate(`/module/connectors/reports/day-book?${params.toString()}`);
   }
-
-  useEffect(() => {
-    const syncFromStorage = () => setSelectedCompanyId(getStoredCompanyId());
-    const onSelectedCompanyChange = (event: Event) => {
-      const payload = (event as CustomEvent<{ companyId?: number | null }>).detail;
-      if (payload && typeof payload.companyId === "number") {
-        setSelectedCompanyId(payload.companyId);
-        return;
-      }
-      if (payload && payload.companyId === null) {
-        setSelectedCompanyId(null);
-        return;
-      }
-      syncFromStorage();
-    };
-
-    window.addEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
-    window.addEventListener("storage", syncFromStorage);
-    window.addEventListener("focus", syncFromStorage);
-    return () => {
-      window.removeEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
-      window.removeEventListener("storage", syncFromStorage);
-      window.removeEventListener("focus", syncFromStorage);
-    };
-  }, []);
 
   async function load(nextPage = page, nextPageSize = pageSize) {
     const companyId = selectedCompanyId;
@@ -189,6 +157,7 @@ export default function RegistersPage() {
       const response = await api.get<RegistersResponse>("/reports/registers", {
         params: {
           company_id: companyId,
+          entity_book_id: selectedBookId || undefined,
           register_type: registerType,
           date_from: filters.date_from || undefined,
           date_to: filters.date_to || undefined,
@@ -222,12 +191,12 @@ export default function RegistersPage() {
     setPage(1);
     load(1, pageSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [registerType, selectedCompanyId]);
+  }, [registerType, selectedCompanyId, selectedBookId]);
 
   useEffect(() => {
     load(page, pageSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize]);
+  }, [page, pageSize, selectedBookId]);
 
   function runReport() {
     setPage(1);
@@ -277,6 +246,7 @@ export default function RegistersPage() {
       const response = await api.get<RegistersResponse>("/reports/registers", {
         params: {
           company_id: companyId,
+          entity_book_id: selectedBookId || undefined,
           register_type: registerType,
           date_from: filters.date_from || undefined,
           date_to: filters.date_to || undefined,
@@ -313,7 +283,12 @@ export default function RegistersPage() {
     <div className="space-y-4 max-w-[1800px]">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">Registers</h1>
-        <div className="text-xs text-slate-500">{formatNumber(total)} row(s)</div>
+        <div className="text-right">
+          <div className="text-xs text-slate-500">{formatNumber(total)} row(s)</div>
+          <div className="text-[10px] text-slate-400">
+            Scope: Company {selectedCompanyId || "-"} / Book {selectedBookId || "All"}
+          </div>
+        </div>
       </div>
 
       {!selectedCompanyId ? (
@@ -386,7 +361,11 @@ export default function RegistersPage() {
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh
           </button>
-          <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || rows.length === 0} />
+          <ExportButtons
+            onExportCsv={onExportCsv}
+            onExportExcel={onExportExcel}
+            disabled={loading || rows.length === 0 || !selectedCompanyId}
+          />
         </div>
         {meta?.mapped_voucher_types?.length ? (
           <div className="mt-2 text-[11px] text-slate-500">

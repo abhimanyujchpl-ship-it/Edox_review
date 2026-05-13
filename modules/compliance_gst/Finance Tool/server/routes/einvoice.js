@@ -5,69 +5,16 @@ const path = require('path');
 const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
+const { safeUnlink } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
+const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
-const ensureEinvoiceSchema = async () => {
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS e_invoice_data (
-        id SERIAL PRIMARY KEY,
-        client_id INTEGER REFERENCES clients(id) ON DELETE CASCADE,
-        financial_year_id INTEGER REFERENCES financial_years(id),
-        return_period VARCHAR(10),
-        document_type VARCHAR(20),
-        receiver_gstin VARCHAR(15),
-        receiver_name VARCHAR(255),
-        invoice_number VARCHAR(100),
-        invoice_date DATE,
-        invoice_value DECIMAL(15, 2),
-        place_of_supply VARCHAR(100),
-        reverse_charge VARCHAR(1),
-        applicable_tax_rate_pct DECIMAL(5, 2),
-        invoice_type VARCHAR(50),
-        ecommerce_gstin VARCHAR(15),
-        rate DECIMAL(5, 2),
-        taxable_value DECIMAL(15, 2),
-        igst DECIMAL(15, 2) DEFAULT 0,
-        cgst DECIMAL(15, 2) DEFAULT 0,
-        sgst DECIMAL(15, 2) DEFAULT 0,
-        cess DECIMAL(15, 2) DEFAULT 0,
-        note_number VARCHAR(100),
-        note_date DATE,
-        note_type VARCHAR(20),
-        note_supply_type VARCHAR(50),
-        ur_type VARCHAR(50),
-        export_type VARCHAR(50),
-        port_code VARCHAR(20),
-        shipping_bill_number VARCHAR(50),
-        shipping_bill_date DATE,
-        irn VARCHAR(100),
-        irn_date DATE,
-        einvoice_status VARCHAR(50),
-        gstr1_autopop_date DATE,
-        gstr1_autopop_status VARCHAR(100),
-        gstr1_autopop_error TEXT,
-        raw_data JSONB,
-        gstin_id INTEGER REFERENCES client_gstins(id),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-  } catch (error) {
-    console.error('Ensure e-invoice schema error:', error);
-  }
-};
-
-// Lazy initialization - defer schema check to avoid connection pool exhaustion at startup
-let einvoiceSchemaEnsured = false;
-setTimeout(() => {
-  if (!einvoiceSchemaEnsured) {
-    einvoiceSchemaEnsured = true;
-    ensureEinvoiceSchema().catch(console.error);
-  }
-}, 10000);
+// E-invoice schema guarantees are handled by centralized startup migrations.
 
 const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
   if (gstin) {
@@ -376,7 +323,12 @@ const parseEinvoiceWorkbook = (filePath) => {
 router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { returnPeriod, financialYearId, start_date, end_date, document_type } = req.query;
+    const { returnPeriod, financialYearId, start_date, end_date, document_type, section } = req.query;
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const requestedLimit = Number.parseInt(String(req.query.limit || '0'), 10) || 0;
+    const limit = requestedLimit > 0 ? Math.min(1000, requestedLimit) : 0;
+    const offset = limit > 0 ? (page - 1) * limit : 0;
+    const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
 
     let query = `SELECT * FROM e_invoice_data WHERE client_id = $1`;
     const params = [clientId];
@@ -388,12 +340,12 @@ router.get('/client/:clientId', async (req, res) => {
 
     if (start_date) {
       params.push(start_date);
-      query += ` AND to_date(return_period, 'MMYYYY') >= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
     }
 
     if (end_date) {
       params.push(end_date);
-      query += ` AND to_date(return_period, 'MMYYYY') <= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
     }
 
     if (financialYearId) {
@@ -405,16 +357,98 @@ router.get('/client/:clientId', async (req, res) => {
       params.push(document_type);
       query += ` AND document_type = $${params.length}`;
     }
+    const normalizedSection = String(section || 'all').trim().toLowerCase();
+    if (normalizedSection === 'b2b') {
+      query += ` AND COALESCE(UPPER(document_type), UPPER(invoice_type), '') NOT IN ('CDNR', 'CDNUR', 'EXP')`;
+    } else if (normalizedSection === 'cdnr' || normalizedSection === 'cdnur' || normalizedSection === 'exp') {
+      params.push(normalizedSection.toUpperCase());
+      query += ` AND COALESCE(UPPER(document_type), UPPER(invoice_type)) = $${params.length}`;
+    }
 
-    query += ` ORDER BY invoice_date DESC`;
+    query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST`;
+    if (limit > 0) {
+      params.push(limit);
+      params.push(offset);
+      query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    }
 
-    const data = await pool.query(query, params);
+    let summaryQuery = `SELECT
+        document_type,
+        COUNT(*) AS count,
+        SUM(taxable_value) AS total_taxable,
+        SUM(igst) AS total_igst,
+        SUM(cgst) AS total_cgst,
+        SUM(sgst) AS total_sgst,
+        SUM(cess) AS total_cess
+      FROM e_invoice_data
+      WHERE client_id = $1`;
+    const summaryParams = [clientId];
+    if (returnPeriod) {
+      summaryParams.push(returnPeriod);
+      summaryQuery += ` AND return_period = $${summaryParams.length}`;
+    }
+    if (start_date) {
+      summaryParams.push(start_date);
+      summaryQuery += ` AND ${periodDateExpr} >= $${summaryParams.length}::date`;
+    }
+    if (end_date) {
+      summaryParams.push(end_date);
+      summaryQuery += ` AND ${periodDateExpr} <= $${summaryParams.length}::date`;
+    }
+    if (financialYearId) {
+      summaryParams.push(financialYearId);
+      summaryQuery += ` AND (financial_year_id = $${summaryParams.length} OR financial_year_id IS NULL)`;
+    }
+    summaryQuery += ` GROUP BY document_type ORDER BY document_type`;
 
+    let countQuery = `SELECT COUNT(*)::int AS total FROM e_invoice_data WHERE client_id = $1`;
+    const countParams = [clientId];
+    if (returnPeriod) {
+      countParams.push(returnPeriod);
+      countQuery += ` AND return_period = $${countParams.length}`;
+    }
+    if (start_date) {
+      countParams.push(start_date);
+      countQuery += ` AND ${periodDateExpr} >= $${countParams.length}::date`;
+    }
+    if (end_date) {
+      countParams.push(end_date);
+      countQuery += ` AND ${periodDateExpr} <= $${countParams.length}::date`;
+    }
+    if (financialYearId) {
+      countParams.push(financialYearId);
+      countQuery += ` AND (financial_year_id = $${countParams.length} OR financial_year_id IS NULL)`;
+    }
+    if (document_type) {
+      countParams.push(document_type);
+      countQuery += ` AND document_type = $${countParams.length}`;
+    }
+    if (normalizedSection === 'b2b') {
+      countQuery += ` AND COALESCE(UPPER(document_type), UPPER(invoice_type), '') NOT IN ('CDNR', 'CDNUR', 'EXP')`;
+    } else if (normalizedSection === 'cdnr' || normalizedSection === 'cdnur' || normalizedSection === 'exp') {
+      countParams.push(normalizedSection.toUpperCase());
+      countQuery += ` AND COALESCE(UPPER(document_type), UPPER(invoice_type)) = $${countParams.length}`;
+    }
+
+    const [data, summary, countResult] = await Promise.all([
+      pool.query(query, params),
+      pool.query(summaryQuery, summaryParams),
+      pool.query(countQuery, countParams),
+    ]);
+
+    const totalRecords = Number(data.rowCount != null && limit === 0 ? data.rowCount : countResult.rows[0]?.total || 0);
     res.json({
       success: true,
       data: {
         records: data.rows,
-        total: data.rowCount,
+        summary: summary.rows,
+        total: totalRecords,
+        pagination: {
+          page,
+          limit: limit || totalRecords || data.rows.length,
+          totalRecords,
+          totalPages: limit > 0 ? Math.max(1, Math.ceil(totalRecords / limit)) : 1,
+        },
       },
     });
   } catch (error) {
@@ -437,6 +471,15 @@ router.post('/import', upload.single('file'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Client ID is required.' });
     }
 
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    const financialYear = await loadFinancialYearById(pool, financialYearId);
+    if (!financialYear) {
+      return res.status(400).json({ success: false, message: 'Invalid financial year.' });
+    }
+
     uploadRecord = await createUploadRecord({
       clientId,
       financialYearId,
@@ -451,12 +494,54 @@ router.post('/import', upload.single('file'), async (req, res) => {
     const detectedReturnPeriod = normalizeReturnPeriod(returnPeriod) || parsed.taxPeriod || null;
     const resolvedGstinId = await resolveGstinId(clientId, parsed.gstin, requestedGstinId);
 
+    if (!detectedReturnPeriod) {
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: 'Return period is required or should be detectable from file.',
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'Return period is required or should be detectable from file.',
+      });
+    }
+
+    if (!isReturnPeriodInFinancialYear(detectedReturnPeriod, financialYear)) {
+      if (uploadRecord?.id) {
+        await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: `Return period ${detectedReturnPeriod} is outside financial year ${financialYear.name}.`,
+          returnPeriod: detectedReturnPeriod,
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: `Return period ${detectedReturnPeriod} is outside financial year ${financialYear.name}.`,
+      });
+    }
+
     let importedCount = 0;
     const errors = [];
 
     for (let i = 0; i < parsed.records.length; i++) {
       const record = parsed.records[i];
       const recordReturnPeriod = record.return_period || detectedReturnPeriod || null;
+      if (!isReturnPeriodInFinancialYear(recordReturnPeriod, financialYear)) {
+        errors.push({
+          row_number: i + 5,
+          field_name: 'Return Period',
+          field_value: recordReturnPeriod || '',
+          error: `Return period ${recordReturnPeriod || '-'} is outside financial year ${financialYear.name}`,
+        });
+        continue;
+      }
       try {
         await pool.query(
           `INSERT INTO e_invoice_data (
@@ -538,6 +623,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
     }
     console.error('Import e-invoice error:', error);
     res.status(500).json({ success: false, message: 'Server error during import.' });
+  } finally {
+    safeUnlink(req.file?.path);
   }
 });
 

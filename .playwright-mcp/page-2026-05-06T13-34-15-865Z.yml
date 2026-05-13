@@ -1,0 +1,163 @@
+- generic [ref=e484]:
+  - complementary [ref=e485]:
+    - button "Switch to Hover Expand" [ref=e487]:
+      - img [ref=e488]
+    - navigation [ref=e489]:
+      - button "TDS" [ref=e490]:
+        - img [ref=e491]
+        - generic [ref=e494]: TDS
+      - button "GST" [ref=e495]:
+        - img [ref=e496]
+        - generic [ref=e498]: GST
+      - button "26AS" [ref=e499]:
+        - img [ref=e500]
+        - generic [ref=e503]: 26AS
+    - button "Sign Out" [ref=e505]:
+      - img [ref=e506]
+      - generic [ref=e509]: Sign Out
+  - complementary [ref=e510]:
+    - generic [ref=e512]:
+      - paragraph [ref=e513]: Compliance
+      - paragraph [ref=e514]: GST
+    - navigation [ref=e515]:
+      - link "Dashboard" [ref=e517] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e518]:
+          - img [ref=e519]
+          - generic [ref=e524]: Dashboard
+      - link "Clients" [ref=e526] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e527]:
+          - img [ref=e528]
+          - generic [ref=e533]: Clients
+      - link "GSTR-1" [ref=e535] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e536]:
+          - img [ref=e537]
+          - generic [ref=e540]: GSTR-1
+      - link "GSTR-2B" [ref=e542] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e543]:
+          - img [ref=e544]
+          - generic [ref=e547]: GSTR-2B
+      - link "GSTR-3B" [ref=e549] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e550]:
+          - img [ref=e551]
+          - generic [ref=e554]: GSTR-3B
+      - link "E-Invoice" [ref=e556] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e557]:
+          - img [ref=e558]
+          - generic [ref=e561]: E-Invoice
+      - link "Books Sales" [ref=e563] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e564]:
+          - img [ref=e565]
+          - generic [ref=e567]: Books Sales
+      - link "Books Purchases" [ref=e569] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e570]:
+          - img [ref=e571]
+          - generic [ref=e573]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e575] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e576]:
+          - img [ref=e577]
+          - generic [ref=e580]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e582] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e583]:
+          - img [ref=e584]
+          - generic [ref=e587]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e589] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e590]:
+          - img [ref=e591]
+          - generic [ref=e594]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e596] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e597]:
+          - img [ref=e598]
+          - generic [ref=e601]: GSTR-3B Control
+      - link "Reports" [ref=e603] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e604]:
+          - img [ref=e605]
+          - generic [ref=e607]: Reports
+      - link "Uploads" [ref=e609] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e610]:
+          - img [ref=e611]
+          - generic [ref=e614]: Uploads
+      - link "Ledgers" [ref=e616] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e617]:
+          - img [ref=e618]
+          - generic [ref=e620]: Ledgers
+      - link "Settings" [ref=e622] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e623]:
+          - img [ref=e624]
+          - generic [ref=e627]: Settings
+  - generic [ref=e628]:
+    - banner [ref=e629]:
+      - generic [ref=e630]: Edox
+      - generic [ref=e631]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e632]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+        - button "Top-Level Modules" [ref=e634]:
+          - img [ref=e635]
+        - button "Profile" [ref=e639]:
+          - img [ref=e640]
+    - main [ref=e644]:
+      - generic [ref=e646]:
+        - generic [ref=e647]:
+          - generic [ref=e648]:
+            - generic [ref=e649]:
+              - heading "GST Dashboard" [level=1] [ref=e650]
+              - paragraph [ref=e651]: Compliance and reconciliation snapshot for selected entity.
+            - button "Refresh Context" [ref=e652]
+          - generic [ref=e653]: Access denied. No token provided.
+          - generic [ref=e654]:
+            - generic [ref=e655]:
+              - generic [ref=e656]: Financial Year
+              - combobox [ref=e657]:
+                - option "Select FY" [selected]
+            - generic [ref=e658]:
+              - generic [ref=e659]: Return Period
+              - combobox [disabled] [ref=e660]:
+                - option "Select FY first" [selected]
+            - button "Refresh Data" [ref=e661]
+        - generic [ref=e662]:
+          - generic [ref=e664]:
+            - heading "Dashboard Views" [level=2] [ref=e665]
+            - paragraph [ref=e666]: Client-level compliance and workspace-level analysis
+          - generic [ref=e668]:
+            - button "Client Dashboard (0)" [ref=e669]
+            - button "Overall Analysis (0)" [ref=e670]
+        - generic [ref=e671]:
+          - generic [ref=e672]:
+            - generic [ref=e674]:
+              - heading "Entity Dashboard Metrics" [level=2] [ref=e675]
+              - paragraph [ref=e676]: "Pulled from `/reports/dashboard/:clientId`"
+            - paragraph [ref=e678]: No summary metrics available.
+          - generic [ref=e679]:
+            - generic [ref=e681]:
+              - heading "Compliance Status Matrix" [level=2] [ref=e682]
+              - paragraph [ref=e683]: Monthly filing and books status overview
+            - paragraph [ref=e685]: No compliance status data for selected financial year.
+          - generic [ref=e686]:
+            - generic [ref=e688]:
+              - heading "Filing Dates and ARN" [level=2] [ref=e689]
+              - paragraph [ref=e690]: Period-wise filing dates, due dates, and ARN references
+            - paragraph [ref=e692]: No filing date data for selected financial year.
+          - generic [ref=e693]:
+            - generic [ref=e695]:
+              - heading "Compliance List" [level=2] [ref=e696]
+              - paragraph [ref=e697]: Detailed list with status, ARN, and filed dates
+            - paragraph [ref=e699]: No compliance list rows available.

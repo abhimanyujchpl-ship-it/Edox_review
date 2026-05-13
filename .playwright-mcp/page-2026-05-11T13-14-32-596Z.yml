@@ -1,0 +1,624 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [active] [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "IMS" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/ims
+        - generic "IMS" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: IMS
+      - link "GSTR-3B" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: GSTR-3B
+      - link "E-Invoice" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e88]: E-Invoice
+      - link "Books Sales" [ref=e90] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e91]:
+          - img [ref=e92]
+          - generic [ref=e94]: Books Sales
+      - link "Books Purchases" [ref=e96] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e97]:
+          - img [ref=e98]
+          - generic [ref=e100]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e128]: GSTR-3B Control
+      - link "Reports" [ref=e130] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e131]:
+          - img [ref=e132]
+          - generic [ref=e134]: Reports
+      - link "Uploads" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e141]: Uploads
+      - link "Ledgers" [ref=e143] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e144]:
+          - img [ref=e145]
+          - generic [ref=e147]: Ledgers
+      - link "Settings" [ref=e149] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e150]:
+          - img [ref=e151]
+          - generic [ref=e154]: Settings
+  - generic [ref=e155]:
+    - banner [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Edox
+        - generic [ref=e159]: ·
+        - generic [ref=e160]: Compliance
+      - generic [ref=e161]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e454]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+        - button "Top-Level Modules" [ref=e164]:
+          - img [ref=e165]
+        - button "Profile" [ref=e169]:
+          - img [ref=e170]
+    - main [ref=e174]:
+      - generic [ref=e11109]:
+        - generic [ref=e11110]:
+          - generic [ref=e11111]:
+            - generic [ref=e11112]:
+              - heading "GSTR-2B" [level=1] [ref=e11113]
+              - paragraph [ref=e11114]: Document-type tabs, supplier summary, and JSON/Excel imports.
+            - button "Refresh Context" [ref=e11115]
+          - generic [ref=e11116]:
+            - generic [ref=e11117]:
+              - generic [ref=e11118]:
+                - generic [ref=e11119]: Financial Year
+                - combobox [ref=e11120]:
+                  - option "Select FY"
+                  - option "2027-28"
+                  - option "2026-27"
+                  - option "2025-26 (Active)" [selected]
+                  - option "2024-25"
+                  - option "2023-24"
+                  - option "2022-23"
+                  - option "2021-22"
+                  - option "2020-21"
+                  - option "2019-20"
+                  - option "2018-19"
+                  - option "2017-18"
+              - generic [ref=e11121]:
+                - generic [ref=e11122]: Return Period
+                - combobox [ref=e11123]:
+                  - option "Select Period"
+                  - option "APR-2025 (042025)"
+                  - option "MAY-2025 (052025)"
+                  - option "JUN-2025 (062025)"
+                  - option "JUL-2025 (072025)"
+                  - option "AUG-2025 (082025)"
+                  - option "SEP-2025 (092025)"
+                  - option "OCT-2025 (102025)"
+                  - option "NOV-2025 (112025)" [selected]
+                  - option "DEC-2025 (122025)"
+                  - option "JAN-2026 (012026)"
+                  - option "FEB-2026 (022026)"
+                  - option "MAR-2026 (032026)"
+              - generic [ref=e11124]:
+                - generic [ref=e11125]: Start Date
+                - textbox [ref=e11126]: 2025-11-01
+              - generic [ref=e11127]:
+                - generic [ref=e11128]: End Date
+                - textbox [ref=e11129]: 2025-11-30
+              - button "Refresh Data" [ref=e11130]
+            - button "Import JSON / Excel" [ref=e11131]
+            - button "Export CSV" [ref=e11132]
+            - button "Delete Selected Period" [ref=e11133]
+        - generic [ref=e11134]:
+          - generic [ref=e11136]:
+            - heading "Summary" [level=2] [ref=e11137]
+            - paragraph [ref=e11138]: "Total records: 18"
+          - paragraph [ref=e11140]: No summary metrics available.
+        - generic [ref=e11141]:
+          - generic [ref=e11143]:
+            - heading "Document Types" [level=2] [ref=e11144]
+            - paragraph [ref=e11145]: All 24 standard + rejected views
+          - generic [ref=e11147]:
+            - generic [ref=e11148]:
+              - button "B2B (18)" [ref=e11149]
+              - button "B2BA (0)" [ref=e11150]
+              - button "CDNR (0)" [ref=e11151]
+              - button "CDNRA (0)" [ref=e11152]
+              - button "ECO (0)" [ref=e11153]
+              - button "ECOA (0)" [ref=e11154]
+              - button "ISD (0)" [ref=e11155]
+              - button "ISDA (0)" [ref=e11156]
+              - button "IMPG (0)" [ref=e11157]
+              - button "IMPGA (0)" [ref=e11158]
+              - button "IMPGSEZ (0)" [ref=e11159]
+              - button "IMPGSEZA (0)" [ref=e11160]
+              - button "B2B-ITCR (0)" [ref=e11161]
+              - button "B2BA-ITCR (0)" [ref=e11162]
+              - button "DNR (0)" [ref=e11163]
+              - button "DNRA (0)" [ref=e11164]
+              - button "B2B (Rejected) (0)" [ref=e11165]
+              - button "B2BA (Rejected) (0)" [ref=e11166]
+              - button "CDNR (Rejected) (0)" [ref=e11167]
+              - button "CDNRA (Rejected) (0)" [ref=e11168]
+              - button "ECO (Rejected) (0)" [ref=e11169]
+              - button "ECOA (Rejected) (0)" [ref=e11170]
+              - button "ISD (Rejected) (0)" [ref=e11171]
+              - button "ISDA (Rejected) (0)" [ref=e11172]
+            - table [ref=e11175]:
+              - rowgroup [ref=e11176]:
+                - row "id client id financial year id return period supplier gstin supplier name invoice number invoice date invoice value place of supply reverse charge taxable value igst cgst sgst cess" [ref=e11177]:
+                  - columnheader "id" [ref=e11178]
+                  - columnheader "client id" [ref=e11179]
+                  - columnheader "financial year id" [ref=e11180]
+                  - columnheader "return period" [ref=e11181]
+                  - columnheader "supplier gstin" [ref=e11182]
+                  - columnheader "supplier name" [ref=e11183]
+                  - columnheader "invoice number" [ref=e11184]
+                  - columnheader "invoice date" [ref=e11185]
+                  - columnheader "invoice value" [ref=e11186]
+                  - columnheader "place of supply" [ref=e11187]
+                  - columnheader "reverse charge" [ref=e11188]
+                  - columnheader "taxable value" [ref=e11189]
+                  - columnheader "igst" [ref=e11190]
+                  - columnheader "cgst" [ref=e11191]
+                  - columnheader "sgst" [ref=e11192]
+                  - columnheader "cess" [ref=e11193]
+              - rowgroup [ref=e11194]:
+                - row "17,540 7 16 112025 29BDIPJ2298H1Z5 VINAYAKA TRADING COMPANY 2645 2025-11-27 6324.00 Karnataka N 5625.00 0.00 349.60 349.60 0.00" [ref=e11195]:
+                  - cell "17,540" [ref=e11196]
+                  - cell "7" [ref=e11197]
+                  - cell "16" [ref=e11198]
+                  - cell "112025" [ref=e11199]
+                  - cell "29BDIPJ2298H1Z5" [ref=e11200]
+                  - cell "VINAYAKA TRADING COMPANY" [ref=e11201]
+                  - cell "2645" [ref=e11202]
+                  - cell "2025-11-27" [ref=e11203]
+                  - cell "6324.00" [ref=e11204]
+                  - cell "Karnataka" [ref=e11205]
+                  - cell "N" [ref=e11206]
+                  - cell "5625.00" [ref=e11207]
+                  - cell "0.00" [ref=e11208]
+                  - cell "349.60" [ref=e11209]
+                  - cell "349.60" [ref=e11210]
+                  - cell "0.00" [ref=e11211]
+                - row "17,532 7 16 112025 29APMPJ8798R1ZB PASHV INC 650/25-26 2025-11-27 5796.00 Karnataka N 5520.00 0.00 138.00 138.00 0.00" [ref=e11212]:
+                  - cell "17,532" [ref=e11213]
+                  - cell "7" [ref=e11214]
+                  - cell "16" [ref=e11215]
+                  - cell "112025" [ref=e11216]
+                  - cell "29APMPJ8798R1ZB" [ref=e11217]
+                  - cell "PASHV INC" [ref=e11218]
+                  - cell "650/25-26" [ref=e11219]
+                  - cell "2025-11-27" [ref=e11220]
+                  - cell "5796.00" [ref=e11221]
+                  - cell "Karnataka" [ref=e11222]
+                  - cell "N" [ref=e11223]
+                  - cell "5520.00" [ref=e11224]
+                  - cell "0.00" [ref=e11225]
+                  - cell "138.00" [ref=e11226]
+                  - cell "138.00" [ref=e11227]
+                  - cell "0.00" [ref=e11228]
+                - row "17,531 7 16 112025 29APMPJ8798R1ZB PASHV INC 648/25-26 2025-11-26 6641.00 Karnataka N 6325.00 0.00 158.13 158.13 0.00" [ref=e11229]:
+                  - cell "17,531" [ref=e11230]
+                  - cell "7" [ref=e11231]
+                  - cell "16" [ref=e11232]
+                  - cell "112025" [ref=e11233]
+                  - cell "29APMPJ8798R1ZB" [ref=e11234]
+                  - cell "PASHV INC" [ref=e11235]
+                  - cell "648/25-26" [ref=e11236]
+                  - cell "2025-11-26" [ref=e11237]
+                  - cell "6641.00" [ref=e11238]
+                  - cell "Karnataka" [ref=e11239]
+                  - cell "N" [ref=e11240]
+                  - cell "6325.00" [ref=e11241]
+                  - cell "0.00" [ref=e11242]
+                  - cell "158.13" [ref=e11243]
+                  - cell "158.13" [ref=e11244]
+                  - cell "0.00" [ref=e11245]
+                - row "17,521 7 16 112025 29CHMPK0082R1ZK SRI KRISHNA DIE CUTTING 2526B2B269 2025-11-26 10500.00 Karnataka N 10000.00 0.00 250.00 250.00 0.00" [ref=e11246]:
+                  - cell "17,521" [ref=e11247]
+                  - cell "7" [ref=e11248]
+                  - cell "16" [ref=e11249]
+                  - cell "112025" [ref=e11250]
+                  - cell "29CHMPK0082R1ZK" [ref=e11251]
+                  - cell "SRI KRISHNA DIE CUTTING" [ref=e11252]
+                  - cell "2526B2B269" [ref=e11253]
+                  - cell "2025-11-26" [ref=e11254]
+                  - cell "10500.00" [ref=e11255]
+                  - cell "Karnataka" [ref=e11256]
+                  - cell "N" [ref=e11257]
+                  - cell "10000.00" [ref=e11258]
+                  - cell "0.00" [ref=e11259]
+                  - cell "250.00" [ref=e11260]
+                  - cell "250.00" [ref=e11261]
+                  - cell "0.00" [ref=e11262]
+                - row "17,530 7 16 112025 29APMPJ8798R1ZB PASHV INC 635/25-26 2025-11-25 7004.00 Karnataka N 6670.00 0.00 166.75 166.75 0.00" [ref=e11263]:
+                  - cell "17,530" [ref=e11264]
+                  - cell "7" [ref=e11265]
+                  - cell "16" [ref=e11266]
+                  - cell "112025" [ref=e11267]
+                  - cell "29APMPJ8798R1ZB" [ref=e11268]
+                  - cell "PASHV INC" [ref=e11269]
+                  - cell "635/25-26" [ref=e11270]
+                  - cell "2025-11-25" [ref=e11271]
+                  - cell "7004.00" [ref=e11272]
+                  - cell "Karnataka" [ref=e11273]
+                  - cell "N" [ref=e11274]
+                  - cell "6670.00" [ref=e11275]
+                  - cell "0.00" [ref=e11276]
+                  - cell "166.75" [ref=e11277]
+                  - cell "166.75" [ref=e11278]
+                  - cell "0.00" [ref=e11279]
+                - row "17,525 7 16 112025 29ALMPS5201Q1ZC SHIVASHANKAR B.V. 69 2025-11-25 25960.00 Karnataka N 22000.00 0.00 1980.00 1980.00 0.00" [ref=e11280]:
+                  - cell "17,525" [ref=e11281]
+                  - cell "7" [ref=e11282]
+                  - cell "16" [ref=e11283]
+                  - cell "112025" [ref=e11284]
+                  - cell "29ALMPS5201Q1ZC" [ref=e11285]
+                  - cell "SHIVASHANKAR B.V." [ref=e11286]
+                  - cell "69" [ref=e11287]
+                  - cell "2025-11-25" [ref=e11288]
+                  - cell "25960.00" [ref=e11289]
+                  - cell "Karnataka" [ref=e11290]
+                  - cell "N" [ref=e11291]
+                  - cell "22000.00" [ref=e11292]
+                  - cell "0.00" [ref=e11293]
+                  - cell "1980.00" [ref=e11294]
+                  - cell "1980.00" [ref=e11295]
+                  - cell "0.00" [ref=e11296]
+                - row "17,538 7 16 112025 29AFSPB0227R1ZY K.R. PACKAGING 1998/25-26 2025-11-24 62499.00 Karnataka N 52965.20 0.00 4766.87 4766.87 0.00" [ref=e11297]:
+                  - cell "17,538" [ref=e11298]
+                  - cell "7" [ref=e11299]
+                  - cell "16" [ref=e11300]
+                  - cell "112025" [ref=e11301]
+                  - cell "29AFSPB0227R1ZY" [ref=e11302]
+                  - cell "K.R. PACKAGING" [ref=e11303]
+                  - cell "1998/25-26" [ref=e11304]
+                  - cell "2025-11-24" [ref=e11305]
+                  - cell "62499.00" [ref=e11306]
+                  - cell "Karnataka" [ref=e11307]
+                  - cell "N" [ref=e11308]
+                  - cell "52965.20" [ref=e11309]
+                  - cell "0.00" [ref=e11310]
+                  - cell "4766.87" [ref=e11311]
+                  - cell "4766.87" [ref=e11312]
+                  - cell "0.00" [ref=e11313]
+                - row "17,520 7 16 112025 29CHMPK0082R1ZK SRI KRISHNA DIE CUTTING 2526B2B268 2025-11-21 67200.00 Karnataka N 64000.00 0.00 1600.00 1600.00 0.00" [ref=e11314]:
+                  - cell "17,520" [ref=e11315]
+                  - cell "7" [ref=e11316]
+                  - cell "16" [ref=e11317]
+                  - cell "112025" [ref=e11318]
+                  - cell "29CHMPK0082R1ZK" [ref=e11319]
+                  - cell "SRI KRISHNA DIE CUTTING" [ref=e11320]
+                  - cell "2526B2B268" [ref=e11321]
+                  - cell "2025-11-21" [ref=e11322]
+                  - cell "67200.00" [ref=e11323]
+                  - cell "Karnataka" [ref=e11324]
+                  - cell "N" [ref=e11325]
+                  - cell "64000.00" [ref=e11326]
+                  - cell "0.00" [ref=e11327]
+                  - cell "1600.00" [ref=e11328]
+                  - cell "1600.00" [ref=e11329]
+                  - cell "0.00" [ref=e11330]
+                - row "17,537 7 16 112025 29AFSPB0227R1ZY K.R. PACKAGING 1972/25-26 2025-11-20 8747.00 Karnataka N 7412.40 0.00 667.12 667.12 0.00" [ref=e11331]:
+                  - cell "17,537" [ref=e11332]
+                  - cell "7" [ref=e11333]
+                  - cell "16" [ref=e11334]
+                  - cell "112025" [ref=e11335]
+                  - cell "29AFSPB0227R1ZY" [ref=e11336]
+                  - cell "K.R. PACKAGING" [ref=e11337]
+                  - cell "1972/25-26" [ref=e11338]
+                  - cell "2025-11-20" [ref=e11339]
+                  - cell "8747.00" [ref=e11340]
+                  - cell "Karnataka" [ref=e11341]
+                  - cell "N" [ref=e11342]
+                  - cell "7412.40" [ref=e11343]
+                  - cell "0.00" [ref=e11344]
+                  - cell "667.12" [ref=e11345]
+                  - cell "667.12" [ref=e11346]
+                  - cell "0.00" [ref=e11347]
+                - row "17,523 7 16 112025 29AAACI0110N1ZS IIGM PVT LTD 44473 2025-11-20 5900.00 Karnataka N 5000.00 0.00 450.00 450.00 0.00" [ref=e11348]:
+                  - cell "17,523" [ref=e11349]
+                  - cell "7" [ref=e11350]
+                  - cell "16" [ref=e11351]
+                  - cell "112025" [ref=e11352]
+                  - cell "29AAACI0110N1ZS" [ref=e11353]
+                  - cell "IIGM PVT LTD" [ref=e11354]
+                  - cell "44473" [ref=e11355]
+                  - cell "2025-11-20" [ref=e11356]
+                  - cell "5900.00" [ref=e11357]
+                  - cell "Karnataka" [ref=e11358]
+                  - cell "N" [ref=e11359]
+                  - cell "5000.00" [ref=e11360]
+                  - cell "0.00" [ref=e11361]
+                  - cell "450.00" [ref=e11362]
+                  - cell "450.00" [ref=e11363]
+                  - cell "0.00" [ref=e11364]
+                - row "17,539 7 16 112025 29BDIPJ2298H1Z5 VINAYAKA TRADING COMPANY 2642 2025-11-19 9143.00 Karnataka N 8760.00 0.00 191.50 191.50 0.00" [ref=e11365]:
+                  - cell "17,539" [ref=e11366]
+                  - cell "7" [ref=e11367]
+                  - cell "16" [ref=e11368]
+                  - cell "112025" [ref=e11369]
+                  - cell "29BDIPJ2298H1Z5" [ref=e11370]
+                  - cell "VINAYAKA TRADING COMPANY" [ref=e11371]
+                  - cell "2642" [ref=e11372]
+                  - cell "2025-11-19" [ref=e11373]
+                  - cell "9143.00" [ref=e11374]
+                  - cell "Karnataka" [ref=e11375]
+                  - cell "N" [ref=e11376]
+                  - cell "8760.00" [ref=e11377]
+                  - cell "0.00" [ref=e11378]
+                  - cell "191.50" [ref=e11379]
+                  - cell "191.50" [ref=e11380]
+                  - cell "0.00" [ref=e11381]
+                - row "17,535 7 16 112025 29AFOPC7189K1ZO UNIVERSAL SEWING INC. USI/25-26/1050 2025-11-18 478.00 Karnataka N 405.00 0.00 36.45 36.45 0.00" [ref=e11382]:
+                  - cell "17,535" [ref=e11383]
+                  - cell "7" [ref=e11384]
+                  - cell "16" [ref=e11385]
+                  - cell "112025" [ref=e11386]
+                  - cell "29AFOPC7189K1ZO" [ref=e11387]
+                  - cell "UNIVERSAL SEWING INC." [ref=e11388]
+                  - cell "USI/25-26/1050" [ref=e11389]
+                  - cell "2025-11-18" [ref=e11390]
+                  - cell "478.00" [ref=e11391]
+                  - cell "Karnataka" [ref=e11392]
+                  - cell "N" [ref=e11393]
+                  - cell "405.00" [ref=e11394]
+                  - cell "0.00" [ref=e11395]
+                  - cell "36.45" [ref=e11396]
+                  - cell "36.45" [ref=e11397]
+                  - cell "0.00" [ref=e11398]
+                - row "17,536 7 16 112025 29AFSPB0227R1ZY K.R. PACKAGING 1954/25-26 2025-11-18 11682.00 Karnataka N 9900.00 0.00 891.00 891.00 0.00" [ref=e11399]:
+                  - cell "17,536" [ref=e11400]
+                  - cell "7" [ref=e11401]
+                  - cell "16" [ref=e11402]
+                  - cell "112025" [ref=e11403]
+                  - cell "29AFSPB0227R1ZY" [ref=e11404]
+                  - cell "K.R. PACKAGING" [ref=e11405]
+                  - cell "1954/25-26" [ref=e11406]
+                  - cell "2025-11-18" [ref=e11407]
+                  - cell "11682.00" [ref=e11408]
+                  - cell "Karnataka" [ref=e11409]
+                  - cell "N" [ref=e11410]
+                  - cell "9900.00" [ref=e11411]
+                  - cell "0.00" [ref=e11412]
+                  - cell "891.00" [ref=e11413]
+                  - cell "891.00" [ref=e11414]
+                  - cell "0.00" [ref=e11415]
+                - row "17,517 7 16 112025 29DQFPS9361L1ZV PREMMA LABELS 3020 2025-11-15 16815.00 Karnataka N 14250.00 0.00 1282.50 1282.50 0.00" [ref=e11416]:
+                  - cell "17,517" [ref=e11417]
+                  - cell "7" [ref=e11418]
+                  - cell "16" [ref=e11419]
+                  - cell "112025" [ref=e11420]
+                  - cell "29DQFPS9361L1ZV" [ref=e11421]
+                  - cell "PREMMA LABELS" [ref=e11422]
+                  - cell "3020" [ref=e11423]
+                  - cell "2025-11-15" [ref=e11424]
+                  - cell "16815.00" [ref=e11425]
+                  - cell "Karnataka" [ref=e11426]
+                  - cell "N" [ref=e11427]
+                  - cell "14250.00" [ref=e11428]
+                  - cell "0.00" [ref=e11429]
+                  - cell "1282.50" [ref=e11430]
+                  - cell "1282.50" [ref=e11431]
+                  - cell "0.00" [ref=e11432]
+                - row "17,529 7 16 112025 29APMPJ8798R1ZB PASHV INC 633/25-26 2025-11-14 3623.00 Karnataka N 3450.00 0.00 86.25 86.25 0.00" [ref=e11433]:
+                  - cell "17,529" [ref=e11434]
+                  - cell "7" [ref=e11435]
+                  - cell "16" [ref=e11436]
+                  - cell "112025" [ref=e11437]
+                  - cell "29APMPJ8798R1ZB" [ref=e11438]
+                  - cell "PASHV INC" [ref=e11439]
+                  - cell "633/25-26" [ref=e11440]
+                  - cell "2025-11-14" [ref=e11441]
+                  - cell "3623.00" [ref=e11442]
+                  - cell "Karnataka" [ref=e11443]
+                  - cell "N" [ref=e11444]
+                  - cell "3450.00" [ref=e11445]
+                  - cell "0.00" [ref=e11446]
+                  - cell "86.25" [ref=e11447]
+                  - cell "86.25" [ref=e11448]
+                  - cell "0.00" [ref=e11449]
+                - row "17,528 7 16 112025 29APMPJ8798R1ZB PASHV INC 623/25-26 2025-11-12 3623.00 Karnataka N 3450.00 0.00 86.25 86.25 0.00" [ref=e11450]:
+                  - cell "17,528" [ref=e11451]
+                  - cell "7" [ref=e11452]
+                  - cell "16" [ref=e11453]
+                  - cell "112025" [ref=e11454]
+                  - cell "29APMPJ8798R1ZB" [ref=e11455]
+                  - cell "PASHV INC" [ref=e11456]
+                  - cell "623/25-26" [ref=e11457]
+                  - cell "2025-11-12" [ref=e11458]
+                  - cell "3623.00" [ref=e11459]
+                  - cell "Karnataka" [ref=e11460]
+                  - cell "N" [ref=e11461]
+                  - cell "3450.00" [ref=e11462]
+                  - cell "0.00" [ref=e11463]
+                  - cell "86.25" [ref=e11464]
+                  - cell "86.25" [ref=e11465]
+                  - cell "0.00" [ref=e11466]
+                - row "17,527 7 16 112025 29APMPJ8798R1ZB PASHV INC 610/25-26 2025-11-07 4048.00 Karnataka N 3855.00 0.00 96.38 96.38 0.00" [ref=e11467]:
+                  - cell "17,527" [ref=e11468]
+                  - cell "7" [ref=e11469]
+                  - cell "16" [ref=e11470]
+                  - cell "112025" [ref=e11471]
+                  - cell "29APMPJ8798R1ZB" [ref=e11472]
+                  - cell "PASHV INC" [ref=e11473]
+                  - cell "610/25-26" [ref=e11474]
+                  - cell "2025-11-07" [ref=e11475]
+                  - cell "4048.00" [ref=e11476]
+                  - cell "Karnataka" [ref=e11477]
+                  - cell "N" [ref=e11478]
+                  - cell "3855.00" [ref=e11479]
+                  - cell "0.00" [ref=e11480]
+                  - cell "96.38" [ref=e11481]
+                  - cell "96.38" [ref=e11482]
+                  - cell "0.00" [ref=e11483]
+                - row "17,534 7 16 112025 29AHUPV1217H2ZS SRI BALAJI KRUPA FASHIONS SBKF/25-26/194 2025-11-02 62140.06 Karnataka N 59181.00 0.00 1479.53 1479.53 0.00" [ref=e11484]:
+                  - cell "17,534" [ref=e11485]
+                  - cell "7" [ref=e11486]
+                  - cell "16" [ref=e11487]
+                  - cell "112025" [ref=e11488]
+                  - cell "29AHUPV1217H2ZS" [ref=e11489]
+                  - cell "SRI BALAJI KRUPA FASHIONS" [ref=e11490]
+                  - cell "SBKF/25-26/194" [ref=e11491]
+                  - cell "2025-11-02" [ref=e11492]
+                  - cell "62140.06" [ref=e11493]
+                  - cell "Karnataka" [ref=e11494]
+                  - cell "N" [ref=e11495]
+                  - cell "59181.00" [ref=e11496]
+                  - cell "0.00" [ref=e11497]
+                  - cell "1479.53" [ref=e11498]
+                  - cell "1479.53" [ref=e11499]
+                  - cell "0.00" [ref=e11500]
+        - generic [ref=e11501]:
+          - generic [ref=e11503]:
+            - heading "Supplier Summary" [level=2] [ref=e11504]
+            - paragraph [ref=e11505]: Top suppliers by taxable value and ITC
+          - table [ref=e11509]:
+            - rowgroup [ref=e11510]:
+              - row "supplier gstin supplier name invoice count total taxable total tax eligible itc ineligible itc" [ref=e11511]:
+                - columnheader "supplier gstin" [ref=e11512]
+                - columnheader "supplier name" [ref=e11513]
+                - columnheader "invoice count" [ref=e11514]
+                - columnheader "total taxable" [ref=e11515]
+                - columnheader "total tax" [ref=e11516]
+                - columnheader "eligible itc" [ref=e11517]
+                - columnheader "ineligible itc" [ref=e11518]
+            - rowgroup [ref=e11519]:
+              - row "29CHMPK0082R1ZK SRI KRISHNA DIE CUTTING 2 74000.00 3700.00 3700.00 0" [ref=e11520]:
+                - cell "29CHMPK0082R1ZK" [ref=e11521]
+                - cell "SRI KRISHNA DIE CUTTING" [ref=e11522]
+                - cell "2" [ref=e11523]
+                - cell "74000.00" [ref=e11524]
+                - cell "3700.00" [ref=e11525]
+                - cell "3700.00" [ref=e11526]
+                - cell "0" [ref=e11527]
+              - row "29AFSPB0227R1ZY K.R. PACKAGING 3 70277.60 12649.98 12649.98 0" [ref=e11528]:
+                - cell "29AFSPB0227R1ZY" [ref=e11529]
+                - cell "K.R. PACKAGING" [ref=e11530]
+                - cell "3" [ref=e11531]
+                - cell "70277.60" [ref=e11532]
+                - cell "12649.98" [ref=e11533]
+                - cell "12649.98" [ref=e11534]
+                - cell "0" [ref=e11535]
+              - row "29AHUPV1217H2ZS SRI BALAJI KRUPA FASHIONS 1 59181.00 2959.06 2959.06 0" [ref=e11536]:
+                - cell "29AHUPV1217H2ZS" [ref=e11537]
+                - cell "SRI BALAJI KRUPA FASHIONS" [ref=e11538]
+                - cell "1" [ref=e11539]
+                - cell "59181.00" [ref=e11540]
+                - cell "2959.06" [ref=e11541]
+                - cell "2959.06" [ref=e11542]
+                - cell "0" [ref=e11543]
+              - row "29APMPJ8798R1ZB PASHV INC 6 29270.00 1463.52 1463.52 0" [ref=e11544]:
+                - cell "29APMPJ8798R1ZB" [ref=e11545]
+                - cell "PASHV INC" [ref=e11546]
+                - cell "6" [ref=e11547]
+                - cell "29270.00" [ref=e11548]
+                - cell "1463.52" [ref=e11549]
+                - cell "1463.52" [ref=e11550]
+                - cell "0" [ref=e11551]
+              - row "29ALMPS5201Q1ZC SHIVASHANKAR B.V. 1 22000.00 3960.00 3960.00 0" [ref=e11552]:
+                - cell "29ALMPS5201Q1ZC" [ref=e11553]
+                - cell "SHIVASHANKAR B.V." [ref=e11554]
+                - cell "1" [ref=e11555]
+                - cell "22000.00" [ref=e11556]
+                - cell "3960.00" [ref=e11557]
+                - cell "3960.00" [ref=e11558]
+                - cell "0" [ref=e11559]
+              - row "29BDIPJ2298H1Z5 VINAYAKA TRADING COMPANY 2 14385.00 1082.20 1082.20 0" [ref=e11560]:
+                - cell "29BDIPJ2298H1Z5" [ref=e11561]
+                - cell "VINAYAKA TRADING COMPANY" [ref=e11562]
+                - cell "2" [ref=e11563]
+                - cell "14385.00" [ref=e11564]
+                - cell "1082.20" [ref=e11565]
+                - cell "1082.20" [ref=e11566]
+                - cell "0" [ref=e11567]
+              - row "29DQFPS9361L1ZV PREMMA LABELS 1 14250.00 2565.00 2565.00 0" [ref=e11568]:
+                - cell "29DQFPS9361L1ZV" [ref=e11569]
+                - cell "PREMMA LABELS" [ref=e11570]
+                - cell "1" [ref=e11571]
+                - cell "14250.00" [ref=e11572]
+                - cell "2565.00" [ref=e11573]
+                - cell "2565.00" [ref=e11574]
+                - cell "0" [ref=e11575]
+              - row "29AAACI0110N1ZS IIGM PVT LTD 1 5000.00 900.00 900.00 0" [ref=e11576]:
+                - cell "29AAACI0110N1ZS" [ref=e11577]
+                - cell "IIGM PVT LTD" [ref=e11578]
+                - cell "1" [ref=e11579]
+                - cell "5000.00" [ref=e11580]
+                - cell "900.00" [ref=e11581]
+                - cell "900.00" [ref=e11582]
+                - cell "0" [ref=e11583]
+              - row "29AFOPC7189K1ZO UNIVERSAL SEWING INC. 1 405.00 72.90 72.90 0" [ref=e11584]:
+                - cell "29AFOPC7189K1ZO" [ref=e11585]
+                - cell "UNIVERSAL SEWING INC." [ref=e11586]
+                - cell "1" [ref=e11587]
+                - cell "405.00" [ref=e11588]
+                - cell "72.90" [ref=e11589]
+                - cell "72.90" [ref=e11590]
+                - cell "0" [ref=e11591]

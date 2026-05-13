@@ -1,0 +1,216 @@
+- generic [ref=e4]:
+  - complementary [ref=e5]:
+    - button "Switch to Hover Expand" [ref=e7]:
+      - img [ref=e8]
+    - navigation [ref=e9]:
+      - button "TDS" [ref=e10]:
+        - img [ref=e11]
+        - generic [ref=e14]: TDS
+      - button "GST" [ref=e15]:
+        - img [ref=e16]
+        - generic [ref=e18]: GST
+      - button "26AS" [ref=e19]:
+        - img [ref=e20]
+        - generic [ref=e23]: 26AS
+    - button "Sign Out" [ref=e25]:
+      - img [ref=e26]
+      - generic [ref=e29]: Sign Out
+  - complementary [ref=e30]:
+    - generic [ref=e32]:
+      - paragraph [ref=e33]: Compliance
+      - paragraph [ref=e34]: GST
+    - navigation [ref=e35]:
+      - link "Dashboard" [ref=e37] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e38]:
+          - img [ref=e39]
+          - generic [ref=e44]: Dashboard
+      - link "Clients" [ref=e46] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e47]:
+          - img [ref=e48]
+          - generic [ref=e53]: Clients
+      - link "GSTR-1" [ref=e55] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e56]:
+          - img [ref=e57]
+          - generic [ref=e60]: GSTR-1
+      - link "GSTR-2B" [ref=e62] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e63]:
+          - img [ref=e64]
+          - generic [ref=e67]: GSTR-2B
+      - link "IMS" [ref=e69] [cursor=pointer]:
+        - /url: /module/compliance/gst/ims
+        - generic "IMS" [ref=e70]:
+          - img [ref=e71]
+          - generic [ref=e74]: IMS
+      - link "GSTR-3B" [ref=e76] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e77]:
+          - img [ref=e78]
+          - generic [ref=e81]: GSTR-3B
+      - link "E-Invoice" [ref=e83] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e84]:
+          - img [ref=e85]
+          - generic [ref=e88]: E-Invoice
+      - link "Books Sales" [ref=e90] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e91]:
+          - img [ref=e92]
+          - generic [ref=e94]: Books Sales
+      - link "Books Purchases" [ref=e96] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e97]:
+          - img [ref=e98]
+          - generic [ref=e100]: Books Purchases
+      - link "Sales vs GSTR-1" [ref=e102] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/sales
+        - generic "Sales vs GSTR-1" [ref=e103]:
+          - img [ref=e104]
+          - generic [ref=e107]: Sales vs GSTR-1
+      - link "E-Invoice vs Sales" [ref=e109] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/einvoice
+        - generic "E-Invoice vs Sales" [ref=e110]:
+          - img [ref=e111]
+          - generic [ref=e114]: E-Invoice vs Sales
+      - link "ITC vs GSTR-2B" [active] [ref=e116] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/purchases
+        - generic "ITC vs GSTR-2B" [ref=e117]:
+          - img [ref=e118]
+          - generic [ref=e121]: ITC vs GSTR-2B
+      - link "GSTR-3B Control" [ref=e123] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation/gstr3b
+        - generic "GSTR-3B Control" [ref=e124]:
+          - img [ref=e125]
+          - generic [ref=e128]: GSTR-3B Control
+      - link "Reports" [ref=e130] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e131]:
+          - img [ref=e132]
+          - generic [ref=e134]: Reports
+      - link "Uploads" [ref=e136] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e137]:
+          - img [ref=e138]
+          - generic [ref=e141]: Uploads
+      - link "Ledgers" [ref=e143] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e144]:
+          - img [ref=e145]
+          - generic [ref=e147]: Ledgers
+      - link "Settings" [ref=e149] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e150]:
+          - img [ref=e151]
+          - generic [ref=e154]: Settings
+  - generic [ref=e155]:
+    - banner [ref=e156]:
+      - generic [ref=e157]:
+        - generic [ref=e158]: Edox
+        - generic [ref=e159]: ·
+        - generic [ref=e160]: Compliance
+      - generic [ref=e161]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e454]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+        - button "Top-Level Modules" [ref=e164]:
+          - img [ref=e165]
+        - button "Profile" [ref=e169]:
+          - img [ref=e170]
+    - main [ref=e174]:
+      - generic [ref=e4873]:
+        - generic [ref=e4874]:
+          - generic [ref=e4875]:
+            - generic [ref=e4876]:
+              - heading "ITC vs GSTR-2B Reconciliation" [level=1] [ref=e4877]
+              - paragraph [ref=e4878]: Compare GSTR-2B with Books Purchases and tag differences.
+            - button "Refresh Context" [ref=e4879]
+          - generic [ref=e4881]:
+            - generic [ref=e4882]:
+              - generic [ref=e4883]: Financial Year
+              - combobox [ref=e4884]:
+                - option "Select FY"
+                - option "2027-28"
+                - option "2026-27"
+                - option "2025-26 (Active)" [selected]
+                - option "2024-25"
+                - option "2023-24"
+                - option "2022-23"
+                - option "2021-22"
+                - option "2020-21"
+                - option "2019-20"
+                - option "2018-19"
+                - option "2017-18"
+            - generic [ref=e4885]:
+              - generic [ref=e4886]: Return Period
+              - combobox [ref=e4887]:
+                - option "Select Period"
+                - option "APR-2025 (042025)"
+                - option "MAY-2025 (052025)"
+                - option "JUN-2025 (062025)"
+                - option "JUL-2025 (072025)"
+                - option "AUG-2025 (082025)"
+                - option "SEP-2025 (092025)"
+                - option "OCT-2025 (102025)"
+                - option "NOV-2025 (112025)" [selected]
+                - option "DEC-2025 (122025)"
+                - option "JAN-2026 (012026)"
+                - option "FEB-2026 (022026)"
+                - option "MAR-2026 (032026)"
+            - generic [ref=e4888]:
+              - generic [ref=e4889]: Start Date
+              - textbox [ref=e4890]
+            - generic [ref=e4891]:
+              - generic [ref=e4892]: End Date
+              - textbox [ref=e4893]
+            - button "Refresh Data" [ref=e4894]
+        - generic [ref=e4895]:
+          - generic [ref=e4897]:
+            - heading "Summary" [level=2] [ref=e4898]
+            - paragraph [ref=e4899]: Computed reconciliation status
+          - generic [ref=e4901]:
+            - generic [ref=e4902]:
+              - paragraph [ref=e4903]: Total Gstr2b
+              - paragraph [ref=e4904]: "0"
+            - generic [ref=e4905]:
+              - paragraph [ref=e4906]: Total Books
+              - paragraph [ref=e4907]: "0"
+            - generic [ref=e4908]:
+              - paragraph [ref=e4909]: Matched
+              - paragraph [ref=e4910]: "0"
+            - generic [ref=e4911]:
+              - paragraph [ref=e4912]: Mismatched
+              - paragraph [ref=e4913]: "0"
+            - generic [ref=e4914]:
+              - paragraph [ref=e4915]: Missing In2B
+              - paragraph [ref=e4916]: "0"
+            - generic [ref=e4917]:
+              - paragraph [ref=e4918]: Missing In Books
+              - paragraph [ref=e4919]: "0"
+            - generic [ref=e4920]:
+              - paragraph [ref=e4921]: Itc Mismatches
+              - paragraph [ref=e4922]: "0"
+            - generic [ref=e4923]:
+              - paragraph [ref=e4924]: Gstr2b Taxable Value
+              - paragraph [ref=e4925]: "0"
+            - generic [ref=e4926]:
+              - paragraph [ref=e4927]: Books Taxable Value
+              - paragraph [ref=e4928]: "0"
+            - generic [ref=e4929]:
+              - paragraph [ref=e4930]: Gstr2b Itc Available
+              - paragraph [ref=e4931]: "0"
+        - generic [ref=e4932]:
+          - generic [ref=e4933]:
+            - generic [ref=e4934]:
+              - heading "Reconciliation Details" [level=2] [ref=e4935]
+              - paragraph [ref=e4936]: Matched/mismatched and exception buckets
+            - button "Open Tagging Window" [ref=e4938]
+          - generic [ref=e4940]:
+            - button "Matched (0)" [ref=e4942]
+            - paragraph [ref=e4943]: No reconciliation rows found for selected filters.

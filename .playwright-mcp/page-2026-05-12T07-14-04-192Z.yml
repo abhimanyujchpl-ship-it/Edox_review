@@ -1,0 +1,471 @@
+- generic [ref=e134]:
+  - complementary [ref=e135]:
+    - button "Switch to Hover Expand" [ref=e137]:
+      - img [ref=e138]
+    - navigation [ref=e139]:
+      - button "Workspace" [ref=e140]:
+        - img [ref=e141]
+        - generic [ref=e145]: Workspace
+      - button "Masters" [ref=e146]:
+        - img [ref=e147]
+        - generic [ref=e151]: Masters
+      - button "Reports" [ref=e152]:
+        - img [ref=e153]
+        - generic [ref=e155]: Reports
+    - button "Sign Out" [ref=e157]:
+      - img [ref=e158]
+      - generic [ref=e161]: Sign Out
+  - complementary [ref=e162]:
+    - generic [ref=e164]:
+      - paragraph [ref=e165]: Connectors
+      - paragraph [ref=e166]: Workspace
+    - navigation [ref=e167]:
+      - link "Companies & Branches" [ref=e169] [cursor=pointer]:
+        - /url: /module/connectors/companies
+        - generic "Companies & Branches" [ref=e170]:
+          - img [ref=e171]
+          - generic [ref=e175]: Companies & Branches
+      - link "Sync" [active] [ref=e177] [cursor=pointer]:
+        - /url: /module/connectors/sync
+        - generic "Sync" [ref=e178]:
+          - img [ref=e179]
+          - generic [ref=e184]: Sync
+  - generic [ref=e185]:
+    - banner [ref=e186]:
+      - generic [ref=e187]:
+        - generic [ref=e188]: Edox
+        - generic [ref=e189]: ·
+        - generic [ref=e190]: Connectors
+      - generic [ref=e191]:
+        - combobox "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [ref=e192]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)"
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+          - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED" [selected]
+          - option "Bananaclub Invogue Primate Limited"
+          - option "Jaeshaa Clasyic Vogue Private Limited"
+        - button "Top-Level Modules" [ref=e194]:
+          - img [ref=e195]
+        - button "Profile" [ref=e199]:
+          - img [ref=e200]
+    - main [ref=e204]:
+      - generic [ref=e321]:
+        - heading "Sync Management" [level=1] [ref=e322]
+        - generic [ref=e324]:
+          - generic [ref=e325]:
+            - generic [ref=e326]: Company
+            - combobox [ref=e327]:
+              - option "testing"
+              - option "Metalco Extrusions Global LLP - (2025-27)"
+              - option "Testing M Branches"
+              - option "Allozen Pharma Private Limited"
+              - option "MAGNETKRAFT CLOTHING PRIVATE LIMITED"
+              - option "Bananaclub Invogue Primate Limited" [selected]
+              - option "Jaeshaa Clasyic Vogue Private Limited"
+          - generic [ref=e328]:
+            - generic [ref=e329]: Book / Tally
+            - combobox [ref=e330]:
+              - option "Bananaclub Invogue Primate Limited (Bananaclub Invogue Primate Limited)"
+              - option "BCVIPL - HYD (Banana Club In Vogue Private Limited -Hyderabad)" [selected]
+              - option "BCVIPL - MH (Banana Club In Vogue Private Limited - Maharastra)"
+              - option "BCVIPL - TN (Banana Club In Vogue Private Limited-TN)"
+              - option "BCVIPL MP (Banana CLub In Vogue Private Limited-MP)"
+          - button "Test Connection" [ref=e331]
+          - generic [ref=e332]:
+            - generic [ref=e333]: From
+            - textbox [ref=e334]
+          - generic [ref=e335]:
+            - generic [ref=e336]: To
+            - textbox [ref=e337]
+          - generic [ref=e338]:
+            - generic [ref=e339]: Strategy
+            - combobox [ref=e340]:
+              - option "hybrid" [selected]
+              - option "live_only"
+          - generic [ref=e341]:
+            - generic [ref=e342]:
+              - generic [ref=e343]: Offline XML
+              - button "Choose File" [ref=e344]
+            - button "Upload XML" [disabled] [ref=e345]
+          - button "Sync Masters" [ref=e346]:
+            - img [ref=e347]
+            - text: Sync Masters
+          - button "Sync Vouchers" [ref=e349]:
+            - img [ref=e350]
+            - text: Sync Vouchers
+          - button "Full Sync" [ref=e352]:
+            - img [ref=e353]
+            - text: Full Sync
+        - generic [ref=e355]:
+          - generic [ref=e356]:
+            - generic [ref=e357]:
+              - heading "Sync History" [level=3] [ref=e358]
+              - paragraph [ref=e359]: "Showing: Bananaclub Invogue Primate Limited / BCVIPL - HYD"
+            - button "Refresh" [ref=e360]:
+              - img [ref=e361]
+              - text: Refresh
+          - generic [ref=e367]:
+            - generic [ref=e368]:
+              - generic [ref=e369]: Status
+              - combobox [ref=e370]:
+                - option "All"
+                - option "Queued"
+                - option "Running"
+                - option "Success"
+                - option "Partial"
+                - option "Failed" [selected]
+                - option "Cancelled"
+            - generic [ref=e371]:
+              - generic [ref=e372]: Module
+              - combobox [ref=e373]:
+                - option "All" [selected]
+                - option "All"
+                - option "Masters"
+                - option "Vouchers"
+            - generic [ref=e374]:
+              - generic [ref=e375]: From
+              - textbox [ref=e376]
+            - generic [ref=e377]:
+              - generic [ref=e378]: To
+              - textbox [ref=e379]
+            - generic [ref=e380]:
+              - generic [ref=e381]: Agent
+              - textbox "agent id" [ref=e382]
+            - button "Apply" [ref=e383]
+            - button "Clear" [ref=e384]
+          - table [ref=e386]:
+            - rowgroup [ref=e387]:
+              - row "ID Company Type Module Date Range Status Processed Failed Started Duration By" [ref=e388]:
+                - columnheader "ID" [ref=e389]
+                - columnheader "Company" [ref=e390]
+                - columnheader "Type" [ref=e391]
+                - columnheader "Module" [ref=e392]
+                - columnheader "Date Range" [ref=e393]
+                - columnheader "Status" [ref=e394]
+                - columnheader "Processed" [ref=e395]
+                - columnheader "Failed" [ref=e396]
+                - columnheader "Started" [ref=e397]
+                - columnheader "Duration" [ref=e398]
+                - columnheader "By" [ref=e399]
+            - rowgroup [ref=e400]:
+              - row "#53 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2026-01-14 - 2026-03-31 cancelled 2,500 0 11 May 2026, 07:06 pm 1m 50s resume:51" [ref=e491]:
+                - cell "#53" [ref=e492]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e493]:
+                  - generic [ref=e494]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e495]: BCVIPL - HYD
+                - cell "manual" [ref=e496]
+                - cell "vouchers" [ref=e497]
+                - cell "2026-01-14 - 2026-03-31" [ref=e498]
+                - cell "cancelled" [ref=e499]:
+                  - generic [ref=e500]:
+                    - img [ref=e501]
+                    - generic [ref=e504]: cancelled
+                - cell "2,500" [ref=e505]
+                - cell "0" [ref=e506]
+                - cell "11 May 2026, 07:06 pm" [ref=e507]
+                - cell "1m 50s" [ref=e508]
+                - cell "resume:51" [ref=e509]
+              - row "#52 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2026-01-30 - 2026-03-31 success 2,062 0 11 May 2026, 07:02 pm 5m 11s resume:51" [ref=e510]:
+                - cell "#52" [ref=e511]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e512]:
+                  - generic [ref=e513]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e514]: BCVIPL - HYD
+                - cell "manual" [ref=e515]
+                - cell "vouchers" [ref=e516]
+                - cell "2026-01-30 - 2026-03-31" [ref=e517]
+                - cell "success" [ref=e518]:
+                  - generic [ref=e519]:
+                    - img [ref=e520]
+                    - generic [ref=e523]: success
+                - cell "2,062" [ref=e524]
+                - cell "0" [ref=e525]
+                - cell "11 May 2026, 07:02 pm" [ref=e526]
+                - cell "5m 11s" [ref=e527]
+                - cell "resume:51" [ref=e528]
+              - row "#51 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-11-02 - 2026-03-31 partial 2,750 0 11 May 2026, 06:44 pm 10m 30s resume:49" [ref=e529] [cursor=pointer]:
+                - cell "#51" [ref=e530]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e531]:
+                  - generic [ref=e532]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e533]: BCVIPL - HYD
+                - cell "manual" [ref=e534]
+                - cell "vouchers" [ref=e535]
+                - cell "2025-11-02 - 2026-03-31" [ref=e536]
+                - cell "partial" [ref=e537]:
+                  - generic [ref=e538]:
+                    - img [ref=e539]
+                    - generic [ref=e541]: partial
+                    - img [ref=e542]
+                - cell "2,750" [ref=e544]
+                - cell "0" [ref=e545]
+                - cell "11 May 2026, 06:44 pm" [ref=e546]
+                - cell "10m 30s" [ref=e547]
+                - cell "resume:49" [ref=e548]
+              - row "#50 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-05-01 - 2026-03-31 failed 500 0 11 May 2026, 06:30 pm 2m 13s resume:49" [ref=e549] [cursor=pointer]:
+                - cell "#50" [ref=e550]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e551]:
+                  - generic [ref=e552]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e553]: BCVIPL - HYD
+                - cell "manual" [ref=e554]
+                - cell "vouchers" [ref=e555]
+                - cell "2025-05-01 - 2026-03-31" [ref=e556]
+                - cell "failed" [ref=e557]:
+                  - generic [ref=e558]:
+                    - img [ref=e559]
+                    - generic [ref=e563]: failed
+                    - img [ref=e564]
+                - cell "500" [ref=e566]
+                - cell "0" [ref=e567]
+                - cell "11 May 2026, 06:30 pm" [ref=e568]
+                - cell "2m 13s" [ref=e569]
+                - cell "resume:49" [ref=e570]
+              - row "#49 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-05-01 - 2026-03-31 partial 2,500 0 11 May 2026, 06:15 pm 8m 20s manual" [ref=e571] [cursor=pointer]:
+                - cell "#49" [ref=e572]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e573]:
+                  - generic [ref=e574]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e575]: BCVIPL - HYD
+                - cell "manual" [ref=e576]
+                - cell "vouchers" [ref=e577]
+                - cell "2025-05-01 - 2026-03-31" [ref=e578]
+                - cell "partial" [ref=e579]:
+                  - generic [ref=e580]:
+                    - img [ref=e581]
+                    - generic [ref=e583]: partial
+                    - img [ref=e584]
+                - cell "2,500" [ref=e586]
+                - cell "0" [ref=e587]
+                - cell "11 May 2026, 06:15 pm" [ref=e588]
+                - cell "8m 20s" [ref=e589]
+                - cell "manual" [ref=e590]
+              - row "#48 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-05-01 - 2026-03-31 failed 750 0 11 May 2026, 06:00 pm 3m 54s manual" [ref=e591] [cursor=pointer]:
+                - cell "#48" [ref=e592]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e593]:
+                  - generic [ref=e594]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e595]: BCVIPL - HYD
+                - cell "manual" [ref=e596]
+                - cell "vouchers" [ref=e597]
+                - cell "2025-05-01 - 2026-03-31" [ref=e598]
+                - cell "failed" [ref=e599]:
+                  - generic [ref=e600]:
+                    - img [ref=e601]
+                    - generic [ref=e605]: failed
+                    - img [ref=e606]
+                - cell "750" [ref=e608]
+                - cell "0" [ref=e609]
+                - cell "11 May 2026, 06:00 pm" [ref=e610]
+                - cell "3m 54s" [ref=e611]
+                - cell "manual" [ref=e612]
+              - row "#46 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-05-01 - 2026-03-31 success 0 0 11 May 2026, 05:50 pm 30s manual" [ref=e613]:
+                - cell "#46" [ref=e614]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e615]:
+                  - generic [ref=e616]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e617]: BCVIPL - HYD
+                - cell "manual" [ref=e618]
+                - cell "vouchers" [ref=e619]
+                - cell "2025-05-01 - 2026-03-31" [ref=e620]
+                - cell "success" [ref=e621]:
+                  - generic [ref=e622]:
+                    - img [ref=e623]
+                    - generic [ref=e626]: success
+                - cell "0" [ref=e627]
+                - cell "0" [ref=e628]
+                - cell "11 May 2026, 05:50 pm" [ref=e629]
+                - cell "30s" [ref=e630]
+                - cell "manual" [ref=e631]
+              - row "#45 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-05-01 - 2026-03-31 failed 1,427 0 11 May 2026, 05:39 pm 11m 10s manual" [ref=e632] [cursor=pointer]:
+                - cell "#45" [ref=e633]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e634]:
+                  - generic [ref=e635]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e636]: BCVIPL - HYD
+                - cell "manual" [ref=e637]
+                - cell "vouchers" [ref=e638]
+                - cell "2025-05-01 - 2026-03-31" [ref=e639]
+                - cell "failed" [ref=e640]:
+                  - generic [ref=e641]:
+                    - img [ref=e642]
+                    - generic [ref=e646]: failed
+                    - img [ref=e647]
+                - cell "1,427" [ref=e649]
+                - cell "0" [ref=e650]
+                - cell "11 May 2026, 05:39 pm" [ref=e651]
+                - cell "11m 10s" [ref=e652]
+                - cell "manual" [ref=e653]
+              - row "#44 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-04-01 - 2025-04-30 success 233 0 11 May 2026, 05:37 pm 1m 13s manual" [ref=e654]:
+                - cell "#44" [ref=e655]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e656]:
+                  - generic [ref=e657]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e658]: BCVIPL - HYD
+                - cell "manual" [ref=e659]
+                - cell "vouchers" [ref=e660]
+                - cell "2025-04-01 - 2025-04-30" [ref=e661]
+                - cell "success" [ref=e662]:
+                  - generic [ref=e663]:
+                    - img [ref=e664]
+                    - generic [ref=e667]: success
+                - cell "233" [ref=e668]
+                - cell "0" [ref=e669]
+                - cell "11 May 2026, 05:37 pm" [ref=e670]
+                - cell "1m 13s" [ref=e671]
+                - cell "manual" [ref=e672]
+              - row "#41 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-04-01 - 2025-04-30 failed 0 0 11 May 2026, 04:37 pm 6m 15s manual" [ref=e673] [cursor=pointer]:
+                - cell "#41" [ref=e674]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e675]:
+                  - generic [ref=e676]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e677]: BCVIPL - HYD
+                - cell "manual" [ref=e678]
+                - cell "vouchers" [ref=e679]
+                - cell "2025-04-01 - 2025-04-30" [ref=e680]
+                - cell "failed" [ref=e681]:
+                  - generic [ref=e682]:
+                    - img [ref=e683]
+                    - generic [ref=e687]: failed
+                    - img [ref=e688]
+                - cell "0" [ref=e690]
+                - cell "0" [ref=e691]
+                - cell "11 May 2026, 04:37 pm" [ref=e692]
+                - cell "6m 15s" [ref=e693]
+                - cell "manual" [ref=e694]
+              - row "#40 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-04-01 - 2025-04-30 failed 0 0 11 May 2026, 04:33 pm 3m 8s manual" [ref=e695] [cursor=pointer]:
+                - cell "#40" [ref=e696]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e697]:
+                  - generic [ref=e698]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e699]: BCVIPL - HYD
+                - cell "manual" [ref=e700]
+                - cell "vouchers" [ref=e701]
+                - cell "2025-04-01 - 2025-04-30" [ref=e702]
+                - cell "failed" [ref=e703]:
+                  - generic [ref=e704]:
+                    - img [ref=e705]
+                    - generic [ref=e709]: failed
+                    - img [ref=e710]
+                - cell "0" [ref=e712]
+                - cell "0" [ref=e713]
+                - cell "11 May 2026, 04:33 pm" [ref=e714]
+                - cell "3m 8s" [ref=e715]
+                - cell "manual" [ref=e716]
+              - row "#39 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-04-01 - 2025-04-30 failed 0 0 11 May 2026, 04:29 pm 2m 40s manual" [ref=e717] [cursor=pointer]:
+                - cell "#39" [ref=e718]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e719]:
+                  - generic [ref=e720]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e721]: BCVIPL - HYD
+                - cell "manual" [ref=e722]
+                - cell "vouchers" [ref=e723]
+                - cell "2025-04-01 - 2025-04-30" [ref=e724]
+                - cell "failed" [ref=e725]:
+                  - generic [ref=e726]:
+                    - img [ref=e727]
+                    - generic [ref=e731]: failed
+                    - img [ref=e732]
+                - cell "0" [ref=e734]
+                - cell "0" [ref=e735]
+                - cell "11 May 2026, 04:29 pm" [ref=e736]
+                - cell "2m 40s" [ref=e737]
+                - cell "manual" [ref=e738]
+              - row "#38 Bananaclub Invogue Primate Limited BCVIPL - HYD manual vouchers 2025-04-01 - 2025-04-30 success 0 0 11 May 2026, 04:29 pm 3s manual" [ref=e739]:
+                - cell "#38" [ref=e740]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e741]:
+                  - generic [ref=e742]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e743]: BCVIPL - HYD
+                - cell "manual" [ref=e744]
+                - cell "vouchers" [ref=e745]
+                - cell "2025-04-01 - 2025-04-30" [ref=e746]
+                - cell "success" [ref=e747]:
+                  - generic [ref=e748]:
+                    - img [ref=e749]
+                    - generic [ref=e752]: success
+                - cell "0" [ref=e753]
+                - cell "0" [ref=e754]
+                - cell "11 May 2026, 04:29 pm" [ref=e755]
+                - cell "3s" [ref=e756]
+                - cell "manual" [ref=e757]
+              - row "#37 Bananaclub Invogue Primate Limited BCVIPL - HYD manual masters 2025-04-01 - 2025-04-30 success 430 0 11 May 2026, 04:28 pm 12s manual" [ref=e758]:
+                - cell "#37" [ref=e759]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e760]:
+                  - generic [ref=e761]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e762]: BCVIPL - HYD
+                - cell "manual" [ref=e763]
+                - cell "masters" [ref=e764]
+                - cell "2025-04-01 - 2025-04-30" [ref=e765]
+                - cell "success" [ref=e766]:
+                  - generic [ref=e767]:
+                    - img [ref=e768]
+                    - generic [ref=e771]: success
+                - cell "430" [ref=e772]
+                - cell "0" [ref=e773]
+                - cell "11 May 2026, 04:28 pm" [ref=e774]
+                - cell "12s" [ref=e775]
+                - cell "manual" [ref=e776]
+              - row "#36 Bananaclub Invogue Primate Limited BCVIPL - HYD manual masters 2025-04-01 - 2025-04-30 success 0 0 11 May 2026, 04:05 pm 2s manual" [ref=e777]:
+                - cell "#36" [ref=e778]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e779]:
+                  - generic [ref=e780]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e781]: BCVIPL - HYD
+                - cell "manual" [ref=e782]
+                - cell "masters" [ref=e783]
+                - cell "2025-04-01 - 2025-04-30" [ref=e784]
+                - cell "success" [ref=e785]:
+                  - generic [ref=e786]:
+                    - img [ref=e787]
+                    - generic [ref=e790]: success
+                - cell "0" [ref=e791]
+                - cell "0" [ref=e792]
+                - cell "11 May 2026, 04:05 pm" [ref=e793]
+                - cell "2s" [ref=e794]
+                - cell "manual" [ref=e795]
+              - row "#33 Bananaclub Invogue Primate Limited BCVIPL - HYD manual masters 2025-04-01 - 2025-04-30 success 0 0 11 May 2026, 03:47 pm 2s manual" [ref=e796]:
+                - cell "#33" [ref=e797]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e798]:
+                  - generic [ref=e799]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e800]: BCVIPL - HYD
+                - cell "manual" [ref=e801]
+                - cell "masters" [ref=e802]
+                - cell "2025-04-01 - 2025-04-30" [ref=e803]
+                - cell "success" [ref=e804]:
+                  - generic [ref=e805]:
+                    - img [ref=e806]
+                    - generic [ref=e809]: success
+                - cell "0" [ref=e810]
+                - cell "0" [ref=e811]
+                - cell "11 May 2026, 03:47 pm" [ref=e812]
+                - cell "2s" [ref=e813]
+                - cell "manual" [ref=e814]
+              - row "#32 Bananaclub Invogue Primate Limited BCVIPL - HYD manual all 2025-04-01 - 2026-03-31 partial 0 1 11 May 2026, 03:39 pm 3s manual" [ref=e815] [cursor=pointer]:
+                - cell "#32" [ref=e816]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e817]:
+                  - generic [ref=e818]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e819]: BCVIPL - HYD
+                - cell "manual" [ref=e820]
+                - cell "all" [ref=e821]
+                - cell "2025-04-01 - 2026-03-31" [ref=e822]
+                - cell "partial" [ref=e823]:
+                  - generic [ref=e824]:
+                    - img [ref=e825]
+                    - generic [ref=e827]: partial
+                    - img [ref=e828]
+                - cell "0" [ref=e830]
+                - cell "1" [ref=e831]
+                - cell "11 May 2026, 03:39 pm" [ref=e832]
+                - cell "3s" [ref=e833]
+                - cell "manual" [ref=e834]
+              - row "#27 Bananaclub Invogue Primate Limited BCVIPL - HYD manual masters 2025-04-01 - 2026-03-31 success 0 0 07 May 2026, 03:55 pm 2s manual" [ref=e835]:
+                - cell "#27" [ref=e836]
+                - cell "Bananaclub Invogue Primate Limited BCVIPL - HYD" [ref=e837]:
+                  - generic [ref=e838]: Bananaclub Invogue Primate Limited
+                  - generic [ref=e839]: BCVIPL - HYD
+                - cell "manual" [ref=e840]
+                - cell "masters" [ref=e841]
+                - cell "2025-04-01 - 2026-03-31" [ref=e842]
+                - cell "success" [ref=e843]:
+                  - generic [ref=e844]:
+                    - img [ref=e845]
+                    - generic [ref=e848]: success
+                - cell "0" [ref=e849]
+                - cell "0" [ref=e850]
+                - cell "07 May 2026, 03:55 pm" [ref=e851]
+                - cell "2s" [ref=e852]
+                - cell "manual" [ref=e853]
+          - generic [ref=e403]:
+            - generic [ref=e404]: Page 1
+            - generic [ref=e405]:
+              - button "Prev" [disabled] [ref=e406]
+              - button "Next" [disabled] [ref=e407]

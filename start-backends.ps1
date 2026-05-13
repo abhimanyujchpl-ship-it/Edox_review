@@ -97,7 +97,9 @@ function Wait-ForPort {
     param(
         [int]$Port,
         [int]$TimeoutSeconds,
-        [string]$Name
+        [string]$Name,
+        [System.Diagnostics.Process]$Process = $null,
+        [string]$ErrorLogPath = $null
     )
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -106,9 +108,20 @@ function Wait-ForPort {
             Write-Host "$Name is listening on port $Port."
             return
         }
+        if ($null -ne $Process -and $Process.HasExited) {
+            $errorDetails = Get-StartupFailureDetails -LogPath $ErrorLogPath
+            if ($errorDetails) {
+                throw "$Name exited with code $($Process.ExitCode) before binding port $Port.`nRecent stderr:`n$errorDetails"
+            }
+            throw "$Name exited with code $($Process.ExitCode) before binding port $Port."
+        }
         Start-Sleep -Milliseconds 500
     }
 
+    $timedOutDetails = Get-StartupFailureDetails -LogPath $ErrorLogPath
+    if ($timedOutDetails) {
+        throw "$Name did not start on port $Port within $TimeoutSeconds seconds.`nRecent stderr:`n$timedOutDetails"
+    }
     throw "$Name did not start on port $Port within $TimeoutSeconds seconds."
 }
 
@@ -211,6 +224,79 @@ function Invoke-StepWithRetry {
     }
 }
 
+function Get-StartupFailureDetails {
+    param(
+        [string]$LogPath,
+        [int]$TailLines = 60
+    )
+
+    if ([string]::IsNullOrWhiteSpace($LogPath) -or -not (Test-Path $LogPath)) {
+        return $null
+    }
+
+    $lines = @(Get-Content -Path $LogPath -Tail $TailLines -ErrorAction SilentlyContinue)
+    if ($lines.Count -eq 0) {
+        return $null
+    }
+
+    return ($lines -join [Environment]::NewLine)
+}
+
+function Convert-SupabaseSessionUrlToTransactionUrl {
+    param([string]$DatabaseUrl)
+
+    if ([string]::IsNullOrWhiteSpace($DatabaseUrl)) {
+        return $DatabaseUrl
+    }
+
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($DatabaseUrl, [System.UriKind]::Absolute, [ref]$uri)) {
+        return $DatabaseUrl
+    }
+
+    if ($uri.Host -notlike "*.pooler.supabase.com" -or $uri.Port -ne 5432) {
+        return $DatabaseUrl
+    }
+
+    if ($uri.Query -match "(^|[?&])options=") {
+        return $DatabaseUrl
+    }
+
+    $userInfo = $uri.UserInfo
+    if ([string]::IsNullOrWhiteSpace($userInfo)) {
+        return $DatabaseUrl
+    }
+
+    $username = $userInfo.Split(":", 2)[0]
+    if ([string]::IsNullOrWhiteSpace($username) -or -not $username.StartsWith("postgres.")) {
+        return $DatabaseUrl
+    }
+
+    $externalId = $username.Substring("postgres.".Length)
+    if ([string]::IsNullOrWhiteSpace($externalId)) {
+        return $DatabaseUrl
+    }
+
+    $builder = New-Object System.UriBuilder($uri.AbsoluteUri)
+    $builder.Port = 6543
+
+    $existingQuery = $builder.Query
+    if ($existingQuery.StartsWith("?")) {
+        $existingQuery = $existingQuery.Substring(1)
+    }
+
+    $builder.Query = ""
+    $basePath = $builder.Uri.GetLeftPart([System.UriPartial]::Path)
+    $suffix = if ([string]::IsNullOrWhiteSpace($existingQuery)) {
+        ""
+    } else {
+        "$existingQuery&"
+    }
+
+    $transactionQuery = "${suffix}options=project%3D$externalId"
+    return "$basePath`?$transactionQuery"
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $logsDir = Join-Path $runtimeDir "logs"
@@ -228,6 +314,15 @@ $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $tdsPackageJson = Join-Path $tdsDir "package.json"
 $platformEnvPath = Join-Path $platformDir ".env"
 $platformEnv = Read-DotEnvFile -Path $platformEnvPath
+$platformDatabaseUrl = $platformEnv["DATABASE_URL"]
+$runtimePlatformDatabaseUrl = Convert-SupabaseSessionUrlToTransactionUrl -DatabaseUrl $platformDatabaseUrl
+
+if (
+    -not [string]::IsNullOrWhiteSpace($platformDatabaseUrl) -and
+    $runtimePlatformDatabaseUrl -ne $platformDatabaseUrl
+) {
+    Write-Host "Detected Supabase session pool DATABASE_URL. Using transaction pool URL for tracker/platform startup."
+}
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
@@ -316,7 +411,7 @@ if ($hasTdsBackend) {
         -RedirectStandardError $tdsErrLog `
         -PassThru
 
-    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend"
+    Wait-ForPort -Port $TdsPort -TimeoutSeconds $StartupTimeoutSeconds -Name "TDS backend" -Process $tdsProc -ErrorLogPath $tdsErrLog
     (@(Get-PidsByPort -Port $TdsPort) -join ",") | Set-Content -Path $tdsPidFile
 } else {
     Write-Warning "No standalone TDS backend package found, skipping TDS startup. TDS routes are served by the platform backend."
@@ -337,7 +432,7 @@ if ($hasGstBackend) {
         -RedirectStandardError $gstErrLog `
         -PassThru
 
-    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend"
+    Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend" -Process $gstProc -ErrorLogPath $gstErrLog
     (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
     if ($null -eq $previousDisableRedis) {
         Remove-Item Env:DISABLE_REDIS -ErrorAction SilentlyContinue
@@ -354,7 +449,11 @@ if ($hasGstBackend) {
 }
 
 if ($hasTrackerBackend) {
-    $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    $trackerDbUrl = if ([string]::IsNullOrWhiteSpace($runtimePlatformDatabaseUrl)) {
+        Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    } else {
+        $runtimePlatformDatabaseUrl
+    }
     if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
         throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
     }
@@ -379,7 +478,7 @@ if ($hasTrackerBackend) {
         -RedirectStandardError $trackerErrLog `
         -PassThru
 
-    Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend"
+    Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend" -Process $trackerProc -ErrorLogPath $trackerErrLog
     (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
 } else {
     Write-Warning "Tracker backend path not found, skipping Tracker startup: $trackerDir"
@@ -388,16 +487,35 @@ if ($hasTrackerBackend) {
 $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
 
 Write-Host "Starting platform backend from $platformDir ..."
-$platformProc = Start-Process `
-    -FilePath $pythonCommand `
-    -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
-    -WorkingDirectory $platformDir `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $platformOutLog `
-    -RedirectStandardError $platformErrLog `
-    -PassThru
+$platformProc = $null
+$platformEnvOverrides = @{}
+if (-not [string]::IsNullOrWhiteSpace($runtimePlatformDatabaseUrl)) {
+    $platformEnvOverrides["DATABASE_URL"] = $runtimePlatformDatabaseUrl
+}
 
-Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend"
+if ($platformEnvOverrides.Count -gt 0) {
+    Invoke-WithProcessEnv -Variables $platformEnvOverrides -Action {
+        $script:platformProc = Start-Process `
+            -FilePath $pythonCommand `
+            -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
+            -WorkingDirectory $platformDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $platformOutLog `
+            -RedirectStandardError $platformErrLog `
+            -PassThru
+    }
+} else {
+    $platformProc = Start-Process `
+        -FilePath $pythonCommand `
+        -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
+        -WorkingDirectory $platformDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $platformOutLog `
+        -RedirectStandardError $platformErrLog `
+        -PassThru
+}
+
+Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend" -Process $platformProc -ErrorLogPath $platformErrLog
 (@(Get-PidsByPort -Port $PlatformPort) -join ",") | Set-Content -Path $platformPidFile
 
 Write-Host ""

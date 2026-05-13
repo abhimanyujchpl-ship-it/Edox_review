@@ -1,0 +1,170 @@
+[     572ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:21608
+[  919019ms] [ERROR] Failed to load resource: the server responded with a status of 500 (Internal Server Error) @ http://localhost:5013/api/compliance/gst/platform/context?_ts=1778503518693&company_id=7:0
+[ 2730172ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505183606:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopConcurrent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19242:13)
+[ 2730215ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505183606:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+[ 2730201ms] [ERROR] The above error occurred in the <GstEinvoicePage> component:
+
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505183606:4987:103)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Outlet (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6978:26)
+    at div
+    at main
+    at div
+    at div
+    at ModuleShell (http://localhost:5013/src/components/ModuleShell.tsx?t=1778493969984:65:3)
+    at ComplianceModuleLayout
+    at ProtectedRoute (http://localhost:5013/src/App.tsx?t=1778502554387:110:3)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Routes (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:7057:3)
+    at AppRoutes (http://localhost:5013/src/App.tsx?t=1778502554387:162:29)
+    at ToastProvider (http://localhost:5013/src/contexts/ToastContext.tsx:31:33)
+    at AuthProvider (http://localhost:5013/src/contexts/AuthContext.tsx:90:32)
+    at Router (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6987:13)
+    at BrowserRouter (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:10291:3)
+    at App
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries. @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14079
+[ 2730220ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505183606:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19806:22)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+    at renderRootSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19169:15)
+    at recoverFromConcurrentError (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18786:28)
+    at performConcurrentWorkOnRoot (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18734:30)
+[ 2808683ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505407074:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+[ 2808690ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505407074:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+[ 2808692ms] [ERROR] The above error occurred in the <GstEinvoicePage> component:
+
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505407074:4987:103)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Outlet (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6978:26)
+    at div
+    at main
+    at div
+    at div
+    at ModuleShell (http://localhost:5013/src/components/ModuleShell.tsx?t=1778493969984:65:3)
+    at ComplianceModuleLayout
+    at ProtectedRoute (http://localhost:5013/src/App.tsx?t=1778502554387:110:3)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Routes (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:7057:3)
+    at AppRoutes (http://localhost:5013/src/App.tsx?t=1778502554387:162:29)
+    at ToastProvider (http://localhost:5013/src/contexts/ToastContext.tsx:31:33)
+    at AuthProvider (http://localhost:5013/src/contexts/AuthContext.tsx:90:32)
+    at Router (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6987:13)
+    at BrowserRouter (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:10291:3)
+    at App
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries. @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14079
+[ 2808696ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505407074:5041:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19806:22)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+    at renderRootSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19169:15)
+    at recoverFromConcurrentError (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18786:28)
+    at performConcurrentWorkOnRoot (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18734:30)
+[ 3077871ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505676377:5046:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+[ 3077884ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505676377:5046:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3680:22)
+    at Object.invokeGuardedCallbackDev (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3705:24)
+    at invokeGuardedCallback (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:3739:39)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19818:15)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+[ 3077885ms] [ERROR] The above error occurred in the <GstEinvoicePage> component:
+
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505676377:4992:103)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Outlet (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6978:26)
+    at div
+    at main
+    at div
+    at div
+    at ModuleShell (http://localhost:5013/src/components/ModuleShell.tsx?t=1778493969984:65:3)
+    at ComplianceModuleLayout
+    at ProtectedRoute (http://localhost:5013/src/App.tsx?t=1778502554387:110:3)
+    at RenderedRoute (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6180:26)
+    at Routes (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:7057:3)
+    at AppRoutes (http://localhost:5013/src/App.tsx?t=1778502554387:162:29)
+    at ToastProvider (http://localhost:5013/src/contexts/ToastContext.tsx:31:33)
+    at AuthProvider (http://localhost:5013/src/contexts/AuthContext.tsx:90:32)
+    at Router (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:6987:13)
+    at BrowserRouter (http://localhost:5013/node_modules/.vite/deps/chunk-U7QRUFHK.js?v=6d06e383:10291:3)
+    at App
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries. @ http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14079
+[ 3077885ms] ReferenceError: page is not defined
+    at GstEinvoicePage (http://localhost:5013/src/modules/compliance/pages/GstPages.tsx?t=1778505676377:5046:46)
+    at renderWithHooks (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:11596:26)
+    at mountIndeterminateComponent (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:14974:21)
+    at beginWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:15962:22)
+    at beginWork$1 (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19806:22)
+    at performUnitOfWork (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19251:20)
+    at workLoopSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19190:13)
+    at renderRootSync (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:19169:15)
+    at recoverFromConcurrentError (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18786:28)
+    at performConcurrentWorkOnRoot (http://localhost:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=6d06e383:18734:30)
