@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import "./tracker-dashboard.css";
+import {
+  getSelectedTrackerEntityId,
+  subscribeTrackerEntityChange
+} from "../common/trackerEntity.js";
 
 const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 
-function authHeaders() {
+function authHeaders(): Record<string, string> {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
@@ -16,6 +21,11 @@ async function fetchJson<T>(path: string): Promise<T> {
     throw new Error(txt || `Request failed: ${res.status}`);
   }
   return (await res.json()) as T;
+}
+
+function addEntityToPath(path: string, entityId: string) {
+  const joiner = path.includes("?") ? "&" : "?";
+  return `${path}${joiner}entity_id=${encodeURIComponent(entityId)}`;
 }
 
 function money(value: unknown) {
@@ -40,9 +50,12 @@ const CARD_MAP = [
 
 export default function TrackerDashboardPage() {
   const location = useLocation();
+  const [selectedEntityId, setSelectedEntityId] = useState(() => getSelectedTrackerEntityId());
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [tb, setTb] = useState<TbResponse | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => subscribeTrackerEntityChange((id) => setSelectedEntityId(id)), []);
 
   const overviewModuleKey = useMemo(() => {
     const m = location.pathname.match(/\/module\/tracker\/masters\/([^/]+)\/overview$/);
@@ -65,11 +78,17 @@ export default function TrackerDashboardPage() {
 
   useEffect(() => {
     (async () => {
+      if (!selectedEntityId) {
+        setDashboard(null);
+        setTb(null);
+        setError(ENTITY_REQUIRED_MESSAGE);
+        return;
+      }
       try {
         setError("");
         const [d, t] = await Promise.all([
-          fetchJson<DashboardResponse>("/dashboard"),
-          fetchJson<TbResponse>("/validation/tb-mock")
+          fetchJson<DashboardResponse>(addEntityToPath("/dashboard", selectedEntityId)),
+          fetchJson<TbResponse>(addEntityToPath("/validation/tb-mock", selectedEntityId))
         ]);
         setDashboard(d);
         setTb(t);
@@ -77,7 +96,7 @@ export default function TrackerDashboardPage() {
         setError(e instanceof Error ? e.message : "Failed to load dashboard");
       }
     })();
-  }, []);
+  }, [selectedEntityId]);
 
   const cards = useMemo(() => {
     const summary = dashboard?.summary || {};

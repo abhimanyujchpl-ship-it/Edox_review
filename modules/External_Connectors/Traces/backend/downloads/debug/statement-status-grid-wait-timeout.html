@@ -1,0 +1,1191 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head>
+
+	<title>TRACES | Statement Filed Status</title>
+	<meta http-equiv="Content-Type" content="application/xhtml+xml; charset=UTF-8">
+	<meta http-equiv="Cache-Control" content="no-cache">
+	<meta http-equiv="Cache-control" content="no-store">
+	<meta http-equiv="Pragma" content="no-cache">
+	<meta http-equiv="Expires" content="0">
+	<meta name="description" content="CPC TDS Portal, Income Tax Returns Correction">
+	<meta name="keywords" content="Government of India, Correction, Returns">	
+	 
+	<link rel="stylesheet" type="text/css" href="https://traces61downloads.tdscpc.gov.in/css/reset.css" media="screen">
+	
+
+	<link rel="stylesheet" type="text/css" href="https://traces61downloads.tdscpc.gov.in/css/jquery-ui.css" media="screen">
+	<link rel="stylesheet" type="text/css" href="https://traces61downloads.tdscpc.gov.in/css/common-blue.css" media="screen">
+        
+	<!--[if IE]>
+		<link rel="stylesheet" type="text/css" href="https://traces61downloads.tdscpc.gov.in/css/ie.css" media="screen" />
+	<![endif]-->
+	<link rel="stylesheet" type="text/css" media="screen" href="https://traces61downloads.tdscpc.gov.in/css/ui.jqgrid.css"></head>
+
+<body><div class="container">
+   <style>
+    /* Remove bottom blue line from any wrapper */
+    .header,
+    #topheader,
+    .top_right,
+    .ContentStrip1,
+    .mail1,
+    .padRight5,
+    #righttop,
+    #top_left,
+    #top_left li {
+        border: none !important;
+        border-bottom: 0 !important;
+        box-shadow: none !important;
+        background-image: none !important;
+    }
+
+    /* Many TRACES layouts use a background gradient line */
+    .header,
+    #topheader {
+        background: none !important;
+        background-color: transparent !important;
+    }
+    
+
+
+    /* Remove the MOST COMMON blue line source */
+    div {
+        border-bottom: none !important;
+    }
+</style>
+<!-- <div class="header">
+   <div id="topheader"> -->
+   
+   <div class="header">
+   <div id="topheader">
+  <ul id="top_left">
+   <li>
+      <img src="https://traces61downloads.tdscpc.gov.in/images/tds-logo.png" alt="TRACES - TDS Reconciliation Analysis and Correction Enabling System" width="800px" height="75px">
+    </li>
+  </ul>
+
+  <div class="top_right">
+    <div class="ContentStrip1 mail1 padRight5">
+      <form name="headerForm" action="/search/searchresult.xhtml" accept-charset="UTF-8" method="get">
+        <div id="searchdropdown" style="display:block;"></div>
+      </form>
+
+      <!-- <ul>
+        <li class="seperatorRight"></li>
+      </ul> -->
+
+      <div id="righttop" style="float:right;display:flex;gap:30px;"> 
+      
+    <ul style="margin-right: -20px;margin-top:5px;"> <li class="last_menu">				
+				<a href="/app/logout.xhtml" title="Logout">Logout</a>
+					</li>
+     </ul>
+        <!-- <ul id="textSize" class="headerRight" style="margin-right: -20px;">
+        
+          <li id="smallFont">
+            <span id="font-small">
+              <a title="Small Font" rel="style-small" class="styleswitch" href="#">A</a>
+            </span>
+          </li>
+          <li class="textActive" id="largeFont">
+            <span id="font-medium">
+              <a title="Medium Font" rel="style-medium" class="styleswitch" href="#">A</a>
+            </span>
+          </li>
+          <li id="largerFont">
+            <span id="font-large">
+              <a title="Large Font" rel="style-large" class="styleswitch" href="#">A</a>
+            </span>
+          </li>
+          
+        </ul> -->
+          <ul id="textSize" class="headerRight" style="margin-right:-20px;">
+          <li id="smallFont">
+            <span id="font-small">
+              <a title="Small Font" rel="style-small" class="styleswitch" href="#" style="color:#3825F5">A-</a>
+            </span>
+          </li>
+          <li class="textActive" id="largeFont">
+            <span id="font-medium">
+              <a title="Medium Font" rel="style-medium" class="styleswitch" href="#" style="color:#3825F5">A</a>
+            </span>
+          </li>
+          <li id="largerFont">
+            <span id="font-large">
+              <a title="Large Font" rel="style-large" class="styleswitch" href="#" style="color:#3825F5">A+</a>
+            </span>
+          </li>
+		  </ul>  
+
+        <!--  <ul>
+          <li class="seperatorRight"></li>
+        </ul>  --> 
+        
+                <ul style="margin-right: -20px;margin-top:-5px;">
+        <li>
+        <img src="https://traces61downloads.tdscpc.gov.in/images/globe.png" alt="globe">
+      </li>
+      </ul>
+
+        <form action="/search/srv/ChangeLangServlet" id="listlangform" method="post">
+          <div id="language">
+            <select onchange="javascript:g_HTMLChangeLanguage(this);" name="lstLang">
+              <option selected="selected" value="en">English</option>
+            </select>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  </div>
+
+
+<div style="clear:both;"></div>
+<br>
+<br>
+<br>
+<div style="margin-top: 20px;">
+	
+<div style="clear:both;"></div>
+
+<div class="menuDiv">
+			<ul id="cssdropdown">
+				<li class="mainitems menuleft">
+						<div class="">
+							<a href="/app/ded/dashboard.xhtml">
+								<span class="menuleftimg"></span>
+								<span class="menutext">Dashboard</span>
+								<span class="menurightimg"></span>
+							</a>
+						</div>
+				</li>
+				<li class="mainitems">
+					<div class="active">
+						<a href="#">
+								<span class="menuleftimg"></span>
+								<span class="menutext">Statements / Payments</span>
+								<span class="menurightimg"></span>
+						</a>
+					</div>
+					<ul class="subuls">
+							<!-- Masked Temporarily -->
+						 <li><a href="/app/ded/stmtstatus.xhtml">Statement Status</a></li> 
+						<li><a href="/app/ded/challanstatusquery.xhtml">Challan Status</a></li>
+					   <!-- Added for challan status query for statement wave 2 -->
+					    <li><a href="/app/ded/chalnstmt.xhtml">Challan Status for Statement</a></li> 
+					    <li><a href="/app/ded/tdstcscredit.xhtml">View TDS / TCS Credit</a></li>
+						<li><a href="/app/ded/nsdlconsofile.xhtml">Request for Conso File</a></li>
+						<li><a href="/app/ded/197certiverfication.xhtml">Validate Lower Deduction Certificate u/s 197/195(3)/195(2)</a></li>
+    				    <li><a href="/app/dea/refundChecklist.xhtml">Request for Refund</a></li>
+    				    <li><a href="/app/dea/trackrefndrequest.xhtml">Track Refund Request</a></li>
+    				    <li><a href="/app/ded/dclrtnnonfiling.xhtml">Declaration for Non - Filing of Statements</a></li>				
+    				    <li><a href="/app/ded/declarationLowerTds.xhtml">Declaration To Deposit Lower TDS</a></li>
+    				    <li><a href="/app/dea/chklstoltascorr.xhtml">Request for OLTAS Challan Correction</a></li>
+    				    <li><a href="/app/dea/trackoltascorr.xhtml">Track Oltas Challan Correction Request</a></li>
+    				    <li><a href="/app/dea/chklistsdnd.xhtml">Request for 26A/27BA</a></li>
+    				    <li><a href="/app/dea/trackreqsdnd.xhtml">Track request for 26A/27BA</a></li> 
+
+					</ul>
+				</li>
+				<li class="mainitems">
+					<div class="">
+						<a href="#">
+								<span class="menuleftimg"></span>
+								<span class="menutext">Defaults</span>
+								<span class="menurightimg"></span>
+						</a>
+					</div>
+					<ul class="subuls">
+						<li><a href="/app/ded/viewdemandsum.xhtml">View Default Summary</a></li>
+						<li><a href="/app/ded/crrctnwelcome.xhtml">Request for Correction</a></li> 
+						<li><a href="/app/ded/justrepdwnld.xhtml">Request for Justification Report Download</a></li> 
+						<!--<li><a href="/app/dea/uploadcorrstmt.xhtml">Upload Correction Statement</a></li> -->
+				 	 	<li><a href="/app/ded/corrdownload.xhtml">Track Correction Request</a></li>  	 	
+					        <li><a href="/app/ded/savedcorrstmt.xhtml">View Saved Statements</a></li>
+    				    <li><a href="/app/dea/correadysub.xhtml">Corrections Ready For Submission</a></li> 
+    				    <li><a href="/app/ded/tagchallan.xhtml">Tag / Replace Challan</a></li>
+    				    <li><a href="/app/ded/trackchallan.xhtml">Track Request for Tag / Replace Challan</a></li>
+    		 	 	<li><a href="/app/ded/demandRequestconsent.xhtml">Request for Demand Management</a></li>  	 	
+    				 <li><a href="/app/ded/trackdemandmangement.xhtml">Track Demand Management Request</a></li> 
+					</ul>
+				</li>
+				 <!-- Added for Grievance,Inbox wave 2 -->
+				<li class="mainitems">
+			      <div class="">
+				  <a href="#">
+					<span class="menuleftimg"></span>
+					<span class="menutext">Communications</span>
+					<span class="menurightimg"></span>
+				</a>
+			   </div>	
+			  <ul class="subuls">
+			  <li><a href="/app/ded/dedinbox.xhtml">Inbox</a></li>
+			  <li><a href="/app/ded/loggrievance.xhtml">Request for Resolution</a></li>
+			  <li><a href="/app/ded/grievancetracking.xhtml">Resolution Tracking</a></li>
+			  <li><a href="/app/ded/revpaperless.xhtml">Revoking Paperless Intimation</a></li>
+			  <li><a href="/app/ded/noticeao.xhtml">Notices/Communications from Assessing Officer</a></li>
+			  </ul>		
+		      </li>
+			  <li class="mainitems">
+			      <div class="">
+				  <a href="#">
+					<span class="menuleftimg"></span>
+					<span class="menutext">Forms</span>
+					<span class="menurightimg"></span>
+				</a>
+			   </div>	
+				  <ul class="subuls">
+							
+							<li><a href="/app/ded/trackform15Erequest.xhtml">Track Request for Form-15E covered U/S-195(2)</a></li> 
+				  </ul>		
+		      </li>
+		    
+		    
+			 <li class="mainitems">
+						<div class="">
+							<a>
+								<span class="menuleftimg"></span>
+								<span class="menutext">Downloads</span>
+								<span class="menurightimg"></span>
+							</a>
+						</div>
+						<ul class="subuls">
+							<li><a href="/app/ded/filedownload.xhtml">Requested Downloads</a></li>
+							<li><a href="/app/ded/download16.xhtml">Form 16</a></li>
+							<li><a href="/app/ded/download16a.xhtml">Form 16A</a></li>
+							<li><a href="/app/ded/download16c.xhtml">Transaction Based Report</a></li>
+							<li><a href="/app/ded/download27d.xhtml">Form 27D</a></li>
+							<!-- Fix for Unsafe use of target blank -->	
+			
+							<li><a target="_blank" rel="nofollow noopener" href="https://onlineservices.tin.egov-nsdl.com/TIN/JSP/etbaf/ViewBIN.jsp">View your BIN</a></li>
+							<li><a href="/app/ded/download197.xhtml">Download 197, 206C(9) certificate</a></li>
+							<li><a href="/app/ded/downloadCertForm15E.xhtml">Download Certificate u/s 195(2)</a></li>
+						</ul>
+				</li>
+				
+				<li class="mainitems"><form id="j_id130688954_dfd3dd3" name="j_id130688954_dfd3dd3" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded" style="display:inline"><script type="text/javascript" src="/app/javax.faces.resource/oamSubmit.js.xhtml?ln=org.apache.myfaces"><!--
+
+//--></script><a href="#" onclick="return myfaces.oam.submitForm('j_id130688954_dfd3dd3','j_id130688954_dfd3dd3:redirect');" id="j_id130688954_dfd3dd3:redirect" title="Compliance under Income-tax Act, 2025" style="margin-left:12px;" class="menutext">Compliance</a><input type="hidden" name="j_id130688954_dfd3dd3_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form>		
+				</li>
+				<li class="mainitems">
+				</li>
+				<li id="pagehelplink">
+					<div class="nonactive">
+						<a href="#">
+							<span id="pagehelp" title="Help"></span>
+						</a>
+					</div>
+				</li>
+			</ul>
+</div>
+		<!-- CR-631 New user for 15E Starts -->
+        </div>
+        </div>		
+	<div class="clear"></div>
+	<div class="welcomeMenu">
+		Welcome PASOLITE ELECTRICALS PRIVATE LIMITED
+		<span>(</span>
+		<span class="tanColor">BLRP08791G</span>
+		<span>)</span>	
+	<br>
+		<span class="floatRight">Login Date: 12-May-2026, 03:19 PM</span>
+		<br>
+		<br>
+			<strong>
+					<li class="marginright10">
+					For compliances related to Financial Years (F.Y.) 2026-27 onwards, click on "Compliance under Income-tax Act, 2025".
+					</li>
+			</strong>
+  <noscript>
+   	<div>
+	<span class="errorImage"></span>
+	<span class="infoMsg w775"><p class="mandatory">
+	JavaScript is disabled in your browser. This might not allow you to login or perform certain activities on this website</p></span>
+	</div>
+ </noscript>
+	</div>
+
+<div id="content" class="padleft0">
+<div class="myProfile">
+<h1 class="pageHeading">Status of Statement Filed</h1>
+</div>	
+<span class="mandatory mulerror"><span id="message">No Data Available. Please check after 3 working days from the date of filing of the statement  at TIN-FC</span><div id="err_Summary" style="display: none;"></div>
+</span>
+<div id="subcontent">
+		<h5 class="marginTop9 floatLeft w990">
+			<span class="w965" style="font-weight: bold"> Please select one of the below Search Options</span>
+		</h5>
+ 
+ </div>
+<p class="margintop20"></p>
+<div class="clear"></div>
+<div>
+<table>
+<tbody><tr>
+  <td class="subtitle radioButtonSpace">
+	<input type="radio" name="search1" id="search1" onclick="showSearchOption1()" checked="checked">
+	<label for="search1"> Statement</label></td>
+  <td class="subtitle radioButtonSpace">
+	<input type="radio" name="search2" id="search2" onclick="showSearchOption2()">
+	<label for="search2"> Token Number</label></td>
+  <td class="subtitle radioButtonSpace">
+	<input type="radio" name="search3" id="search3" onclick="showSearchOption3()">
+	<label for="search3"> Statement Status</label>
+  </td>
+  <td class="subtitle radioButtonSpace">
+	<input type="radio" name="search4" id="search4" onclick="showSearchOption4()">
+	<label for="search4"> During Last 3 Months</label>
+  </td>
+</tr>
+</tbody></table>
+</div>
+<p class="margintop20"></p><form id="stmtFiledStatus" name="stmtFiledStatus" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded" style="display: none;">
+<div class="margintop20">
+<table class="searchtable" cellspacing="0" cellpadding="0">
+<tbody><tr>
+<td class="inputTable">
+<table cellspacing="0" cellpadding="0" id="searchTable1">
+<tbody><tr>
+<td><label class="th_heading">Financial Year<span class="mandatory">*</span></label></td>
+<td><select id="financialYear" name="financialYear" size="1" class="w100">	<option value="" selected="selected">--Select--</option>	<option value="2007">2007-08</option>	<option value="2008">2008-09</option>	<option value="2009">2009-10</option>	<option value="2010">2010-11</option>	<option value="2011">2011-12</option>	<option value="2012">2012-13</option>	<option value="2013">2013-14</option>	<option value="2014">2014-15</option>	<option value="2015">2015-16</option>	<option value="2016">2016-17</option>	<option value="2017">2017-18</option>	<option value="2018">2018-19</option>	<option value="2019">2019-20</option>	<option value="2020">2020-21</option>	<option value="2021">2021-22</option>	<option value="2022">2022-23</option>	<option value="2023">2023-24</option>	<option value="2024">2024-25</option>	<option value="2025">2025-26</option>	<option value="2026">2026-27</option></select>  </td>
+	   
+  <td><label class="th_heading">Quarter<span class="mandatory">*</span></label></td>
+   <td><select id="quarter" name="quarter" size="1" class="w100">	<option value="" selected="selected">--Select--</option>	<option value="3">Q1</option>	<option value="4">Q2</option>	<option value="5">Q3</option>	<option value="6">Q4</option></select></td>
+	  
+	  <td><label class="th_heading">Form Type<span class="mandatory">*</span></label></td>
+	   <td><select id="formType" name="formType" size="1" class="w100">	<option value="" selected="selected">--Select--</option>	<option value="24Q">24Q</option>	<option value="26Q">26Q</option>	<option value="27Q">27Q</option>	<option value="27EQ">27EQ</option></select></td>
+		<td> <input id="clickGo" type="button" class="button marLeft30" value="View Statement Status"></td>
+		</tr>
+		</tbody></table>
+		</td>
+		</tr>
+		</tbody></table>
+</div><input type="hidden" name="stmtFiledStatus_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form><form id="tokenFiledStatus" name="tokenFiledStatus" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded" style="display: none;">
+<div class="clear"></div>
+<div class="margintop20">
+<table class="searchtable" cellspacing="0" cellpadding="0">
+<tbody><tr>
+	<td class="inputTable">
+		<table cellspacing="0" cellpadding="0" id="searchTable2">
+			<tbody><tr>
+				<td><label class="th_heading">Token Number<span class="mandatory">*</span></label></td>
+				<td><input id="tokenNo" name="tokenNo" type="text" value="" maxlength="15" class="frmtxtbox w100" autocomplete="off"></td>
+				<td><input id="tokenStatus" type="button" value="View Statement Status" class="button marLeft30"></td>
+			</tr>
+		</tbody></table>
+	</td>
+</tr>
+</tbody></table>
+</div><input type="hidden" name="tokenFiledStatus_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form><form id="statusFiled" name="statusFiled" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded" novalidate="novalidate" style="">
+<div class="clear"></div>
+<div class="margintop20">
+<table class="searchtable" cellspacing="0" cellpadding="0">
+	<tbody><tr>
+	<td class="inputTable">	
+	<table cellspacing="0" cellpadding="0" id="searchTable3">	
+	<tbody><tr>
+	<td style="text-align:right;"><label class="th_heading">Financial Year of Filing<span class="mandatory">*</span></label></td>
+	<td><select id="finYear" name="finYear" size="1" class="w100 valid">	<option value="" selected="selected">--Select--</option>	<option value="2007">2007-08</option>	<option value="2008">2008-09</option>	<option value="2009">2009-10</option>	<option value="2010">2010-11</option>	<option value="2011">2011-12</option>	<option value="2012">2012-13</option>	<option value="2013">2013-14</option>	<option value="2014">2014-15</option>	<option value="2015">2015-16</option>	<option value="2016">2016-17</option>	<option value="2017">2017-18</option>	<option value="2018">2018-19</option>	<option value="2019">2019-20</option>	<option value="2020">2020-21</option>	<option value="2021">2021-22</option>	<option value="2022">2022-23</option>	<option value="2023">2023-24</option>	<option value="2024">2024-25</option>	<option value="2025">2025-26</option>	<option value="2026">2026-27</option></select>
+	   <label class="th_heading" style="text-align:right;padding-left:15px;">Quarter of Filing<span class="mandatory">*</span></label>
+	   </td>
+	   	
+    <td><select id="qrtr" name="qrtr" size="1" class="w100 valid">	<option value="" selected="selected">--Select--</option>	<option value="3">Q1</option>	<option value="4">Q2</option>	<option value="5">Q3</option>	<option value="6">Q4</option></select>
+	  <label class="th_heading" style="padding-left:15px;">Form Type<span class="mandatory">*</span></label> 
+	  </td>
+	 
+	   <td><select id="frmType" name="frmType" size="1" class="w100 valid">	<option value="" selected="selected">--Select--</option>	<option value="24Q">24Q</option>	<option value="26Q">26Q</option>	<option value="27Q">27Q</option>	<option value="27EQ">27EQ</option></select></td>
+	</tr>		
+	<tr>	
+	<td>&nbsp;</td> 
+	</tr>	
+	<tr>	
+	<td style="text-align:left;"><label class="th_heading">Statement Status<span class="mandatory">*</span></label></td>		
+	<td style="width: 242px;"><select id="status" name="status" size="1" style="width:178px;" class="valid">	<option value="" selected="selected">--Select--</option>	<option value="TBPR">Pending for Processing</option>	<option value="PR26">Processed for Form 26AS</option>	<option value="PRWD">Processed With Defaults</option>	<option value="PRND">Processed Without Defaults</option>	<option value="RJCT">Rejected</option>	<option value="CNCEL">Cancelled</option></select></td>
+	    	
+	<td><input id="statusClick" type="button" value="View Statement Status" class="button" style="margin:0px 0px 0px 0px;width:160px;"></td>	
+	</tr>	
+	</tbody></table> 
+	</td>		
+	</tr>		
+	</tbody></table>
+	</div><input type="hidden" name="statusFiled_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form><form id="tabContentForm" name="tabContentForm" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded">
+    <div style="clear:both"></div> 
+    
+    
+    <div class="margintop20" id="tabularContent" style="visibility: hidden; display:none">
+   
+		<h3 class="w990 margintop20">
+	 	<span id="finYearSelectedVal" style="display: none;"></span></h3>
+		<br>
+	
+ 		<div class="clear"></div>
+    	<div>
+        	<table id="stmtFiledStatusTab" style="display: none;"></table><div id="pagernav" style="display: none;"></div>
+      	</div>
+  		<br>
+  		<div>
+		</div>
+	</div>
+	
+	<div style="clear:both"></div> 
+   <div class="margintop20" id="tokentabularContent" style="visibility: hidden; display:none">   
+		<h3 id="tokenSelectedVal" class="w990 margintop20" style="display: none;">Statement Status for Token Number<span id="maskToken" style="margin-left:5px"></span></h3>
+		<br>
+	 	<div class="clear"></div>
+    	<div>
+        	<table id="tokenFiledStatusTab" style="display: none;"></table><div id="tokenpagernav" style="display: none;"></div>
+     	</div>
+	 <br>
+	</div>
+	<div style="clear:both"></div> 
+	<div class="margintop20" id="statustabularContent" style="visibility: hidden; display: none;">   
+			<h3 class="w990 margintop20">
+			 <span id="statusSelectedVal" style="">Details of statements filed in FY 2025-26 and Q3 with 'Processed Without Defaults' status for Form 27Q</span></h3>
+			<br>
+	 	<div class="clear"></div>
+    	<div>
+        	<div class="ui-jqgrid ui-widget ui-widget-content ui-corner-all" id="gbox_filedStatusTab" dir="ltr" style="width: 990px;"><div class="ui-widget-overlay jqgrid-overlay" id="lui_filedStatusTab"></div><div class="loading ui-state-default ui-state-active" id="load_filedStatusTab" style="display: none;">Loading...</div><div class="ui-jqgrid-view" id="gview_filedStatusTab" style="width: 990px;"><div class="ui-jqgrid-titlebar ui-widget-header ui-corner-top ui-helper-clearfix" style="display: none;"><a role="link" href="javascript:void(0)" class="ui-jqgrid-titlebar-close HeaderButton" style="right: 0px;"><span class="ui-icon ui-icon-circle-triangle-n"></span></a><span class="ui-jqgrid-title"></span></div><div class="ui-state-default ui-jqgrid-hdiv" style="width: 990px;"><div class="ui-jqgrid-hbox"><table class="ui-jqgrid-htable" style="width:990px" role="grid" aria-labelledby="gbox_filedStatusTab" cellspacing="0" cellpadding="0" border="0"><thead><tr class="ui-jqgrid-labels" role="rowheader"><th id="filedStatusTab_tokenno" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 126px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_tokenno" class="ui-jqgrid-sortable">Token Number<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_stmnttype" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 143px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_stmnttype" class="ui-jqgrid-sortable">Statement Type<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_finyear" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 118px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_finyear" class="ui-jqgrid-sortable">Financial Year<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_quarter" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 67px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_quarter" class="ui-jqgrid-sortable">Quarter<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_formtype" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 84px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_formtype" class="ui-jqgrid-sortable">Form Type<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_dtoffiling" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 126px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_dtoffiling" class="ui-jqgrid-sortable">Date of Filing<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_dtofprcng" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 135px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_dtofprcng" class="ui-jqgrid-sortable">Status As On Date<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_reason" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 151px;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_reason" class="ui-jqgrid-sortable">Remarks<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th><th id="filedStatusTab_remarks" role="columnheader" class="ui-state-default ui-th-column ui-th-ltr" style="width: 150px; display: none;"><span class="ui-jqgrid-resize ui-jqgrid-resize-ltr" style="cursor: col-resize;">&nbsp;</span><div id="jqgh_filedStatusTab_remarks" class="ui-jqgrid-sortable">Remarks<span class="s-ico" style="display:none"><span sort="asc" class="ui-grid-ico-sort ui-icon-asc ui-state-disabled ui-icon ui-icon-triangle-1-n ui-sort-ltr"></span><span sort="desc" class="ui-grid-ico-sort ui-icon-desc ui-state-disabled ui-icon ui-icon-triangle-1-s ui-sort-ltr"></span></span></div></th></tr></thead></table></div></div><div class="ui-jqgrid-bdiv" style="height: auto; width: 990px;"><div style="position:relative;"><div></div><table id="filedStatusTab" tabindex="1" cellspacing="0" cellpadding="0" border="0" role="grid" aria-multiselectable="false" aria-labelledby="gbox_filedStatusTab" class="ui-jqgrid-btable" style="width: 990px;"><tbody><tr class="jqgfirstrow" role="row" style="height:auto"><td role="gridcell" style="height:0px;width:126px;"></td><td role="gridcell" style="height:0px;width:143px;"></td><td role="gridcell" style="height:0px;width:118px;"></td><td role="gridcell" style="height:0px;width:67px;"></td><td role="gridcell" style="height:0px;width:84px;"></td><td role="gridcell" style="height:0px;width:126px;"></td><td role="gridcell" style="height:0px;width:135px;"></td><td role="gridcell" style="height:0px;width:151px;"></td><td role="gridcell" style="height:0px;width:150px;display:none;"></td></tr></tbody></table></div></div></div><div class="ui-jqgrid-resize-mark" id="rs_mfiledStatusTab">&nbsp;</div><div id="statuspagernav" class="ui-state-default ui-jqgrid-pager ui-corner-bottom" dir="ltr" style="width: 990px;"><div id="pg_statuspagernav" class="ui-pager-control" role="group"><table cellspacing="0" cellpadding="0" border="0" class="ui-pg-table" style="width:100%;table-layout:fixed;height:100%;" role="row"><tbody><tr><td id="statuspagernav_left" align="left"></td><td id="statuspagernav_center" align="center" style="white-space: pre; width: 222.922px;"><table cellspacing="0" cellpadding="0" border="0" style="table-layout:auto;" class="ui-pg-table"><tbody><tr><td id="first_statuspagernav" class="ui-pg-button ui-corner-all ui-state-disabled"><span class="ui-icon ui-icon-seek-first"></span></td><td id="prev_statuspagernav" class="ui-pg-button ui-corner-all ui-state-disabled"><span class="ui-icon ui-icon-seek-prev"></span></td><td class="ui-pg-button ui-state-disabled" style="width:4px;"><span class="ui-separator"></span></td><td dir="ltr">Page <input class="ui-pg-input" type="text" size="2" maxlength="7" value="0" role="textbox"> of <span id="sp_1_statuspagernav">1</span></td><td class="ui-pg-button ui-state-disabled" style="width:4px;"><span class="ui-separator"></span></td><td id="next_statuspagernav" class="ui-pg-button ui-corner-all ui-state-disabled"><span class="ui-icon ui-icon-seek-next"></span></td><td id="last_statuspagernav" class="ui-pg-button ui-corner-all ui-state-disabled"><span class="ui-icon ui-icon-seek-end"></span></td></tr></tbody></table></td><td id="statuspagernav_right" align="right"><div dir="ltr" style="text-align:right" class="ui-paging-info">No records to view</div></td></tr></tbody></table></div></div></div>
+     	</div>
+	 	<br>
+		</div><input type="hidden" name="tabContentForm_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form><form id="msgForm" name="msgForm" method="post" action="/app/ded/stmtstatus.xhtml" enctype="application/x-www-form-urlencoded">
+	<div id="listerrmsg" title="Rejection Reason" style="display: none">
+	<div class="clear"></div>
+			<span id="fillMsg"></span>
+	</div><input type="hidden" name="msgForm_SUBMIT" value="1"><input type="hidden" name="javax.faces.ViewState" id="javax.faces.ViewState" value="WXMV7n7qU81jwN3lgdOZOOLvnM2DfXSMXPQywerLxO2d+1pNdNE5IBGF/s+C74l34Wu+5XSqKABo8hwD7LjDEsrVn6wKUzviCvdWPYPfCGFEctdRZHpDL4c/hWi8jY3+BdxI7aKnUqTxgVRzVZ7pzGrIr1/l2MYxiZP0Aw=="></form>
+</div>
+
+
+
+<div data-additional-info="false" data-additional-logos="true" data-theme="Light" data-visitors-count="false" style="width:93%; height:auto; padding:24px 48px 48px 48px;             background:#202C6B; border-top:1px #505DA2 solid;             display:inline-flex; gap:64px;">
+
+    <div style="max-width:320px; display:inline-flex; flex-direction:column; gap:24px;">
+
+        <div style="display:flex; flex-direction:column; gap:12px;">
+            <img src="https://traces61downloads.tdscpc.gov.in/images/empam.png" width="150" height="90" alt="Logo">
+
+            <div style="color:white; font-size:16px; font-family:Noto Sans; font-weight:500;">
+                Follow Us On:
+            </div>
+
+            <div style="display:inline-flex; gap:16px;">
+                <a href="https://www.facebook.com/incometaxindiaofficial">
+                    <img src="https://traces61downloads.tdscpc.gov.in/images/Facebook_Logo_Secondary.png" width="20" height="20" alt="fb">
+                </a>
+
+                <a href="https://www.instagram.com/incometaxindia.official">
+                    <img src="https://traces61downloads.tdscpc.gov.in/images/Instagram_Glyph_White 1.png" width="20" height="20" alt="insta">
+                </a>
+
+                <a href="https://x.com/IncomeTaxIndia">
+                    <img src="https://traces61downloads.tdscpc.gov.in/images/logo-white.png" width="20" height="14" alt="twitter">
+                </a>
+
+                <a href="https://www.youtube.com/@incometaxindiaofficial">
+                    <img src="https://traces61downloads.tdscpc.gov.in/images/yt_icon_mono_dark.png" width="20" height="20" alt="youtube">
+                </a>
+
+                <a href="https://in.linkedin.com/company/income-tax-india-official">
+                    <img src="https://traces61downloads.tdscpc.gov.in/images/In-White-128@2x.png" width="20" height="20" alt="linkedin">
+                </a>
+            </div>
+        </div>
+
+        <div style="font-size:12px; font-family:Noto Sans; color:#DFE0E2; font-style:italic;">
+            Last reviewed and updated on : 01-April-2026
+        </div>
+
+       
+    </div>
+
+    <div style="flex:1; display:flex; gap:48px;">
+
+        <div style="flex:1; display:flex; flex-direction:column; gap:24px;">
+            <div style="color:white; font-size:16px; font-family:Noto Sans; font-weight:500;">
+                About Us
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+                <a href="https://traces.tdscpc.gov.in/aboutPortal" style="color:white;">About the Portal</a>
+                <a href="https://www.incometaxindia.gov.in/right-to-information" style="color:white;">Right to Information</a>
+                <a href="https://www.incometaxindia.gov.in/documents/d/guest/organization-chart" style="color:white;">Organization &amp; Functions</a>
+                <a href="https://traces.tdscpc.gov.in/mission" style="color:white;">Mission, Vision and Value</a>
+                <a href="https://incometaxindia.gov.in/history-of-direct-taxation" style="color:white;">History of Direct Taxation</a>
+                <a href="https://incometaxindia.gov.in/who-we-are" title="Who We Are" style="color:white">Who We Are</a>
+                
+                <a href="https://www.incometaxindia.gov.in/documents/taxpayer-charter.pdf" target="_blank" style="color:white;">Taxpayer's Charter</a>
+            </div>
+        </div>
+
+        <!-- Contact Us -->
+        <div style="flex:1; display:flex; flex-direction:column; gap:24px;">
+            <div style="color:white; font-size:16px; font-weight:500;">Contact Us</div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+                <a href="https://traces.tdscpc.gov.in/contactus" style="color:white;">Helpdesk Numbers</a>
+                <a href="https://traces.tdscpc.gov.in//learnWithUs/faqs" style="color:white;">Help</a>
+            </div>
+        </div>
+
+        <!-- Using the Portal -->
+        <div style="flex:1; display:flex; flex-direction:column; gap:24px;">
+            <div style="color:white; font-size:16px; font-weight:500;white-space:nowrap">Using the Portal</div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+                <a href="https://traces.tdscpc.gov.in/BrowserSupport" style="color:white;">Browser Support</a>
+            </div>
+        </div>
+
+        <!-- Related Sites -->
+        <div style="flex:1; display:flex; flex-direction:column; gap:24px;">
+            <div style="color:white; font-size:16px; font-weight:500;">Related Sites</div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+                <a href="https://www.india.gov.in/" style="color:white;">National Portal of India</a>
+                <a href="https://www.incometax.gov.in/iec/foportal/" style="color:white;">e-Filing</a>
+                <a href="https://tinpan.proteantech.in/" style="color:white;">Protean (previously NSDL)</a>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+
+
+<div style="width:93%; background:#202C6B; border-top:1px #505DA2 solid;             padding:16px 48px;  gap:48px;display: inline-flex;">
+
+    <div style="max-width:350px;flex-wrap:wrap; gap:14px;flex-direction:column; white-space:nowrap;">
+        <a href="https://traces.tdscpc.gov.in/websitePolicies" style="color:white;">Website Policies</a>
+        <span style="color:white;">•</span>
+        <a href="https://traces.tdscpc.gov.in/sitemap" style="color:white;">Sitemap</a>
+        <span style="color:white;">•</span>
+        <a href="https://traces.tdscpc.gov.in/websitePolicies" style="color:white;">Terms &amp; Conditions</a>
+    </div> 
+
+   <!--  <div style="flex:1; display:flex; flex-direction:column; gap:8px;">
+        <div style="color:white; font-size:12px;">
+            This site is best viewed in 1366x768 resolution with latest versions of Chrome, Firefox, Safari &amp; Microsoft Edge
+        </div>
+        <div style="color:white; font-size:12px;">
+            © 2016 - Copyright Income Tax Department, Government of India. All Rights Reserved.
+        </div>
+    </div> -->
+    <div style="flex: 1 1 0; flex-direction: column; justify-content: flex-start; align-items: flex-start; gap: 8px; display: inline-flex;">
+<div style="align-self: stretch; white-space:nowrap;color: var(--Text-Alternative, white); font-size: 14px; font-family: Noto Sans; font-weight: 500; line-height: 21px; letter-spacing: 0.12px; word-wrap: break-word">This site is best viewed in 1366x768 resolution with latest version of Chrome, Firefox, Safari &amp; Microsoft Edge</div>
+<div style="align-self: stretch;white-space:nowrap; color: var(--Text-Alternative, white); font-size: 14px; font-family: Noto Sans; font-weight: 500; line-height: 21px; letter-spacing: 0.12px; word-wrap: break-word">© 2016 - Copyright Income Tax Department, Ministry of Finance, Government of India. All Rights Reserved.</div>
+</div>
+
+</div>
+	<div id="helpRemoteId" title="Help" style="display: none">Loading...</div>
+		
+</div><input type="hidden" id="ButtonProceed" name="ButtonProceed" value="Proceed"><input type="hidden" id="ButtonCancel" name="ButtonCancel" value="Cancel"><input type="hidden" id="ButtonOK" name="ButtonOK" value="OK"><input type="hidden" id="ButtonClose" name="ButtonClose" value="Close"><input type="hidden" id="ButtonYes" name="ButtonYes" value="Yes"><input type="hidden" id="ButtonNo" name="ButtonNo" value="No"><input type="hidden" id="ButtonAddChallan" name="ButtonAddChallan" value="Add Challan"><input type="hidden" id="ButtonSave" name="ButtonSave" value="Save"><input type="hidden" id="Proceed" name="Proceed" value="Proceed"><input type="hidden" id="Cancel" name="Cancel" value="Cancel"><input type="hidden" id="OK" name="OK" value="OK">
+<script type="text/javascript"><!--
+
+var g_ContextPath = '/app';
+var g_PageHelper = "defaulthelp.html";
+
+//--></script>
+<script type="text/javascript" src="https://traces61downloads.tdscpc.gov.in/js/jquery.min.static1.js"><!--
+
+//--></script>
+<script type="text/javascript" src="https://traces61downloads.tdscpc.gov.in/js/common.min2.js"><!--
+
+//--></script>
+<script type="text/javascript" src="https://traces61downloads.tdscpc.gov.in/js/app.min.js"><!--
+
+//--></script>
+<script type="text/javascript" src="https://traces61downloads.tdscpc.gov.in/js/jquery.min.app.js"><!--
+
+//--></script>
+<script src="https://traces61downloads.tdscpc.gov.in/js/jqgrid.min1.js" type="text/javascript"><!--
+
+//--></script>
+   <script type="text/javascript"><!--
+
+   g_PageHelper="help-stat2.html";
+  $(document).ready( function() 
+	{ 
+	showSearchOption1();
+		$("#clickGo").click(function()
+		{
+			$("#message").text("");	
+			$("#stmtFiledStatus").validate(
+			{
+				onfocusout : function(element,event) {},
+				onkeyup : function(element,event) {},
+				onclick : function(element,event) {},
+				errorLabelContainer : $("#err_Summary"),
+				rules : {
+				'financialYear' : {required : true},
+				'quarter' : {required : true},
+				'formType' : {required : true}
+				},
+				messages : {
+				'financialYear' : { required : "Financial Year is Mandatory"},
+				'quarter' : { required : "Quarter is Mandatory"},
+				'formType' : { required : "Form Type is Mandatory"}
+				}
+			}); 
+
+			if ($("#stmtFiledStatus").valid()) {			
+				getStmtStatus();
+				document.getElementById("tokentabularContent").style.visibility="hidden";
+  				document.getElementById("tokentabularContent").style.display="none";
+  				document.getElementById("tokenNo").value="";
+  				document.getElementById("statustabularContent").style.visibility="hidden";
+  				document.getElementById("statustabularContent").style.display="none";
+  				document.getElementById("finYear").value="";
+  				document.getElementById("qrtr").value="";
+  				document.getElementById("frmType").value="";
+  				document.getElementById("status").value="";
+			}
+		}); 
+		
+		$("#tokenStatus").click(function()
+		{
+			$("#message").text("");
+			$("#tokenFiledStatus").validate(
+			{
+				onfocusout : function(element,event) {},
+				onkeyup : function(element,event) {},
+				onclick : function(element,event) {},
+				errorLabelContainer : $("#err_Summary"),
+				rules : {
+				'tokenNo' : {required : true, digits : true, minlength:15}
+				},
+				messages : {
+				'tokenNo' : {required: "Token Number is mandatory",digits : "Token Number / PRN is a numerical field. Please ensure you enter only numerals", minlength : "Invalid Token Number"}
+				}
+			}); 
+
+			if ($("#tokenFiledStatus").valid()) {			
+				getTokenStatus();
+				document.getElementById("tabularContent").style.visibility="hidden";
+  				document.getElementById("tabularContent").style.display="none";
+  				document.getElementById("financialYear").value="";
+  				document.getElementById("quarter").value="";
+  				document.getElementById("formType").value="";
+  				document.getElementById("tokenNo").value="";
+  				document.getElementById("statustabularContent").style.visibility="hidden";
+  				document.getElementById("statustabularContent").style.display="none";
+  				document.getElementById("finYear").value="";
+  				document.getElementById("qrtr").value="";
+  				document.getElementById("frmType").value="";
+  				document.getElementById("status").value="";
+			}
+		}); 
+		
+		$("#statusClick").click(function()
+		{
+			$("#message").text("");	
+			$("#statusFiled").validate(
+			{
+				onfocusout : function(element,event) {},
+				onkeyup : function(element,event) {},
+				onclick : function(element,event) {},
+				errorLabelContainer : $("#err_Summary"),
+				rules : {
+				'finYear' : {required : true},
+				'qrtr' : {required : true},
+				'frmType' : {required : true},
+				'status' : {required : true}
+				},
+				messages : {
+				'finYear' : { required : "Financial Year of Filing is Mandatory"},
+				'qrtr' : { required : "Quarter of Filing is Mandatory"},
+				'frmType' : { required : "Form Type is Mandatory"},
+				'status' : { required : "Statement Status is mandatory"}
+				}
+			}); 
+
+			if ($("#statusFiled").valid()) {
+				getStatusStmt();
+				document.getElementById("tokentabularContent").style.visibility="hidden";
+  				document.getElementById("tokentabularContent").style.display="none";
+  				document.getElementById("tokenNo").value="";
+  				document.getElementById("tabularContent").style.visibility="hidden";
+  				document.getElementById("tabularContent").style.display="none";
+  				document.getElementById("financialYear").value="";
+  				document.getElementById("quarter").value="";
+  				document.getElementById("formType").value="";
+			}
+		}); 
+	});    
+
+	function getStmtStatus()
+	{
+    var urlGetList = "/app/ded/srv/DedStmtStatusServlet";
+	var finYear = document.getElementById("financialYear");	
+    var finYearSelectedText = finYear.options[finYear.selectedIndex].text;
+    var quarter = document.getElementById("quarter");	
+    var quarterSelectedText = quarter.options[quarter.selectedIndex].text; 
+    var formType = document.stmtFiledStatus.formType.value;
+  $("#finYearSelectedVal").html("Status for "+quarterSelectedText+" "+ "of FY "+finYearSelectedText+" "+ "for Form "+formType);
+
+	requestParam = "financialYear=" + document.stmtFiledStatus.financialYear.value+ 
+	"&quarter="+ document.stmtFiledStatus.quarter.value+"&formType="+ formType+"&reqType="+1;
+
+  jQuery("#stmtFiledStatusTab").jqGrid(
+	{ 	
+	  url : urlGetList+ "?" + requestParam,
+	 mtype:'POST',
+		 datatype: 'json',
+		 rowNum:10, 
+		jsonReader: { repeatitems : false, root: "rows" ,
+	total:"totalpages", records: "rowCount", page: "page"},
+    loadError :  function(jxXHR, textStatus, errorThrown) 
+				                 {  
+				                   ajaxSessionCheck(jxXHR.status);
+				                 errorInGettingDetails(textStatus, errorThrown);},    
+	pager: '#pagernav',  viewrecords:true, pgbuttons : true,  
+	height: 'auto',width:990,	
+  	colNames:['Token Number', 'Statement Type','Financial Year','Quarter',
+  	 'Form Type', 'Date of Filing', 'Status','Status As On Date','Remarks','Remarks'],
+  	colModel:[
+  		  {name:'tokenno',index:'tokenno', width:130, align:"center", sorttype:"string",sortable: false},
+  		  {name:'stmnttype',index:'stmnttype', width:120, align:"center", sorttype:"string",sortable: false},
+  		  {name:'finyear', index:'finyear', width:100, align:"center", sorttype:"string",sortable: false},
+  		  {name:'quarter',index:'quarter', width:80, align:"center", sorttype:"string",sortable: false},
+  		  {name:'formtype',index:'formtype', width:100, align:"center", sorttype:"string",sortable: false},
+  		  {name:'dtoffiling',index:'dtoffiling', width:120, align:"center", sorttype:"date",sortable: false},
+		  {name:'status',index:'status', width:180, align:"center", sorttype:"string",sortable: false},
+  		  {name:'dtofprcng',index:'dtofprcng', width:120, align:"center", sorttype:"date",sortable: false},
+  		  {name:'reason',index:'reason', width:180, align:"center", sorttype:"string",sortable: false},
+  		  {name:'remarks',index:'remarks',  width:0, hidden:true}
+  		] ,
+  		onCellSelect : function(row,cell){
+        var ret = jQuery("#stmtFiledStatusTab").jqGrid('getRowData',row);
+			if(cell==8 && ret.status=="Rejected" && ret.reason!=""){					
+				 showRjctMsgs(row,1);}
+		},
+  		loadComplete: function () {  
+		    if(jQuery("#stmtFiledStatusTab").getDataIDs().length==0)
+   				{
+   				 document.getElementById("tabularContent").style.visibility="hidden";
+  				 document.getElementById("tabularContent").style.display="none";  
+  				 //Changes as per SR40344
+  				 $("#message").text("No Data Available. Please check after 3 working days from the date of filing of the statement  at TIN-FC");		  					 	
+   		         }
+  		         else
+  		         {  
+  		         $("#message").text("");	
+  				 document.getElementById("tabularContent").style.visibility="visible";
+  				 document.getElementById("tabularContent").style.display="inline";
+    	         }
+    	         
+    	         var length=jQuery("#stmtFiledStatusTab").jqGrid('getGridParam','records');
+          		 for(var i=1;length>=i;i++){
+			 	 var rowdata = jQuery("#stmtFiledStatusTab").jqGrid('getRowData', i);
+			 	 var content = $('#stmtFiledStatusTab').getCell(i, 'status');
+			 	 var reason = $('#stmtFiledStatusTab').getCell(i, 'reason');
+			 	 
+			 	 if(content!="Pending for Processing" && reason!=""){
+			 	  	jQuery("#stmtFiledStatusTab").setCell(i,'reason','',{cursor: 'pointer'});
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'reason','',{color: '#006697'});
+			 	 }
+
+				 if(content=="Processed For 26AS")
+				 {
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'status','',{background: '#F1F09F'});
+				 }
+				 else if(content=="Processed With Defaults")
+				 {	
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'status','',{background: '#F7B5B7'});
+				 }
+				 else if(content=="Processed Without Defaults")
+				 {
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'status','',{background: '#B2F19D'});
+				 }
+				 //CR414-Added for Cancelled Statement Status
+				 else if(content=="Cancelled")
+				 {
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'status','',{background: '#D3D3D3'});
+				 }
+				 
+				 else if(content=="REJECTED" || content=="Rejected")
+				 {
+				 	jQuery("#stmtFiledStatusTab").setCell(i,'status','',{color: 'Red'});
+				 }
+        		}
+    		 }  
+        }); 
+        
+        $("#tabularContent").show();
+        $("#stmtFiledStatusTab").show();
+	    	$("#finYearSelectedVal").show();
+	    	$("#pagernav").show();
+	    	
+		jQuery("#stmtFiledStatusTab").jqGrid('setGridParam',{url:urlGetList + "?" + requestParam, 
+		datatype: 'json', mtype:'POST'}).trigger("reloadGrid",[{page:1}]);
+	}	 
+
+	function errorInGettingDetails(textStatus, errorThrown) {	
+		$('#tabularContent').hide();
+		 document.getElementById("tabularContent").style.visibility="hidden";
+		$("#message").text("System has encountered some technical problem. Please try after some time");	
+	}
+	
+	function getTokenStatus()
+	{
+    var urlGetList = "/app/ded/srv/DedStmtStatusServlet";
+	var tokenNo = document.tokenFiledStatus.tokenNo.value;	
+
+	requestParam = "tokenNo=" + document.tokenFiledStatus.tokenNo.value+"&reqType="+2;
+
+  jQuery("#tokenFiledStatusTab").jqGrid(
+	{ 
+	 	url : urlGetList+ "?" + requestParam,
+		mtype:'POST',
+		datatype: 'json',
+		rowNum:10, 
+		jsonReader: { repeatitems : false,
+		root: function (dedData) {var rows=getmaskToken(dedData); return rows; },
+		total:"totalpages", 
+		records: "rowCount", page: "page"},
+   		loadError :  function(jxXHR, textStatus, errorThrown) 
+				                 {  
+				                   ajaxSessionCheck(jxXHR.status);
+				                 errorInGettingTokenDetails(textStatus, errorThrown);},    
+		pager: '#tokenpagernav',  viewrecords:true, pgbuttons : true,  
+		height: 'auto',width:990,	
+  		colNames:['Statement Type','Financial Year','Quarter', 'Form Type',
+  		'Date of Filing','Status', 'Status As On Date','Remarks','Remarks'],
+  		colModel:[
+  		  {name:'stmnttype',index:'stmnttype', width:170, align:"center", sorttype:"string",sortable: false},
+  		  {name:'finyear', index:'finyear', width:140, align:"center", sorttype:"string",sortable: false},
+  		  {name:'quarter',index:'quarter', width:80, align:"center", sorttype:"string",sortable: false},
+  		  {name:'formtype',index:'formtype', width:100, align:"center", sorttype:"string",sortable: false},
+  		  {name:'dtoffiling',index:'dtoffiling', width:120, align:"center", sorttype:"date",sortable: false},
+		  {name:'status',index:'status', width:190, align:"center", sorttype:"string",sortable: false},
+  		  {name:'dtofprcng',index:'dtofprcng', width:150, align:"center", sorttype:"date",sortable: false},
+  		  {name:'reason',index:'reason', width:180, align:"center", sorttype:"string",sortable: false},
+  		  {name:'remarks',index:'remarks',  width:0, hidden:true}	
+  		] ,
+  		onCellSelect : function(row,cell){
+        var ret = jQuery("#tokenFiledStatusTab").jqGrid('getRowData',row);
+			if(cell==7 && ret.status=="Rejected" && ret.reason!=""){					
+				 showRjctMsgs(row,2);}
+		},
+  		loadComplete: function () {  
+	      if(jQuery("#tokenFiledStatusTab").getDataIDs().length==0)
+   				{
+   				 document.getElementById("tokentabularContent").style.visibility="hidden";
+  				 document.getElementById("tokentabularContent").style.display="none";  
+  				 //Changes as per SR40344 
+  				 $("#message").text("No Data Available. Please check after 3 working days from the date of filing of the statement  at TIN-FC");		  					 	
+   		         }
+  		         else
+  		         {  
+  		         $("#message").text("");	
+  				 document.getElementById("tokentabularContent").style.visibility="visible";
+  				 document.getElementById("tokentabularContent").style.display="inline";
+    	         }
+    	         
+    	         var length=jQuery("#tokenFiledStatusTab").jqGrid('getGridParam','records');
+          		 for(var i=1;length>=i;i++){
+			 	 var rowdata = jQuery("#tokenFiledStatusTab").jqGrid('getRowData', i);
+			 	 var content = $('#tokenFiledStatusTab').getCell(i, 'status');
+			 	 var reason = $('#tokenFiledStatusTab').getCell(i, 'reason');
+			 	  
+			 	 if(content!="Pending for Processing" && reason!=""){
+			 	 	jQuery("#tokenFiledStatusTab").setCell(i,'reason','',{cursor: 'pointer'});
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'reason','',{color: '#006697'}); 
+			 	 }
+				 				 				
+				 if(content=="Processed For 26AS")
+				 {
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'status','',{background: '#F1F09F'});
+				 }
+				 else if(content=="Processed With Defaults")
+				 {	
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'status','',{background: '#F7B5B7'});
+				 }
+				 else if(content=="Processed Without Defaults")
+				 {
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'status','',{background: '#B2F19D'});
+				 }
+				 //CR414-Added for Cancelled Statement Status
+				 else if(content=="Cancelled")
+				 {
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'status','',{background: '#D3D3D3'});
+				 }
+				 
+				 else if(content=="REJECTED" || content=="Rejected")
+				 {
+				 	jQuery("#tokenFiledStatusTab").setCell(i,'status','',{color: 'Red'});
+				 }
+        		} 
+    		 }  
+        }); 
+        $("#tokenFiledStatusTab").show();
+	    	$("#tokenSelectedVal").show();
+	    	$("#tokenpagernav").show();
+	    	$("#tokentabularContent").show();
+        
+		jQuery("#tokenFiledStatusTab").jqGrid('setGridParam',{url:urlGetList + "?" + requestParam, 
+		datatype: 'json', mtype:'POST'}).trigger("reloadGrid",[{page:1}]);
+	}	 
+	
+	function errorInGettingTokenDetails(textStatus, errorThrown) {	
+		$('#tokentabularContent').hide();
+		 document.getElementById("tokentabularContent").style.visibility="hidden";
+		$("#message").text("System has encountered some technical problem. Please try after some time");	
+	}
+/*      function createReq(){
+		var	fy=document.stmtFiledStatus.financialYear.value;
+		var qr=document.stmtFiledStatus.quarter.value;
+		var ft=document.stmtFiledStatus.formType.value;
+		var dt='1';
+		if( fy != "") {	
+		window.location.href = g_ContextPath + "/ded/downloadreq.xhtml?fy=" +fy+ "&qr=" +qr+ "&ft="
+				+ft+"&dt="+dt;
+					}
+			
+		return false;
+		} */	
+		function getmaskToken(dedData)
+   		{
+		   	var token=dedData.tokenno;
+   	 		$("#maskToken").text(token);
+   	 		return dedData.rows;
+	    } 	
+	    
+	function getStatusStmt()
+	{
+   	var urlGetList = "/app/ded/srv/DedStmtStatusServlet";
+	var finYear = document.getElementById("finYear");	
+    var finYearSelectedText = finYear.options[finYear.selectedIndex].text;
+    var quarter = document.getElementById("qrtr");	
+    var quarterSelectedText = quarter.options[quarter.selectedIndex].text; 
+    var formType = document.statusFiled.frmType.value;
+    var status = document.getElementById("status");
+    var statusText = status.options[status.selectedIndex].text;
+	$("#statusSelectedVal").html("Details of statements filed in FY "+finYearSelectedText+" and "+quarterSelectedText+" with '"+statusText+"' status" +" for Form "+formType);
+	requestParam = "financialYear=" + document.statusFiled.finYear.value+ 
+	"&quarter="+ document.statusFiled.qrtr.value+"&formType="+ formType+"&status="+ 
+	document.statusFiled.status.value+"&reqType="+3;
+
+	jQuery("#filedStatusTab").jqGrid(
+	{ 	
+	url : urlGetList+ "?" + requestParam,
+	mtype:'POST',
+	datatype: 'json',
+	rowNum:10, 
+	jsonReader: { repeatitems : false, root: "rows" ,
+	total:"totalpages", records: "rowCount", page: "page"},
+    loadError :  function(jxXHR, textStatus, errorThrown) 
+				                 {  
+				                   ajaxSessionCheck(jxXHR.status);
+				                 errorInGettingStatusDetails(textStatus, errorThrown);},    
+	pager: '#statuspagernav',  viewrecords:true, pgbuttons : true,  
+	height: 'auto',width:990,
+  	colNames:['Token Number','Statement Type','Financial Year','Quarter', 
+  	'Form Type', 'Date of Filing','Status As On Date','Remarks','Remarks'],
+  	colModel:[
+  		  {name:'tokenno',index:'tokenno', width:150, align:"center", sorttype:"string",sortable: false},
+  		  {name:'stmnttype',index:'stmnttype', width:170, align:"center", sorttype:"string",sortable: false},
+  		  {name:'finyear', index:'finyear', width:140, align:"center", sorttype:"string",sortable: false},
+  		  {name:'quarter',index:'quarter', width:80, align:"center", sorttype:"string",sortable: false},
+  		  {name:'formtype',index:'formtype', width:100, align:"center", sorttype:"string",sortable: false},
+  		  {name:'dtoffiling',index:'dtoffiling', width:150, align:"center", sorttype:"date",sortable: false},
+  		  {name:'dtofprcng',index:'dtofprcng', width:160, align:"center", sorttype:"date",sortable: false},
+  		  {name:'reason',index:'reason', width:180, align:"center", sorttype:"string",sortable: false},
+  		  {name:'remarks',index:'remarks',  width:0, hidden:true}  		  
+  		] ,
+  		onCellSelect : function(row,cell){
+        var ret = jQuery("#filedStatusTab").jqGrid('getRowData',row);
+			if(cell==7 && statusText=="Rejected" && ret.reason!=""){					
+				 showRjctMsgs(row,3);}
+		},
+  		loadComplete: function () {  
+	      if(jQuery("#filedStatusTab").getDataIDs().length==0)
+   				{
+   				 document.getElementById("statustabularContent").style.visibility="hidden";
+  				 document.getElementById("statustabularContent").style.display="none";  
+  				 //Changes as per SR40344
+  				 $("#message").text("No Data Available. Please check after 3 working days from the date of filing of the statement  at TIN-FC");		  					 	
+   		         }
+  		         else
+  		         {  
+  		         $("#message").text("");	
+  				 document.getElementById("statustabularContent").style.visibility="visible";
+  				 document.getElementById("statustabularContent").style.display="inline";
+    	         }
+    	         
+    	         var length=jQuery("#filedStatusTab").jqGrid('getGridParam','records');
+          		 for(var i=1;length>=i;i++){
+			 	 var rowdata = jQuery("#filedStatusTab").jqGrid('getRowData', i);
+			 	 var reason = $('#filedStatusTab').getCell(i, 'reason');
+			 	 
+			 	 if(statusText!="Pending for Processing" && reason!=""){
+			 	 	jQuery("#filedStatusTab").setCell(i,'reason','',{cursor: 'pointer'});
+				 	jQuery("#filedStatusTab").setCell(i,'reason','',{color: '#006697'});
+			 	 }
+				 
+        		}
+    		 }  
+        }); 
+        $("#statustabularContent").show();
+	    	$("#statusSelectedVal").show();
+	    	$("#filedStatusTab").show();
+	    	$("#statuspagernav").show();
+		jQuery("#filedStatusTab").jqGrid('setGridParam',{url:urlGetList + "?" + requestParam, 
+		datatype: 'json', mtype:'POST'}).trigger("reloadGrid",[{page:1}]);
+	}	 
+	  
+	 function errorInGettingStatusDetails(textStatus, errorThrown) {	
+		$('#statustabularContent').hide();
+		 document.getElementById("statustabularContent").style.visibility="hidden";
+		$("#message").text("System has encountered some technical problem. Please try after some time");	
+	} 
+	    
+	function showRjctMsgs(rwId,id){
+	   if(id==1){
+	   var data = jQuery("#stmtFiledStatusTab").jqGrid('getRowData', rwId);}
+	   else if(id==2){
+	   var data = jQuery("#tokenFiledStatusTab").jqGrid('getRowData', rwId);}
+	   else if(id==3){
+	   var data = jQuery("#filedStatusTab").jqGrid('getRowData', rwId);}
+	   var param='errIds='+data.remarks;
+	     var url = "/app/ded/srv/DedStmtStatusServlet?reqType=5";
+			$.ajax({
+			type: 'POST',
+			url : url,
+			data :param,
+			success: dispalyFailMsgs,
+			error : function(jxXHR, textStatus, errorThrown) {
+			errorInGettingRjctDetails(jxXHR.responseText);
+			},
+			cache: false});	
+  }
+  function dispalyFailMsgs(text){
+       $('#listerrmsg').dialog({
+	 	width: 450,height:250,modal: true,bgiframe: true, 
+		show:"blind"
+     	});
+	$("#fillMsg").html(text[0].failMsg);
+  }
+  
+  function errorInGettingRjctDetails(textStatus, errorThrown) {	
+		$("#message").text("System has encountered some technical problem. Please try after some time");	
+	}    
+	    
+	    function showSearchOption1()
+	    {
+	    	g_ClearErrorMessage();
+	    	document.getElementById("search2").checked = false;
+	    	document.getElementById("search3").checked = false;
+	    	document.getElementById("search4").checked = false;
+	    	$("#stmtFiledStatus").show();
+	    	$("#tokenFiledStatus").hide();
+	    	$("#statusFiled").hide();
+	    	
+	    	$("#tokenFiledStatusTab").hide();
+	    	$("#tokenSelectedVal").hide();
+	    	$("#tokenpagernav").hide();
+	    	$("#tokentabularContent").hide();
+	    	
+	    	$("#statustabularContent").hide();
+	    	$("#statusSelectedVal").hide();
+	    	$("#filedStatusTab").hide();
+	    	$("#statuspagernav").hide();
+	    	$("#message").text("");
+	    	
+	    	document.getElementById("financialYear").value="";
+  			document.getElementById("quarter").value="";
+  			document.getElementById("formType").value="";
+  				
+	    	
+	    }
+	    function showSearchOption2()
+	    {
+	    g_ClearErrorMessage();
+	    	document.getElementById("search1").checked = false;
+	    	document.getElementById("search3").checked = false;
+	    	document.getElementById("search4").checked = false;
+	    	$("#stmtFiledStatus").hide();
+	    	$("#tokenFiledStatus").show();
+	    	$("#statusFiled").hide();
+	    	
+	    	$("#stmtFiledStatusTab").hide();
+	    	$("#finYearSelectedVal").hide();
+	    	$("#pagernav").hide();
+	    	$("#tabularContent").hide();
+	    	
+	    	$("#statustabularContent").hide();
+	    	$("#statusSelectedVal").hide();
+	    	$("#filedStatusTab").hide();
+	    	$("#statuspagernav").hide();
+	    	$("#message").text("");
+	    	
+	    	document.getElementById("tokenNo").value="";
+	    	
+	    	
+	    }
+	    function showSearchOption3()
+	    {
+	    g_ClearErrorMessage();
+	    	document.getElementById("search1").checked = false;
+	    	document.getElementById("search2").checked = false;
+	    	document.getElementById("search4").checked = false;
+	    	$("#stmtFiledStatus").hide();
+	    	$("#tokenFiledStatus").hide();
+	    	$("#statusFiled").show();
+	    	
+	    	$("#stmtFiledStatusTab").hide();
+	    	$("#finYearSelectedVal").hide();
+	    	$("#pagernav").hide();
+	    	$("#tabularContent").hide();
+	    	
+	    	$("#tokenFiledStatusTab").hide();
+	    	$("#tokenSelectedVal").hide();
+	    	$("#tokenpagernav").hide();
+	    	$("#tokentabularContent").hide();
+	    	$("#message").text("");
+	    	
+	    	document.getElementById("finYear").value="";
+  			document.getElementById("qrtr").value="";
+  			document.getElementById("frmType").value="";
+  			document.getElementById("status").value="";
+	    	
+	    	
+	    }
+	    function showSearchOption4()
+	    {
+	    	
+	    	window.location.href = g_ContextPath +  "/ded/prevstmtstatus.xhtml";
+	    }
+	    
+
+//--></script>
+
+	<script type="text/javascript"><!--
+
+	var path = "/"+ "en" + "/notes/";
+	$(document).ready( function() {
+		$.idleTimer(5*60*1000);
+		autocomplete("/app/srv/SearchServlet?");
+	})
+	$('#pagehelp').click(function(){
+		$('#helpRemoteId').dialog({
+			bigframe: true,show:"blind",width:750,height:550,modal: true, title: "Help",
+	        open: function () {
+	        	$(this).load( path + g_PageHelper);
+	         },
+	         buttons: [{
+	           text: document.getElementById("ButtonCancel").value,
+	           click: function () {  $(this).dialog("close");
+	         }
+	       }]
+ 		});
+ 		return false;
+	});
+	
+	
+//--></script>
+<div tabindex="-1" role="dialog" class="ui-dialog ui-corner-all ui-widget ui-widget-content ui-front ui-dialog-buttons" aria-describedby="sessionTimeoutWarning" aria-labelledby="ui-id-1" style="display: none;"><div class="ui-dialog-titlebar ui-corner-all ui-widget-header ui-helper-clearfix"><span id="ui-id-1" class="ui-dialog-title">Session Expiration Warning</span><button type="button" class="ui-button ui-corner-all ui-widget ui-button-icon-only ui-dialog-titlebar-close" title="Close"><span class="ui-button-icon ui-icon ui-icon-closethick"></span><span class="ui-button-icon-space"> </span>Close</button></div><div id="sessionTimeoutWarning" style="" class="ui-dialog-content ui-widget-content">
+		<div id="subcontent">
+		<p>Time left for session to expire (in seconds):  <span id="sessionTimeoutCountdown"></span></p>
+		<p><br>
+		Click OK to continue your session.
+		</p>		
+		</div>
+	</div><div class="ui-dialog-buttonpane ui-widget-content ui-helper-clearfix"><div class="ui-dialog-buttonset"><button type="button" class="ui-button ui-corner-all ui-widget">OK</button></div></div></div></body></html>

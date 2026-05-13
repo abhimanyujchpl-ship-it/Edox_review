@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { CircleUserRound, LogOut, Mail, Menu, Phone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -43,6 +43,7 @@ type ModuleShellProps = {
   primaryItems: PrimaryNavItem[];
   moduleOptions: ModuleOption[];
   showCompanySelector?: boolean;
+  headerAddon?: ReactNode;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
@@ -101,7 +102,8 @@ export default function ModuleShell({
   appIcon: AppIcon,
   primaryItems,
   moduleOptions,
-  showCompanySelector = false
+  showCompanySelector = false,
+  headerAddon = null
 }: ModuleShellProps) {
   const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
@@ -423,6 +425,7 @@ export default function ModuleShell({
           <div className="text-xs text-slate-500">{appTitle}</div>
 
           <div className="ml-auto flex items-center gap-2">
+            {headerAddon}
             {showCompanySelector && (
               <select
                 value={selectedCompanyId ?? ""}

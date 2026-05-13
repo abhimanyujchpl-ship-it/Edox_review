@@ -202,13 +202,13 @@ function decorate(record) {
   };
 }
 
-export async function listRent() {
-  const rows = await listRentRecords();
+export async function listRent(entityId) {
+  const rows = await listRentRecords(entityId);
   return rows.map(decorate);
 }
 
-export async function getRentById(id) {
-  const row = await findRentRecordById(id);
+export async function getRentById(id, entityId) {
+  const row = await findRentRecordById(id, entityId);
   if (!row) {
     const err = new Error("Rent record not found");
     err.status = 404;
@@ -217,14 +217,14 @@ export async function getRentById(id) {
   return decorate(row);
 }
 
-export async function createRent(input) {
+export async function createRent(input, entityId) {
   const normalized = normalizeRecordInput(input, { partial: false });
-  const created = await createRentRecord(normalized);
+  const created = await createRentRecord(normalized, entityId);
   return decorate(created);
 }
 
-export async function updateRent(id, patch) {
-  const existing = await findRentRecordById(id);
+export async function updateRent(id, patch, entityId) {
+  const existing = await findRentRecordById(id, entityId);
   if (!existing) {
     const err = new Error("Rent record not found");
     err.status = 404;
@@ -232,12 +232,12 @@ export async function updateRent(id, patch) {
   }
 
   const normalizedPatch = normalizeRecordInput(patch, { partial: true });
-  const updated = await updateRentRecord(id, normalizedPatch);
+  const updated = await updateRentRecord(id, normalizedPatch, entityId);
   return decorate(updated);
 }
 
-export async function deleteRent(id) {
-  const ok = await deleteRentRecord(id);
+export async function deleteRent(id, entityId) {
+  const ok = await deleteRentRecord(id, entityId);
   if (!ok) {
     const err = new Error("Rent record not found");
     err.status = 404;
@@ -246,7 +246,7 @@ export async function deleteRent(id) {
   return { message: "Rent record deleted" };
 }
 
-export async function importRentRows(body = {}) {
+export async function importRentRows(body = {}, entityId) {
   const rows = Array.isArray(body.rows) ? body.rows : [];
   const mode = String(body.mode || "overwrite_insert").toLowerCase();
   const meta = body.meta && typeof body.meta === "object" ? body.meta : {};
@@ -257,7 +257,7 @@ export async function importRentRows(body = {}) {
     throw err;
   }
 
-  const current = await listRentRecords();
+  const current = await listRentRecords(entityId);
   const byComposite = new Map(
     current.map((r) => [buildCompositeKey(r.partyName, r.startDate, r.endDate), r])
   );
@@ -287,7 +287,7 @@ export async function importRentRows(body = {}) {
       );
 
       const key = buildCompositeKey(normalizedInput.partyName, normalizedInput.startDate, normalizedInput.endDate);
-      const existing = byComposite.get(key);
+        const existing = byComposite.get(key);
 
       if (!existing && mode === "update_only") {
         skipped += 1;
@@ -301,10 +301,10 @@ export async function importRentRows(body = {}) {
       }
 
       if (existing) {
-        await updateRentRecord(existing.id, normalizedInput);
+        await updateRentRecord(existing.id, normalizedInput, entityId);
         updated += 1;
       } else {
-        const created = await createRentRecord(normalizedInput);
+        const created = await createRentRecord(normalizedInput, entityId);
         byComposite.set(key, created);
         inserted += 1;
       }
@@ -346,7 +346,7 @@ export async function importRentRows(body = {}) {
       sourceRows: rows,
       failedRowDetails: errors,
       resultSummary: { inserted, updated, skipped, duplicateRows, mode }
-    });
+    }, entityId);
     batchId = batch.id;
   } catch {
     // Do not fail imports if batch-history table is not available yet.
@@ -364,12 +364,12 @@ export async function importRentRows(body = {}) {
   };
 }
 
-export async function listRentUploadBatches() {
-  return uploadBatchRepository.listBatches();
+export async function listRentUploadBatches(entityId) {
+  return uploadBatchRepository.listBatches(entityId);
 }
 
-export async function getRentUploadBatchById(id) {
-  const batch = await uploadBatchRepository.getBatch(id);
+export async function getRentUploadBatchById(id, entityId) {
+  const batch = await uploadBatchRepository.getBatch(id, entityId);
   if (!batch) {
     const err = new Error("Upload batch not found");
     err.status = 404;
@@ -378,8 +378,8 @@ export async function getRentUploadBatchById(id) {
   return batch;
 }
 
-export async function deleteRentUploadBatch(id) {
-  const ok = await uploadBatchRepository.deleteBatch(id);
+export async function deleteRentUploadBatch(id, entityId) {
+  const ok = await uploadBatchRepository.deleteBatch(id, entityId);
   if (!ok) {
     const err = new Error("Upload batch not found");
     err.status = 404;
@@ -388,7 +388,7 @@ export async function deleteRentUploadBatch(id) {
   return { message: "Upload batch deleted" };
 }
 
-export async function previewRentRows(body = {}) {
+export async function previewRentRows(body = {}, entityId) {
   const rows = Array.isArray(body.rows) ? body.rows : [];
   if (!rows.length) {
     const err = new Error("rows must be a non-empty array");
@@ -396,7 +396,7 @@ export async function previewRentRows(body = {}) {
     throw err;
   }
 
-  const current = await listRentRecords();
+  const current = await listRentRecords(entityId);
   const byComposite = new Set(
     current.map((r) => buildCompositeKey(r.partyName, r.startDate, r.endDate))
   );
@@ -448,8 +448,8 @@ export async function previewRentRows(body = {}) {
   return { total: rows.length, rows: previewRows };
 }
 
-export async function addRentAttachment(id, body = {}) {
-  const existing = await findRentRecordById(id);
+export async function addRentAttachment(id, body = {}, entityId) {
+  const existing = await findRentRecordById(id, entityId);
   if (!existing) {
     const err = new Error("Rent record not found");
     err.status = 404;
@@ -472,6 +472,6 @@ export async function addRentAttachment(id, body = {}) {
     file_url: url
   });
 
-  const updated = await updateRentRecord(id, { attachments: nextAttachments });
+  const updated = await updateRentRecord(id, { attachments: nextAttachments }, entityId);
   return decorate(updated);
 }

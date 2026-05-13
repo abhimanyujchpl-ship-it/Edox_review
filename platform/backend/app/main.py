@@ -1,4 +1,6 @@
 import logging
+import importlib.util
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -99,6 +101,16 @@ app.include_router(cost_centres.router)
 app.include_router(gst_proxy.router)
 app.include_router(tds_bridge.router)
 
+external_connectors_router_file = Path(__file__).parent / "modules" / "external-connectors" / "api" / "router.py"
+if external_connectors_router_file.exists():
+    spec = importlib.util.spec_from_file_location("app.modules.external_connectors_api_router", external_connectors_router_file)
+    if spec and spec.loader:
+        ext_router_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ext_router_module)
+        router = getattr(ext_router_module, "router", None)
+        if router is not None:
+            app.include_router(router)
+
 
 @app.on_event("startup")
 def apply_schema_migrations() -> None:
@@ -121,6 +133,17 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_username_ci ON global_users (lower(username))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_email_ci ON global_users (lower(email))",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS phone VARCHAR(40)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS role VARCHAR(50) NOT NULL DEFAULT 'admin'",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE global_users SET full_name = username WHERE full_name IS NULL OR btrim(full_name) = ''",
+        "UPDATE global_users SET role = 'admin' WHERE role IS NULL OR btrim(role) = ''",
+        "UPDATE global_users SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS user_sessions (
             id SERIAL PRIMARY KEY,
@@ -134,6 +157,11 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)",
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_expires_at ON user_sessions (expires_at)",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS token_hash VARCHAR(128)",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
         """
         CREATE TABLE IF NOT EXISTS sync_offline_sources (
             id SERIAL PRIMARY KEY,
@@ -213,6 +241,12 @@ def apply_schema_migrations() -> None:
         )
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_licenses_name_ci ON workspace_licenses (lower(license_name))",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS owner_username VARCHAR(120)",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE workspace_licenses SET license_name = CONCAT('License ', id::text) WHERE license_name IS NULL OR btrim(license_name) = ''",
+        "UPDATE workspace_licenses SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS workspace_user_access (
             id SERIAL PRIMARY KEY,
@@ -225,6 +259,10 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_user_access_user_workspace ON workspace_user_access (user_id, workspace_id)",
         "CREATE INDEX IF NOT EXISTS ix_workspace_user_access_workspace_id ON workspace_user_access (workspace_id)",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE workspace_user_access SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS admin_financial_years (
             id SERIAL PRIMARY KEY,
@@ -582,13 +620,15 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
     ]
-    try:
-        with engine.connect() as conn:
-            for stmt in migrations:
+    migration_logger = logging.getLogger(__name__)
+    with engine.connect() as conn:
+        for stmt in migrations:
+            try:
                 conn.execute(text(stmt))
-            conn.commit()
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Schema migration skipped: %s", exc)
+                conn.commit()
+            except Exception as exc:
+                conn.rollback()
+                migration_logger.warning("Schema migration statement skipped: %s", exc)
 
 
 @app.on_event("startup")

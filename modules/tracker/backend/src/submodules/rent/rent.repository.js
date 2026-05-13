@@ -18,6 +18,7 @@ function dateToYmd(value) {
 function mapRow(row) {
   return {
     id: row.id,
+    entity_id: row.entity_id || "",
     partyName: row.party_name,
     address: row.address,
     location: row.location,
@@ -33,39 +34,44 @@ function mapRow(row) {
   };
 }
 
-export async function listRentRecords() {
+export async function listRentRecords(entityId) {
   const { rows } = await pool.query(
     `SELECT *
      FROM tracker_rents
+     WHERE entity_id = $1
      ORDER BY updated_at DESC, created_at DESC`
+    ,
+    [entityId]
   );
   return rows.map(mapRow);
 }
 
-export async function findRentRecordById(id) {
+export async function findRentRecordById(id, entityId) {
   const { rows } = await pool.query(
     `SELECT *
      FROM tracker_rents
      WHERE id = $1
+       AND entity_id = $2
      LIMIT 1`,
-    [id]
+    [id, entityId]
   );
   return rows[0] ? mapRow(rows[0]) : null;
 }
 
-export async function createRentRecord(payload) {
+export async function createRentRecord(payload, entityId) {
   const id = randomUUID();
   const { rows } = await pool.query(
     `INSERT INTO tracker_rents (
-      id, party_name, address, location, agreement_date, start_date, end_date,
+      id, entity_id, party_name, address, location, agreement_date, start_date, end_date,
       deposit, rent_per_month, increment_percent, attachments
     ) VALUES (
-      $1, $2, $3, $4, $5::date, $6::date, $7::date,
-      $8, $9, $10, $11::jsonb
+      $1, $2, $3, $4, $5, $6::date, $7::date, $8::date,
+      $9, $10, $11, $12::jsonb
     )
     RETURNING *`,
     [
       id,
+      entityId,
       payload.partyName,
       payload.address,
       payload.location,
@@ -81,8 +87,8 @@ export async function createRentRecord(payload) {
   return mapRow(rows[0]);
 }
 
-export async function updateRentRecord(id, patch) {
-  const existing = await findRentRecordById(id);
+export async function updateRentRecord(id, patch, entityId) {
+  const existing = await findRentRecordById(id, entityId);
   if (!existing) return null;
 
   const next = {
@@ -106,6 +112,7 @@ export async function updateRentRecord(id, patch) {
        attachments = $11::jsonb,
        updated_at = NOW()
      WHERE id = $1
+       AND entity_id = $12
      RETURNING *`,
     [
       id,
@@ -118,14 +125,18 @@ export async function updateRentRecord(id, patch) {
       next.deposit,
       next.rentPerMonth,
       next.incrementPercent,
-      JSON.stringify(next.attachments || [])
+      JSON.stringify(next.attachments || []),
+      entityId
     ]
   );
 
   return rows[0] ? mapRow(rows[0]) : null;
 }
 
-export async function deleteRentRecord(id) {
-  const result = await pool.query("DELETE FROM tracker_rents WHERE id = $1", [id]);
+export async function deleteRentRecord(id, entityId) {
+  const result = await pool.query(
+    "DELETE FROM tracker_rents WHERE id = $1 AND entity_id = $2",
+    [id, entityId]
+  );
   return (result.rowCount || 0) > 0;
 }

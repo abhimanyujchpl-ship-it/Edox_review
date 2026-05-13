@@ -1,0 +1,15 @@
+﻿{
+  "name": "edox-traces-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "playwright": "^1.48.0",
+    "uuid": "^10.0.0"
+  }
+}

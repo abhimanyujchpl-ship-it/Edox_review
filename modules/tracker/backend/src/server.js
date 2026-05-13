@@ -2,10 +2,18 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import rentRouter from "./submodules/rent/rent.routes.js";
+import fixedAssetRouter from "./submodules/fixed-assets/routes/fixedAssetRoutes.js";
+import entityRouter from "./submodules/entities/routes/entityRoutes.js";
 import { createModuleRouter } from "./submodules/common/module.routes.js";
 import { verifyDbConnection } from "./config/db.js";
 import { ensureRentSchema } from "./submodules/rent/rent.schema.js";
 import { pool } from "./config/db.js";
+import {
+  assertEntityAccess,
+  createEntityAccessMiddleware,
+  requireEntityId
+} from "./submodules/common/entity-context.js";
+import { requireTrackerAuthContext } from "./submodules/common/tracker-auth.js";
 
 const app = express();
 const port = Number(process.env.PORT || 5101);
@@ -35,6 +43,8 @@ app.use("/api", (req, res, next) => {
     req.path === "/ping" ||
     req.path.startsWith("/dashboard") ||
     req.path.startsWith("/validation") ||
+    req.path.startsWith("/entities") ||
+    req.path.startsWith("/fixed-assets") ||
     MODULES.some((moduleItem) => req.path.startsWith(`/${moduleItem.key}`))
   ) {
     return next();
@@ -50,13 +60,31 @@ app.get("/api/ping", (_req, res) => {
   res.json({ message: "Tracker backend reachable via platform proxy." });
 });
 
-app.use("/api/rent", rentRouter);
+const requireEntityAccess = createEntityAccessMiddleware({ fromQuery: true, fromBody: true });
+const requireEntityAccessExceptFixedAssetTest = (req, res, next) => {
+  if (req.path === "/test") {
+    next();
+    return;
+  }
+  requireEntityAccess(req, res, next);
+};
+
+app.use("/api/rent", requireTrackerAuthContext, requireEntityAccess, rentRouter);
+app.use("/api/fixed-assets", requireTrackerAuthContext, requireEntityAccessExceptFixedAssetTest, fixedAssetRouter);
+app.use("/api/entities", requireTrackerAuthContext, entityRouter);
 MODULES.filter((moduleItem) => moduleItem.key !== "rent").forEach((moduleItem) => {
-  app.use(`/api/${moduleItem.key}`, createModuleRouter({ moduleKey: moduleItem.key, moduleLabel: moduleItem.label }));
+  app.use(
+    `/api/${moduleItem.key}`,
+    requireTrackerAuthContext,
+    requireEntityAccess,
+    createModuleRouter({ moduleKey: moduleItem.key, moduleLabel: moduleItem.label })
+  );
 });
 
-app.get("/api/dashboard", async (_req, res) => {
+app.get("/api/dashboard", requireTrackerAuthContext, async (req, res) => {
   try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
+    await assertEntityAccess(req, entityId);
     const summary = {};
     for (const moduleItem of MODULES) {
       const query = moduleItem.key === "rent"
@@ -64,16 +92,18 @@ app.get("/api/dashboard", async (_req, res) => {
              COUNT(*)::int AS records,
              COUNT(*) FILTER (WHERE CURRENT_DATE < start_date OR CURRENT_DATE > end_date)::int AS pending,
              COALESCE(SUM(rent_per_month), 0)::numeric AS value
-           FROM tracker_rents`
+           FROM tracker_rents
+           WHERE entity_id = $1`
         : `SELECT
              COUNT(*)::int AS records,
              COUNT(*) FILTER (WHERE CURRENT_DATE < start_date OR CURRENT_DATE > end_date)::int AS pending,
              COALESCE(SUM(amount), 0)::numeric AS value
            FROM tracker_module_records
-           WHERE module_key = $1`;
+           WHERE module_key = $1
+             AND entity_id = $2`;
       const { rows } = moduleItem.key === "rent"
-        ? await pool.query(query)
-        : await pool.query(query, [moduleItem.key]);
+        ? await pool.query(query, [entityId])
+        : await pool.query(query, [moduleItem.key, entityId]);
       const row = rows[0] || { records: 0, pending: 0, value: 0 };
       summary[moduleItem.summaryKey] = {
         records: Number(row.records || 0),
@@ -82,46 +112,80 @@ app.get("/api/dashboard", async (_req, res) => {
       };
     }
 
-    const unionSql = MODULES.map((moduleItem) =>
-      moduleItem.key === "rent"
-        ? `
-      SELECT
-        updated_at AS activity_time,
-        'rent'::text AS module_type,
-        CASE WHEN created_at = updated_at THEN 'Rent record created' ELSE 'Rent record updated' END AS action,
-        party_name AS title
-      FROM tracker_rents
-    `
-        : `
-      SELECT
-        updated_at AS activity_time,
-        '${moduleItem.key}'::text AS module_type,
-        CASE WHEN created_at = updated_at THEN '${moduleItem.label} record created' ELSE '${moduleItem.label} record updated' END AS action,
-        COALESCE(data->>'partyName', data->>'policyNumber', data->>'lenderName', data->>'investmentParticulars', data->>'shareholderName', data->>'provisionName', 'Record') AS title
-      FROM tracker_module_records
-      WHERE module_key = '${moduleItem.key}'
-    `
-    ).join(" UNION ALL ");
+    const activityRows = [];
+    for (const moduleItem of MODULES) {
+      if (moduleItem.key === "rent") {
+        const { rows } = await pool.query(
+          `SELECT
+             updated_at AS activity_time,
+             'rent'::text AS module_type,
+             CASE WHEN created_at = updated_at THEN 'Rent record created' ELSE 'Rent record updated' END AS action,
+             party_name AS title
+           FROM tracker_rents
+           WHERE entity_id = $1
+           ORDER BY updated_at DESC
+           LIMIT 6`,
+          [entityId]
+        );
+        activityRows.push(...rows);
+        continue;
+      }
 
-    const activityResult = await pool.query(`${unionSql} ORDER BY activity_time DESC LIMIT 12`);
-    res.json({ summary, activity: activityResult.rows || [] });
+      const { rows } = await pool.query(
+        `SELECT
+           updated_at AS activity_time,
+           $1::text AS module_type,
+           CASE WHEN created_at = updated_at THEN $2::text ELSE $3::text END AS action,
+           COALESCE(
+             row_data->>'partyName',
+             row_data->>'policyNumber',
+             row_data->>'lenderName',
+             row_data->>'investmentParticulars',
+             row_data->>'shareholderName',
+             row_data->>'provisionName',
+             data->>'partyName',
+             data->>'policyNumber',
+             data->>'lenderName',
+             data->>'investmentParticulars',
+             data->>'shareholderName',
+             data->>'provisionName',
+             'Record'
+           ) AS title
+         FROM tracker_module_records
+         WHERE module_key = $1
+           AND entity_id = $4
+         ORDER BY updated_at DESC
+         LIMIT 6`,
+        [moduleItem.key, `${moduleItem.label} record created`, `${moduleItem.label} record updated`, entityId]
+      );
+      activityRows.push(...rows);
+    }
+
+    const sortedActivity = activityRows
+      .sort((a, b) => new Date(b.activity_time || 0).getTime() - new Date(a.activity_time || 0).getTime())
+      .slice(0, 12);
+
+    res.json({ summary, activity: sortedActivity });
   } catch (error) {
-    res.status(500).json({ detail: error instanceof Error ? error.message : "Failed to load dashboard" });
+    const status = Number(error?.status || 500);
+    res.status(status).json({ detail: error instanceof Error ? error.message : "Failed to load dashboard" });
   }
 });
 
-app.get("/api/validation/tb-mock", async (_req, res) => {
+app.get("/api/validation/tb-mock", requireTrackerAuthContext, async (req, res) => {
   try {
+    const entityId = requireEntityId(req, { fromQuery: true, fromBody: false });
+    await assertEntityAccess(req, entityId);
     const debitResult = await pool.query(`
-      SELECT COALESCE(SUM(rent_per_month), 0)::numeric AS total FROM tracker_rents
+      SELECT COALESCE(SUM(rent_per_month), 0)::numeric AS total FROM tracker_rents WHERE entity_id = $1
       UNION ALL
-      SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM tracker_module_records
-    `);
+      SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM tracker_module_records WHERE entity_id = $1
+    `, [entityId]);
     const creditResult = await pool.query(`
-      SELECT COALESCE(SUM(deposit), 0)::numeric AS total FROM tracker_rents
+      SELECT COALESCE(SUM(deposit), 0)::numeric AS total FROM tracker_rents WHERE entity_id = $1
       UNION ALL
-      SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM tracker_module_records
-    `);
+      SELECT COALESCE(SUM(amount), 0)::numeric AS total FROM tracker_module_records WHERE entity_id = $1
+    `, [entityId]);
     const debit = (debitResult.rows || []).reduce((sum, row) => sum + Number(row.total || 0), 0);
     const credit = (creditResult.rows || []).reduce((sum, row) => sum + Number(row.total || 0), 0);
     const difference = Number((debit - credit).toFixed(2));
@@ -131,8 +195,16 @@ app.get("/api/validation/tb-mock", async (_req, res) => {
       note: "Phase 3 structure for trial-balance validation."
     });
   } catch (error) {
-    res.status(500).json({ detail: error instanceof Error ? error.message : "Failed to load TB mock" });
+    const status = Number(error?.status || 500);
+    res.status(status).json({ detail: error instanceof Error ? error.message : "Failed to load TB mock" });
   }
+});
+
+app.use((error, _req, res, _next) => {
+  const status = Number(error?.status || 500);
+  res.status(status).json({
+    detail: error instanceof Error ? error.message : "Internal server error"
+  });
 });
 
 async function start() {

@@ -21,6 +21,13 @@ import TrackerInvestmentsPage from "./modules/tracker/TrackerInvestmentsPage";
 import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
 import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
 import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
+import TrackerFixedAssetsDashboardPage from "./modules/tracker/TrackerFixedAssetsDashboardPage";
+import TrackerFixedAssetRegisterPage from "./modules/tracker/TrackerFixedAssetRegisterPage";
+import TrackerDepreciationSchedulePage from "./modules/tracker/TrackerDepreciationSchedulePage";
+import TrackerMonthlyFarPage from "./modules/tracker/TrackerMonthlyFarPage";
+import TrackerScheduleIIIPage from "./modules/tracker/TrackerScheduleIIIPage";
+import TrackerFixedAssetsMasterPage from "./modules/tracker/TrackerFixedAssetsMasterPage";
+import TrackerAssetTrackerStatusPage from "./modules/tracker/TrackerAssetTrackerStatusPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import AdminFinancialYearsPage from "./modules/admin/pages/AdminFinancialYearsPage";
 import AdminLicenseAccessPage from "./modules/admin/pages/AdminLicenseAccessPage";
@@ -77,6 +84,16 @@ import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
 import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
+import ExternalConnectorsLayout from "./modules/external-connectors/components/layout/ExternalConnectorsLayout";
+import { TracesModuleProvider } from "./modules/external-connectors/components/traces/TracesModuleContext";
+import TracesDashboardPage from "./modules/external-connectors/pages/traces/DashboardPage";
+import TracesDownloadsPage from "./modules/external-connectors/pages/traces/DownloadsPage";
+import TracesCompliancePage from "./modules/external-connectors/pages/traces/CompliancePage";
+import TracesFormsPage from "./modules/external-connectors/pages/traces/FormsPage";
+import TracesCommunicationsPage from "./modules/external-connectors/pages/traces/CommunicationsPage";
+import TracesDefaultsPage from "./modules/external-connectors/pages/traces/DefaultsPage";
+import TracesStatementsPaymentsPage from "./modules/external-connectors/pages/traces/StatementsPaymentsPage";
+import IncomeTaxPage from "./modules/external-connectors/pages/income-tax/IncomeTaxPage";
 
 function ProtectedRoute({
   children,
@@ -365,6 +382,36 @@ function AppRoutes() {
         <Route path="masters/provisions/import-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/export-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/upload-batch" element={<TrackerProvisionsPage />} />
+        <Route path="fixed-assets" element={<Navigate to="/module/tracker/fixed-assets/dashboard" replace />} />
+        <Route path="fixed-assets/dashboard" element={<TrackerFixedAssetsDashboardPage />} />
+        <Route path="fixed-assets/register" element={<TrackerFixedAssetRegisterPage />} />
+        <Route path="fixed-assets/depreciation" element={<TrackerDepreciationSchedulePage />} />
+        <Route path="fixed-assets/monthly-far" element={<TrackerMonthlyFarPage />} />
+        <Route path="fixed-assets/schedule-iii" element={<TrackerScheduleIIIPage />} />
+        <Route path="fixed-assets/master" element={<TrackerFixedAssetsMasterPage />} />
+        <Route path="fixed-assets/tracker-status" element={<TrackerAssetTrackerStatusPage />} />
+      </Route>
+
+      <Route
+        path="/module/external-connectors"
+        element={
+          <ProtectedRoute>
+            <TracesModuleProvider>
+              <ExternalConnectorsLayout />
+            </TracesModuleProvider>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="traces/dashboard" replace />} />
+        <Route path="traces" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
+        <Route path="traces/dashboard" element={<TracesDashboardPage />} />
+        <Route path="traces/downloads" element={<TracesDownloadsPage />} />
+        <Route path="traces/compliance" element={<TracesCompliancePage />} />
+        <Route path="traces/forms" element={<TracesFormsPage />} />
+        <Route path="traces/communications" element={<TracesCommunicationsPage />} />
+        <Route path="traces/defaults" element={<TracesDefaultsPage />} />
+        <Route path="traces/statements-payments" element={<TracesStatementsPaymentsPage />} />
+        <Route path="income-tax" element={<IncomeTaxPage />} />
       </Route>
 
       <Route

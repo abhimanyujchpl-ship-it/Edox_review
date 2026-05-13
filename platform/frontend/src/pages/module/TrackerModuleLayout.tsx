@@ -8,9 +8,120 @@ import {
   ShieldCheck,
   WalletCards
 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 
 import ModuleShell, { PrimaryNavItem } from "../../components/ModuleShell";
 import { MODULE_OPTIONS } from "./moduleOptions";
+
+const TRACKER_API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const TRACKER_ENTITY_KEY = "tracker_selected_entity_id";
+const TRACKER_ENTITY_EVENT = "tracker-selected-entity-change";
+const TRACKER_ENTITIES_UPDATED_EVENT = "tracker-entities-updated";
+const SELECTED_LICENSE_EVENT = "selected-license-id-change";
+
+type TrackerEntity = {
+  id: string;
+  entity_name: string;
+  entity_code?: string;
+  financial_year?: string;
+  status?: string;
+};
+
+function authHeaders() {
+  const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
+  const selectedLicenseId = String(localStorage.getItem("selected_license_id") || "").trim();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(selectedLicenseId ? { "x-license-id": selectedLicenseId } : {})
+  };
+}
+
+function getStoredEntityId() {
+  return String(localStorage.getItem(TRACKER_ENTITY_KEY) || "").trim();
+}
+
+function TrackerEntitySelector() {
+  const [entities, setEntities] = useState<TrackerEntity[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedEntityId, setSelectedEntityId] = useState(getStoredEntityId());
+
+  useEffect(() => {
+    async function loadEntities() {
+      setLoading(true);
+      try {
+        const response = await fetch(`${TRACKER_API_BASE}/entities?status=active`, {
+          headers: { ...authHeaders() }
+        });
+        if (!response.ok) {
+          throw new Error("Failed to load tracker entities");
+        }
+        const data = (await response.json()) as TrackerEntity[];
+        const activeList = Array.isArray(data) ? data : [];
+        setEntities(activeList);
+        if (!activeList.length) {
+          setSelectedEntityId("");
+          return;
+        }
+        const currentSelection = getStoredEntityId() || selectedEntityId;
+        const exists = activeList.some((item) => String(item.id) === String(currentSelection));
+        if (!exists) {
+          setSelectedEntityId("");
+        }
+      } catch {
+        setEntities([]);
+        setSelectedEntityId("");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    void loadEntities();
+    const handleRefresh = () => {
+      void loadEntities();
+    };
+    window.addEventListener(TRACKER_ENTITIES_UPDATED_EVENT, handleRefresh);
+    window.addEventListener(SELECTED_LICENSE_EVENT, handleRefresh);
+    return () => {
+      window.removeEventListener(TRACKER_ENTITIES_UPDATED_EVENT, handleRefresh);
+      window.removeEventListener(SELECTED_LICENSE_EVENT, handleRefresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    const normalized = String(selectedEntityId || "").trim();
+    if (normalized) {
+      localStorage.setItem(TRACKER_ENTITY_KEY, normalized);
+    } else {
+      localStorage.removeItem(TRACKER_ENTITY_KEY);
+    }
+    window.dispatchEvent(
+      new CustomEvent(TRACKER_ENTITY_EVENT, { detail: { entityId: normalized || null } })
+    );
+  }, [selectedEntityId]);
+
+  return (
+    <select
+      value={selectedEntityId}
+      onChange={(event) => setSelectedEntityId(event.target.value)}
+      className="h-8 min-w-[320px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+      disabled={!loading && entities.length === 0}
+      title={selectedEntityId || "Select entity"}
+    >
+      {entities.length === 0 ? (
+        <option value="">{loading ? "Loading entities..." : "No entities found for your license"}</option>
+      ) : (
+        <>
+          <option value="">Select entity</option>
+          {entities.map((entity) => (
+            <option key={entity.id} value={entity.id}>
+              {entity.entity_name}
+            </option>
+          ))}
+        </>
+      )}
+    </select>
+  );
+}
 
 const PRIMARY_ITEMS: PrimaryNavItem[] = [
   {
@@ -85,6 +196,20 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     ]
   },
   {
+    key: "fixed-assets",
+    label: "Fixed Assets",
+    icon: Building2,
+    items: [
+      { to: "/module/tracker/fixed-assets/dashboard", label: "Dashboard", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/register", label: "Fixed Asset Register", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/depreciation", label: "Depreciation Schedule", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/monthly-far", label: "Monthly FAR", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/schedule-iii", label: "Schedule III", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/master", label: "Master", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/tracker-status", label: "Asset Tracker Status", icon: Building2 }
+    ]
+  },
+  {
     key: "provisions",
     label: "Provisions",
     icon: Building2,
@@ -97,6 +222,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
 
 export default function TrackerModuleLayout() {
   const trackerIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "tracker")?.icon || LayoutDashboard;
+  const entitySelector = useMemo(() => <TrackerEntitySelector />, []);
 
   return (
     <ModuleShell
@@ -106,7 +232,8 @@ export default function TrackerModuleLayout() {
       appIcon={trackerIcon}
       primaryItems={PRIMARY_ITEMS}
       moduleOptions={MODULE_OPTIONS}
-      showCompanySelector
+      showCompanySelector={false}
+      headerAddon={entitySelector}
     />
   );
 }

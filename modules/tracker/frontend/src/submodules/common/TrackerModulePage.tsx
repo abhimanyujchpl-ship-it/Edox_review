@@ -1,10 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileUp, Paperclip, Plus, Save, Trash2, Upload, X, XCircle } from "lucide-react";
+import { Download, FileUp, Plus, Save, Upload, X, XCircle } from "lucide-react";
 import * as XLSX from "xlsx";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import "../rent/tracker-rent.css";
+import {
+  getSelectedTrackerEntityId,
+  subscribeTrackerEntityChange
+} from "./trackerEntity.js";
+import ColumnVisibilityDropdown from "./components/ColumnVisibilityDropdown.jsx";
+import TrackerToast from "./components/TrackerToast.jsx";
+import TrackerPagination from "./components/TrackerPagination.jsx";
+import TrackerRowActions from "./components/TrackerRowActions.jsx";
+import { openAttachmentFile } from "./utils/attachment.js";
+import { useColumnVisibility } from "./hooks/useColumnVisibility.js";
 
 type ModuleRecord = Record<string, unknown> & { id: string; attachments?: Array<{ id: string; filename?: string; file_url?: string }> };
 type ReviewStatus = "existing" | "new" | "invalid";
@@ -41,8 +51,9 @@ type FieldConfig = {
 };
 
 const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const IMPORT_OPTIONS = [
-  { value: "overwrite_insert", label: "Add & Update Data", description: "Update existing records and insert new records." },
+  { value: "overwrite_insert", label: "Add & Update Data", description: "Update existing assets and insert new assets." },
   { value: "insert_only", label: "Add New Only", description: "Insert only new records. Existing records are skipped." },
   { value: "update_only", label: "Update Existing Only", description: "Update only existing records. New records are skipped." }
 ] as const;
@@ -304,9 +315,19 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers: { ...(init?.headers || {}), ...authHeaders() } });
   if (!res.ok) {
     const raw = await res.text();
-    throw new Error(raw || `Request failed: ${res.status}`);
+    try {
+      const parsed = JSON.parse(raw) as { detail?: string; message?: string };
+      throw new Error(parsed.detail || parsed.message || raw || `Request failed: ${res.status}`);
+    } catch {
+      throw new Error(raw || `Request failed: ${res.status}`);
+    }
   }
   return (await res.json()) as T;
+}
+
+function addEntityToPath(path: string, entityId: string) {
+  const joiner = path.includes("?") ? "&" : "?";
+  return `${path}${joiner}entity_id=${encodeURIComponent(entityId)}`;
 }
 
 function normalizeDate(value: unknown) {
@@ -461,16 +482,16 @@ function toDateTime(value: unknown) {
 function statusClass(status: unknown) {
   const value = String(status || "").trim().toLowerCase();
   if (value === "active") return "renewal-chip renewal-chip-active";
-  if (value === "upcoming") return "renewal-chip renewal-chip-upcoming";
-  if (value === "renewal pending" || value === "pending") return "renewal-chip renewal-chip-pending";
+  if (value === "upcoming" || value === "under repair") return "renewal-chip renewal-chip-upcoming";
+  if (value === "renewal pending" || value === "pending" || value === "disposed") return "renewal-chip renewal-chip-pending";
   return "";
 }
 
 function statusRowClass(status: unknown) {
   const value = String(status || "").trim().toLowerCase();
   if (value === "active") return "renewal-row-active";
-  if (value === "upcoming") return "renewal-row-upcoming";
-  if (value === "renewal pending" || value === "pending") return "renewal-row-pending";
+  if (value === "upcoming" || value === "under repair") return "renewal-row-upcoming";
+  if (value === "renewal pending" || value === "pending" || value === "disposed") return "renewal-row-pending";
   return "";
 }
 
@@ -657,6 +678,8 @@ export default function TrackerModulePage() {
   const isViewTableRecordsRoute = location.pathname.endsWith(`${routeBase}/view-table-records`);
   const isExportRecordsRoute = location.pathname.endsWith(`${routeBase}/export-records`);
   const isUploadBatchRoute = location.pathname.endsWith(`${routeBase}/upload-batch`);
+  const [selectedEntityId, setSelectedEntityId] = useState(() => getSelectedTrackerEntityId());
+  const isEntityMissing = !selectedEntityId;
 
   const [records, setRecords] = useState<ModuleRecord[]>([]);
   const [form, setForm] = useState<Record<string, unknown>>({});
@@ -688,15 +711,18 @@ export default function TrackerModulePage() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const reviewFilterWrapRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => subscribeTrackerEntityChange((id) => setSelectedEntityId(id)), []);
+
   useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
+      if (!isImportModalOpen) return;
       const node = reviewFilterWrapRef.current;
       if (!node) return;
       if (!node.contains(event.target as Node)) setOpenReviewFilter(null);
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
+  }, [isImportModalOpen]);
 
   const showToast = (type: "success" | "error", txt: string) => {
     const id = Date.now();
@@ -716,8 +742,12 @@ export default function TrackerModulePage() {
   };
 
   const loadRecords = async () => {
+    if (!selectedEntityId) {
+      setRecords([]);
+      return;
+    }
     try {
-      const list = await fetchJson<ModuleRecord[]>(`/${config.apiPath}`);
+      const list = await fetchJson<ModuleRecord[]>(addEntityToPath(`/${config.apiPath}`, selectedEntityId));
       setRecords(list || []);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Load failed");
@@ -725,8 +755,12 @@ export default function TrackerModulePage() {
   };
 
   const loadUploadBatches = async () => {
+    if (!selectedEntityId) {
+      setUploadBatches([]);
+      return;
+    }
     try {
-      const rows = await fetchJson<UploadBatch[]>(`/${config.apiPath}/upload-batches`);
+      const rows = await fetchJson<UploadBatch[]>(addEntityToPath(`/${config.apiPath}/upload-batches`, selectedEntityId));
       setUploadBatches(Array.isArray(rows) ? rows : []);
     } catch {
       setUploadBatches([]);
@@ -737,7 +771,7 @@ export default function TrackerModulePage() {
     resetForm();
     void loadRecords();
     void loadUploadBatches();
-  }, [config.apiPath]);
+  }, [config.apiPath, selectedEntityId]);
 
   useEffect(() => {
     setPage(1);
@@ -746,21 +780,26 @@ export default function TrackerModulePage() {
 
   const submitForm = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     try {
-      const payload = { ...form };
+      const payload = { ...form, entity_id: selectedEntityId };
       const attachment = payload.attachment as File | null | undefined;
       delete payload.attachment;
       let saved: ModuleRecord | null = null;
 
       if (editingId) {
-        saved = await fetchJson<ModuleRecord>(`/${config.apiPath}/${editingId}`, {
+        saved = await fetchJson<ModuleRecord>(addEntityToPath(`/${config.apiPath}/${editingId}`, selectedEntityId), {
           method: "PUT",
           headers: { "Content-Type": "application/json", ...authHeaders() },
           body: JSON.stringify(payload)
         });
         showToast("success", `${config.label} record updated.`);
       } else {
-        saved = await fetchJson<ModuleRecord>(`/${config.apiPath}`, {
+        saved = await fetchJson<ModuleRecord>(addEntityToPath(`/${config.apiPath}`, selectedEntityId), {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders() },
           body: JSON.stringify(payload)
@@ -770,10 +809,10 @@ export default function TrackerModulePage() {
 
       if (attachment && saved?.id) {
         const fileUrl = await fileToDataUrl(attachment);
-        await fetchJson(`/${config.apiPath}/${saved.id}/attachments`, {
+        await fetchJson(addEntityToPath(`/${config.apiPath}/${saved.id}/attachments`, selectedEntityId), {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders() },
-          body: JSON.stringify({ filename: attachment.name, fileUrl })
+          body: JSON.stringify({ filename: attachment.name, fileUrl, entity_id: selectedEntityId })
         });
       }
       resetForm();
@@ -786,15 +825,20 @@ export default function TrackerModulePage() {
   };
 
   const openImport = async (file: File) => {
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     try {
       const rows = await getSpreadsheetRows(file);
       const normalizedRows = rows.map((r) => normalizeImportRow(moduleKey, r));
       const preview = await fetchJson<{ rows: Array<{ rowNumber: number; status: ReviewStatus; reason?: string; data: Record<string, unknown> }> }>(
-        `/${config.apiPath}/import/preview`,
+        addEntityToPath(`/${config.apiPath}/import/preview`, selectedEntityId),
         {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeaders() },
-          body: JSON.stringify({ rows: normalizedRows })
+          body: JSON.stringify({ rows: normalizedRows, entity_id: selectedEntityId })
         }
       );
       setReviewRows((preview.rows || []).map((row, idx) => ({ id: idx + 1, data: row.data, status: row.status, reason: row.reason, selected: row.status !== "invalid" })));
@@ -885,15 +929,26 @@ export default function TrackerModulePage() {
     });
     return out;
   }, [config.columns]);
+  const { visibleColumns, toggleColumn, setVisibleColumns } = useColumnVisibility(moduleKey, tableDisplayColumns);
+  const activeDisplayColumns = useMemo(
+    () => tableDisplayColumns.filter((col) => visibleColumns.includes(col)),
+    [tableDisplayColumns, visibleColumns]
+  );
 
   const confirmImport = async () => {
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     try {
       setIsImporting(true);
       const rows = reviewRows.filter((r) => r.selected).map((r) => r.data);
-      const res = await fetchJson<{ inserted: number; updated: number; skipped: number }>(`/${config.apiPath}/import`, {
+      const res = await fetchJson<{ inserted: number; updated: number; skipped: number }>(addEntityToPath(`/${config.apiPath}/import`, selectedEntityId), {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
+          entity_id: selectedEntityId,
           rows,
           mode: importMode,
           meta: {
@@ -1023,15 +1078,7 @@ export default function TrackerModulePage() {
   if (isImportModalOpen) {
     return (
       <main className="content-area">
-        {toast && createPortal(
-          <div className={`tracker-toast tracker-toast-${toast.type} ${toast.visible ? "show" : "hide"}`} key={toast.id}>
-            <span>{toast.message}</span>
-            <button type="button" className="tracker-toast-close" onClick={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))}>
-              <X size={14} />
-            </button>
-          </div>,
-          document.body
-        )}
+        <TrackerToast toast={toast} onClose={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))} />
         <div className="module-live-grid">
           <section className="panel-card review-page-card">
             <div className="section-head">
@@ -1056,7 +1103,7 @@ export default function TrackerModulePage() {
                       setReviewRows((prev) => applyModeSelection(opt.value, prev));
                     }}
                   />
-                  <div><strong>{opt.label}</strong><p className="muted">{opt.description}</p></div>
+                  <div><strong>{opt.label}</strong><br /><p className="muted">{opt.description}</p></div>
                 </label>
               ))}
             </div>
@@ -1147,11 +1194,11 @@ export default function TrackerModulePage() {
             </div>
             <div className="form-actions confirm-actions review-footer-actions">
               <div className="left-review-actions">
-                <button type="button" className="primary-btn apply-filter-btn" onClick={() => setAppliedReviewFilters({ ...draftReviewFilters })} disabled={isImporting}>Apply Filters</button>
-                <button type="button" className="primary-btn remove-filter-btn" onClick={() => { setDraftReviewFilters({}); setAppliedReviewFilters({}); }} disabled={isImporting}>Remove Filters</button>
+                <button type="button" className="primary-btn apply-filter-btn review-static-btn" onClick={() => setAppliedReviewFilters({ ...draftReviewFilters })} disabled={isImporting}>Apply Filters</button>
+                <button type="button" className="primary-btn remove-filter-btn review-static-btn" onClick={() => { setDraftReviewFilters({}); setAppliedReviewFilters({}); }} disabled={isImporting}>Remove Filters</button>
               </div>
               <div className="right-review-actions">
-                <button type="button" className="primary-btn import-btn" onClick={confirmImport} disabled={isImporting}>{isImporting ? "Importing..." : "Import"}</button>
+                <button type="button" className="primary-btn import-btn review-static-btn" onClick={confirmImport} disabled={isImporting || isEntityMissing}>{isImporting ? "Importing..." : "Import"}</button>
                 <button type="button" className="outline-btn" onClick={() => setIsImportModalOpen(false)} disabled={isImporting}>Cancel</button>
               </div>
             </div>
@@ -1168,33 +1215,27 @@ export default function TrackerModulePage() {
         type="file"
         accept=".csv,.xlsx,.xls"
         className="hidden-file-input"
+        disabled={isEntityMissing}
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void openImport(f);
           if (e.target) e.target.value = "";
         }}
       />
-      {toast && createPortal(
-        <div className={`tracker-toast tracker-toast-${toast.type} ${toast.visible ? "show" : "hide"}`} key={toast.id}>
-          <span>{toast.message}</span>
-          <button type="button" className="tracker-toast-close" onClick={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))}>
-            <X size={14} />
-          </button>
-        </div>,
-        document.body
-      )}
+      <TrackerToast toast={toast} onClose={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))} />
       <div className="module-live-grid">
+        {isEntityMissing && <p className="status error">{ENTITY_REQUIRED_MESSAGE}</p>}
         <section className="panel-card" style={{ display: isViewTableRecordsRoute || isUploadBatchRoute ? "none" : undefined }}>
           {isImportRecordsRoute ? (
             <>
               <div className="section-head upload-section-head"><h1>Import Records</h1><p className="muted">Upload module file for import.</p></div>
               <div className="upload-card">
-                <button type="button" className="upload-drop-area" onClick={() => importInputRef.current?.click()}>
+                <button type="button" className="upload-drop-area" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}>
                   <span className="upload-icon-wrap"><Download size={28} /></span>
                   <span className="upload-main-text"><strong>Click to upload</strong> or drag and drop</span>
                   <span className="upload-sub-text">CSV, XLS, XLSX</span>
                 </button>
-                <div className="form-actions"><button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}><Download size={16} />Import File</button></div>
+                <div className="form-actions"><button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}><Download size={16} />Import File</button></div>
               </div>
             </>
           ) : isExportRecordsRoute ? (
@@ -1233,9 +1274,9 @@ export default function TrackerModulePage() {
                   ))}
                 </div>
                 <div className="form-actions">
-                  <button type="submit" className="primary-btn module-submit-btn"><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
+                  <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
                   {editingId && <button type="button" className="outline-btn" onClick={resetForm}><XCircle size={16} />Cancel</button>}
-                  <button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import File</button>
+                  <button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import File</button>
                 </div>
               </form>
               {message && <p className="status info">{message}</p>}
@@ -1249,12 +1290,20 @@ export default function TrackerModulePage() {
             <div className="section-head records-head-row">
               <div><h2 style={{ fontSize: "1.15rem" }}>{config.label.toUpperCase()}</h2><p className="muted">{filteredRecords.length} of {records.length} records</p></div>
               <div className="row-actions">
+                <ColumnVisibilityDropdown
+                  columns={tableDisplayColumns}
+                  visibleColumns={visibleColumns}
+                  onToggleColumn={toggleColumn}
+                  onApplyColumns={setVisibleColumns}
+                  labelFormatter={(column) => (column === "dateRange" ? "Date" : formatColumnLabel(column))}
+                />
                 <button type="button" className="primary-btn export-file-btn" onClick={() => { setExportIntent("records"); setExportFormat(""); setIsExportModalOpen(true); }}><Download size={16} />Export</button>
-                <button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import</button>
-                <button type="button" className="primary-btn download-template-btn" onClick={() => { setExportIntent("template"); setExportFormat(""); setIsExportModalOpen(true); }}><Download size={16} />Download Template</button>
+                <button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import</button>
+                <button type="button" className="primary-btn download-template-btn" disabled={isEntityMissing} onClick={() => { setExportIntent("template"); setExportFormat(""); setIsExportModalOpen(true); }}><Download size={16} />Download Template</button>
                 <button
                   type="button"
                   className="primary-btn"
+                  disabled={isEntityMissing}
                   onClick={() => {
                     resetForm();
                     setIsEditModalOpen(true);
@@ -1297,8 +1346,7 @@ export default function TrackerModulePage() {
                 <thead>
                   <tr>
                     <th>Sl No.</th>
-                    {tableDisplayColumns.map((col) => <th key={col}>{col === "dateRange" ? "Date" : formatColumnLabel(col)}</th>)}
-                    <th>Attachment</th>
+                    {activeDisplayColumns.map((col) => <th key={col}>{col === "dateRange" ? "Date" : formatColumnLabel(col)}</th>)}
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -1306,7 +1354,7 @@ export default function TrackerModulePage() {
                   {paginatedRecords.map((record, index) => (
                     <tr key={String(record.id)} className={statusRowClass(config.statusField ? record[config.statusField] : "")}>
                       <td>{(currentPage - 1) * pageSize + index + 1}</td>
-                      {tableDisplayColumns.map((col) => {
+                      {activeDisplayColumns.map((col) => {
                         if (col === "dateRange") {
                           return <td key={col} className="date-column-cell"><span className="date-line">Start: {toDate(record.startDate)}</span><span className="date-line">End: {toDate(record.endDate)}</span></td>;
                         }
@@ -1323,43 +1371,31 @@ export default function TrackerModulePage() {
                         }
                         return <td key={col}>{toDisplayValue(computed)}</td>;
                       })}
-                      <td className="attachment-cell">
-                        {record.attachments?.[0]?.file_url ? (
-                          <span className="attachment-icon-wrap" title={record.attachments?.[0]?.filename || "Open attachment"}>
-                            <button
-                              type="button"
-                              className="icon-btn attachment-active"
-                              onClick={() => window.open(String(record.attachments?.[0]?.file_url || ""), "_blank", "noopener,noreferrer")}
-                            >
-                              <Paperclip size={15} />
-                            </button>
-                          </span>
-                        ) : (
-                          <span className="attachment-icon-wrap" title="No attachment">
-                            <span className="icon-btn attachment-inactive"><Paperclip size={15} /></span>
-                            <span className="unavailable-hover-icon">x</span>
-                          </span>
-                        )}
-                      </td>
                       <td className="row-actions">
-                        <button type="button" className="outline-btn" onClick={() => { setEditingId(String(record.id)); setForm(record); setIsEditModalOpen(true); }}><Plus size={14} />Edit</button>
-                        <button type="button" className="outline-btn danger-btn" onClick={() => setDeleteRecordId(String(record.id))}><Trash2 size={14} />Delete</button>
+                        <TrackerRowActions
+                          onEdit={() => { setEditingId(String(record.id)); setForm(record); setIsEditModalOpen(true); }}
+                          onDelete={() => setDeleteRecordId(String(record.id))}
+                          onAttachment={() => openAttachmentFile(record.attachments?.[0])}
+                          hasAttachment={Boolean(record.attachments?.[0]?.file_url)}
+                        />
                       </td>
                     </tr>
                   ))}
                   {!paginatedRecords.length && (
                     <tr>
-                      <td colSpan={tableDisplayColumns.length + 3} className="empty-row muted">No records found.</td>
+                      <td colSpan={activeDisplayColumns.length + 2} className="empty-row muted">No records found.</td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
-            <div className="records-pagination">
-              <button type="button" className="outline-btn" onClick={() => setPage((prev) => Math.max(1, prev - 1))} disabled={currentPage <= 1}>Previous</button>
-              <span className="muted">Page {currentPage} of {totalPages}</span>
-              <button type="button" className="outline-btn" onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))} disabled={currentPage >= totalPages}>Next</button>
-            </div>
+            <TrackerPagination
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalItems={filteredRecords.length}
+              pageSize={pageSize}
+              onPageChange={setPage}
+            />
           </section>
         )}
         {isUploadBatchRoute && (
@@ -1405,7 +1441,21 @@ export default function TrackerModulePage() {
                       <td>{batch.skippedRows}</td>
                       <td>{batch.status}</td>
                       <td className="row-actions">
-                        <button type="button" className="outline-btn danger-btn" onClick={async () => { await fetchJson(`/${config.apiPath}/upload-batches/${batch.id}`, { method: "DELETE" }); await loadUploadBatches(); }}>Delete</button>
+                        <button
+                          type="button"
+                          className="outline-btn danger-btn"
+                          disabled={isEntityMissing}
+                          onClick={async () => {
+                            if (!selectedEntityId) {
+                              showToast("error", ENTITY_REQUIRED_MESSAGE);
+                              return;
+                            }
+                            await fetchJson(addEntityToPath(`/${config.apiPath}/upload-batches/${batch.id}`, selectedEntityId), { method: "DELETE" });
+                            await loadUploadBatches();
+                          }}
+                        >
+                          Delete
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1413,11 +1463,13 @@ export default function TrackerModulePage() {
                 </tbody>
               </table>
             </div>
-            <div className="records-pagination">
-              <button type="button" className="outline-btn" onClick={() => setBatchPage((p) => Math.max(1, p - 1))} disabled={currentBatchPage <= 1}>Previous</button>
-              <span className="muted">Page {currentBatchPage} of {totalBatchPages}</span>
-              <button type="button" className="outline-btn" onClick={() => setBatchPage((p) => Math.min(totalBatchPages, p + 1))} disabled={currentBatchPage >= totalBatchPages}>Next</button>
-            </div>
+            <TrackerPagination
+              currentPage={currentBatchPage}
+              totalPages={totalBatchPages}
+              totalItems={filteredBatches.length}
+              pageSize={batchPageSize}
+              onPageChange={setBatchPage}
+            />
           </section>
         )}
       </div>
@@ -1452,7 +1504,7 @@ export default function TrackerModulePage() {
                 ))}
               </div>
               <div className="form-actions">
-                <button type="submit" className="primary-btn module-submit-btn"><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
+                <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
                 <button type="button" className="outline-btn" onClick={resetForm}><XCircle size={16} />Cancel</button>
               </div>
             </form>
@@ -1470,9 +1522,14 @@ export default function TrackerModulePage() {
               <button
                 type="button"
                 className="primary-btn delete-profile-btn"
+                disabled={isEntityMissing}
                 onClick={async () => {
                   try {
-                    await fetchJson(`/${config.apiPath}/${deleteRecordId}`, { method: "DELETE" });
+                    if (!selectedEntityId) {
+                      showToast("error", ENTITY_REQUIRED_MESSAGE);
+                      return;
+                    }
+                    await fetchJson(addEntityToPath(`/${config.apiPath}/${deleteRecordId}`, selectedEntityId), { method: "DELETE" });
                     setDeleteRecordId(null);
                     showToast("success", `${config.label} record deleted.`);
                     await loadRecords();
