@@ -9,3 +9,8 @@ lxml==5.3.0
 slowapi==0.1.9
 python-multipart==0.0.26
 openpyxl==3.1.5
+bcrypt==4.2.1
+playwright==1.52.0
+cryptography==47.0.0
+pandas==2.2.3
+pillow==11.2.1

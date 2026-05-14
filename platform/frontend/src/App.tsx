@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
+import { MasterAdminAuthProvider, useMasterAdminAuth } from "./contexts/MasterAdminAuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
@@ -55,6 +56,16 @@ import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
 import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
+import MasterAdminDashboardPage from "./pages/master-admin/MasterAdminDashboardPage";
+import MasterAdminLayout from "./pages/master-admin/MasterAdminLayout";
+import MasterAdminLicensesPage from "./pages/master-admin/MasterAdminLicensesPage";
+import MasterAdminLoginPage from "./pages/master-admin/MasterAdminLoginPage";
+import MasterAdminOrganizationsPage from "./pages/master-admin/MasterAdminOrganizationsPage";
+import MasterAdminSettingsPage from "./pages/master-admin/MasterAdminSettingsPage";
+import MasterAdminUsersPage from "./pages/master-admin/MasterAdminUsersPage";
+import ExternalConnectorsModuleLayout from "./modules/external-connectors/layout/ExternalConnectorsModuleLayout";
+import GstPortalPage from "./modules/external-connectors/pages/GstPortalPage";
+import TracesPage from "./modules/external-connectors/pages/TracesPage";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -73,9 +84,24 @@ function FinanceLegacyRedirect() {
   return <Navigate to={next} replace />;
 }
 
-function AppRoutes() {
-  const { user, loading } = useAuth();
+function MasterAdminProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading } = useMasterAdminAuth();
   if (loading) {
+    return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
+  }
+  if (!user || (user.role || "").toUpperCase() !== "MASTER_ADMIN") {
+    return <Navigate to="/master-admin/login" replace />;
+  }
+  return <>{children}</>;
+}
+
+function AppRoutes() {
+  const location = useLocation();
+  const { user, loading } = useAuth();
+  const { user: masterAdminUser, loading: masterAdminLoading } = useMasterAdminAuth();
+  const isMasterAdminPath = location.pathname.startsWith("/master-admin");
+
+  if (loading && !isMasterAdminPath) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
 
@@ -88,6 +114,34 @@ function AppRoutes() {
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/signup" element={user ? <Navigate to="/" replace /> : <SignupPage />} />
       <Route path="/forgot-password" element={user ? <Navigate to="/" replace /> : <ForgotPasswordPage />} />
+      <Route
+        path="/master-admin/login"
+        element={
+          masterAdminLoading ? (
+            <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>
+          ) : masterAdminUser && (masterAdminUser.role || "").toUpperCase() === "MASTER_ADMIN" ? (
+            <Navigate to="/master-admin/dashboard" replace />
+          ) : (
+            <MasterAdminLoginPage />
+          )
+        }
+      />
+
+      <Route
+        path="/master-admin"
+        element={
+          <MasterAdminProtectedRoute>
+            <MasterAdminLayout />
+          </MasterAdminProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="dashboard" replace />} />
+        <Route path="dashboard" element={<MasterAdminDashboardPage />} />
+        <Route path="licenses" element={<MasterAdminLicensesPage />} />
+        <Route path="users" element={<MasterAdminUsersPage />} />
+        <Route path="organizations" element={<MasterAdminOrganizationsPage />} />
+        <Route path="settings" element={<MasterAdminSettingsPage />} />
+      </Route>
 
       <Route
         path="/"
@@ -97,6 +151,23 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+
+      <Route
+        path="/module/external-connectors"
+        element={
+          <ProtectedRoute>
+            <ExternalConnectorsModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="traces" replace />} />
+        <Route path="traces" element={<TracesPage />} />
+        <Route path="gst" element={<GstPortalPage />} />
+        <Route path="client-intranet" element={<Navigate to="/module/external-connectors/traces" replace />} />
+      </Route>
+
+      <Route path="/external-connectors" element={<Navigate to="/module/external-connectors/traces" replace />} />
+      <Route path="/external-connectors/traces" element={<Navigate to="/module/external-connectors/traces" replace />} />
 
       <Route
         path="/module/connectors"
@@ -248,9 +319,11 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <ToastProvider>
-          <AppRoutes />
-        </ToastProvider>
+        <MasterAdminAuthProvider>
+          <ToastProvider>
+            <AppRoutes />
+          </ToastProvider>
+        </MasterAdminAuthProvider>
       </AuthProvider>
     </BrowserRouter>
   );

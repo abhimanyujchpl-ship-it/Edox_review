@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     COMPLIANCE_TDS_BASE_URL: str = "http://127.0.0.1:3001/api"
     COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 120.0
     COMPLIANCE_TDS_GATEWAY_TOKEN: str = "change-me-tds-gateway-token"
+    MASTER_ADMIN_EMAIL: str = ""
+    MASTER_ADMIN_PASSWORD: str = ""
+    CONNECTOR_SECRET_KEY: str = ""
 
     @property
     def allowed_origins_list(self) -> List[str]:

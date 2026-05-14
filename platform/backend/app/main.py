@@ -7,7 +7,8 @@ from sqlalchemy import func, text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.api import auth, companies, reports, sync_api
+from app.api.router import api_router
+from app.connectors.security import connector_secret_is_configured
 from app.core.auth_utils import hash_password
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
@@ -18,6 +19,7 @@ from app.models import (  # noqa: F401
     company,
     disclosure,
     document,
+    external_connectors as external_connectors_models,
     financial,
     mapping,
     masters,
@@ -30,23 +32,7 @@ from app.models import (  # noqa: F401
     user,
     voucher,
 )
-from app.models.user import GlobalUser
-from app.modules.finance_reporting.api import (
-    adjustments,
-    analytics_api,
-    books_review,
-    cost_centres,
-    disclosures,
-    documents,
-    export_api,
-    financials,
-    mapping_api,
-    schedules,
-    search_api,
-    trial_balance as trial_balance_api,
-    validation_api,
-)
-from app.modules.compliance.api import tds_proxy
+from app.models.user import GlobalUser, ROLE_ADMIN, ROLE_MASTER_ADMIN
 
 settings = get_settings()
 
@@ -76,24 +62,21 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-app.include_router(companies.router)
-app.include_router(auth.router)
-app.include_router(sync_api.router)
-app.include_router(reports.router)
-app.include_router(financials.router)
-app.include_router(books_review.router)
-app.include_router(trial_balance_api.router)
-app.include_router(adjustments.router)
-app.include_router(mapping_api.router)
-app.include_router(disclosures.router)
-app.include_router(documents.router)
-app.include_router(validation_api.router)
-app.include_router(schedules.router)
-app.include_router(analytics_api.router)
-app.include_router(search_api.router)
-app.include_router(export_api.router)
-app.include_router(cost_centres.router)
-app.include_router(tds_proxy.router)
+app.include_router(api_router)
+
+
+@app.get("/")
+async def root() -> dict:
+    return {
+        "message": "Edox Backend Running",
+        "status": "ok",
+        "docs": "/docs",
+    }
+
+
+@app.get("/health")
+async def health_check() -> dict:
+    return {"status": "healthy"}
 
 
 @app.on_event("startup")
@@ -107,7 +90,7 @@ def apply_schema_migrations() -> None:
             email VARCHAR(255) NOT NULL UNIQUE,
             phone VARCHAR(40),
             full_name VARCHAR(255) NOT NULL,
-            role VARCHAR(50) NOT NULL DEFAULT 'admin',
+            role VARCHAR(50) NOT NULL DEFAULT 'USER',
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             password_hash VARCHAR(255) NOT NULL,
             last_login_at TIMESTAMPTZ,
@@ -117,6 +100,21 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_username_ci ON global_users (lower(username))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_email_ci ON global_users (lower(email))",
+        "UPDATE global_users SET role = upper(role) WHERE role IS NOT NULL",
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_constraint
+                WHERE conname = 'ck_global_users_role'
+            ) THEN
+                ALTER TABLE global_users
+                ADD CONSTRAINT ck_global_users_role
+                CHECK (upper(role) IN ('USER', 'ADMIN', 'MASTER_ADMIN'));
+            END IF;
+        END $$;
+        """,
         """
         CREATE TABLE IF NOT EXISTS user_sessions (
             id SERIAL PRIMARY KEY,
@@ -307,6 +305,88 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_date ON daily_stock_movements (company_id, movement_date)",
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
+        """
+        CREATE TABLE IF NOT EXISTS external_connectors (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(120) NOT NULL,
+            slug VARCHAR(60) NOT NULL UNIQUE,
+            status VARCHAR(40) NOT NULL DEFAULT 'ACTIVE',
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS client_connector_credentials (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_id INTEGER NOT NULL REFERENCES external_connectors(id) ON DELETE CASCADE,
+            login_type VARCHAR(10) NOT NULL DEFAULT 'PAN',
+            pan VARCHAR(20),
+            username VARCHAR(255),
+            encrypted_password TEXT NOT NULL,
+            tan VARCHAR(40),
+            status VARCHAR(50) NOT NULL DEFAULT 'NOT_AUTHENTICATED',
+            last_authenticated_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT ux_client_connector_credential UNIQUE (client_id, connector_id)
+        )
+        """,
+        "ALTER TABLE client_connector_credentials ADD COLUMN IF NOT EXISTS login_type VARCHAR(10) NOT NULL DEFAULT 'PAN'",
+        "ALTER TABLE client_connector_credentials ALTER COLUMN pan DROP NOT NULL",
+        """
+        UPDATE client_connector_credentials
+        SET login_type = CASE
+            WHEN tan IS NOT NULL AND (pan IS NULL OR BTRIM(pan) = '') THEN 'TAN'
+            ELSE 'PAN'
+        END
+        WHERE login_type IS NULL OR BTRIM(login_type) = ''
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS external_connector_client_access (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT ux_external_connector_client_access UNIQUE (user_id, client_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS connector_fetch_logs (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_id INTEGER NOT NULL REFERENCES external_connectors(id) ON DELETE CASCADE,
+            status VARCHAR(60) NOT NULL,
+            message TEXT,
+            raw_response_path TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS traces_fetched_data (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_credential_id INTEGER NOT NULL REFERENCES client_connector_credentials(id) ON DELETE CASCADE,
+            login_type VARCHAR(10) NOT NULL DEFAULT 'PAN',
+            data_type VARCHAR(120) NOT NULL,
+            financial_year VARCHAR(20),
+            quarter VARCHAR(20),
+            payload_json TEXT NOT NULL,
+            fetched_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS login_type VARCHAR(10) NOT NULL DEFAULT 'PAN'",
+        "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS fetched_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL",
+        """
+        INSERT INTO external_connectors (name, slug, status)
+        SELECT 'TRACES', 'traces', 'ACTIVE'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM external_connectors WHERE lower(slug) = 'traces'
+        )
+        """,
     ]
     try:
         with engine.connect() as conn:
@@ -318,6 +398,15 @@ def apply_schema_migrations() -> None:
 
 
 @app.on_event("startup")
+def warn_if_connector_encryption_missing() -> None:
+    if connector_secret_is_configured():
+        return
+    logging.getLogger(__name__).warning(
+        "CONNECTOR_SECRET_KEY is not configured. External connector credentials cannot be encrypted until it is set."
+    )
+
+
+@app.on_event("startup")
 def seed_default_global_users() -> None:
     defaults = [
         {
@@ -326,7 +415,7 @@ def seed_default_global_users() -> None:
             "phone": "+91-9000000001",
             "full_name": "Admin User",
             "password": "admin123",
-            "role": "admin",
+            "role": ROLE_ADMIN,
         },
         {
             "username": "sai",
@@ -334,7 +423,7 @@ def seed_default_global_users() -> None:
             "phone": "+91-9000000002",
             "full_name": "Sai User",
             "password": "Sai2.0",
-            "role": "admin",
+            "role": ROLE_ADMIN,
         },
     ]
 
@@ -367,6 +456,49 @@ def seed_default_global_users() -> None:
     except Exception as exc:
         db.rollback()
         logging.getLogger(__name__).warning("Default global user seeding skipped: %s", exc)
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
+def seed_master_admin_user() -> None:
+    email = (settings.MASTER_ADMIN_EMAIL or "").strip().lower()
+    password = settings.MASTER_ADMIN_PASSWORD or ""
+    if not email or not password:
+        logging.getLogger(__name__).info("MASTER_ADMIN seed skipped: credentials not configured in env.")
+        return
+
+    if len(password) < 8:
+        logging.getLogger(__name__).warning("MASTER_ADMIN seed skipped: password must be at least 8 characters.")
+        return
+
+    username = email.split("@", 1)[0] or "masteradmin"
+
+    db = SessionLocal()
+    try:
+        existing = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+        if existing:
+            if (existing.role or "").strip().upper() != ROLE_MASTER_ADMIN:
+                existing.role = ROLE_MASTER_ADMIN
+                db.add(existing)
+                db.commit()
+            return
+
+        db.add(
+            GlobalUser(
+                username=username,
+                email=email,
+                phone=None,
+                full_name="Master Admin",
+                role=ROLE_MASTER_ADMIN,
+                is_active=True,
+                password_hash=hash_password(password),
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("Master admin seeding skipped: %s", exc)
     finally:
         db.close()
 

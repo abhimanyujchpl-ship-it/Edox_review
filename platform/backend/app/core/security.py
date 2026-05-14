@@ -24,6 +24,10 @@ class LocalAuthUser:
     phone: str | None = None
 
 
+def _normalize_role(value: str | None) -> str:
+    return (value or "").strip().upper()
+
+
 def _extract_bearer_token(request: Request) -> str | None:
     auth_header = request.headers.get("Authorization")
     if not auth_header:
@@ -70,17 +74,17 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
         username=user.username,
         email=user.email,
         full_name=user.full_name,
-        role=user.role,
+        role=_normalize_role(user.role),
         is_active=user.is_active,
         phone=user.phone,
     )
 
 
 def require_roles(*roles: str) -> Callable:
-    normalized_roles = {role.strip().lower() for role in roles if role.strip()}
+    normalized_roles = {_normalize_role(role) for role in roles if role.strip()}
 
     def _dependency(user: LocalAuthUser = Depends(get_current_user)) -> LocalAuthUser:
-        if normalized_roles and user.role.strip().lower() not in normalized_roles:
+        if normalized_roles and _normalize_role(user.role) not in normalized_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Insufficient permissions",

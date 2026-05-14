@@ -23,6 +23,11 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class MasterAdminLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
 class RegisterRequest(BaseModel):
     username: str
     email: str

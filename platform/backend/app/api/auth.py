@@ -14,12 +14,14 @@ from app.core.auth_utils import (
     verify_password,
 )
 from app.core.database import get_db
+from app.core.limiter import limiter
 from app.core.security import LocalAuthUser, get_current_user
-from app.models.user import GlobalUser, UserSession
+from app.models.user import GlobalUser, ROLE_MASTER_ADMIN, ROLE_USER, UserSession
 from app.schemas.auth import (
     AuthUserOut,
     LoginRequest,
     LoginResponse,
+    MasterAdminLoginRequest,
     MessageResponse,
     RegisterRequest,
     ResetPasswordRequest,
@@ -99,6 +101,49 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
     )
 
 
+@router.post("/master-admin/login", response_model=LoginResponse)
+@limiter.limit("5/minute")
+def master_admin_login(
+    request: Request,
+    payload: MasterAdminLoginRequest,
+    db: Session = Depends(get_db),
+) -> LoginResponse:
+    email = _normalize_identifier(payload.email)
+    password = payload.password or ""
+
+    if not email or "@" not in email:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email is required.")
+    if not password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password is required.")
+
+    # Placeholder application-level rate limit. Back with Redis or gateway rules in production.
+    user = _find_user_for_login(db, email)
+    if not user or not verify_password(password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive.",
+        )
+    if (user.role or "").strip().upper() != ROLE_MASTER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have Master Admin access.",
+        )
+
+    token, expires_at = _create_session(db, user)
+    db.refresh(user)
+    return LoginResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_at=expires_at,
+        user=_serialize_user(user),
+    )
+
+
 @router.get("/me", response_model=AuthUserOut)
 def me(current_user: LocalAuthUser = Depends(get_current_user), db: Session = Depends(get_db)) -> AuthUserOut:
     user = db.query(GlobalUser).filter(GlobalUser.id == current_user.id).first()
@@ -138,7 +183,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
         email=email,
         phone=phone,
         full_name=full_name,
-        role="admin",
+        role=ROLE_USER,
         is_active=True,
         password_hash=hash_password(password),
     )

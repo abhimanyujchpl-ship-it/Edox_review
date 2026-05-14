@@ -11,6 +11,13 @@ export type ModuleOption = {
 
 export const MODULE_OPTIONS: ModuleOption[] = [
   {
+    key: "external-connectors",
+    label: "External Connectors",
+    to: "/module/external-connectors",
+    icon: Link2,
+    description: "TRACES and future external portal connectors"
+  },
+  {
     key: "connectors",
     label: "Connectors",
     to: "/module/connectors",

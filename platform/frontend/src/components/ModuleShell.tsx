@@ -29,6 +29,7 @@ export type PrimaryNavItem = {
   key: string;
   label: string;
   icon: LucideIcon;
+  compactLabel?: string | null;
   items: SecondaryNavItem[];
 };
 
@@ -47,6 +48,7 @@ type ModuleShellProps = {
   primaryItems: PrimaryNavItem[];
   moduleOptions: ModuleOption[];
   showCompanySelector?: boolean;
+  secondaryNavMode?: "default" | "hidden";
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
@@ -100,7 +102,8 @@ export default function ModuleShell({
   appIcon: AppIcon,
   primaryItems,
   moduleOptions,
-  showCompanySelector = false
+  showCompanySelector = false,
+  secondaryNavMode = "default"
 }: ModuleShellProps) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -237,7 +240,7 @@ export default function ModuleShell({
   }
 
   function handlePrimaryHover(itemKey: string, target: HTMLButtonElement) {
-    if (secondaryPinned) return;
+    if (secondaryPinned || secondaryNavMode === "hidden") return;
     setHoverPrimaryKey(itemKey);
     if (!primaryPanelRef.current) return;
     const panelRect = primaryPanelRef.current.getBoundingClientRect();
@@ -272,8 +275,8 @@ export default function ModuleShell({
     });
   }
 
-  const showSecondaryAside = secondaryPinned;
-  const showHoverFlyout = !secondaryPinned && !!hoverPrimary;
+  const showSecondaryAside = secondaryNavMode !== "hidden" && secondaryPinned;
+  const showHoverFlyout = secondaryNavMode !== "hidden" && !secondaryPinned && !!hoverPrimary;
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-100">
@@ -283,32 +286,44 @@ export default function ModuleShell({
         onMouseLeave={() => !secondaryPinned && setHoverPrimaryKey(null)}
       >
         <div className="h-14 border-b border-slate-100 px-1 flex items-center justify-center">
-          <button
-            onClick={() => setSecondaryPinned((pin) => !pin)}
-            className="h-8 w-8 rounded-lg text-slate-500 hover:bg-slate-100"
-            title={secondaryPinned ? "Switch to Hover Expand" : "Switch to Always Expand"}
-          >
-            <Menu className="w-4 h-4 mx-auto" />
-          </button>
+          {secondaryNavMode === "hidden" ? (
+            <div className="h-8 w-8" aria-hidden="true" />
+          ) : (
+            <button
+              onClick={() => setSecondaryPinned((pin) => !pin)}
+              className="h-8 w-8 rounded-lg text-slate-500 hover:bg-slate-100"
+              title={secondaryPinned ? "Switch to Hover Expand" : "Switch to Always Expand"}
+            >
+              <Menu className="w-4 h-4 mx-auto" />
+            </button>
+          )}
         </div>
 
         <nav className="flex-1 overflow-y-auto p-1.5">
           {primaryItems.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => handlePrimaryClick(item)}
-              onMouseEnter={(event) => handlePrimaryHover(item.key, event.currentTarget)}
-              className={cn(
-                "w-full mb-1.5 h-12 rounded-lg px-1 flex flex-col items-center justify-center gap-0.5 transition-colors text-center",
-                activePrimary?.key === item.key
-                  ? "bg-slate-900 text-white"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              )}
-              title={item.label}
-            >
-              <item.icon className="w-3.5 h-3.5 flex-shrink-0" />
-              <span className="text-[9px] font-medium leading-none max-w-[52px] truncate">{item.label}</span>
-            </button>
+            (() => {
+              const compactLabel = item.compactLabel === undefined ? item.label : item.compactLabel;
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => handlePrimaryClick(item)}
+                  onMouseEnter={(event) => handlePrimaryHover(item.key, event.currentTarget)}
+                  className={cn(
+                    "w-full mb-1.5 h-12 rounded-lg px-1 flex flex-col items-center justify-center transition-colors text-center",
+                    compactLabel ? "gap-0.5" : "gap-0",
+                    activePrimary?.key === item.key
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  )}
+                  title={item.label}
+                >
+                  <item.icon className="w-3.5 h-3.5 flex-shrink-0" />
+                  {compactLabel ? (
+                    <span className="text-[9px] font-medium leading-none max-w-[52px] truncate">{compactLabel}</span>
+                  ) : null}
+                </button>
+              );
+            })()
           ))}
         </nav>
 
