@@ -20,6 +20,8 @@ TRACES_NODE_ENTRY = TRACES_BACKEND_DIR / "src" / "server.js"
 TRACES_NODE_URL = "http://127.0.0.1:4105"
 STATUS_ACTIVE = "ACTIVE"
 STATUS_INACTIVE = "INACTIVE"
+SESSION_TYPE_DEDUCTOR = "deductor"
+SESSION_TYPE_TAXPAYER = "taxpayer"
 TRACE_DEBUG_PATHS = {
     "/api/traces/cached-rows",
     "/api/traces/fetch-rows",
@@ -32,8 +34,17 @@ TRACE_DEBUG_PATHS = {
 }
 
 
-def _entity_session_relative_path(entity_id: str) -> str:
-    return f"modules/External_Connectors/Traces/backend/src/storage/entities/{entity_id}/sessions"
+def _normalize_session_type(session_type: str | None = None) -> str:
+    normalized = str(session_type or SESSION_TYPE_DEDUCTOR).strip().lower()
+    if normalized in {SESSION_TYPE_TAXPAYER, "tax-payer", "tax_payer"}:
+        return SESSION_TYPE_TAXPAYER
+    return SESSION_TYPE_DEDUCTOR
+
+
+def _entity_session_relative_path(entity_id: str, session_type: str | None = None) -> str:
+    normalized_session_type = _normalize_session_type(session_type)
+    suffix = "" if normalized_session_type == SESSION_TYPE_DEDUCTOR else f"/{normalized_session_type}"
+    return f"modules/External_Connectors/Traces/backend/src/storage/entities/{entity_id}/sessions{suffix}"
 
 
 def _safe_user_part(user_id: int | str) -> str:
@@ -48,9 +59,35 @@ def _archive_dir(user_id: int | str, entity_id: str) -> Path:
     return BASE_DIR / "modules" / "External_Connectors" / "Traces" / "backend" / "downloads" / "archive" / _safe_user_part(user_id) / entity_id
 
 
+def _download_archive_dir(user_id: int | str, entity_id: str, session_type: str | None = None) -> Path:
+    normalized_session_type = _normalize_session_type(session_type)
+    root = _archive_dir(user_id, entity_id)
+    return root if normalized_session_type == SESSION_TYPE_DEDUCTOR else root / normalized_session_type
+
+
 def _node_user_id(entity_id: str) -> str:
     # Traces backend contract expects userId aligned with the Traces workspace/entity context.
     return str(entity_id).strip()
+
+
+def _node_session_payload(entity_id: str, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
+    return {
+        "entityId": entity_id,
+        "userId": _node_user_id(entity_id),
+        "sessionType": normalized_session_type,
+    }
+
+
+def _assessment_year_label(value: str | None = None) -> str | None:
+    text_value = str(value or "").strip()
+    if not text_value:
+        return None
+    if "-" in text_value:
+        return text_value
+    if len(text_value) == 4 and text_value.isdigit():
+        return f"{text_value}-{str((int(text_value) + 1) % 100).zfill(2)}"
+    return text_value
 
 
 def _run_json_request(path: str, payload: dict, timeout: float = 300.0) -> dict:
@@ -186,6 +223,8 @@ def ensure_traces_tables() -> None:
             )
         """))
         connection.execute(text("ALTER TABLE trace_accounts ALTER COLUMN session_status SET DEFAULT 'INACTIVE'"))
+        connection.execute(text("ALTER TABLE trace_accounts ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE trace_accounts SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
         connection.execute(text("""
             UPDATE trace_accounts
             SET session_status = CASE WHEN upper(coalesce(session_status, '')) = 'ACTIVE' THEN 'ACTIVE' ELSE 'INACTIVE' END,
@@ -213,6 +252,8 @@ def ensure_traces_tables() -> None:
         connection.execute(text("ALTER TABLE trace_sessions ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ"))
         connection.execute(text("ALTER TABLE trace_sessions ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ"))
         connection.execute(text("ALTER TABLE trace_sessions ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ"))
+        connection.execute(text("ALTER TABLE trace_sessions ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE trace_sessions SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
         connection.execute(text("UPDATE trace_sessions SET status = COALESCE(NULLIF(status, ''), 'INACTIVE') WHERE status IS NULL OR status = ''"))
 
         connection.execute(text("""
@@ -239,6 +280,8 @@ def ensure_traces_tables() -> None:
         connection.execute(text("ALTER TABLE trace_download_requests ADD COLUMN IF NOT EXISTS status TEXT"))
         connection.execute(text("ALTER TABLE trace_download_requests ADD COLUMN IF NOT EXISTS request_reference TEXT"))
         connection.execute(text("ALTER TABLE trace_download_requests ADD COLUMN IF NOT EXISTS created_by TEXT"))
+        connection.execute(text("ALTER TABLE trace_download_requests ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE trace_download_requests SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
 
         connection.execute(text("""
             CREATE TABLE IF NOT EXISTS trace_downloads (
@@ -267,15 +310,23 @@ def ensure_traces_tables() -> None:
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS request_number TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS financial_year TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS quarter TEXT"))
+        connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS assessment_year TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS form_type TEXT"))
+        connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS ack_no TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS file_processed TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS traces_status TEXT"))
+        connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS remarks TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS local_file_status TEXT"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS downloaded_at TIMESTAMPTZ"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
         connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
-        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_trace_downloads_entity_request_number ON trace_downloads(entity_id, request_number) WHERE request_number IS NOT NULL"))
+        connection.execute(text("ALTER TABLE trace_downloads ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE trace_downloads SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
+        connection.execute(text("DROP INDEX IF EXISTS ux_trace_downloads_entity_request_number"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_trace_downloads_entity_session_request_number ON trace_downloads(entity_id, session_type, request_number) WHERE request_number IS NOT NULL"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_entity_id ON trace_downloads(entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_session_type ON trace_downloads(session_type)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_entity_session ON trace_downloads(entity_id, session_type)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_request_number ON trace_downloads(request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_created_at ON trace_downloads(created_at)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_trace_downloads_entity_updated_at ON trace_downloads(entity_id, updated_at DESC)"))
@@ -356,9 +407,12 @@ def ensure_traces_tables() -> None:
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS request_number TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS financial_year TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS quarter TEXT"))
+        connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS assessment_year TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS form_type TEXT"))
+        connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS ack_no TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS file_processed TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS status TEXT"))
+        connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS remarks TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS row_data JSONB"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS stored_file_name TEXT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS original_file_name TEXT"))
@@ -366,12 +420,16 @@ def ensure_traces_tables() -> None:
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS file_size BIGINT"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS downloaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
         connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
+        connection.execute(text("ALTER TABLE downloaded_documents ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE downloaded_documents SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_user_entity ON downloaded_documents(user_id, entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_user_entity_session ON downloaded_documents(user_id, entity_id, session_type)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_entity_id ON downloaded_documents(entity_id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_request_number ON downloaded_documents(request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_downloaded_at ON downloaded_documents(downloaded_at DESC)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_downloaded_documents_filters ON downloaded_documents(entity_id, financial_year, quarter, form_type, status)"))
-        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_downloaded_documents_user_entity_request_file ON downloaded_documents(user_id, entity_id, request_number, stored_file_name)"))
+        connection.execute(text("DROP INDEX IF EXISTS ux_downloaded_documents_user_entity_request_file"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_downloaded_documents_user_entity_session_request_file ON downloaded_documents(user_id, entity_id, session_type, request_number, stored_file_name)"))
 
         connection.execute(text("""
             CREATE TABLE IF NOT EXISTS requested_download_rows_cache (
@@ -393,9 +451,17 @@ def ensure_traces_tables() -> None:
         """))
         connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS user_id INTEGER"))
         connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS entity_id TEXT"))
+        connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS assessment_year TEXT"))
+        connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS ack_no TEXT"))
+        connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS remarks TEXT"))
         connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
-        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_req_cache_user_entity_reqno ON requested_download_rows_cache(user_id, entity_id, request_number) WHERE request_number IS NOT NULL"))
+        connection.execute(text("ALTER TABLE requested_download_rows_cache ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE requested_download_rows_cache SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
+        connection.execute(text("DROP INDEX IF EXISTS ux_req_cache_user_entity_reqno"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_req_cache_user_entity_session_reqno ON requested_download_rows_cache(user_id, entity_id, session_type, request_number) WHERE request_number IS NOT NULL"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_req_cache_entity_fetched_at ON requested_download_rows_cache(entity_id, fetched_at DESC)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_req_cache_session_type ON requested_download_rows_cache(session_type)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_req_cache_entity_session_fetched_at ON requested_download_rows_cache(entity_id, session_type, fetched_at DESC)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_req_cache_filters ON requested_download_rows_cache(entity_id, financial_year, quarter, form_type, status)"))
 
         connection.execute(text("""
@@ -444,8 +510,15 @@ def ensure_traces_tables() -> None:
             )
         """))
         connection.execute(text("ALTER TABLE traces_requested_downloads ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
-        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_traces_requested_downloads_entity_request ON traces_requested_downloads(entity_id, request_number)"))
+        connection.execute(text("ALTER TABLE traces_requested_downloads ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("ALTER TABLE traces_requested_downloads ADD COLUMN IF NOT EXISTS assessment_year TEXT"))
+        connection.execute(text("ALTER TABLE traces_requested_downloads ADD COLUMN IF NOT EXISTS ack_no TEXT"))
+        connection.execute(text("UPDATE traces_requested_downloads SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
+        connection.execute(text("DROP INDEX IF EXISTS ux_traces_requested_downloads_entity_request"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_traces_requested_downloads_entity_session_request ON traces_requested_downloads(entity_id, session_type, request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_entity_id ON traces_requested_downloads(entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_session_type ON traces_requested_downloads(session_type)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_entity_session ON traces_requested_downloads(entity_id, session_type)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_request_number ON traces_requested_downloads(request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_created_at ON traces_requested_downloads(created_at)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_requested_downloads_filters ON traces_requested_downloads(entity_id, financial_year, quarter, form_type, status)"))
@@ -517,10 +590,57 @@ def ensure_traces_tables() -> None:
             )
         """))
         connection.execute(text("ALTER TABLE traces_download_history ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
-        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_traces_download_history_entity_request ON traces_download_history(entity_id, request_number)"))
+        connection.execute(text("ALTER TABLE traces_download_history ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'deductor'"))
+        connection.execute(text("UPDATE traces_download_history SET session_type = 'deductor' WHERE session_type IS NULL OR session_type = ''"))
+        connection.execute(text("DROP INDEX IF EXISTS ux_traces_download_history_entity_request"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_traces_download_history_entity_session_request ON traces_download_history(entity_id, session_type, request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_download_history_entity_id ON traces_download_history(entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_download_history_entity_session ON traces_download_history(entity_id, session_type)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_download_history_request_number ON traces_download_history(request_number)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_traces_download_history_downloaded_at ON traces_download_history(downloaded_at DESC)"))
+
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS traces_taxpayer_tax_credit_history (
+                id UUID PRIMARY KEY DEFAULT (md5(random()::text || clock_timestamp()::text)::uuid),
+                entity_id TEXT NOT NULL,
+                pan_number TEXT,
+                assessment_year TEXT NOT NULL,
+                view_type TEXT NOT NULL,
+                file_name TEXT,
+                mime_type TEXT,
+                storage_path TEXT,
+                downloaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                downloaded_by INTEGER,
+                raw_payload JSONB,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """))
+        connection.execute(text("ALTER TABLE traces_taxpayer_tax_credit_history ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tax_credit_history_entity_id ON traces_taxpayer_tax_credit_history(entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tax_credit_history_entity_assessment_year ON traces_taxpayer_tax_credit_history(entity_id, assessment_year)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tax_credit_history_entity_pan ON traces_taxpayer_tax_credit_history(entity_id, pan_number)"))
+
+        connection.execute(text("""
+            CREATE TABLE IF NOT EXISTS traces_taxpayer_form26as_requests (
+                id UUID PRIMARY KEY DEFAULT (md5(random()::text || clock_timestamp()::text)::uuid),
+                entity_id TEXT NOT NULL,
+                session_type TEXT NOT NULL DEFAULT 'taxpayer',
+                assessment_year TEXT NOT NULL,
+                view_type TEXT NOT NULL,
+                request_number TEXT,
+                message TEXT,
+                status TEXT NOT NULL DEFAULT 'REQUEST_SUBMITTED',
+                raw_payload JSONB,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """))
+        connection.execute(text("ALTER TABLE traces_taxpayer_form26as_requests ADD COLUMN IF NOT EXISTS session_type TEXT NOT NULL DEFAULT 'taxpayer'"))
+        connection.execute(text("ALTER TABLE traces_taxpayer_form26as_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_taxpayer_form26as_entity_year_type_req ON traces_taxpayer_form26as_requests(entity_id, assessment_year, view_type, request_number)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_taxpayer_form26as_entity_id ON traces_taxpayer_form26as_requests(entity_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_taxpayer_form26as_entity_year ON traces_taxpayer_form26as_requests(entity_id, assessment_year)"))
 
 
 def _insert_job_log(entity_id: str, job_type: str, status: str, message: str, user_id: int | None = None) -> None:
@@ -606,13 +726,20 @@ def _merge_statement_rows(connection, entity_id: str) -> list[dict]:
     return list(merged.values())[:500]
 
 
-def _update_account_status(entity_id: str, status: str, tan_number: str | None = None, user_id: int | None = None) -> None:
+def _update_account_status(
+    entity_id: str,
+    status: str,
+    tan_number: str | None = None,
+    user_id: int | None = None,
+    session_type: str | None = None,
+) -> None:
+    normalized_session_type = _normalize_session_type(session_type)
     with engine.begin() as connection:
         if tan_number:
             connection.execute(
                 text("""
-                    INSERT INTO trace_accounts (user_id, entity_id, tan_number, traces_username, session_status, cookie_path, last_login_at, updated_at)
-                    VALUES (:user_id, :entity_id, :tan_number, :traces_username, :session_status, :cookie_path, NOW(), NOW())
+                    INSERT INTO trace_accounts (user_id, entity_id, tan_number, traces_username, session_status, cookie_path, last_login_at, updated_at, session_type)
+                    VALUES (:user_id, :entity_id, :tan_number, :traces_username, :session_status, :cookie_path, NOW(), NOW(), :session_type)
                 """),
                 {
                     "user_id": user_id,
@@ -620,7 +747,8 @@ def _update_account_status(entity_id: str, status: str, tan_number: str | None =
                     "tan_number": tan_number,
                     "traces_username": tan_number,
                     "session_status": status,
-                    "cookie_path": _entity_session_relative_path(entity_id),
+                    "cookie_path": _entity_session_relative_path(entity_id, normalized_session_type),
+                    "session_type": normalized_session_type,
                 },
             )
             return
@@ -633,25 +761,29 @@ def _update_account_status(entity_id: str, status: str, tan_number: str | None =
                     SELECT id FROM trace_accounts
                     WHERE entity_id = :entity_id
                     AND (:user_id IS NULL OR user_id = :user_id)
+                    AND lower(coalesce(session_type, 'deductor')) = :session_type
                     ORDER BY updated_at DESC NULLS LAST, id DESC
                     LIMIT 1
                 )
             """),
-            {"entity_id": entity_id, "status": status, "user_id": user_id},
+            {"entity_id": entity_id, "status": status, "user_id": user_id, "session_type": normalized_session_type},
         )
 
 
-def fast_session_status(entity_id: str, user_id: int | None = None) -> dict:
+def fast_session_status(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
     """Return runtime TRACES status without starting Playwright or doing DOM checks."""
     _assert_entity_access(entity_id, user_id)
+    normalized_session_type = _normalize_session_type(session_type)
     safe_inactive = {
         "entityId": entity_id,
         "tanNumber": None,
+        "panNumber": None,
         "sessionStatus": STATUS_INACTIVE,
         "apiStatus": STATUS_INACTIVE,
         "lastLoginAt": None,
         "hasValidSession": False,
         "complianceReady": False,
+        "sessionType": normalized_session_type,
         "sessionKey": None,
         "currentModule": None,
         "isBusy": False,
@@ -662,7 +794,7 @@ def fast_session_status(entity_id: str, user_id: int | None = None) -> dict:
 
     node_result = _run_json_request(
         "/api/traces/session-status",
-        {"entityId": entity_id, "userId": _node_user_id(entity_id)},
+        _node_session_payload(entity_id, normalized_session_type),
         timeout=5.0,
     )
     node_success = bool(node_result.get("success"))
@@ -682,12 +814,14 @@ def fast_session_status(entity_id: str, user_id: int | None = None) -> dict:
     return {
         "entityId": entity_id,
         "tanNumber": node_result.get("tanNumber"),
+        "panNumber": node_result.get("panNumber"),
         "sessionStatus": STATUS_ACTIVE,
         "apiStatus": STATUS_ACTIVE,
         "lastLoginAt": node_result.get("lastActiveAt"),
         "lastCheckedAt": datetime.now(timezone.utc).isoformat(),
         "hasValidSession": True,
         "complianceReady": True,
+        "sessionType": normalized_session_type,
         "sessionKey": node_result.get("sessionKey"),
         "currentModule": node_result.get("currentModule"),
         "isBusy": bool(node_result.get("isBusy")),
@@ -695,28 +829,32 @@ def fast_session_status(entity_id: str, user_id: int | None = None) -> dict:
     }
 
 
-def session_status(entity_id: str, user_id: int | None = None) -> dict:
+def session_status(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
+    normalized_session_type = _normalize_session_type(session_type)
     safe_inactive = {
         "entityId": entity_id,
         "tanNumber": None,
+        "panNumber": None,
         "sessionStatus": STATUS_INACTIVE,
         "lastLoginAt": None,
         "hasValidSession": False,
         "complianceReady": False,
+        "sessionType": normalized_session_type,
         "sessionKey": None,
         "currentModule": None,
         "isBusy": False,
         "currentActionName": None,
     }
     ensure_traces_node_server()
-    node_result = _run_json_request("/api/traces/session-status", {"entityId": entity_id, "userId": _node_user_id(entity_id)}, timeout=20.0)
+    node_result = _run_json_request("/api/traces/session-status", _node_session_payload(entity_id, normalized_session_type), timeout=20.0)
     node_success = bool(node_result.get("success"))
     node_active = node_success and bool(node_result.get("active"))
     node_logged_in = node_success and bool(node_result.get("loggedIn"))
     node_compliance_ready = node_success and bool(node_result.get("complianceReady"))
     node_status = str(node_result.get("status") or "").upper()
     node_tan = node_result.get("tanNumber")
+    node_pan = node_result.get("panNumber")
     node_last_active = node_result.get("lastActiveAt")
     node_live_session = bool(
         node_success
@@ -732,7 +870,7 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
         )
         try:
             ensure_traces_tables()
-            _update_account_status(entity_id, STATUS_ACTIVE, user_id=user_id)
+            _update_account_status(entity_id, STATUS_ACTIVE, user_id=user_id, session_type=normalized_session_type)
             with engine.begin() as connection:
                 updated_sessions = connection.execute(
                     text("""
@@ -743,16 +881,17 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
                             last_active_at = NOW()
                         WHERE entity_id = :entity_id
                           AND (:user_id IS NULL OR user_id = :user_id)
+                          AND lower(coalesce(session_type, 'deductor')) = :session_type
                     """),
-                    {"entity_id": entity_id, "user_id": user_id},
+                    {"entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
                 )
                 if updated_sessions.rowcount == 0:
                     connection.execute(
                         text("""
-                            INSERT INTO trace_sessions (user_id, entity_id, status, started_at, last_active_at, closed_at, is_active, created_at)
-                            VALUES (:user_id, :entity_id, 'ACTIVE', NOW(), NOW(), NULL, TRUE, NOW())
+                            INSERT INTO trace_sessions (user_id, entity_id, status, started_at, last_active_at, closed_at, is_active, created_at, session_type)
+                            VALUES (:user_id, :entity_id, 'ACTIVE', NOW(), NOW(), NULL, TRUE, NOW(), :session_type)
                         """),
-                        {"user_id": user_id, "entity_id": entity_id},
+                        {"user_id": user_id, "entity_id": entity_id, "session_type": normalized_session_type},
                     )
         except Exception as sync_error:
             print(f"[traces][status] non-fatal ACTIVE sync issue for entity={entity_id}, user={user_id}: {sync_error}")
@@ -760,10 +899,12 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
         return {
             "entityId": entity_id,
             "tanNumber": node_tan,
+            "panNumber": node_pan,
             "sessionStatus": STATUS_ACTIVE,
             "lastLoginAt": node_last_active,
             "hasValidSession": True,
             "complianceReady": node_compliance_ready or node_status == STATUS_ACTIVE,
+            "sessionType": normalized_session_type,
             "sessionKey": node_result.get("sessionKey"),
             "currentModule": node_result.get("currentModule"),
             "isBusy": bool(node_result.get("isBusy")),
@@ -779,10 +920,11 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
                     FROM trace_accounts
                     WHERE entity_id = :entity_id
                       AND (:user_id IS NULL OR user_id = :user_id)
+                      AND lower(coalesce(session_type, 'deductor')) = :session_type
                     ORDER BY updated_at DESC NULLS LAST, id DESC
                     LIMIT 1
                 """),
-                {"entity_id": entity_id, "user_id": user_id},
+                {"entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
             ).mappings().first()
             session_row = connection.execute(
                 text("""
@@ -790,10 +932,11 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
                     FROM trace_sessions
                     WHERE entity_id = :entity_id
                       AND (:user_id IS NULL OR user_id = :user_id)
+                      AND lower(coalesce(session_type, 'deductor')) = :session_type
                     ORDER BY created_at DESC, id DESC
                     LIMIT 1
                 """),
-                {"entity_id": entity_id, "user_id": user_id},
+                {"entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
             ).mappings().first()
 
         db_active_session = False
@@ -804,11 +947,13 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
         )
         return {
             "entityId": entity_id,
-            "tanNumber": row["tan_number"] if row else None,
+            "tanNumber": row["tan_number"] if row and normalized_session_type == SESSION_TYPE_DEDUCTOR else None,
+            "panNumber": row["tan_number"] if row and normalized_session_type == SESSION_TYPE_TAXPAYER else None,
             "sessionStatus": next_status,
             "lastLoginAt": row["last_login_at"].isoformat() if row and row["last_login_at"] else None,
             "hasValidSession": False,
             "complianceReady": False,
+            "sessionType": normalized_session_type,
             "sessionKey": node_result.get("sessionKey"),
             "currentModule": node_result.get("currentModule"),
             "isBusy": bool(node_result.get("isBusy")),
@@ -819,85 +964,121 @@ def session_status(entity_id: str, user_id: int | None = None) -> dict:
         return safe_inactive
 
 
-def login(entity_id: str, tan_number: str | None = None, user_id: int | None = None) -> dict:
+def login(
+    entity_id: str,
+    tan_number: str | None = None,
+    user_id: int | None = None,
+    session_type: str | None = None,
+    pan_number: str | None = None,
+) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
 
+    normalized_session_type = _normalize_session_type(session_type)
     clean_tan = (tan_number or "").strip().upper()
-    node_payload = {"entityId": entity_id, "userId": _node_user_id(entity_id)}
-    if clean_tan:
+    clean_pan = (pan_number or "").strip().upper()
+    clean_identifier = clean_pan if normalized_session_type == SESSION_TYPE_TAXPAYER else clean_tan
+    node_payload = _node_session_payload(entity_id, normalized_session_type)
+    if normalized_session_type == SESSION_TYPE_TAXPAYER and clean_pan:
+        node_payload["panNumber"] = clean_pan
+    elif clean_tan:
         node_payload["tanNumber"] = clean_tan
     result = _run_json_request("/api/traces/open-login", node_payload, timeout=240.0)
-    print(f"[traces][login] entity={entity_id} has_tan={bool(clean_tan)} result_success={result.get('success')}")
+    print(
+        f"[traces][login] entity={entity_id} session_type={normalized_session_type} "
+        f"has_identifier={bool(clean_identifier)} result_success={result.get('success')}"
+    )
 
     with engine.begin() as connection:
         connection.execute(
             text("""
-                INSERT INTO trace_accounts (user_id, entity_id, tan_number, traces_username, session_status, cookie_path, last_login_at, updated_at)
-                VALUES (:user_id, :entity_id, :tan_number, :traces_username, :session_status, :cookie_path, :last_login_at, NOW())
+                INSERT INTO trace_accounts (user_id, entity_id, tan_number, traces_username, session_status, cookie_path, last_login_at, updated_at, session_type)
+                VALUES (:user_id, :entity_id, :tan_number, :traces_username, :session_status, :cookie_path, :last_login_at, NOW(), :session_type)
             """),
             {
                 "user_id": user_id,
                 "entity_id": entity_id,
-                "tan_number": clean_tan,
-                "traces_username": clean_tan or None,
+                "tan_number": clean_identifier,
+                "traces_username": clean_identifier or None,
                 # Opening login browser is not equal to successful TRACES login.
                 "session_status": STATUS_INACTIVE,
-                "cookie_path": _entity_session_relative_path(entity_id),
+                "cookie_path": _entity_session_relative_path(entity_id, normalized_session_type),
                 "last_login_at": datetime.now(timezone.utc),
+                "session_type": normalized_session_type,
             },
         )
         connection.execute(
             text("""
-                INSERT INTO trace_sessions (user_id, entity_id, status, started_at, last_active_at, session_path, expires_at, is_active)
-                VALUES (:user_id, :entity_id, :status, NOW(), NOW(), :session_path, :expires_at, TRUE)
+                INSERT INTO trace_sessions (user_id, entity_id, status, started_at, last_active_at, session_path, expires_at, is_active, session_type)
+                VALUES (:user_id, :entity_id, :status, NOW(), NOW(), :session_path, :expires_at, TRUE, :session_type)
             """),
             {
                 "user_id": user_id,
                 "entity_id": entity_id,
                 "status": STATUS_INACTIVE,
-                "session_path": _entity_session_relative_path(entity_id),
+                "session_path": _entity_session_relative_path(entity_id, normalized_session_type),
                 "expires_at": None,
+                "session_type": normalized_session_type,
             },
         )
 
-    _insert_job_log(entity_id, "login", "success" if result.get("success") else "failed", result.get("message", ""), user_id=user_id)
+    _insert_job_log(entity_id, f"login_{normalized_session_type}", "success" if result.get("success") else "failed", result.get("message", ""), user_id=user_id)
     return result
 
 
-def refresh_login_captcha(entity_id: str, user_id: int | None = None) -> dict:
+def refresh_login_captcha(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_node_server()
     result = _run_json_request(
         "/api/traces/captcha/refresh",
-        {"entityId": entity_id, "userId": _node_user_id(entity_id)},
+        _node_session_payload(entity_id, session_type),
         timeout=60.0,
     )
     return result
 
 
-def submit_assisted_login(entity_id: str, tan_number: str | None, password: str, captcha_value: str, user_id: int | None = None) -> dict:
+def submit_assisted_login(
+    entity_id: str,
+    tan_number: str | None,
+    password: str,
+    captcha_value: str,
+    user_id: int | None = None,
+    session_type: str | None = None,
+    pan_number: str | None = None,
+) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
+    normalized_session_type = _normalize_session_type(session_type)
     clean_tan = (tan_number or "").strip().upper()
+    clean_pan = (pan_number or "").strip().upper()
+    clean_identifier = clean_pan if normalized_session_type == SESSION_TYPE_TAXPAYER else clean_tan
+    node_payload = {
+        **_node_session_payload(entity_id, normalized_session_type),
+        "password": password,
+        "captchaValue": captcha_value,
+    }
+    if normalized_session_type == SESSION_TYPE_TAXPAYER:
+        node_payload["panNumber"] = clean_pan
+    else:
+        node_payload["tanNumber"] = clean_tan
     result = _run_json_request(
         "/api/traces/submit-login",
-        {
-            "entityId": entity_id,
-            "userId": _node_user_id(entity_id),
-            "tanNumber": clean_tan,
-            "password": password,
-            "captchaValue": captcha_value,
-        },
+        node_payload,
         timeout=240.0,
     )
     if result.get("success"):
-        _update_account_status(entity_id, STATUS_ACTIVE, tan_number=clean_tan or None, user_id=user_id)
+        _update_account_status(
+            entity_id,
+            STATUS_ACTIVE,
+            tan_number=clean_identifier or None,
+            user_id=user_id,
+            session_type=normalized_session_type,
+        )
     _insert_job_log(
         entity_id,
-        "assisted_login",
+        f"assisted_login_{normalized_session_type}",
         "success" if result.get("success") else "failed",
         result.get("message") or result.get("error") or "Assisted login completed",
         user_id=user_id,
@@ -905,7 +1086,433 @@ def submit_assisted_login(entity_id: str, tan_number: str | None, password: str,
     return result
 
 
+def request_taxpayer_tax_credit(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_tables()
+    ensure_traces_node_server()
+
+    assessment_year = str(payload.get("assessmentYear") or payload.get("assessment_year") or "").strip()
+    assessment_year_display = _assessment_year_label(
+        payload.get("assessmentYearLabel")
+        or payload.get("assessment_year_label")
+        or assessment_year
+    )
+    view_type = str(payload.get("viewType") or payload.get("view_type") or "HTML").strip()
+    if not assessment_year:
+        return {"success": False, "status_code": 400, "error": "Please select Assessment Year."}
+
+    current_status = session_status(entity_id, user_id=user_id, session_type=SESSION_TYPE_TAXPAYER)
+    if current_status.get("sessionStatus") != STATUS_ACTIVE:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "TAX PAYER session inactive. Please login again.",
+        }
+
+    result = _run_json_request(
+        "/api/traces/taxpayer-tax-credit/view-download",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            "assessmentYear": assessment_year,
+            "viewType": view_type,
+        },
+        timeout=300.0,
+    )
+
+    if not result.get("success"):
+        _insert_job_log(
+            entity_id,
+            "taxpayer_tax_credit",
+            "failed",
+            result.get("error") or result.get("message") or "Failed to fetch/download Form 26AS.",
+            user_id=user_id,
+        )
+        return result
+
+    if result.get("requiresConfirmation"):
+        return result
+
+    pan_number = str(result.get("panNumber") or current_status.get("panNumber") or "").strip() or None
+    source_path = Path(result.get("filePath") or "") if result.get("filePath") else None
+    archive_path = None
+    original_file_name = result.get("originalFileName")
+    mime_type = result.get("mimeType") or ("text/html" if view_type.lower() == "html" else "application/octet-stream")
+
+    if source_path and source_path.exists():
+        archive_root = _archive_dir(user_id or 0, entity_id) / "taxpayer-tax-credit"
+        archive_root.mkdir(parents=True, exist_ok=True)
+        safe_source_name = source_path.name or f"form-26as-{assessment_year}"
+        stored_file_name = f"{int(time.time())}_{safe_source_name}"
+        archive_path = archive_root / stored_file_name
+        shutil.copy2(source_path, archive_path)
+        try:
+            source_path.unlink()
+        except Exception:
+            pass
+        original_file_name = original_file_name or safe_source_name
+
+    raw_payload = result.get("rawPayload") if isinstance(result.get("rawPayload"), dict) else None
+    removed_paths: list[str] = []
+    with engine.begin() as connection:
+        existing_rows = connection.execute(
+            text("""
+                SELECT storage_path
+                FROM traces_taxpayer_tax_credit_history
+                WHERE entity_id = :entity_id
+                  AND assessment_year IN (:assessment_year, :assessment_year_value)
+                  AND lower(view_type) = lower(:view_type)
+                  AND (:downloaded_by IS NULL OR downloaded_by = :downloaded_by)
+            """),
+            {
+                "entity_id": entity_id,
+                "assessment_year": assessment_year_display or assessment_year,
+                "assessment_year_value": assessment_year,
+                "view_type": view_type,
+                "downloaded_by": user_id,
+            },
+        ).mappings().all()
+        removed_paths = [str(existing["storage_path"] or "").strip() for existing in existing_rows if str(existing["storage_path"] or "").strip()]
+        connection.execute(
+            text("""
+                DELETE FROM traces_taxpayer_tax_credit_history
+                WHERE entity_id = :entity_id
+                  AND assessment_year IN (:assessment_year, :assessment_year_value)
+                  AND lower(view_type) = lower(:view_type)
+                  AND (:downloaded_by IS NULL OR downloaded_by = :downloaded_by)
+            """),
+            {
+                "entity_id": entity_id,
+                "assessment_year": assessment_year_display or assessment_year,
+                "assessment_year_value": assessment_year,
+                "view_type": view_type,
+                "downloaded_by": user_id,
+            },
+        )
+        row = connection.execute(
+            text("""
+                INSERT INTO traces_taxpayer_tax_credit_history (
+                    entity_id, pan_number, assessment_year, view_type, file_name,
+                    mime_type, storage_path, downloaded_at, downloaded_by, raw_payload, created_at, updated_at
+                )
+                VALUES (
+                    :entity_id, :pan_number, :assessment_year, :view_type, :file_name,
+                    :mime_type, :storage_path, NOW(), :downloaded_by, CAST(:raw_payload AS JSONB), NOW(), NOW()
+                )
+                RETURNING id::text
+            """),
+            {
+                "entity_id": entity_id,
+                "pan_number": pan_number,
+                "assessment_year": assessment_year_display or assessment_year,
+                "view_type": view_type,
+                "file_name": original_file_name,
+                "mime_type": mime_type,
+                "storage_path": str(archive_path) if archive_path else None,
+                "downloaded_by": user_id,
+                "raw_payload": json.dumps(raw_payload or {}),
+            },
+        ).mappings().first()
+    for removed_path in removed_paths:
+        if archive_path and str(archive_path) == removed_path:
+            continue
+        try:
+            Path(removed_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    _insert_job_log(
+        entity_id,
+        "taxpayer_tax_credit",
+        "success",
+        result.get("message") or "Form 26AS request completed successfully.",
+        user_id=user_id,
+    )
+
+    return {
+        **result,
+        "historyId": row["id"] if row else None,
+        "assessmentYear": assessment_year_display or assessment_year,
+        "viewType": view_type,
+        "archivePath": str(archive_path) if archive_path else None,
+        "fileName": original_file_name,
+        "mimeType": mime_type,
+        "panNumber": pan_number,
+    }
+
+
+def confirm_taxpayer_form26as_request(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_tables()
+    ensure_traces_node_server()
+
+    assessment_year = str(payload.get("assessmentYear") or payload.get("assessment_year") or "").strip()
+    assessment_year_display = _assessment_year_label(
+        payload.get("assessmentYearLabel")
+        or payload.get("assessment_year_label")
+        or assessment_year
+    )
+    view_type = str(payload.get("viewType") or payload.get("view_type") or "Excel").strip()
+    if not assessment_year:
+        return {"success": False, "status_code": 400, "error": "Please select Assessment Year."}
+
+    current_status = session_status(entity_id, user_id=user_id, session_type=SESSION_TYPE_TAXPAYER)
+    if current_status.get("sessionStatus") != STATUS_ACTIVE:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "TAX PAYER session inactive. Please login again.",
+        }
+
+    result = _run_json_request(
+        "/api/traces/taxpayer-form26as/confirm-request",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            "assessmentYear": assessment_year,
+            "viewType": view_type,
+        },
+        timeout=120.0,
+    )
+
+    if not result.get("success"):
+        _insert_job_log(
+            entity_id,
+            "taxpayer_form26as_request",
+            "failed",
+            result.get("error") or result.get("message") or "Failed to submit Form 26AS request.",
+            user_id=user_id,
+        )
+        return result
+
+    request_number = str(result.get("requestNumber") or "").strip()
+    message = str(result.get("message") or "").strip()
+    raw_payload = {
+        **result,
+        "assessmentYear": assessment_year_display or assessment_year,
+        "viewType": view_type,
+    }
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""
+                INSERT INTO traces_taxpayer_form26as_requests (
+                    entity_id, session_type, assessment_year, view_type, request_number,
+                    message, status, raw_payload, created_at, updated_at
+                )
+                VALUES (
+                    :entity_id, 'taxpayer', :assessment_year, :view_type, :request_number,
+                    :message, 'REQUEST_SUBMITTED', CAST(:raw_payload AS JSONB), NOW(), NOW()
+                )
+                ON CONFLICT (entity_id, assessment_year, view_type, request_number) DO UPDATE SET
+                    message = EXCLUDED.message,
+                    status = EXCLUDED.status,
+                    raw_payload = EXCLUDED.raw_payload,
+                    updated_at = NOW()
+                RETURNING id::text
+            """),
+            {
+                "entity_id": entity_id,
+                "assessment_year": assessment_year_display or assessment_year,
+                "view_type": view_type,
+                "request_number": request_number,
+                "message": message,
+                "raw_payload": json.dumps(raw_payload),
+            },
+        ).mappings().first()
+
+    _insert_job_log(
+        entity_id,
+        "taxpayer_form26as_request",
+        "success",
+        message or "Form 26AS request submitted successfully.",
+        user_id=user_id,
+    )
+
+    return {
+        **result,
+        "requestId": row["id"] if row else None,
+        "assessmentYear": assessment_year_display or assessment_year,
+        "viewType": view_type,
+    }
+
+
+def cancel_taxpayer_form26as_request(entity_id: str, payload: dict | None = None, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_node_server()
+
+    current_status = session_status(entity_id, user_id=user_id, session_type=SESSION_TYPE_TAXPAYER)
+    if current_status.get("sessionStatus") != STATUS_ACTIVE:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "TAX PAYER session inactive. Please login again.",
+        }
+
+    result = _run_json_request(
+        "/api/traces/taxpayer-form26as/cancel-request",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            **(payload or {}),
+        },
+        timeout=30.0,
+    )
+    return result
+
+
+def get_taxpayer_tax_credit_history(entity_id: str, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_tables()
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text("""
+                SELECT id::text AS id, entity_id, assessment_year, view_type, file_name,
+                       mime_type, storage_path, downloaded_at
+                FROM traces_taxpayer_tax_credit_history
+                WHERE entity_id = :entity_id
+                  AND (:user_id IS NULL OR downloaded_by = :user_id)
+                ORDER BY downloaded_at DESC, created_at DESC
+                LIMIT 500
+            """),
+            {"entity_id": entity_id, "user_id": user_id},
+        ).mappings().all()
+
+    return {
+        "success": True,
+        "rows": [
+            {
+                "id": row["id"],
+                "entity_id": row["entity_id"],
+                "assessment_year": row["assessment_year"],
+                "view_type": row["view_type"],
+                "file_format": row["view_type"],
+                "file_name": row["file_name"],
+                "mime_type": row["mime_type"],
+                "has_file": bool(row["storage_path"]),
+                "downloaded_at": row["downloaded_at"].isoformat() if row["downloaded_at"] else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+def get_taxpayer_tax_credit_history_file(entity_id: str, document_id: str, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_tables()
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""
+                SELECT id::text AS id, assessment_year, view_type, file_name, mime_type,
+                       storage_path, raw_payload
+                FROM traces_taxpayer_tax_credit_history
+                WHERE id::text = :document_id
+                  AND entity_id = :entity_id
+                  AND (:user_id IS NULL OR downloaded_by = :user_id)
+                LIMIT 1
+            """),
+            {"document_id": document_id, "entity_id": entity_id, "user_id": user_id},
+        ).mappings().first()
+
+    if not row:
+        return {"success": False, "status_code": 404, "error": "Saved tax credit document not found."}
+
+    storage_path = str(row["storage_path"] or "").strip()
+    if storage_path:
+        archive_file = Path(storage_path)
+        if archive_file.exists():
+            return {
+                "success": True,
+                "filePath": str(archive_file),
+                "fileName": row["file_name"] or archive_file.name,
+                "mimeType": row["mime_type"] or "application/octet-stream",
+            }
+
+    raw_payload_value = row["raw_payload"]
+    if isinstance(raw_payload_value, str):
+        try:
+            raw_payload = json.loads(raw_payload_value)
+        except Exception:
+            raw_payload = {}
+    else:
+        raw_payload = raw_payload_value if isinstance(raw_payload_value, dict) else {}
+    if not raw_payload:
+        return {"success": False, "status_code": 404, "error": "Saved tax credit document file not found."}
+
+    archive_root = _archive_dir(user_id or 0, entity_id) / "taxpayer-tax-credit"
+    archive_root.mkdir(parents=True, exist_ok=True)
+    safe_year = str(row["assessment_year"] or "tax-credit").replace("/", "-")
+    generated_name = row["file_name"] or f"form-26as-{safe_year}-{document_id}.json"
+    if not generated_name.lower().endswith(".json"):
+        generated_name = f"{Path(generated_name).stem or f'form-26as-{safe_year}'}.json"
+    generated_name = Path(generated_name).name
+    archive_file = archive_root / generated_name
+    archive_file.write_text(json.dumps(raw_payload, indent=2, default=str), encoding="utf-8")
+
+    with engine.begin() as connection:
+        connection.execute(
+            text("""
+                UPDATE traces_taxpayer_tax_credit_history
+                SET file_name = :file_name,
+                    mime_type = :mime_type,
+                    storage_path = :storage_path,
+                    updated_at = NOW()
+                WHERE id::text = :document_id
+                  AND entity_id = :entity_id
+            """),
+            {
+                "file_name": generated_name,
+                "mime_type": "application/json",
+                "storage_path": str(archive_file),
+                "document_id": document_id,
+                "entity_id": entity_id,
+            },
+        )
+
+    return {
+        "success": True,
+        "filePath": str(archive_file),
+        "fileName": generated_name,
+        "mimeType": "application/json",
+    }
+
+
+def delete_taxpayer_tax_credit_history_document(entity_id: str, document_id: str, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_tables()
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""
+                SELECT storage_path
+                FROM traces_taxpayer_tax_credit_history
+                WHERE id::text = :document_id
+                  AND entity_id = :entity_id
+                  AND (:user_id IS NULL OR downloaded_by = :user_id)
+                LIMIT 1
+            """),
+            {"document_id": document_id, "entity_id": entity_id, "user_id": user_id},
+        ).mappings().first()
+        if not row:
+            return {"success": False, "status_code": 404, "error": "Saved tax credit document not found."}
+
+        connection.execute(
+            text("""
+                DELETE FROM traces_taxpayer_tax_credit_history
+                WHERE id::text = :document_id
+                  AND entity_id = :entity_id
+                  AND (:user_id IS NULL OR downloaded_by = :user_id)
+            """),
+            {"document_id": document_id, "entity_id": entity_id, "user_id": user_id},
+        )
+
+    storage_path = str(row["storage_path"] or "").strip()
+    if storage_path:
+        try:
+            Path(storage_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    return {"success": True, "message": "Tax credit document deleted successfully."}
+
+
 def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(payload.get("sessionType") or payload.get("session_type"))
     try:
         _assert_entity_access(entity_id, user_id)
         ensure_traces_tables()
@@ -913,7 +1520,7 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
     except Exception as error:
         print(f"[traces][downloads-fetch] startup/access failed; returning DB cache if possible: entity={entity_id}, user={user_id}, error={error}")
         try:
-            cache = get_downloads_cache(entity_id, user_id=user_id, skip_access_check=True)
+            cache = get_downloads_cache(entity_id, user_id=user_id, skip_access_check=True, session_type=normalized_session_type)
             cache_rows = cache.get("rows", [])
         except Exception as cache_error:
             print(f"[traces][downloads-fetch] DB cache fallback failed: entity={entity_id}, user={user_id}, error={cache_error}")
@@ -928,7 +1535,7 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
             "error": str(error),
         }
 
-    current_status = session_status(entity_id, user_id=user_id)
+    current_status = session_status(entity_id, user_id=user_id, session_type=normalized_session_type)
     node_status = str(current_status.get("sessionStatus") or "").upper()
     has_active_session = node_status == STATUS_ACTIVE and bool(current_status.get("hasValidSession"))
     print(
@@ -947,7 +1554,11 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
             "fromDate": payload.get("from_date"),
             "toDate": payload.get("to_date"),
         }
-        result = _run_json_request("/api/traces/fetch-rows", {"entityId": entity_id, "userId": _node_user_id(entity_id), "filters": filters}, timeout=300.0)
+        result = _run_json_request(
+            "/api/traces/fetch-rows",
+            {"entityId": entity_id, "userId": _node_user_id(entity_id), "sessionType": normalized_session_type, "filters": filters},
+            timeout=300.0,
+        )
         if not result.get("success") and not fallback_to_cache_on_error:
             return {
                 "success": False,
@@ -958,7 +1569,7 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                 "sessionStatus": STATUS_ACTIVE,
             }
         if not result.get("success") and fallback_to_cache_on_error:
-            cache = get_downloads_cache(entity_id, user_id=user_id)
+            cache = get_downloads_cache(entity_id, user_id=user_id, session_type=normalized_session_type)
             cache_rows = cache.get("rows", [])
             live_error = result.get("error") or "Live TRACES fetch failed"
             return {
@@ -979,8 +1590,8 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
         with engine.begin() as connection:
             request_id = connection.execute(
                 text("""
-                    INSERT INTO trace_download_requests (user_id, entity_id, request_type, fy, quarter, form_type, status, request_reference, created_by)
-                    VALUES (:user_id, :entity_id, :request_type, :fy, :quarter, :form_type, :status, :request_reference, :created_by)
+                    INSERT INTO trace_download_requests (user_id, entity_id, request_type, fy, quarter, form_type, status, request_reference, created_by, session_type)
+                    VALUES (:user_id, :entity_id, :request_type, :fy, :quarter, :form_type, :status, :request_reference, :created_by, :session_type)
                     RETURNING id
                 """),
                 {
@@ -993,6 +1604,7 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                     "status": "success" if result.get("success") else "failed",
                     "request_reference": payload.get("request_number"),
                     "created_by": payload.get("created_by") or "system",
+                    "session_type": normalized_session_type,
                 },
             ).scalar_one()
 
@@ -1017,11 +1629,23 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                         or values.get("Financial Year")
                         or row.get("financial_year")
                     )
+                    assessment_year = (
+                        row.get("assessmentYear")
+                        or values.get("Assessment Year")
+                        or row.get("assessment_year")
+                        or (financial_year if normalized_session_type == SESSION_TYPE_TAXPAYER else None)
+                    )
                     quarter = row.get("quarter") or values.get("Quarter")
                     form_type = (
                         row.get("formType")
                         or values.get("Form Type")
                         or row.get("form_type")
+                    )
+                    ack_no = (
+                        row.get("ackNo")
+                        or values.get("Ack No.")
+                        or values.get("Ack No")
+                        or row.get("ack_no")
                     )
                     file_processed = (
                         row.get("fileProcessed")
@@ -1029,6 +1653,7 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                         or row.get("file_processed")
                     )
                     traces_status = row.get("status") or values.get("Status") or row.get("traces_status")
+                    remarks = row.get("remarks") or values.get("Remarks") or row.get("remark")
                     if not request_number:
                         continue
                     live_request_numbers.add(str(request_number))
@@ -1040,32 +1665,40 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                         "request_date": request_date,
                         "request_number": request_number,
                         "financial_year": financial_year,
+                        "assessment_year": assessment_year,
                         "quarter": quarter,
                         "form_type": form_type,
+                        "ack_no": ack_no,
                         "file_processed": file_processed,
                         "traces_status": traces_status,
+                        "remarks": remarks,
                         "local_file_status": "NOT_DOWNLOADED",
                         "file_name": None,
                         "file_path": None,
                         "download_type": payload.get("download_type") or "requested-downloads",
                         "status": traces_status or "Processing",
                         "downloaded_at": None,
+                        "session_type": normalized_session_type,
                     }
                     updated = connection.execute(
                         text("""
                             UPDATE trace_downloads
                             SET request_date = :request_date,
                                 financial_year = :financial_year,
+                                assessment_year = :assessment_year,
                                 quarter = :quarter,
                                 form_type = :form_type,
+                                ack_no = :ack_no,
                                 file_processed = :file_processed,
                                 traces_status = :traces_status,
+                                remarks = :remarks,
                                 download_type = :download_type,
                                 status = :status,
                                 request_id = :request_id,
                                 user_id = :user_id,
                                 updated_at = NOW()
                             WHERE entity_id = :entity_id
+                              AND session_type = :session_type
                               AND request_number = :request_number
                         """),
                         params,
@@ -1074,13 +1707,13 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                         connection.execute(
                             text("""
                                 INSERT INTO trace_downloads (
-                                    user_id, entity_id, request_id, request_date, request_number, financial_year, quarter,
-                                    form_type, file_processed, traces_status, local_file_status, file_name, file_path,
-                                    download_type, status, downloaded_at, created_at, updated_at
+                                    user_id, entity_id, request_id, request_date, request_number, financial_year, assessment_year, quarter,
+                                    form_type, ack_no, file_processed, traces_status, remarks, local_file_status, file_name, file_path,
+                                    download_type, status, downloaded_at, session_type, created_at, updated_at
                                 ) VALUES (
-                                    :user_id, :entity_id, :request_id, :request_date, :request_number, :financial_year, :quarter,
-                                    :form_type, :file_processed, :traces_status, :local_file_status, :file_name, :file_path,
-                                    :download_type, :status, :downloaded_at, NOW(), NOW()
+                                    :user_id, :entity_id, :request_id, :request_date, :request_number, :financial_year, :assessment_year, :quarter,
+                                    :form_type, :ack_no, :file_processed, :traces_status, :remarks, :local_file_status, :file_name, :file_path,
+                                    :download_type, :status, :downloaded_at, :session_type, NOW(), NOW()
                                 )
                             """),
                             params,
@@ -1090,15 +1723,19 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                             UPDATE requested_download_rows_cache
                             SET request_date = :request_date,
                                 financial_year = :financial_year,
+                                assessment_year = :assessment_year,
                                 quarter = :quarter,
                                 form_type = :form_type,
+                                ack_no = :ack_no,
                                 file_processed = :file_processed,
                                 status = :status,
+                                remarks = :remarks,
                                 row_data = CAST(:row_data AS JSONB),
                                 fetched_at = NOW(),
                                 updated_at = NOW()
                             WHERE user_id = :user_id
                               AND entity_id = :entity_id
+                              AND session_type = :session_type
                               AND request_number = :request_number
                         """),
                         {
@@ -1107,19 +1744,26 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                             "request_date": request_date,
                             "request_number": request_number,
                             "financial_year": financial_year,
+                            "assessment_year": assessment_year,
                             "quarter": quarter,
                             "form_type": form_type,
+                            "ack_no": ack_no,
                             "file_processed": file_processed,
                             "status": traces_status,
+                            "remarks": remarks,
+                            "session_type": normalized_session_type,
                             "row_data": json.dumps({
                                 **(values if isinstance(values, dict) else {}),
                                 "Request Date": request_date,
                                 "Request Number": request_number,
                                 "Financial Year": financial_year,
+                                "Assessment Year": assessment_year,
                                 "Quarter": quarter,
                                 "Form Type": form_type,
+                                "Ack No.": ack_no,
                                 "File Processed": file_processed,
                                 "Status": traces_status,
+                                "Remarks": remarks,
                             }),
                         },
                     )
@@ -1127,11 +1771,11 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                         connection.execute(
                         text("""
                             INSERT INTO requested_download_rows_cache (
-                                user_id, entity_id, request_date, request_number, financial_year, quarter,
-                                form_type, file_processed, status, row_data, fetched_at, created_at, updated_at
+                                user_id, entity_id, request_date, request_number, financial_year, assessment_year, quarter,
+                                form_type, ack_no, file_processed, status, remarks, row_data, session_type, fetched_at, created_at, updated_at
                             ) VALUES (
-                                :user_id, :entity_id, :request_date, :request_number, :financial_year, :quarter,
-                                :form_type, :file_processed, :status, CAST(:row_data AS JSONB), NOW(), NOW(), NOW()
+                                :user_id, :entity_id, :request_date, :request_number, :financial_year, :assessment_year, :quarter,
+                                :form_type, :ack_no, :file_processed, :status, :remarks, CAST(:row_data AS JSONB), :session_type, NOW(), NOW(), NOW()
                             )
                         """),
                         {
@@ -1140,36 +1784,45 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                             "request_date": request_date,
                             "request_number": request_number,
                             "financial_year": financial_year,
+                            "assessment_year": assessment_year,
                             "quarter": quarter,
                             "form_type": form_type,
+                            "ack_no": ack_no,
                             "file_processed": file_processed,
                             "status": traces_status,
+                            "remarks": remarks,
+                            "session_type": normalized_session_type,
                             "row_data": json.dumps({
                                 **(values if isinstance(values, dict) else {}),
                                 "Request Date": request_date,
                                 "Request Number": request_number,
                                 "Financial Year": financial_year,
+                                "Assessment Year": assessment_year,
                                 "Quarter": quarter,
                                 "Form Type": form_type,
+                                "Ack No.": ack_no,
                                 "File Processed": file_processed,
                                 "Status": traces_status,
+                                "Remarks": remarks,
                             }),
                         },
                     )
                     connection.execute(
                         text("""
                             INSERT INTO traces_requested_downloads (
-                                entity_id, request_number, request_date, financial_year, quarter,
-                                form_type, file_processed, status, remarks, traces_user_id, raw_payload, created_at, updated_at
+                                entity_id, request_number, request_date, financial_year, assessment_year, quarter,
+                                form_type, ack_no, file_processed, status, remarks, traces_user_id, raw_payload, session_type, created_at, updated_at
                             ) VALUES (
-                                :entity_id, :request_number, :request_date, :financial_year, :quarter,
-                                :form_type, :file_processed, :status, :remarks, :traces_user_id, CAST(:raw_payload AS JSONB), NOW(), NOW()
+                                :entity_id, :request_number, :request_date, :financial_year, :assessment_year, :quarter,
+                                :form_type, :ack_no, :file_processed, :status, :remarks, :traces_user_id, CAST(:raw_payload AS JSONB), :session_type, NOW(), NOW()
                             )
-                            ON CONFLICT (entity_id, request_number) DO UPDATE SET
+                            ON CONFLICT (entity_id, session_type, request_number) DO UPDATE SET
                                 request_date = EXCLUDED.request_date,
                                 financial_year = EXCLUDED.financial_year,
+                                assessment_year = EXCLUDED.assessment_year,
                                 quarter = EXCLUDED.quarter,
                                 form_type = EXCLUDED.form_type,
+                                ack_no = EXCLUDED.ack_no,
                                 file_processed = EXCLUDED.file_processed,
                                 status = EXCLUDED.status,
                                 remarks = EXCLUDED.remarks,
@@ -1182,13 +1835,16 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
                             "request_number": request_number,
                             "request_date": request_date,
                             "financial_year": financial_year,
+                            "assessment_year": assessment_year,
                             "quarter": quarter,
                             "form_type": form_type,
+                            "ack_no": ack_no,
                             "file_processed": file_processed,
                             "status": traces_status,
-                            "remarks": row.get("remarks"),
+                            "remarks": remarks,
                             "traces_user_id": _node_user_id(entity_id),
                             "raw_payload": json.dumps(row),
+                            "session_type": normalized_session_type,
                         },
                     )
                     upserted_count += 1
@@ -1196,20 +1852,21 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
 
             rows = connection.execute(
                 text("""
-                    SELECT id, entity_id, request_date, request_number, financial_year, quarter, form_type,
-                           file_processed, traces_status, local_file_status, file_name, file_path, downloaded_at
+                    SELECT id, entity_id, request_date, request_number, financial_year, assessment_year, quarter, form_type,
+                           ack_no, file_processed, traces_status, remarks, local_file_status, file_name, file_path, downloaded_at
                     FROM trace_downloads
                     WHERE entity_id = :entity_id
+                    AND session_type = :session_type
                     AND (:user_id IS NULL OR user_id = :user_id)
                     ORDER BY updated_at DESC, id DESC
                     LIMIT 500
                 """),
-                {"entity_id": entity_id, "user_id": user_id},
+                {"entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
             ).mappings().all()
     except Exception as error:
         print(f"[traces][downloads_fetch] fallback to cache due to error: entity={entity_id}, user={user_id}, error={error}")
         try:
-            cache = get_downloads_cache(entity_id, user_id=user_id)
+            cache = get_downloads_cache(entity_id, user_id=user_id, session_type=normalized_session_type)
             cache_rows = cache.get("rows", [])
         except Exception as cache_error:
             print(f"[traces][downloads_fetch] DB cache fallback failed: entity={entity_id}, user={user_id}, error={cache_error}")
@@ -1281,34 +1938,37 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
     return response
 
 
-def _load_download_row(entity_id: str, download_id: int, user_id: int | None = None) -> dict | None:
+def _load_download_row(entity_id: str, download_id: int, user_id: int | None = None, session_type: str | None = None) -> dict | None:
+    normalized_session_type = _normalize_session_type(session_type)
     with engine.begin() as connection:
         row = connection.execute(
             text("""
                 SELECT id, entity_id, request_number, file_name, file_path, local_file_status
                 FROM trace_downloads
                 WHERE id = :id AND entity_id = :entity_id
+                AND session_type = :session_type
                 AND (:user_id IS NULL OR user_id = :user_id)
                 LIMIT 1
             """),
-            {"id": download_id, "entity_id": entity_id, "user_id": user_id},
+            {"id": download_id, "entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
         ).mappings().first()
     return dict(row) if row else None
 
 
-def resolve_download_request_number(entity_id: str, download_id: int, user_id: int | None = None) -> str | None:
-    row = _load_download_row(entity_id, download_id, user_id=user_id)
+def resolve_download_request_number(entity_id: str, download_id: int, user_id: int | None = None, session_type: str | None = None) -> str | None:
+    row = _load_download_row(entity_id, download_id, user_id=user_id, session_type=session_type)
     if not row:
         return None
     value = str(row.get("request_number") or "").strip()
     return value or None
 
 
-def download_file(entity_id: str, download_id: int, user_id: int | None = None) -> dict:
+def download_file(entity_id: str, download_id: int, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
-    current_status = session_status(entity_id, user_id=user_id)
+    current_status = session_status(entity_id, user_id=user_id, session_type=normalized_session_type)
     if current_status.get("sessionStatus") != STATUS_ACTIVE:
         return {
             "success": False,
@@ -1316,7 +1976,7 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
             "error": "TRACES login required for live download",
         }
 
-    row = _load_download_row(entity_id, download_id, user_id=user_id)
+    row = _load_download_row(entity_id, download_id, user_id=user_id, session_type=normalized_session_type)
     if not row:
         return {"success": False, "status_code": 404, "error": "Download row not found"}
     if not row.get("request_number"):
@@ -1324,7 +1984,7 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
 
     result = _run_json_request(
         "/api/traces/download-row",
-        {"entityId": entity_id, "userId": _node_user_id(entity_id), "requestNumber": row["request_number"]},
+        {"entityId": entity_id, "userId": _node_user_id(entity_id), "sessionType": normalized_session_type, "requestNumber": row["request_number"]},
         timeout=300.0,
     )
 
@@ -1333,7 +1993,7 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
         return result
 
     source_path = Path(result.get("filePath") or "")
-    archive_root = _archive_dir(user_id or 0, entity_id)
+    archive_root = _download_archive_dir(user_id or 0, entity_id, normalized_session_type)
     archive_root.mkdir(parents=True, exist_ok=True)
     stored_file_name = f"{int(time.time())}_{source_path.name}" if source_path.name else f"{int(time.time())}.zip"
     archive_path = archive_root / stored_file_name
@@ -1356,11 +2016,12 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
                     file_path = :file_path,
                     downloaded_at = NOW(),
                     updated_at = NOW()
-                WHERE id = :id AND entity_id = :entity_id
+                WHERE id = :id AND entity_id = :entity_id AND session_type = :session_type
             """),
             {
                 "id": download_id,
                 "entity_id": entity_id,
+                "session_type": normalized_session_type,
                 "file_name": result.get("originalFileName"),
                 "file_path": str(archive_path),
             },
@@ -1368,25 +2029,28 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
         connection.execute(
             text("""
                 INSERT INTO downloaded_documents (
-                    user_id, entity_id, request_number, financial_year, quarter, form_type,
-                    file_processed, status, row_data, stored_file_name, original_file_name,
-                    file_path, file_size, downloaded_at, created_at, updated_at
+                    user_id, entity_id, request_number, financial_year, assessment_year, quarter, form_type,
+                    ack_no, file_processed, status, remarks, row_data, stored_file_name, original_file_name,
+                    file_path, file_size, session_type, downloaded_at, created_at, updated_at
                 )
                 SELECT
-                    :user_id, td.entity_id, td.request_number, td.financial_year, td.quarter, td.form_type,
-                    td.file_processed, td.traces_status,
+                    :user_id, td.entity_id, td.request_number, td.financial_year, td.assessment_year, td.quarter, td.form_type,
+                    td.ack_no, td.file_processed, td.traces_status, td.remarks,
                     jsonb_build_object(
                         'request_date', td.request_date,
                         'request_number', td.request_number,
                         'financial_year', td.financial_year,
+                        'assessment_year', td.assessment_year,
                         'quarter', td.quarter,
                         'form_type', td.form_type,
+                        'ack_no', td.ack_no,
                         'file_processed', td.file_processed,
-                        'status', td.traces_status
+                        'status', td.traces_status,
+                        'remarks', td.remarks
                     ),
-                    :stored_file_name, :original_file_name, :archive_path, :file_size, NOW(), NOW(), NOW()
+                    :stored_file_name, :original_file_name, :archive_path, :file_size, :session_type, NOW(), NOW(), NOW()
                 FROM trace_downloads td
-                WHERE td.id = :id AND td.entity_id = :entity_id
+                WHERE td.id = :id AND td.entity_id = :entity_id AND td.session_type = :session_type
                 LIMIT 1
             """),
             {
@@ -1397,12 +2061,13 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
                 "original_file_name": result.get("originalFileName"),
                 "archive_path": str(archive_path),
                 "file_size": file_size,
+                "session_type": normalized_session_type,
             },
         )
         connection.execute(
             text("""
                 INSERT INTO traces_download_history (
-                    entity_id, request_number, file_name, storage_path, mime_type, downloaded_at, downloaded_by, metadata, created_at, updated_at
+                    entity_id, request_number, file_name, storage_path, mime_type, downloaded_at, downloaded_by, metadata, session_type, created_at, updated_at
                 )
                 SELECT
                     td.entity_id,
@@ -1414,17 +2079,21 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
                     :downloaded_by,
                     jsonb_build_object(
                         'financial_year', td.financial_year,
+                        'assessment_year', td.assessment_year,
                         'quarter', td.quarter,
                         'form_type', td.form_type,
+                        'ack_no', td.ack_no,
                         'file_processed', td.file_processed,
                         'status', td.traces_status,
+                        'remarks', td.remarks,
                         'source', 'traces_live_download'
                     ),
+                    :session_type,
                     NOW(),
                     NOW()
                 FROM trace_downloads td
-                WHERE td.id = :id AND td.entity_id = :entity_id
-                ON CONFLICT (entity_id, request_number) DO UPDATE SET
+                WHERE td.id = :id AND td.entity_id = :entity_id AND td.session_type = :session_type
+                ON CONFLICT (entity_id, session_type, request_number) DO UPDATE SET
                     file_name = EXCLUDED.file_name,
                     storage_path = EXCLUDED.storage_path,
                     mime_type = EXCLUDED.mime_type,
@@ -1439,6 +2108,7 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
                 "file_name": result.get("originalFileName"),
                 "storage_path": str(archive_path),
                 "downloaded_by": user_id,
+                "session_type": normalized_session_type,
             },
         )
 
@@ -1446,10 +2116,11 @@ def download_file(entity_id: str, download_id: int, user_id: int | None = None) 
     return {"success": True, "archivePath": str(archive_path), "fileName": result.get("originalFileName")}
 
 
-def redownload_file(entity_id: str, download_id: int, user_id: int | None = None) -> dict:
+def redownload_file(entity_id: str, download_id: int, user_id: int | None = None, session_type: str | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
-    row = _load_download_row(entity_id, download_id, user_id=user_id)
+    normalized_session_type = _normalize_session_type(session_type)
+    row = _load_download_row(entity_id, download_id, user_id=user_id, session_type=normalized_session_type)
     if not row:
         return {"success": False, "status_code": 404, "error": "Download row not found"}
     if row.get("local_file_status") == "DOWNLOADED" and row.get("file_path"):
@@ -1457,15 +2128,16 @@ def redownload_file(entity_id: str, download_id: int, user_id: int | None = None
         if path_obj.exists():
             _insert_job_log(entity_id, "downloads_redownload", "success", f"File already exists for row {download_id}", user_id=user_id)
             return {"success": True, "fromCache": True, "filePath": str(path_obj), "fileName": row.get("file_name")}
-    return download_file(entity_id, download_id, user_id=user_id)
+    return download_file(entity_id, download_id, user_id=user_id, session_type=normalized_session_type)
 
 
-def logout(entity_id: str, user_id: int | None = None) -> dict:
+def logout(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
-    result = _run_json_request("/api/traces/close-session", {"entityId": entity_id, "userId": _node_user_id(entity_id)}, timeout=60.0)
-    _update_account_status(entity_id, STATUS_INACTIVE, user_id=user_id)
+    normalized_session_type = _normalize_session_type(session_type)
+    result = _run_json_request("/api/traces/close-session", _node_session_payload(entity_id, normalized_session_type), timeout=60.0)
+    _update_account_status(entity_id, STATUS_INACTIVE, user_id=user_id, session_type=normalized_session_type)
     with engine.begin() as connection:
         connection.execute(
             text("""
@@ -1473,18 +2145,20 @@ def logout(entity_id: str, user_id: int | None = None) -> dict:
                 SET status = :status, last_active_at = NOW(), closed_at = NOW(), is_active = FALSE
                 WHERE entity_id = :entity_id
                 AND (:user_id IS NULL OR user_id = :user_id)
+                AND lower(coalesce(session_type, 'deductor')) = :session_type
                 AND is_active = TRUE
             """),
-            {"status": STATUS_INACTIVE, "entity_id": entity_id, "user_id": user_id},
+            {"status": STATUS_INACTIVE, "entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
         )
-    _insert_job_log(entity_id, "logout", "success" if result.get("success") else "failed", result.get("error") or "Session closed", user_id=user_id)
+    _insert_job_log(entity_id, f"logout_{normalized_session_type}", "success" if result.get("success") else "failed", result.get("error") or "Session closed", user_id=user_id)
     return {"success": bool(result.get("success"))}
 
 
-def delete_download(entity_id: str, download_id: int, user_id: int | None = None) -> dict:
+def delete_download(entity_id: str, download_id: int, user_id: int | None = None, session_type: str | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
-    row = _load_download_row(entity_id, download_id, user_id=user_id)
+    normalized_session_type = _normalize_session_type(session_type)
+    row = _load_download_row(entity_id, download_id, user_id=user_id, session_type=normalized_session_type)
     if not row:
         return {"success": False, "status_code": 404, "error": "Download row not found"}
 
@@ -1506,9 +2180,10 @@ def delete_download(entity_id: str, download_id: int, user_id: int | None = None
                     file_path = NULL,
                     updated_at = NOW()
                 WHERE id = :id AND entity_id = :entity_id
+                AND session_type = :session_type
                 AND (:user_id IS NULL OR user_id = :user_id)
             """),
-            {"id": download_id, "entity_id": entity_id, "user_id": user_id},
+            {"id": download_id, "entity_id": entity_id, "user_id": user_id, "session_type": normalized_session_type},
         )
 
     _insert_job_log(entity_id, "downloads_delete", "success", f"Deleted local file for row {download_id}", user_id=user_id)
@@ -1815,23 +2490,25 @@ def fetch_statements(entity_id: str, payload: dict, user_id: int | None = None) 
     }
 
 
-def select_download_row(entity_id: str, request_number: str, user_id: int | None = None) -> dict:
+def select_download_row(entity_id: str, request_number: str, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
-    current_status = session_status(entity_id, user_id=user_id)
+    current_status = session_status(entity_id, user_id=user_id, session_type=normalized_session_type)
     if current_status.get("sessionStatus") != STATUS_ACTIVE:
         return {"success": False, "status_code": 400, "error": "TRACES login required for live row selection"}
     result = _run_json_request(
         "/api/traces/select-row",
-        {"entityId": entity_id, "userId": _node_user_id(entity_id), "requestNumber": request_number},
+        {"entityId": entity_id, "userId": _node_user_id(entity_id), "sessionType": normalized_session_type, "requestNumber": request_number},
         timeout=120.0,
     )
     _insert_job_log(entity_id, "downloads_select_row", "success" if result.get("success") else "failed", result.get("error") or request_number, user_id=user_id)
     return result
 
 
-def get_downloads_cache(entity_id: str, user_id: int | None = None, skip_access_check: bool = False) -> dict:
+def get_downloads_cache(entity_id: str, user_id: int | None = None, skip_access_check: bool = False, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     if not skip_access_check:
         _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
@@ -1839,15 +2516,16 @@ def get_downloads_cache(entity_id: str, user_id: int | None = None, skip_access_
         with engine.begin() as connection:
             rows = connection.execute(
                 text("""
-                    SELECT id, request_date, request_number, financial_year, quarter, form_type,
-                           file_processed, status, row_data, fetched_at, updated_at
+                    SELECT id, request_date, request_number, financial_year, assessment_year, quarter, form_type,
+                           ack_no, file_processed, status, remarks, row_data, fetched_at, updated_at
                     FROM requested_download_rows_cache
                     WHERE entity_id = :entity_id
                       AND user_id = :user_id
+                      AND session_type = :session_type
                     ORDER BY updated_at DESC, id DESC
                     LIMIT 500
                 """),
-                {"entity_id": entity_id, "user_id": user_id or 0},
+                {"entity_id": entity_id, "user_id": user_id or 0, "session_type": normalized_session_type},
             ).mappings().all()
     except Exception as error:
         print(f"[traces][downloads-cache] failed, returning empty cache: entity={entity_id}, user={user_id}, error={error}")
@@ -1855,22 +2533,24 @@ def get_downloads_cache(entity_id: str, user_id: int | None = None, skip_access_
     return {"success": True, "rows": [dict(r) for r in rows]}
 
 
-def get_download_history(entity_id: str, user_id: int | None = None) -> dict:
+def get_download_history(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     try:
         _assert_entity_access(entity_id, user_id)
         ensure_traces_tables()
         with engine.begin() as connection:
             rows = connection.execute(
                 text("""
-                    SELECT id, request_number, financial_year, quarter, form_type, file_processed,
-                           status, stored_file_name, original_file_name, file_path, file_size, downloaded_at, updated_at
+                    SELECT id, request_number, financial_year, assessment_year, quarter, form_type, ack_no, file_processed,
+                           status, remarks, stored_file_name, original_file_name, file_path, file_size, downloaded_at, updated_at
                     FROM downloaded_documents
                     WHERE entity_id = :entity_id
                       AND user_id = :user_id
+                      AND session_type = :session_type
                     ORDER BY downloaded_at DESC, id DESC
                     LIMIT 500
                 """),
-                {"entity_id": entity_id, "user_id": user_id or 0},
+                {"entity_id": entity_id, "user_id": user_id or 0, "session_type": normalized_session_type},
             ).mappings().all()
     except Exception as error:
         print(f"[traces][downloads-history] failed, returning empty history: entity={entity_id}, user={user_id}, error={error}")
@@ -1886,7 +2566,8 @@ def get_statement_cache(entity_id: str, user_id: int | None = None) -> dict:
     return {"success": True, "rows": rows, "cachedOnly": True, "source": "DB_MERGED", "mode": "viewAll"}
 
 
-def get_history_document_path(entity_id: str, document_id: int, user_id: int | None = None) -> dict:
+def get_history_document_path(entity_id: str, document_id: int, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     with engine.begin() as connection:
@@ -1894,10 +2575,10 @@ def get_history_document_path(entity_id: str, document_id: int, user_id: int | N
             text("""
                 SELECT id, file_path, original_file_name, stored_file_name
                 FROM downloaded_documents
-                WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id
+                WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id AND session_type = :session_type
                 LIMIT 1
             """),
-            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0},
+            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0, "session_type": normalized_session_type},
         ).mappings().first()
     if not row:
         return {"success": False, "status_code": 404, "error": "Document not found"}
@@ -1912,7 +2593,8 @@ def get_history_document_path(entity_id: str, document_id: int, user_id: int | N
     }
 
 
-def get_history_document_path_by_request(entity_id: str, request_number: str, user_id: int | None = None) -> dict:
+def get_history_document_path_by_request(entity_id: str, request_number: str, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     normalized_request = str(request_number or "").strip()
@@ -1926,6 +2608,7 @@ def get_history_document_path_by_request(entity_id: str, request_number: str, us
                 FROM downloaded_documents
                 WHERE entity_id = :entity_id
                   AND user_id = :user_id
+                  AND session_type = :session_type
                   AND request_number = :request_number
                 ORDER BY downloaded_at DESC NULLS LAST, id DESC
                 LIMIT 1
@@ -1933,6 +2616,7 @@ def get_history_document_path_by_request(entity_id: str, request_number: str, us
             {
                 "entity_id": entity_id,
                 "user_id": user_id or 0,
+                "session_type": normalized_session_type,
                 "request_number": normalized_request,
             },
         ).mappings().first()
@@ -1943,6 +2627,7 @@ def get_history_document_path_by_request(entity_id: str, request_number: str, us
                     SELECT storage_path AS file_path, file_name AS original_file_name, file_name AS stored_file_name, mime_type
                     FROM traces_download_history
                     WHERE entity_id = :entity_id
+                      AND session_type = :session_type
                       AND request_number = :request_number
                       AND (:user_id IS NULL OR downloaded_by = :user_id OR downloaded_by IS NULL)
                     ORDER BY downloaded_at DESC NULLS LAST, updated_at DESC NULLS LAST
@@ -1951,6 +2636,7 @@ def get_history_document_path_by_request(entity_id: str, request_number: str, us
                 {
                     "entity_id": entity_id,
                     "user_id": user_id,
+                    "session_type": normalized_session_type,
                     "request_number": normalized_request,
                 },
             ).mappings().first()
@@ -1970,7 +2656,8 @@ def get_history_document_path_by_request(entity_id: str, request_number: str, us
     }
 
 
-def delete_history_document(entity_id: str, document_id: int, user_id: int | None = None) -> dict:
+def delete_history_document(entity_id: str, document_id: int, user_id: int | None = None, session_type: str | None = None) -> dict:
+    normalized_session_type = _normalize_session_type(session_type)
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     with engine.begin() as connection:
@@ -1978,16 +2665,16 @@ def delete_history_document(entity_id: str, document_id: int, user_id: int | Non
             text("""
                 SELECT id, file_path
                 FROM downloaded_documents
-                WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id
+                WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id AND session_type = :session_type
                 LIMIT 1
             """),
-            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0},
+            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0, "session_type": normalized_session_type},
         ).mappings().first()
         if not row:
             return {"success": False, "status_code": 404, "error": "Document not found"}
         connection.execute(
-            text("DELETE FROM downloaded_documents WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id"),
-            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0},
+            text("DELETE FROM downloaded_documents WHERE id = :id AND entity_id = :entity_id AND user_id = :user_id AND session_type = :session_type"),
+            {"id": document_id, "entity_id": entity_id, "user_id": user_id or 0, "session_type": normalized_session_type},
         )
     file_path = str(row["file_path"] or "")
     if file_path:

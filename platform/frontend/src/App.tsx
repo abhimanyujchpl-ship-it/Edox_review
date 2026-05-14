@@ -87,12 +87,16 @@ import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappin
 import ExternalConnectorsLayout from "./modules/external-connectors/components/layout/ExternalConnectorsLayout";
 import { TracesModuleProvider } from "./modules/external-connectors/components/traces/TracesModuleContext";
 import TracesDashboardPage from "./modules/external-connectors/pages/traces/DashboardPage";
+import TracesDeductorPage from "./modules/external-connectors/pages/traces/DeductorPage";
 import TracesDownloadsPage from "./modules/external-connectors/pages/traces/DownloadsPage";
+import TracesDownloadsPanPage from "./modules/external-connectors/pages/traces/DownloadsPanPage";
 import TracesCompliancePage from "./modules/external-connectors/pages/traces/CompliancePage";
 import TracesFormsPage from "./modules/external-connectors/pages/traces/FormsPage";
 import TracesCommunicationsPage from "./modules/external-connectors/pages/traces/CommunicationsPage";
 import TracesDefaultsPage from "./modules/external-connectors/pages/traces/DefaultsPage";
 import TracesStatementsPaymentsPage from "./modules/external-connectors/pages/traces/StatementsPaymentsPage";
+import TracesTaxPayersPage from "./modules/external-connectors/pages/traces/TaxPayersPage";
+import ViewVerifyTaxCreditPage from "./modules/external-connectors/pages/traces/ViewVerifyTaxCreditPage";
 import IncomeTaxPage from "./modules/external-connectors/pages/income-tax/IncomeTaxPage";
 
 function ProtectedRoute({
@@ -405,12 +409,30 @@ function AppRoutes() {
         <Route index element={<Navigate to="traces/dashboard" replace />} />
         <Route path="traces" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
         <Route path="traces/dashboard" element={<TracesDashboardPage />} />
-        <Route path="traces/downloads" element={<TracesDownloadsPage />} />
-        <Route path="traces/compliance" element={<TracesCompliancePage />} />
-        <Route path="traces/forms" element={<TracesFormsPage />} />
-        <Route path="traces/communications" element={<TracesCommunicationsPage />} />
-        <Route path="traces/defaults" element={<TracesDefaultsPage />} />
-        <Route path="traces/statements-payments" element={<TracesStatementsPaymentsPage />} />
+        <Route path="traces/deductor" element={<TracesDeductorPage />}>
+          <Route index element={<Navigate to="downloads" replace />} />
+          <Route path="downloads" element={<TracesDownloadsPage />} />
+          <Route path="compliance" element={<TracesCompliancePage />} />
+          <Route path="forms" element={<TracesFormsPage />} />
+          <Route path="communications" element={<TracesCommunicationsPage />} />
+          <Route path="defaults" element={<TracesDefaultsPage />} />
+          <Route path="statements-payments" element={<TracesStatementsPaymentsPage />} />
+        </Route>
+        <Route path="traces/tax-payers" element={<TracesTaxPayersPage />}>
+          <Route index element={<Navigate to="downloads-pan" replace />} />
+          <Route path="downloads-pan" element={<TracesDownloadsPanPage />} />
+          <Route path="view-verify-taxcredit" element={<ViewVerifyTaxCreditPage />} />
+          <Route path="view-verify-tax-credit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
+        </Route>
+        <Route path="traces/downloads" element={<Navigate to="/module/external-connectors/traces/deductor/downloads" replace />} />
+        <Route path="traces/downloads-pan" element={<Navigate to="/module/external-connectors/traces/tax-payers/downloads-pan" replace />} />
+        <Route path="traces/compliance" element={<Navigate to="/module/external-connectors/traces/deductor/compliance" replace />} />
+        <Route path="traces/forms" element={<Navigate to="/module/external-connectors/traces/deductor/forms" replace />} />
+        <Route path="traces/communications" element={<Navigate to="/module/external-connectors/traces/deductor/communications" replace />} />
+        <Route path="traces/defaults" element={<Navigate to="/module/external-connectors/traces/deductor/defaults" replace />} />
+        <Route path="traces/view-verify-tax-credit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
+        <Route path="traces/view-verify-taxcredit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
+        <Route path="traces/statements-payments" element={<Navigate to="/module/external-connectors/traces/deductor/statements-payments" replace />} />
         <Route path="income-tax" element={<IncomeTaxPage />} />
       </Route>
 

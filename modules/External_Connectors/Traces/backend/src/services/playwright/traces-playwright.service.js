@@ -16,6 +16,17 @@ const requestedDownloadColumns = [
   'Status'
 ];
 
+const taxpayerRequestedDownloadColumns = [
+  'Request Date',
+  'Request Number',
+  'Assessment Year',
+  'Form Type',
+  'Ack No.',
+  'File Processed',
+  'Status',
+  'Remarks'
+];
+
 const statementStatusColumns = [
   'Token Number',
   'Statement Type',
@@ -35,6 +46,12 @@ const CAPTCHA_POINTS = {
   height: 69
 };
 const CAPTCHA_CLIP = CAPTCHA_POINTS;
+const TAXPAYER_CAPTCHA_CLIP = {
+  x: 355,
+  y: 560,
+  width: 390,
+  height: 95
+};
 const CAPTCHA_REFRESH_CLICK = {
   x: 580,
   y: 729
@@ -44,12 +61,37 @@ const CAPTCHA_READY_WAIT_TIMEOUT_MS = Number.parseInt(process.env.TRACES_CAPTCHA
 const LOGIN_USER_ID_BACKSPACE_COUNT = 16;
 const LOGIN_PASSWORD_BACKSPACE_COUNT = 15;
 const LOGIN_CAPTCHA_BACKSPACE_COUNT = 8;
+const SESSION_TYPES = {
+  DEDUCTOR: 'deductor',
+  TAXPAYER: 'taxpayer'
+};
 
 class TracesPlaywrightService {
   constructor() {
     this.sessions = new Map();
     this.actionQueues = new Map();
     this.actionStates = new Map();
+  }
+
+  normalizeSessionType(value) {
+    const normalized = String(value || SESSION_TYPES.DEDUCTOR).trim().toLowerCase();
+    if (normalized === SESSION_TYPES.TAXPAYER || normalized === 'tax-payer' || normalized === 'tax_payer') {
+      return SESSION_TYPES.TAXPAYER;
+    }
+    return SESSION_TYPES.DEDUCTOR;
+  }
+
+  getSessionIdentifier(session) {
+    const sessionType = this.normalizeSessionType(session?.sessionType);
+    const identifier = sessionType === SESSION_TYPES.TAXPAYER
+      ? (session?.panNumber || session?.tracesUserId || null)
+      : (session?.tracesUserId || null);
+    return {
+      sessionType,
+      identifier,
+      tanNumber: sessionType === SESSION_TYPES.DEDUCTOR ? identifier : null,
+      panNumber: sessionType === SESSION_TYPES.TAXPAYER ? identifier : null
+    };
   }
 
   getActionState(userId) {
@@ -470,10 +512,11 @@ class TracesPlaywrightService {
     };
     console.log('[traces] Current session map keys:', [...this.sessions.keys()]);
     if (!session) {
-      return { active: false, loggedIn: false, complianceReady: false, status: 'INACTIVE', lastActiveAt: null, ...stateMeta };
+      return { active: false, loggedIn: false, pageAlive: false, complianceReady: false, status: 'INACTIVE', lastActiveAt: null, ...stateMeta };
     }
 
     const pageClosed = typeof session.page?.isClosed === 'function' ? session.page.isClosed() : true;
+    stateMeta.pageAlive = Boolean(session?.page) && !pageClosed;
     console.log('[traces][status-api]', {
       sessionKey: userId,
       hasSession: Boolean(session),
@@ -483,6 +526,7 @@ class TracesPlaywrightService {
       status: session?.status
     });
 
+    const sessionIdentifier = this.getSessionIdentifier(session);
     if (session && session.page && !pageClosed && (session.complianceReady || session.status === 'ACTIVE')) {
       return {
         active: true,
@@ -490,7 +534,9 @@ class TracesPlaywrightService {
         complianceReady: true,
         status: 'ACTIVE',
         lastActiveAt: session.lastActiveAt || null,
-        tanNumber: session.tracesUserId || null,
+        tanNumber: sessionIdentifier.tanNumber,
+        panNumber: sessionIdentifier.panNumber,
+        sessionType: sessionIdentifier.sessionType,
         ...stateMeta
       };
     }
@@ -498,8 +544,9 @@ class TracesPlaywrightService {
     const alive = await this.isSessionAlive(session);
     if (!alive) {
       // Do not auto-dispose here; this check can be transient during navigation.
-      return { active: false, loggedIn: false, complianceReady: false, status: 'INACTIVE', lastActiveAt: session.lastActiveAt || null, ...stateMeta };
+      return { active: false, loggedIn: false, pageAlive: false, complianceReady: false, status: 'INACTIVE', lastActiveAt: session.lastActiveAt || null, ...stateMeta };
     }
+    stateMeta.pageAlive = true;
 
     try {
       const onLoginPage = await session.page.evaluate(() => {
@@ -516,11 +563,13 @@ class TracesPlaywrightService {
         complianceReady: Boolean(session.complianceReady),
         status: session.status || (!onLoginPage ? 'ACTIVE' : 'INACTIVE'),
         lastActiveAt: session.lastActiveAt || null,
-        tanNumber: session.tracesUserId || null,
+        tanNumber: sessionIdentifier.tanNumber,
+        panNumber: sessionIdentifier.panNumber,
+        sessionType: sessionIdentifier.sessionType,
         ...stateMeta
       };
     } catch {
-      return { active: false, loggedIn: false, complianceReady: false, status: session.status || 'INACTIVE', lastActiveAt: session.lastActiveAt || null, ...stateMeta };
+      return { active: false, loggedIn: false, pageAlive: false, complianceReady: false, status: session.status || 'INACTIVE', lastActiveAt: session.lastActiveAt || null, ...stateMeta };
     }
   }
 
@@ -709,6 +758,9 @@ class TracesPlaywrightService {
   async captureCaptchaImage(userId) {
     const session = await this.requireSession(userId);
     const { page } = session;
+    const captchaClip = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER
+      ? TAXPAYER_CAPTCHA_CLIP
+      : CAPTCHA_CLIP;
     const debugDir = path.resolve(process.cwd(), 'downloads', 'debug');
     await fs.promises.mkdir(debugDir, { recursive: true });
     const captchaPath = path.join(debugDir, `traces-captcha-${this.toSafePathPart(userId)}-${Date.now()}.png`);
@@ -735,7 +787,7 @@ class TracesPlaywrightService {
 
     await page.screenshot({
       path: captchaPath,
-      clip: CAPTCHA_CLIP
+      clip: captchaClip
     });
     const image = await fs.promises.readFile(captchaPath);
     return {
@@ -778,6 +830,21 @@ class TracesPlaywrightService {
     await page.waitForTimeout(80);
   }
 
+  async pressLoginSubmitKeys(page, tabCount = 1) {
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    await this.pressTabTimes(page, tabCount);
+    await page.keyboard.press('Enter');
+  }
+
+  async pressDeductorLoginSubmitKeys(page) {
+    await this.pressLoginSubmitKeys(page, 2);
+  }
+
+  async pressTaxpayerLoginSubmitKeys(page) {
+    await this.pressLoginSubmitKeys(page, 1);
+  }
+
   async focusLoginUserIdForKeyboardFlow(page) {
     const target = await this.resolveLoginUserIdTarget(page).catch(() => null);
     if (target) {
@@ -794,8 +861,39 @@ class TracesPlaywrightService {
     return false;
   }
 
-  async handlePreviousSessionPopupWithKeyboard(page) {
-    const popupLikelyVisible = await page.waitForFunction(() => {
+  async focusFlutterView(page) {
+    await page.waitForSelector('flutter-view', { state: 'visible', timeout: 10000 });
+    const flutterView = page.locator('flutter-view').first();
+    await flutterView.evaluate((el) => {
+      el.setAttribute('tabindex', '0');
+      el.focus();
+    }).catch(() => {});
+    const box = await flutterView.boundingBox().catch(() => null);
+    if (box) {
+      await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2)).catch(() => {});
+    } else {
+      await page.click('flutter-view').catch(() => {});
+    }
+    await page.waitForTimeout(150);
+  }
+
+  async prepareTaxpayerLoginMode(page, session) {
+    if (session?.taxpayerInitialNavigationComplete) {
+      return;
+    }
+
+    await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
+    await this.focusFlutterView(page);
+    await this.pressTabTimes(page, 15);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(700);
+    if (session) {
+      session.taxpayerInitialNavigationComplete = true;
+    }
+  }
+
+  async detectPreviousSessionPopup(page, timeout = 3000) {
+    return page.waitForFunction(() => {
       const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const semanticsText = Array.from(document.querySelectorAll('flt-semantics, [aria-label], [aria-description], button, [role="button"]'))
         .map((node) => [
@@ -813,10 +911,17 @@ class TracesPlaywrightService {
       ) || text.includes('already active')
         || text.includes('already logged')
         || text.includes('another tab')
-        || text.includes('another browser');
+        || text.includes('another browser')
+        || text.includes('initiated login')
+        || text.includes('login in another');
 
       return hasContinue && (hasCancel || hasSessionContext);
-    }, null, { timeout: 3000 }).then(() => true).catch(() => false);
+    }, null, { timeout }).then(() => true).catch(() => false);
+  }
+
+  async handlePreviousSessionPopupWithKeyboard(page, options = {}) {
+    const timeout = Number.isFinite(options.timeout) ? options.timeout : 3000;
+    const popupLikelyVisible = await this.detectPreviousSessionPopup(page, timeout);
 
     if (!popupLikelyVisible) {
       console.log('[traces][login] No old session popup detected');
@@ -825,7 +930,9 @@ class TracesPlaywrightService {
 
     console.log('[traces][login] Old session popup detected, continuing previous session');
     try {
-      await page.click('flutter-view', { timeout: 1500 }).catch(() => {});
+      await this.focusFlutterView(page).catch(async () => {
+        await page.click('flutter-view', { timeout: 1500 }).catch(() => {});
+      });
       await this.pressTabTimes(page, 2);
       await page.keyboard.press('Enter');
       await page.waitForTimeout(1000);
@@ -835,28 +942,702 @@ class TracesPlaywrightService {
     }
   }
 
+  async detectTaxpayerOldSessionPopup(page) {
+    const popupTextPatterns = [
+      /already.*logged/i,
+      /session.*active/i,
+      /previous.*session/i,
+      /continue/i,
+      /cancel/i
+    ];
+
+    const start = Date.now();
+    while (Date.now() - start < 3000) {
+      const url = page.url();
+
+      if (/\/app\/auth\/welcome\.xhtml|dashboard|\/app\//i.test(url) && !/loginScreen/i.test(url)) {
+        return false;
+      }
+
+      const continueNode = page.locator('flt-semantics', { hasText: /continue/i }).first();
+      const [text, continueVisible] = await Promise.all([
+        page.locator('body').innerText({ timeout: 500 }).catch(() => ''),
+        continueNode.isVisible({ timeout: 300 }).catch(() => false)
+      ]);
+
+      if (popupTextPatterns.some((pattern) => pattern.test(text)) || continueVisible) {
+        return true;
+      }
+
+      await page.waitForTimeout(200);
+    }
+
+    return false;
+  }
+
+  async detectTaxpayerPreviousSessionPopup(page) {
+    return this.detectTaxpayerOldSessionPopup(page);
+  }
+
+  async handleTaxpayerPreviousSessionPopupAfterSubmit(page) {
+    console.time('[taxpayer-login] old-session-detect');
+    let popupLikelyVisible = false;
+    try {
+      popupLikelyVisible = await this.detectTaxpayerOldSessionPopup(page);
+    } finally {
+      console.timeEnd('[taxpayer-login] old-session-detect');
+    }
+
+    if (!popupLikelyVisible) {
+      console.log('[traces][taxpayer-login] No old session popup detected');
+      return false;
+    }
+
+    console.log('[traces][taxpayer-login] Old session popup detected, continuing with keyboard flow');
+    try {
+      await page.click('flutter-view', { timeout: 1000 });
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+      return true;
+    } catch (error) {
+      throw new Error(`Failed to continue TAX PAYER previous TRACES session: ${error?.message || error}`);
+    }
+  }
+
   async waitForLoginDashboard(page, timeout = 120000) {
     await page.waitForFunction(() => {
       const url = window.location.href;
       const bodyText = document?.body?.innerText || '';
+      const urlLower = url.toLowerCase();
+      const bodyLower = bodyText.toLowerCase();
+      const onLoginUrl = urlLower.includes('/auth/login/loginscreen');
       const stillOnLogin = (
-        url.includes('/auth/login/loginScreen')
-        || bodyText.includes('User Id')
-        || bodyText.includes('Password')
-        || bodyText.includes('Captcha')
+        onLoginUrl
+        || (
+          bodyText.includes('User Id')
+          && bodyText.includes('Password')
+          && bodyText.includes('Captcha')
+        )
       );
       const dashboardLoaded = (
         url.includes('/auth/deductor-dashboard/deductorDashboard')
         || url.includes('/deductor-dashboard')
+        || url.includes('/auth/taxpayer-dashboard/taxpayerDashboard')
+        || url.includes('/taxpayer-dashboard')
+        || url.includes('/app/ded/dashboard.xhtml')
+        || url.includes('/app/taxpayer/dashboard.xhtml')
+        || url.includes('/app/auth/welcome.xhtml')
+        || url.includes('/app/tap/view26AS.xhtml')
+        || Boolean(document.querySelector('#imageModel'))
+        || bodyText.includes('View/ Verify Tax Credit')
+        || bodyText.includes('View Form 26AS/Annual Tax Statement')
         || bodyText.includes('Welcome to TRACES')
         || bodyText.includes('Compliance under Income-tax Act')
       );
 
-      return dashboardLoaded && !stillOnLogin;
+      return dashboardLoaded && (!stillOnLogin || !onLoginUrl || bodyLower.includes('view/ verify tax credit'));
     }, null, { timeout });
   }
 
-  async submitAssistedLogin({ userId, tracesUserId, password, captchaValue }) {
+  async hasLoginDashboardSignal(page) {
+    return page.evaluate(() => {
+      const url = window.location.href;
+      const bodyText = document?.body?.innerText || '';
+      const urlLower = url.toLowerCase();
+      const bodyLower = bodyText.toLowerCase();
+      const onLoginUrl = urlLower.includes('/auth/login/loginscreen');
+      const stillOnLoginForm = (
+        onLoginUrl
+        || (
+          bodyText.includes('User Id')
+          && bodyText.includes('Password')
+          && bodyText.includes('Captcha')
+        )
+      );
+      const dashboardLoaded = (
+        url.includes('/auth/deductor-dashboard/deductorDashboard')
+        || url.includes('/deductor-dashboard')
+        || url.includes('/auth/taxpayer-dashboard/taxpayerDashboard')
+        || url.includes('/taxpayer-dashboard')
+        || url.includes('/app/ded/dashboard.xhtml')
+        || url.includes('/app/taxpayer/dashboard.xhtml')
+        || url.includes('/app/auth/welcome.xhtml')
+        || url.includes('/app/tap/view26AS.xhtml')
+        || Boolean(document.querySelector('#imageModel'))
+        || bodyText.includes('View/ Verify Tax Credit')
+        || bodyText.includes('View Form 26AS/Annual Tax Statement')
+        || bodyText.includes('Welcome to TRACES')
+        || bodyText.includes('Compliance under Income-tax Act')
+      );
+
+      return dashboardLoaded && (!stillOnLoginForm || !onLoginUrl || bodyLower.includes('view/ verify tax credit'));
+    }).catch(() => false);
+  }
+
+  async hasTaxpayerLoginSuccessSignal(page) {
+    return page.evaluate(() => {
+      const url = String(window.location.href || '');
+      const bodyText = String(document?.body?.innerText || '');
+      const urlLower = url.toLowerCase();
+      const bodyLower = bodyText.toLowerCase();
+      const onLoginScreen = urlLower.includes('/auth/login/loginscreen')
+        || urlLower.includes('/auth/login')
+        || urlLower.includes('/login/loginscreen');
+      const loginFieldsVisible = bodyText.includes('User Id')
+        && bodyText.includes('Password')
+        && bodyText.includes('Captcha');
+      const loadingLike = bodyLower.includes('loading') || bodyLower.includes('please wait') || bodyLower.includes('processing');
+      const loggedInSignal = (
+        urlLower.includes('/auth/taxpayer-dashboard')
+        || urlLower.includes('/taxpayer-dashboard')
+        || urlLower.includes('/app/taxpayer/dashboard.xhtml')
+        || urlLower.includes('/app/auth/welcome.xhtml')
+        || urlLower.includes('/app/tap/view26as.xhtml')
+        || Boolean(document.querySelector('#imageModel'))
+        || bodyLower.includes('compliance under income-tax act')
+        || bodyLower.includes('view/ verify tax credit')
+        || bodyLower.includes('view form 26as')
+        || bodyLower.includes('welcome to traces')
+      );
+      const leftLoginScreen = urlLower.includes('tdscpc.gov.in')
+        && !onLoginScreen
+        && !loginFieldsVisible
+        && !loadingLike
+        && bodyText.trim().length > 20;
+
+      return loggedInSignal || leftLoginScreen;
+    }).catch(() => false);
+  }
+
+  async getLoginFailureFromPage(page) {
+    const text = await page.evaluate(() => String(document.body?.innerText || '')).catch(() => '');
+    const lowerText = text.toLowerCase();
+    if (
+      lowerText.includes('invalid captcha')
+      || lowerText.includes('valid captcha')
+      || lowerText.includes('captcha is incorrect')
+      || lowerText.includes('captcha entered')
+    ) {
+      return { code: 'INVALID_CAPTCHA', error: 'Invalid CAPTCHA. Please try again.' };
+    }
+    if (lowerText.includes('invalid user') || lowerText.includes('invalid password') || lowerText.includes('invalid pan')) {
+      return { code: 'INVALID_CREDENTIALS', error: 'Invalid TRACES login credentials.' };
+    }
+    return null;
+  }
+
+  async waitForLoginSuccessAfterSubmit(page, timeout = 120000) {
+    const deadline = Date.now() + timeout;
+    let previousSessionHandled = false;
+
+    while (Date.now() < deadline) {
+      if (await this.hasLoginDashboardSignal(page)) {
+        return { success: true, previousSessionHandled };
+      }
+
+      let handled = false;
+      try {
+        handled = await this.handlePreviousSessionPopupWithKeyboard(page, { timeout: 1000 });
+      } catch (error) {
+        return {
+          success: false,
+          status_code: 400,
+          error: error?.message || 'Failed to continue previous TRACES session.'
+        };
+      }
+      previousSessionHandled = handled || previousSessionHandled;
+
+      if (await this.hasLoginDashboardSignal(page)) {
+        return { success: true, previousSessionHandled };
+      }
+
+      const failure = await this.getLoginFailureFromPage(page);
+      if (failure) {
+        return { success: false, status_code: 400, ...failure };
+      }
+
+      await page.waitForTimeout(750);
+    }
+
+    return { success: false, status_code: 400, error: 'TRACES login failed.' };
+  }
+
+  async waitForTaxpayerLoginSuccessAfterSubmit(page, timeout = 15000) {
+    let previousSessionHandled = false;
+    console.time('[taxpayer-login] wait-success');
+    try {
+      if (await this.hasTaxpayerLoginSuccessSignal(page)) {
+        return { success: true, previousSessionHandled };
+      }
+
+      try {
+        previousSessionHandled = await this.handleTaxpayerPreviousSessionPopupAfterSubmit(page) || previousSessionHandled;
+      } catch (error) {
+        return {
+          success: false,
+          status_code: 400,
+          error: error?.message || 'Failed to continue TAX PAYER previous TRACES session.'
+        };
+      }
+
+      if (await this.hasTaxpayerLoginSuccessSignal(page)) {
+        return { success: true, previousSessionHandled };
+      }
+
+      const successTimeout = Math.min(Number.isFinite(timeout) ? timeout : 15000, 15000);
+      await page.waitForFunction(() => {
+        const url = window.location.href;
+        return (
+          url.includes('/app/auth/welcome.xhtml')
+          || (url.includes('/app/') && !url.includes('loginScreen'))
+        );
+      }, null, { timeout: successTimeout });
+
+      return { success: true, previousSessionHandled };
+    } catch (error) {
+      const failure = await this.getLoginFailureFromPage(page);
+      if (failure) {
+        return { success: false, status_code: 400, ...failure };
+      }
+      await this.saveDebugArtifacts(page, 'taxpayer-login-success-timeout').catch(() => {});
+      return {
+        success: false,
+        status_code: 400,
+        error: error?.message || 'TAX PAYER TRACES login failed.'
+      };
+    } finally {
+      console.timeEnd('[taxpayer-login] wait-success');
+    }
+  }
+
+  async waitForTaxpayerPostLoginPage(page, timeout = 120000) {
+    await page.waitForFunction(() => {
+      const url = window.location.href.toLowerCase();
+      const bodyText = String(document.body?.innerText || '').toLowerCase();
+      return url.includes('/app/auth/welcome.xhtml')
+        || url.includes('/app/tap/view26as.xhtml')
+        || Boolean(document.querySelector('#imageModel'))
+        || bodyText.includes('view/ verify tax credit')
+        || bodyText.includes('view form 26as');
+    }, null, { timeout });
+  }
+
+  async markLocatorRed(locator) {
+    await locator.evaluate((el) => {
+      el.style.outline = '3px solid red';
+      el.style.backgroundColor = '#ffe5e5';
+    });
+  }
+
+  async completeTaxpayerWelcomePopup(page) {
+    try {
+      const modal = page.locator('#imageModel').first();
+      await modal.waitFor({ state: 'visible', timeout: 10000 });
+
+      const checkbox = page.locator('#Details').first();
+      await this.markLocatorRed(checkbox);
+      await checkbox.click({ force: true });
+
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('#btn');
+        return btn && !btn.disabled;
+      }, null, { timeout: 10000 });
+
+      const proceedButton = page.locator('#btn').first();
+      await this.markLocatorRed(proceedButton);
+      await proceedButton.click({ force: true });
+      await page.waitForTimeout(300);
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to complete TAX PAYER welcome popup. ${error?.message || error}`
+      };
+    }
+  }
+
+  async completeTaxpayerWelcomePopupIfPresent(page, timeout = 1500) {
+    const modalVisible = await page.locator('#imageModel').first().isVisible({ timeout }).catch(() => false);
+    if (!modalVisible) {
+      return { success: true, skipped: true };
+    }
+    return this.completeTaxpayerWelcomePopup(page);
+  }
+
+  async openTaxpayerTaxCreditPage(page) {
+    try {
+      if (page.url().toLowerCase().includes('/app/tap/view26as.xhtml')) {
+        return { success: true, alreadyOpen: true };
+      }
+
+      const clickTaxCreditMenu = async () => {
+        const menuCandidates = [
+          page.locator('xpath=//li[contains(@class,"mainitems")][.//span[contains(@class,"menutext") and normalize-space(.)="View/ Verify Tax Credit"]]//a[.//span[contains(@class,"menutext")]][1]').first(),
+          page.locator('xpath=//span[contains(@class,"menutext") and contains(normalize-space(.),"View/ Verify Tax Credit")]/ancestor::a[1]').first(),
+          page.locator('a, span, li, div').filter({ hasText: 'View/ Verify Tax Credit' }).first()
+        ];
+
+        for (const candidate of menuCandidates) {
+          if (await candidate.isVisible({ timeout: 2500 }).catch(() => false)) {
+            await this.clickWithRedMarker(page, candidate, 'taxpayer-tax-credit-menu');
+            return true;
+          }
+        }
+        return false;
+      };
+
+      let menuOpened = await clickTaxCreditMenu();
+      if (!menuOpened) {
+        menuOpened = await page.evaluate(() => {
+          const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
+          const label = Array.from(document.querySelectorAll('span.menutext'))
+            .find((node) => normalize(node.textContent || '') === 'view/ verify tax credit');
+          const anchor = label ? label.closest('a') : null;
+          if (anchor && typeof anchor.click === 'function') {
+            anchor.click();
+            return true;
+          }
+          return false;
+        }).catch(() => false);
+      }
+
+      if (!menuOpened) {
+        throw new Error('View/ Verify Tax Credit menu not found');
+      }
+      await page.waitForTimeout(400);
+
+      const form26AsCandidates = [
+        page.locator('a[href*="/app/tap/view26AS.xhtml"]').filter({ hasText: 'View Form 26AS/Annual Tax Statement' }).first(),
+        page.locator('xpath=//a[contains(@href,"/app/tap/view26AS.xhtml") and contains(normalize-space(.),"View Form 26AS/Annual Tax Statement")]').first(),
+        page.locator('xpath=//li[contains(@class,"mainitems")][.//span[contains(@class,"menutext") and contains(normalize-space(.),"View/ Verify Tax Credit")]]//a[contains(@href,"/app/tap/view26AS.xhtml")]').first()
+      ];
+
+      let form26AsOpened = false;
+      for (let attempt = 0; attempt < 3 && !form26AsOpened; attempt += 1) {
+        for (const candidate of form26AsCandidates) {
+          if (await candidate.isVisible({ timeout: 1000 }).catch(() => false)) {
+            await this.clickWithRedMarker(page, candidate, 'taxpayer-view26as');
+            form26AsOpened = true;
+            break;
+          }
+        }
+
+        if (!form26AsOpened && attempt < 2) {
+          await clickTaxCreditMenu().catch(() => false);
+          await page.waitForTimeout(350);
+        }
+      }
+
+      if (!form26AsOpened) {
+        form26AsOpened = await page.evaluate(() => {
+          const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
+          const link = Array.from(document.querySelectorAll('a[href*="/app/tap/view26AS.xhtml"]'))
+            .find((node) => normalize(node.textContent || '').includes('view form 26as/annual tax statement'));
+          if (!link) return false;
+          const menuRoot = link.closest('li.mainitems');
+          const menuAnchor = menuRoot ? menuRoot.querySelector('a') : null;
+          if (menuAnchor && typeof menuAnchor.click === 'function') {
+            menuAnchor.click();
+          }
+          if (typeof link.click === 'function') {
+            link.click();
+            return true;
+          }
+          link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          return true;
+        }).catch(() => false);
+      }
+
+      if (!form26AsOpened) {
+        throw new Error('View Form 26AS/Annual Tax Statement link not found');
+      }
+
+      await page.waitForURL(/\/app\/tap\/view26AS\.xhtml/i, { timeout: 30000 }).catch(() => {});
+      await page.waitForSelector('#AssessmentYearDropDown, #viewType, #btnSubmit', { timeout: 30000 });
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: `Failed to open View/Verify Tax Credit page. ${error?.message || error}`
+      };
+    }
+  }
+
+  async completeTaxpayerPostLogin(userId) {
+    return this.ensureComplianceAndProceed(userId);
+  }
+
+  async ensureTaxpayerSessionReadyAfterLogin(userId, timeout = 180000) {
+    const session = await this.requireSession(userId);
+
+    if (!session.postLoginInFlight && !(session.complianceReady && session.status === 'ACTIVE')) {
+      this.kickoffPostLoginAutomation(userId);
+    }
+
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const latest = this.getSessionByUser(userId);
+      if (latest?.complianceReady && latest.status === 'ACTIVE') {
+        const state = await this.getSessionState(userId);
+        if (state?.active && state?.loggedIn && state?.complianceReady && String(state?.status || '').toUpperCase() === 'ACTIVE') {
+          return {
+            success: true,
+            welcomeCompleted: Boolean(latest.taxpayerWelcomeCompleted),
+            taxCreditPageOpened: Boolean(latest.taxCreditPageOpened),
+            sessionState: state
+          };
+        }
+
+        return {
+          success: false,
+          status_code: 400,
+          error: 'TAX PAYER session inactive. Please login again.',
+          sessionState: state
+        };
+      }
+
+      if (!latest?.postLoginInFlight) {
+        break;
+      }
+
+      await session.page.waitForTimeout(500);
+    }
+
+    const compliance = await this.ensureComplianceAndProceed(userId);
+    if (!compliance.success) {
+      return {
+        success: false,
+        status_code: 400,
+        error: compliance.error || 'Failed to complete TAX PAYER post-login flow.'
+      };
+    }
+
+    const state = await this.getSessionState(userId);
+    if (!state?.active || !state?.loggedIn || !state?.complianceReady || String(state?.status || '').toUpperCase() !== 'ACTIVE') {
+      return {
+        success: false,
+        status_code: 400,
+        error: 'TAX PAYER session inactive. Please login again.',
+        sessionState: state
+      };
+    }
+
+    const latest = this.getSessionByUser(userId);
+    return {
+      success: true,
+      welcomeCompleted: Boolean(latest?.taxpayerWelcomeCompleted || compliance.welcomeCompleted),
+      taxCreditPageOpened: Boolean(latest?.taxCreditPageOpened || compliance.taxCreditPageOpened),
+      sessionState: state
+    };
+  }
+
+  async verifyLoginSessionReadyState(userId) {
+    const state = await this.getSessionState(userId);
+    const ready = Boolean(
+      state?.active
+      && state?.loggedIn
+      && state?.pageAlive !== false
+      && state?.complianceReady
+      && String(state?.status || '').toUpperCase() === 'ACTIVE'
+    );
+
+    return {
+      success: ready,
+      sessionState: state,
+      error: ready ? null : 'TRACES session inactive. Please login again.'
+    };
+  }
+
+  async completePostSubmitLoginFlow({
+    userId,
+    page,
+    previousSessionHandled = false,
+    successMessage = 'TRACES login successful.'
+  }) {
+    const loginReady = await this.waitForLoginSuccessAfterSubmit(page, 120000);
+    const popupHandled = Boolean(previousSessionHandled || loginReady.previousSessionHandled);
+    if (!loginReady.success) {
+      return {
+        success: false,
+        status_code: loginReady.status_code || 400,
+        code: loginReady.code,
+        error: loginReady.error || 'TRACES login failed.'
+      };
+    }
+
+    const session = this.getSessionByUser(userId);
+    if (session && !session.postLoginInFlight && !(session.complianceReady && session.status === 'ACTIVE')) {
+      this.kickoffPostLoginAutomation(userId);
+    }
+
+    const deadline = Date.now() + 180000;
+    while (Date.now() < deadline) {
+      const latest = this.getSessionByUser(userId);
+      if (latest?.complianceReady && latest.status === 'ACTIVE') {
+        const state = await this.verifyLoginSessionReadyState(userId);
+        if (!state.success) {
+          return {
+            success: false,
+            status_code: 400,
+            error: state.error,
+            sessionState: state.sessionState
+          };
+        }
+
+        return {
+          success: true,
+          previousSessionHandled: popupHandled,
+          welcomeCompleted: Boolean(latest.taxpayerWelcomeCompleted),
+          taxCreditPageOpened: Boolean(latest.taxCreditPageOpened),
+          sessionState: state.sessionState,
+          message: popupHandled ? 'Previous session continued successfully.' : successMessage
+        };
+      }
+
+      if (!latest?.postLoginInFlight) {
+        break;
+      }
+
+      await page.waitForTimeout(500);
+    }
+
+    const compliance = await this.ensureComplianceAndProceed(userId);
+    if (!compliance.success) {
+      return {
+        success: false,
+        status_code: 400,
+        error: compliance.error || 'TRACES login failed.'
+      };
+    }
+
+    const state = await this.verifyLoginSessionReadyState(userId);
+    if (!state.success) {
+      return {
+        success: false,
+        status_code: 400,
+        error: state.error,
+        sessionState: state.sessionState
+      };
+    }
+
+    return {
+      success: true,
+      previousSessionHandled: popupHandled,
+      welcomeCompleted: Boolean(compliance.welcomeCompleted),
+      taxCreditPageOpened: Boolean(compliance.taxCreditPageOpened),
+      sessionState: state.sessionState,
+      message: popupHandled ? 'Previous session continued successfully.' : successMessage
+    };
+  }
+
+  async completeTaxpayerPostSubmitLoginFlow({
+    userId,
+    page,
+    previousSessionHandled = false,
+    successMessage = 'TAX PAYER login successful.'
+  }) {
+    const loginReady = await this.waitForTaxpayerLoginSuccessAfterSubmit(page, 15000);
+    const popupHandled = Boolean(previousSessionHandled || loginReady.previousSessionHandled);
+    if (!loginReady.success) {
+      return {
+        success: false,
+        status_code: loginReady.status_code || 400,
+        code: loginReady.code,
+        error: loginReady.error || 'TAX PAYER TRACES login failed.'
+      };
+    }
+
+    const compliance = await this.ensureComplianceAndProceed(userId);
+    if (!compliance.success) {
+      return {
+        success: false,
+        status_code: 400,
+        error: compliance.error || 'Failed to complete TAX PAYER Compliance + Proceed flow.'
+      };
+    }
+
+    const state = await this.verifyLoginSessionReadyState(userId);
+    if (!state.success) {
+      return {
+        success: false,
+        status_code: 400,
+        error: state.error,
+        sessionState: state.sessionState
+      };
+    }
+
+    return {
+      success: true,
+      status: 'ACTIVE',
+      hasValidSession: true,
+      complianceReady: true,
+      sessionType: SESSION_TYPES.TAXPAYER,
+      previousSessionHandled: popupHandled,
+      welcomeCompleted: Boolean(compliance.welcomeCompleted),
+      taxCreditPageOpened: Boolean(compliance.taxCreditPageOpened),
+      sessionState: state.sessionState,
+      message: popupHandled ? 'Previous session continued successfully.' : successMessage
+    };
+  }
+
+  async submitTaxpayerAssistedLogin({ userId, panNumber, password, captchaValue }) {
+    const session = await this.requireSession(userId);
+    const { page } = session;
+    const safePan = String(panNumber || '').trim().toUpperCase();
+    const safePassword = String(password || '');
+    const safeCaptcha = String(captchaValue || '').trim();
+    if (!safePan || !safePassword || !safeCaptcha) {
+      return { success: false, status_code: 400, error: 'PAN, password, and CAPTCHA are required.' };
+    }
+
+    session.sessionType = SESSION_TYPES.TAXPAYER;
+    session.panNumber = safePan;
+    session.tracesUserId = safePan;
+    session.taxCreditPageOpened = false;
+
+    let previousSessionHandled = false;
+    const loginDialogHandler = async (dialog) => {
+      try {
+        await dialog.accept();
+        previousSessionHandled = true;
+      } catch {
+        // The dialog can be accepted by another login watcher.
+      }
+    };
+
+    page.on('dialog', loginDialogHandler);
+    try {
+      await page.waitForSelector('flutter-view', { state: 'visible', timeout: 10000 });
+      await this.prepareTaxpayerLoginMode(page, session);
+
+      await this.pressTabTimes(page, 3);
+      await page.keyboard.type(safePan, { delay: 20 });
+
+      await this.pressTabTimes(page, 2);
+      await page.keyboard.type(safePassword, { delay: 20 });
+
+      await this.pressTabTimes(page, 4);
+      await page.keyboard.type(safeCaptcha, { delay: 20 });
+
+      await this.pressTaxpayerLoginSubmitKeys(page);
+
+      return this.completeTaxpayerPostSubmitLoginFlow({
+        userId,
+        page,
+        previousSessionHandled,
+        successMessage: 'TAX PAYER login successful.'
+      });
+    } finally {
+      page.off('dialog', loginDialogHandler);
+    }
+  }
+
+  async submitAssistedLogin({ userId, tracesUserId, panNumber, password, captchaValue, sessionType = SESSION_TYPES.DEDUCTOR }) {
+    if (this.normalizeSessionType(sessionType) === SESSION_TYPES.TAXPAYER) {
+      return this.submitTaxpayerAssistedLogin({ userId, panNumber: panNumber || tracesUserId, password, captchaValue });
+    }
+
     const session = await this.requireSession(userId);
     const { page } = session;
     const safeTan = String(tracesUserId || '').trim().toUpperCase();
@@ -890,66 +1671,24 @@ class TracesPlaywrightService {
       await this.pressTabTimes(page, 4);
       await this.replaceFocusedLoginText(page, safeCaptcha, LOGIN_CAPTCHA_BACKSPACE_COUNT);
 
-      await page.keyboard.press('Enter');
-      await this.pressTabTimes(page, 2);
-      await page.keyboard.press('Enter');
+      await this.pressDeductorLoginSubmitKeys(page);
 
-      await page.waitForTimeout(1200);
-      try {
-        previousSessionHandled = (await this.handlePreviousSessionPopupWithKeyboard(page)) || previousSessionHandled;
-      } catch (popupError) {
-        return { success: false, status_code: 400, error: popupError?.message || 'Failed to continue previous TRACES session.' };
-      }
-
-      try {
-        await this.waitForLoginDashboard(page, 120000);
-      } catch (error) {
-        const text = await page.evaluate(() => String(document.body?.innerText || '')).catch(() => '');
-        const lowerText = text.toLowerCase();
-        if (
-          lowerText.includes('invalid captcha')
-          || lowerText.includes('valid captcha')
-          || lowerText.includes('captcha is incorrect')
-          || lowerText.includes('captcha entered')
-        ) {
-          return { success: false, status_code: 400, code: 'INVALID_CAPTCHA', error: 'Invalid CAPTCHA. Please try again.' };
-        }
-        return { success: false, status_code: 400, error: 'TRACES login failed.' };
-      }
-
-      const deadline = Date.now() + 180000;
-      while (Date.now() < deadline) {
-        const latest = this.getSessionByUser(userId);
-        if (latest?.complianceReady && latest.status === 'ACTIVE') {
-          return {
-            success: true,
-            previousSessionHandled,
-            message: previousSessionHandled ? 'Previous session continued successfully.' : 'TRACES login successful.'
-          };
-        }
-        if (!latest?.postLoginInFlight) {
-          break;
-        }
-        await page.waitForTimeout(500);
-      }
-
-      const compliance = await this.ensureComplianceAndProceed(userId);
-      if (!compliance.success) {
-        return { success: false, status_code: 400, error: compliance.error || 'TRACES login failed.' };
-      }
-
-      return {
-        success: true,
+      return this.completePostSubmitLoginFlow({
+        userId,
+        page,
         previousSessionHandled,
-        message: previousSessionHandled ? 'Previous session continued successfully.' : 'TRACES login successful.'
-      };
+        successMessage: 'TRACES login successful.'
+      });
     } finally {
       page.off('dialog', loginDialogHandler);
     }
   }
 
-  async openLoginSession({ userId, tracesUserId }) {
+  async openLoginSession({ userId, tracesUserId, panNumber, sessionType = SESSION_TYPES.DEDUCTOR }) {
+    const normalizedSessionType = this.normalizeSessionType(sessionType);
     const safeTracesUserId = String(tracesUserId || '').trim().toUpperCase();
+    const safePanNumber = String(panNumber || '').trim().toUpperCase();
+    const safeIdentifier = normalizedSessionType === SESSION_TYPES.TAXPAYER ? safePanNumber : safeTracesUserId;
     const existingSession = this.getSessionByUser(userId);
 
     if (existingSession) {
@@ -959,17 +1698,28 @@ class TracesPlaywrightService {
           throw new Error('Existing session is stale or disconnected');
         }
 
-        existingSession.tracesUserId = safeTracesUserId || existingSession.tracesUserId || null;
+        existingSession.sessionType = normalizedSessionType;
+        existingSession.tracesUserId = safeIdentifier || existingSession.tracesUserId || null;
+        existingSession.panNumber = normalizedSessionType === SESSION_TYPES.TAXPAYER
+          ? (safePanNumber || existingSession.panNumber || null)
+          : null;
+        existingSession.taxpayerInitialNavigationComplete = false;
         existingSession.complianceReady = false;
         existingSession.status = 'INACTIVE';
         existingSession.postLoginInFlight = false;
+        existingSession.taxpayerWelcomeCompleted = false;
+        existingSession.taxCreditPageOpened = false;
         existingSession.lastActiveAt = new Date().toISOString();
         await existingSession.page.goto(process.env.TRACES_LOGIN_URL || DEFAULT_TRACES_LOGIN_URL, { waitUntil: 'domcontentloaded' });
-        if (safeTracesUserId) {
+        if (normalizedSessionType === SESSION_TYPES.TAXPAYER) {
+          await this.prepareTaxpayerLoginMode(existingSession.page, existingSession);
+        } else if (safeTracesUserId) {
           await this.prefillTracesUserId(existingSession.page, safeTracesUserId);
         }
         const captcha = await this.captureCaptchaImage(userId);
-        this.kickoffPostLoginAutomation(userId);
+        if (normalizedSessionType === SESSION_TYPES.DEDUCTOR) {
+          this.kickoffPostLoginAutomation(userId);
+        }
         return {
           sessionId: existingSession.sessionId,
           captchaImage: captcha.captchaImage,
@@ -986,13 +1736,18 @@ class TracesPlaywrightService {
     const session = {
       sessionId: uuidv4(),
       userId,
-      tracesUserId: safeTracesUserId || null,
+      tracesUserId: safeIdentifier || null,
+      panNumber: normalizedSessionType === SESSION_TYPES.TAXPAYER ? (safePanNumber || null) : null,
+      sessionType: normalizedSessionType,
+      taxpayerInitialNavigationComplete: false,
       downloadDir,
       browser,
       context,
       page,
       complianceReady: false,
       status: 'INACTIVE',
+      taxpayerWelcomeCompleted: false,
+      taxCreditPageOpened: false,
       lastActiveAt: new Date().toISOString(),
       postLoginInFlight: false,
       createdAt: new Date().toISOString()
@@ -1004,12 +1759,16 @@ class TracesPlaywrightService {
       await page.goto(process.env.TRACES_LOGIN_URL || DEFAULT_TRACES_LOGIN_URL, { waitUntil: 'domcontentloaded' });
     });
 
-    if (safeTracesUserId) {
+    if (normalizedSessionType === SESSION_TYPES.TAXPAYER) {
+      await this.prepareTaxpayerLoginMode(page, session);
+    } else if (safeTracesUserId) {
       await this.prefillTracesUserId(page, safeTracesUserId);
     }
     const captcha = await this.captureCaptchaImage(userId);
 
-    this.kickoffPostLoginAutomation(userId);
+    if (normalizedSessionType === SESSION_TYPES.DEDUCTOR) {
+      this.kickoffPostLoginAutomation(userId);
+    }
 
     return {
       sessionId: session.sessionId,
@@ -1098,6 +1857,15 @@ class TracesPlaywrightService {
           const dashboardLoaded = (
             url.includes('/auth/deductor-dashboard/deductorDashboard')
             || url.includes('/deductor-dashboard')
+            || url.includes('/auth/taxpayer-dashboard/taxpayerDashboard')
+            || url.includes('/taxpayer-dashboard')
+            || url.includes('/app/ded/dashboard.xhtml')
+            || url.includes('/app/taxpayer/dashboard.xhtml')
+            || url.includes('/app/auth/welcome.xhtml')
+            || url.includes('/app/tap/view26AS.xhtml')
+            || Boolean(document.querySelector('#imageModel'))
+            || bodyText.includes('View/ Verify Tax Credit')
+            || bodyText.includes('View Form 26AS/Annual Tax Statement')
             || bodyText.includes('Welcome to TRACES')
             || bodyText.includes('Compliance under Income-tax Act')
           );
@@ -1118,9 +1886,13 @@ class TracesPlaywrightService {
     console.log('[traces] Checking optional login Continue dialog');
     const continueCandidates = [
       page.getByRole('button', { name: /continue/i }),
+      page.getByLabel(/continue/i),
       page.getByText(/^Continue$/i),
       page.locator('button:has-text("Continue")'),
-      page.locator('input[value="Continue"]')
+      page.locator('input[value="Continue"]'),
+      page.locator('[aria-label*="Continue"], [aria-description*="Continue"]'),
+      page.locator('flt-semantics').filter({ hasText: /continue/i }),
+      page.locator('[role="button"]').filter({ hasText: /continue/i })
     ];
 
     for (const locator of continueCandidates) {
@@ -1135,6 +1907,78 @@ class TracesPlaywrightService {
       } catch {
         // try next candidate
       }
+    }
+
+    const semanticsTarget = await page.evaluate(() => {
+      const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const nodes = Array.from(document.querySelectorAll(
+        'flt-semantics, flt-semantics-host *, [aria-label], [aria-description], [role], [tabindex], button, input, a, span, div'
+      ));
+
+      const candidates = nodes.map((node) => {
+        const text = clean([
+          node.textContent,
+          node.innerText,
+          node.getAttribute?.('aria-label'),
+          node.getAttribute?.('aria-description'),
+          node.getAttribute?.('value'),
+          node.getAttribute?.('title')
+        ].filter(Boolean).join(' '));
+
+        if (!text.includes('continue')) {
+          return null;
+        }
+
+        const rect = node.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+          return null;
+        }
+
+        const tag = clean(node.tagName);
+        const role = clean(node.getAttribute?.('role'));
+        const buttonish = tag === 'button'
+          || tag === 'input'
+          || tag === 'a'
+          || tag === 'flt-semantics'
+          || role.includes('button')
+          || node.getAttribute?.('tabindex') !== null
+          || typeof node.onclick === 'function';
+        const exactContinue = text === 'continue';
+        const area = rect.width * rect.height;
+
+        return {
+          x: Math.round(rect.left + (rect.width / 2)),
+          y: Math.round(rect.top + (rect.height / 2)),
+          text: text.slice(0, 120),
+          tag,
+          score: (exactContinue ? 0 : 10) + (buttonish ? 0 : 5) + Math.min(area / 10000, 25)
+        };
+      }).filter(Boolean).sort((a, b) => a.score - b.score);
+
+      return candidates[0] || null;
+    }).catch(() => null);
+
+    if (semanticsTarget) {
+      console.log('[traces] Continue dialog Flutter/semantics target found', {
+        tag: semanticsTarget.tag,
+        text: semanticsTarget.text
+      });
+      await this.drawRedMarker(page, semanticsTarget.x, semanticsTarget.y, 'login-continue');
+      await page.mouse.click(semanticsTarget.x, semanticsTarget.y);
+      await page.waitForTimeout(1500);
+      return true;
+    }
+
+    const oldSessionPopupVisible = await this.detectPreviousSessionPopup(page, 1000);
+    if (oldSessionPopupVisible) {
+      console.log('[traces] Continue dialog found via Flutter old-session text, using keyboard fallback');
+      await this.focusFlutterView(page).catch(async () => {
+        await page.click('flutter-view', { timeout: 1500 }).catch(() => {});
+      });
+      await this.pressTabTimes(page, 2);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(1500);
+      return true;
     }
 
     console.log('[traces] No Continue dialog found');
@@ -1236,6 +2080,53 @@ class TracesPlaywrightService {
     throw new Error('Compliance menu not found');
   }
 
+  async clickTaxpayerComplianceMenu(page) {
+    console.log('[traces][taxpayer] Clicking Compliance menu');
+    console.time('[taxpayer-login] compliance-click');
+    try {
+      const compliance = page.locator('flt-semantics[role="button"]', {
+        hasText: /Compliance under Income-tax Act/i
+      }).first();
+
+      if (await compliance.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await compliance.evaluate((el) => {
+          el.style.outline = '3px solid red';
+          el.style.backgroundColor = '#ffe5e5';
+        }).catch(() => {});
+        await compliance.click({ timeout: 2000 });
+        return true;
+      }
+
+      const matrixFallbackPoint = { x: 678, y: 22, label: 'Taxpayer-Compliance-Matrix' };
+      console.log('[traces][taxpayer] Compliance matrix fallback point:', matrixFallbackPoint);
+      await this.drawRedMarker(page, matrixFallbackPoint.x, matrixFallbackPoint.y, matrixFallbackPoint.label).catch(() => {});
+      await page.mouse.click(matrixFallbackPoint.x, matrixFallbackPoint.y);
+      return true;
+    } finally {
+      console.timeEnd('[taxpayer-login] compliance-click');
+    }
+  }
+
+  async acceptTaxpayerComplianceProceedPopup(page) {
+    console.log('[traces][taxpayer] Accepting Compliance Proceed popup with keyboard');
+    console.time('[taxpayer-login] proceed-popup');
+    try {
+      await page.waitForTimeout(300);
+      await page.click('flutter-view', { timeout: 1000 });
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+
+      await page.waitForFunction(() => {
+        return !document.body.innerText.match(/Proceed/i) || window.location.href.includes('/app/');
+      }, null, { timeout: 5000 }).catch(() => {});
+
+      return true;
+    } finally {
+      console.timeEnd('[taxpayer-login] proceed-popup');
+    }
+  }
+
   async acceptAlerts(page) {
     await safeStep('Accept compliance confirmation alert', async () => {
       await this.acceptCompliancePopupWithKeyboard(page);
@@ -1309,7 +2200,6 @@ class TracesPlaywrightService {
   }
 
   async acceptCompliancePopupWithKeyboard(page) {
-    const dashboardUrlPart = '/app/ded/dashboard.xhtml';
     console.log('[traces] Accepting Flutter compliance popup');
 
     await page.waitForSelector('flutter-view', { timeout: 15000 });
@@ -1344,7 +2234,15 @@ class TracesPlaywrightService {
     await page.waitForTimeout(2000);
 
     const reachedDashboard = await page.waitForFunction(
-      () => window.location.href.includes('/app/ded/dashboard.xhtml'),
+      () => {
+        const url = window.location.href.toLowerCase();
+        return url.includes('/app/ded/dashboard.xhtml')
+          || url.includes('/app/taxpayer/dashboard.xhtml')
+          || url.includes('/auth/deductor-dashboard')
+          || url.includes('/auth/taxpayer-dashboard')
+          || url.includes('/deductor-dashboard')
+          || url.includes('/taxpayer-dashboard');
+      },
       null,
       { timeout: 30000 }
     ).then(() => true).catch(() => false);
@@ -1360,9 +2258,19 @@ class TracesPlaywrightService {
 
   async clickFlutterProceedPopup(page) {
     const dashboardUrlPart = '/app/ded/dashboard.xhtml';
+    const taxpayerDashboardUrlPart = '/app/taxpayer/dashboard.xhtml';
     const filedownloadUrlPart = '/app/ded/filedownload.xhtml';
     console.log('[traces] Flutter Web Proceed popup handling started');
-    if (page.url().includes(dashboardUrlPart) || page.url().includes(filedownloadUrlPart)) {
+    const currentUrl = page.url().toLowerCase();
+    if (
+      currentUrl.includes(dashboardUrlPart)
+      || currentUrl.includes(taxpayerDashboardUrlPart)
+      || currentUrl.includes('/auth/deductor-dashboard')
+      || currentUrl.includes('/auth/taxpayer-dashboard')
+      || currentUrl.includes('/deductor-dashboard')
+      || currentUrl.includes('/taxpayer-dashboard')
+      || currentUrl.includes(filedownloadUrlPart)
+    ) {
       return true;
     }
 
@@ -1394,7 +2302,16 @@ class TracesPlaywrightService {
       await page.mouse.click(point.x, point.y);
       await page.waitForTimeout(1500);
 
-      if (page.url().includes(dashboardUrlPart) || page.url().includes(filedownloadUrlPart)) {
+      const nextUrl = page.url().toLowerCase();
+      if (
+        nextUrl.includes(dashboardUrlPart)
+        || nextUrl.includes(taxpayerDashboardUrlPart)
+        || nextUrl.includes('/auth/deductor-dashboard')
+        || nextUrl.includes('/auth/taxpayer-dashboard')
+        || nextUrl.includes('/deductor-dashboard')
+        || nextUrl.includes('/taxpayer-dashboard')
+        || nextUrl.includes(filedownloadUrlPart)
+      ) {
         console.log('[traces] Reached file download page after Flutter Proceed click');
         return true;
       }
@@ -1407,9 +2324,70 @@ class TracesPlaywrightService {
     throw new Error('Failed to click Flutter Proceed popup');
   }
 
-  async navigateToRequestedDownloads(page) {
-    const alreadyOnRequestedDownloads = await page.locator('#reqList').count().catch(() => 0);
-    if (page.url().toLowerCase().includes('filedownload') && alreadyOnRequestedDownloads > 0) {
+  async isRequestedDownloadsPage(page, sessionType = SESSION_TYPES.DEDUCTOR) {
+    const normalizedSessionType = this.normalizeSessionType(sessionType);
+    const requestedDownloadsDomReady = await page.locator('#reqList, #requestTable').count().catch(() => 0);
+    const url = page.url().toLowerCase();
+    if (normalizedSessionType === SESSION_TYPES.TAXPAYER) {
+      return url.includes('/app/tap/tpfiledwnld.xhtml') && requestedDownloadsDomReady > 0;
+    }
+    return url.includes('filedownload') && requestedDownloadsDomReady > 0;
+  }
+
+  async navigateToTaxpayerRequestedDownloads(page) {
+    if (await this.isRequestedDownloadsPage(page, SESSION_TYPES.TAXPAYER)) {
+      return;
+    }
+
+    await safeStep('Open TAX PAYER Downloads menu', async () => {
+      const candidates = [
+        page.locator('xpath=//li[contains(@class,"mainitems")][.//span[contains(@class,"menutext") and normalize-space(.)="Downloads"]]//a[.//span[contains(@class,"menutext")]][1]').first(),
+        page.locator('xpath=//span[contains(@class,"menutext") and normalize-space(.)="Downloads"]/ancestor::a[1]').first(),
+        page.locator(`xpath=${tracesSelectors.downloadsMenu}`).first()
+      ];
+
+      let clicked = false;
+      for (const candidate of candidates) {
+        if (await candidate.isVisible({ timeout: 5000 }).catch(() => false)) {
+          await this.clickWithRedMarker(page, candidate, 'taxpayer-downloads-menu');
+          clicked = true;
+          break;
+        }
+      }
+
+      if (!clicked) {
+        throw new Error('TAX PAYER Downloads menu not found');
+      }
+      await page.waitForTimeout(700);
+    });
+
+    await safeStep('Open TAX PAYER Requested Downloads', async () => {
+      const candidates = [
+        page.locator('a[href*="/app/tap/tpfiledwnld.xhtml"]').filter({ hasText: 'Requested Downloads' }).first(),
+        page.locator('xpath=//a[contains(@href,"/app/tap/tpfiledwnld.xhtml") and contains(normalize-space(.),"Requested Downloads")]').first(),
+        page.locator('xpath=//li[contains(@class,"mainitems")][.//span[contains(normalize-space(.),"Downloads")]]//a[contains(normalize-space(.),"Requested Downloads")]').first()
+      ];
+
+      let clicked = false;
+      for (const candidate of candidates) {
+        if (await candidate.isVisible({ timeout: 3000 }).catch(() => false)) {
+          await this.clickWithRedMarker(page, candidate, 'taxpayer-requested-downloads');
+          clicked = true;
+          break;
+        }
+      }
+
+      if (!clicked) {
+        throw new Error('TAX PAYER Requested Downloads link not found');
+      }
+
+      await page.waitForURL(/\/app\/tap\/tpfiledwnld\.xhtml/i, { timeout: 30000 }).catch(() => {});
+      await page.waitForSelector('#reqList, #requestTable', { timeout: 30000 });
+    });
+  }
+
+  async navigateToDeductorRequestedDownloads(page) {
+    if (await this.isRequestedDownloadsPage(page, SESSION_TYPES.DEDUCTOR)) {
       return;
     }
 
@@ -1438,6 +2416,16 @@ class TracesPlaywrightService {
       }
       await requestedTarget.click();
     });
+  }
+
+  async navigateToRequestedDownloads(page, sessionType = SESSION_TYPES.DEDUCTOR) {
+    const normalizedSessionType = this.normalizeSessionType(sessionType);
+    if (normalizedSessionType === SESSION_TYPES.TAXPAYER) {
+      await this.navigateToTaxpayerRequestedDownloads(page);
+      return;
+    }
+
+    await this.navigateToDeductorRequestedDownloads(page);
   }
 
   async openStatementsPayments(page) {
@@ -2146,9 +3134,10 @@ class TracesPlaywrightService {
     });
   }
 
-  async collectRequestedDownloadRows(page) {
+  async collectRequestedDownloadRows(page, sessionType = SESSION_TYPES.DEDUCTOR) {
+    const normalizedSessionType = this.normalizeSessionType(sessionType);
     const allRows = [];
-    let headers = requestedDownloadColumns;
+    let headers = normalizedSessionType === SESSION_TYPES.TAXPAYER ? taxpayerRequestedDownloadColumns : requestedDownloadColumns;
     let pageNumber = 1;
     let stoppedEarly = false;
     let stopReason = '';
@@ -2224,7 +3213,7 @@ class TracesPlaywrightService {
     };
 
     for (let guard = 0; guard < 30; guard += 1) {
-      const extractedRows = await this.extractRequestedDownloadRows(page);
+      const extractedRows = await this.extractRequestedDownloadRows(page, normalizedSessionType);
       const snapshot = {
         headers,
         rows: extractedRows
@@ -2333,7 +3322,8 @@ class TracesPlaywrightService {
     await fs.promises.writeFile(path.join(debugDir, `${baseName}.png`), screenshot);
   }
 
-  async extractRequestedDownloadRows(page) {
+  async extractRequestedDownloadRows(page, sessionType = SESSION_TYPES.DEDUCTOR) {
+    const normalizedSessionType = this.normalizeSessionType(sessionType);
     console.log('[traces] Extracting Requested Download rows');
 
     await page.waitForSelector('#reqList', {
@@ -2363,7 +3353,7 @@ class TracesPlaywrightService {
       fullPage: true
     });
 
-    const rows = await page.evaluate(() => {
+    const rows = await page.evaluate(({ isTaxpayer }) => {
       const normalize = (value) => String(value || '')
         .replace(/\u00a0/g, ' ')
         .replace(/\s+/g, ' ')
@@ -2383,6 +3373,22 @@ class TracesPlaywrightService {
           }
         }
 
+        if (isTaxpayer) {
+          return {
+            rowId: tr.id || String(index + 1),
+            requestDate: byField.reqList_reqDate || values[0] || null,
+            requestNumber: byField.reqList_reqNo || values[1] || null,
+            assessmentYear: byField.reqList_finYr || values[2] || null,
+            formType: byField.reqList_frmType || values[3] || null,
+            ackNo: byField.reqList_ackNum || values[4] || null,
+            fileProcessed: byField.reqList_dntype || values[5] || null,
+            status: byField.reqList_status || values[6] || null,
+            remarks: byField.reqList_remarks || values[7] || null,
+            rawValues: values,
+            rawPayload: byField
+          };
+        }
+
         return {
           rowId: tr.id || String(index + 1),
           requestDate: byField.reqList_reqDate || values[0] || null,
@@ -2398,15 +3404,43 @@ class TracesPlaywrightService {
           hiddenFinYear: byField.reqList_fin || values[10] || null,
           hiddenQuarter: byField.reqList_qtr || values[11] || null,
           hiddenList: byField.reqList_list || values[12] || null,
-          rawValues: values
+          rawValues: values,
+          rawPayload: byField
         };
       }).filter((row) => row.requestNumber);
-    });
+    }, { isTaxpayer: normalizedSessionType === SESSION_TYPES.TAXPAYER });
 
     console.log('[traces] Extracted rows count:', rows.length);
     console.log('[traces] Extracted rows:', rows);
 
-    return rows.map((row, index) => ({
+    return rows.map((row, index) => {
+      if (normalizedSessionType === SESSION_TYPES.TAXPAYER) {
+        return {
+          pageRowIndex: index,
+          text: (row.rawValues || []).join(' '),
+          requestNumber: row.requestNumber,
+          requestDate: row.requestDate,
+          assessmentYear: row.assessmentYear,
+          formType: row.formType,
+          ackNo: row.ackNo,
+          fileProcessed: row.fileProcessed,
+          status: row.status,
+          remarks: row.remarks,
+          rawPayload: row.rawPayload || {},
+          values: {
+            'Request Date': row.requestDate || '',
+            'Request Number': row.requestNumber || '',
+            'Assessment Year': row.assessmentYear || '',
+            'Form Type': row.formType || '',
+            'Ack No.': row.ackNo || '',
+            'File Processed': row.fileProcessed || '',
+            Status: row.status || '',
+            Remarks: row.remarks || ''
+          }
+        };
+      }
+
+      return {
       pageRowIndex: index,
       text: (row.rawValues || []).join(' '),
       requestNumber: row.requestNumber,
@@ -2432,7 +3466,8 @@ class TracesPlaywrightService {
         Status: row.status || '',
         Remarks: row.remarks || ''
       }
-    }));
+      };
+    });
   }
 
   async getRequestedDownloadsGridSnapshot(page) {
@@ -2635,6 +3670,7 @@ class TracesPlaywrightService {
     return this.queueSessionAction(userId, 'downloads.fetchRows', async () => {
     const session = await this.requireSession(userId);
     const { page } = session;
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
 
     try {
       const compliance = await this.ensureComplianceAndProceed(userId);
@@ -2645,13 +3681,13 @@ class TracesPlaywrightService {
         };
       }
       await this.clearTracesBlockers(page);
-      await this.navigateToRequestedDownloads(page);
-      session.currentModule = 'downloads';
+      await this.navigateToRequestedDownloads(page, session.sessionType);
+      session.currentModule = isTaxpayerSession ? 'downloads-pan' : 'downloads';
       await this.applyFilters(page, filters);
       await this.waitForRequestedDownloadsGrid(page);
 
       const tableData = await safeStep('Fetch requested download rows', async () => {
-        const data = await this.collectRequestedDownloadRows(page);
+        const data = await this.collectRequestedDownloadRows(page, session.sessionType);
 
         if (data.rows.length === 0) {
           await this.saveDebugArtifacts(page, 'requested-downloads-empty');
@@ -2725,28 +3761,74 @@ class TracesPlaywrightService {
   async ensureComplianceAndProceed(userId) {
     const session = await this.requireSession(userId);
     const { page } = session;
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
 
     try {
-      await this.waitForManualLogin(userId);
+      if (isTaxpayerSession) {
+        const loginReady = await this.waitForTaxpayerLoginSuccessAfterSubmit(page, 15000);
+        if (!loginReady.success) {
+          return {
+            success: false,
+            step: 'TAX PAYER login success wait',
+            error: loginReady.error || 'TAX PAYER TRACES login failed.'
+          };
+        }
+      } else {
+        await this.waitForManualLogin(userId);
+      }
 
       if (session.complianceReady) {
         return {
           success: true,
-          skipped: true
+          skipped: true,
+          ...(isTaxpayerSession ? {
+            status: 'ACTIVE',
+            hasValidSession: true,
+            complianceReady: true,
+            sessionType: SESSION_TYPES.TAXPAYER
+          } : {}),
+          welcomeCompleted: Boolean(session.taxpayerWelcomeCompleted),
+          taxCreditPageOpened: Boolean(session.taxCreditPageOpened)
         };
       }
 
-      await safeStep('Handle post-login Continue dialog if present', async () => {
-        await this.handleOptionalContinueDialog(page);
-      });
+      if (isTaxpayerSession) {
+        const welcome = await this.completeTaxpayerWelcomePopupIfPresent(page, 3000);
+        if (!welcome.success) {
+          return {
+            success: false,
+            step: 'TAX PAYER welcome popup',
+            error: welcome.error || 'Failed to complete TAX PAYER welcome popup.'
+          };
+        }
+        session.taxpayerWelcomeCompleted = Boolean(session.taxpayerWelcomeCompleted || !welcome.skipped);
+      }
 
-      await safeStep('Click Compliance', async () => {
-        await this.clickComplianceMenu(page);
-      });
+      if (!isTaxpayerSession) {
+        await safeStep('Handle post-login Continue dialog if present', async () => {
+          await this.handleOptionalContinueDialog(page);
+        });
+      }
 
-      await this.acceptAlerts(page);
+      if (isTaxpayerSession) {
+        await safeStep('Click TAX PAYER Compliance', async () => {
+          await this.clickTaxpayerComplianceMenu(page);
+        });
+
+        await safeStep('Accept TAX PAYER Compliance Proceed popup', async () => {
+          await this.acceptTaxpayerComplianceProceedPopup(page);
+        });
+      } else {
+        await safeStep('Click Compliance', async () => {
+          await this.clickComplianceMenu(page);
+        });
+
+        await this.acceptAlerts(page);
+      }
+
       session.complianceReady = true;
       session.status = 'ACTIVE';
+      session.hasValidSession = true;
       session.lastActiveAt = new Date().toISOString();
       this.sessions.set(userId, session);
       const [resolvedUserId, resolvedEntityId] = String(userId).includes(':')
@@ -2761,8 +3843,22 @@ class TracesPlaywrightService {
         pageClosed: session.page?.isClosed?.()
       });
 
+      if (isTaxpayerSession) {
+        return {
+          success: true,
+          status: 'ACTIVE',
+          hasValidSession: true,
+          complianceReady: true,
+          sessionType: SESSION_TYPES.TAXPAYER,
+          welcomeCompleted: Boolean(session.taxpayerWelcomeCompleted),
+          taxCreditPageOpened: Boolean(session.taxCreditPageOpened)
+        };
+      }
+
       return {
-        success: true
+        success: true,
+        welcomeCompleted: Boolean(session.taxpayerWelcomeCompleted),
+        taxCreditPageOpened: Boolean(session.taxCreditPageOpened)
       };
     } catch (error) {
       return {
@@ -2776,6 +3872,7 @@ class TracesPlaywrightService {
   async openRequestedDownloadsPage(userId) {
     const session = await this.requireSession(userId);
     const { page } = session;
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
 
     try {
       const compliance = await this.ensureComplianceAndProceed(userId);
@@ -2786,7 +3883,8 @@ class TracesPlaywrightService {
         };
       }
 
-      await this.navigateToRequestedDownloads(page);
+      await this.navigateToRequestedDownloads(page, session.sessionType);
+      session.currentModule = isTaxpayerSession ? 'downloads-pan' : 'downloads';
       return { success: true };
     } catch (error) {
       return {
@@ -2881,6 +3979,7 @@ class TracesPlaywrightService {
     return this.queueSessionAction(userId, 'downloads.selectRow', async () => {
     const session = await this.requireSession(userId);
     const { page } = session;
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
 
     try {
       const currentUrl = page.url().toLowerCase();
@@ -2889,10 +3988,10 @@ class TracesPlaywrightService {
       }
 
       await this.clearTracesBlockers(page);
-      if (!page.url().toLowerCase().includes('filedownload')) {
-        await this.navigateToRequestedDownloads(page);
+      if (!(await this.isRequestedDownloadsPage(page, session.sessionType))) {
+        await this.navigateToRequestedDownloads(page, session.sessionType);
       }
-      session.currentModule = 'downloads';
+      session.currentModule = isTaxpayerSession ? 'downloads-pan' : 'downloads';
 
       if (!(await page.locator('tr.jqgrow').count().catch(() => 0))) {
         await this.waitForRequestedDownloadsGrid(page);
@@ -2917,6 +4016,7 @@ class TracesPlaywrightService {
     const session = await this.requireSession(userId);
     const { page, downloadDir } = session;
     const { rowIndex, matchText, requestNumber } = selection;
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
 
     try {
       const currentUrl = page.url().toLowerCase();
@@ -2925,10 +4025,10 @@ class TracesPlaywrightService {
       }
 
       await this.clearTracesBlockers(page);
-      if (!page.url().toLowerCase().includes('filedownload')) {
-        await this.navigateToRequestedDownloads(page);
+      if (!(await this.isRequestedDownloadsPage(page, session.sessionType))) {
+        await this.navigateToRequestedDownloads(page, session.sessionType);
       }
-      session.currentModule = 'downloads';
+      session.currentModule = isTaxpayerSession ? 'downloads-pan' : 'downloads';
 
       if (!(await page.locator('tr.jqgrow').count().catch(() => 0))) {
         await this.waitForRequestedDownloadsGrid(page);
@@ -2980,6 +4080,293 @@ class TracesPlaywrightService {
         error: error.message
       };
     }
+    });
+  }
+
+  async collectTaxCreditHtmlPayload(page) {
+    return page.evaluate(() => {
+      const tables = Array.from(document.querySelectorAll('table')).map((table) => {
+        const headers = Array.from(table.querySelectorAll('th')).map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').trim());
+        const rows = Array.from(table.querySelectorAll('tr')).map((row) => (
+          Array.from(row.querySelectorAll('th, td')).map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').trim())
+        )).filter((row) => row.length > 0);
+        return { headers, rows };
+      });
+
+      return {
+        url: window.location.href,
+        title: document.title || '',
+        text: (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 20000),
+        tables
+      };
+    });
+  }
+
+  getTaxCreditMimeType(viewType, fileName = '') {
+    const normalized = String(viewType || '').trim().toLowerCase();
+    const ext = path.extname(fileName).toLowerCase();
+    if (normalized === 'pdf' || ext === '.pdf') return 'application/pdf';
+    if (normalized === 'excel' || ['.xls', '.xlsx'].includes(ext)) return 'application/vnd.ms-excel';
+    if (normalized === 'text' || ext === '.txt') return 'text/plain';
+    return 'text/html';
+  }
+
+  async getTaxpayerForm26asRequestDialogPayload(page, assessmentYear, viewType) {
+    const dialog = page.locator('.ui-dialog:visible').filter({
+      has: page.locator('#sbmt_modalExcel')
+    }).first();
+    await dialog.waitFor({ state: 'visible', timeout: 10000 });
+    const title = await dialog.locator('.ui-dialog-title').first().innerText({ timeout: 2000 })
+      .catch(() => 'Submit Form 26AS/Annual Tax Statement Download Request');
+    const message = await dialog.locator('#sbmt_modalExcel, .ui-dialog-content').first().innerText({ timeout: 2000 })
+      .catch(() => "This request can only be processed on-demand. Please submit download request for Form 26AS/Annual Tax Statement which would be made available to you in Excel format. Click on Proceed to submit download request for the selected Assessment Year.");
+    return {
+      success: true,
+      requiresConfirmation: true,
+      dialogType: 'FORM_26AS_ON_DEMAND_REQUEST',
+      title,
+      message: message.replace(/\s+/g, ' ').trim(),
+      assessmentYear,
+      viewType
+    };
+  }
+
+  async waitForTaxCreditSubmitOutcome(page, options = {}) {
+    const downloadTimeout = Number.isFinite(options.downloadTimeout) ? options.downloadTimeout : 60000;
+    const dialogTimeout = Number.isFinite(options.dialogTimeout) ? options.dialogTimeout : 15000;
+    const overallTimeout = Number.isFinite(options.overallTimeout) ? options.overallTimeout : Math.max(downloadTimeout, dialogTimeout) + 1000;
+    const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeout })
+      .then((download) => ({ kind: 'download', download }))
+      .catch(() => null);
+    const dialogPromise = page.locator('#sbmt_modalExcel').waitFor({ state: 'visible', timeout: dialogTimeout })
+      .then(() => ({ kind: 'REQUEST_DIALOG' }))
+      .catch(() => null);
+    const errorDialogPromise = page.locator('.ui-dialog:visible').filter({ hasText: /error|not available|no data|failed/i })
+      .waitFor({ state: 'visible', timeout: dialogTimeout })
+      .then(() => ({ kind: 'ERROR_DIALOG' }))
+      .catch(() => null);
+    const popupPromise = page.waitForEvent('popup', { timeout: dialogTimeout })
+      .then((popup) => ({ kind: 'popup', popup }))
+      .catch(() => null);
+
+    const deadline = Date.now() + overallTimeout;
+    const pending = [downloadPromise, dialogPromise, errorDialogPromise, popupPromise];
+    while (Date.now() < deadline && pending.length) {
+      const result = await Promise.race(pending.map((promise, index) => promise.then((value) => ({ value, index }))));
+      pending.splice(result.index, 1);
+      if (result.value) {
+        return result.value;
+      }
+    }
+
+    return null;
+  }
+
+  async confirmTaxpayerForm26asRequest(userId, payload = {}) {
+    return this.queueSessionAction(userId, 'taxpayer.form26as.confirmRequest', async () => {
+      const session = await this.requireSession(userId);
+      const { page } = session;
+      const assessmentYear = String(payload.assessmentYear || payload.assessment_year || '').trim();
+      const viewType = String(payload.viewType || payload.view_type || 'Excel').trim();
+
+      if (this.normalizeSessionType(session.sessionType) !== SESSION_TYPES.TAXPAYER || session.status !== 'ACTIVE') {
+        return { success: false, status_code: 400, error: 'TAX PAYER session inactive. Please login again.' };
+      }
+
+      const proceedButton = page
+        .locator('.ui-dialog:visible')
+        .filter({ has: page.locator('#sbmt_modalExcel') })
+        .locator('.ui-dialog-buttonset button')
+        .filter({ hasText: /^Proceed$/ })
+        .first();
+
+      await proceedButton.waitFor({ state: 'visible', timeout: 10000 });
+      await proceedButton.evaluate((el) => {
+        el.style.outline = '3px solid red';
+        el.style.backgroundColor = '#ffe5e5';
+      }).catch(() => {});
+      await proceedButton.click();
+
+      const secondDialog = page.locator('.ui-dialog:visible').filter({
+        hasText: /Submit Form 26AS\/Annual Tax Statement Request/i
+      }).first();
+      await secondDialog.waitFor({ state: 'visible', timeout: 10000 });
+
+      const message = await secondDialog.locator('.ui-dialog-content').innerText();
+      const requestNumberMatch = message.match(/Request Number is\s+(\d+)/i);
+      const requestNumber = requestNumberMatch ? requestNumberMatch[1] : null;
+
+      const okButton = secondDialog
+        .locator('.ui-dialog-buttonset button')
+        .filter({ hasText: /^Ok$/i })
+        .first();
+      await okButton.waitFor({ state: 'visible', timeout: 10000 });
+      await okButton.evaluate((el) => {
+        el.style.outline = '3px solid red';
+        el.style.backgroundColor = '#ffe5e5';
+      }).catch(() => {});
+      await okButton.click();
+
+      session.currentModule = 'taxpayer-tax-credit';
+      session.lastActiveAt = new Date().toISOString();
+      return {
+        success: true,
+        source: 'TRACES_REQUEST_SUBMITTED',
+        requestSubmitted: true,
+        assessmentYear,
+        viewType,
+        requestNumber,
+        message: message.replace(/\s+/g, ' ').trim(),
+        nextStep: 'File will be available in Downloads PAN section.'
+      };
+    });
+  }
+
+  async cancelTaxpayerForm26asRequest(userId) {
+    return this.queueSessionAction(userId, 'taxpayer.form26as.cancelRequest', async () => {
+      const session = await this.requireSession(userId);
+      const { page } = session;
+
+      if (this.normalizeSessionType(session.sessionType) !== SESSION_TYPES.TAXPAYER || session.status !== 'ACTIVE') {
+        return { success: false, status_code: 400, error: 'TAX PAYER session inactive. Please login again.' };
+      }
+
+      const cancelButton = page
+        .locator('.ui-dialog:visible')
+        .filter({ has: page.locator('#sbmt_modalExcel') })
+        .locator('.ui-dialog-buttonset button')
+        .filter({ hasText: /^Cancel$/i })
+        .first();
+
+      const isVisible = await cancelButton.isVisible({ timeout: 3000 }).catch(() => false);
+      if (!isVisible) {
+        return { success: true, message: 'No pending Form 26AS request dialog.' };
+      }
+
+      await cancelButton.evaluate((el) => {
+        el.style.outline = '3px solid red';
+        el.style.backgroundColor = '#ffe5e5';
+      }).catch(() => {});
+      await cancelButton.click();
+
+      session.currentModule = 'taxpayer-tax-credit';
+      session.lastActiveAt = new Date().toISOString();
+      return { success: true, cancelled: true, message: 'Form 26AS request cancelled.' };
+    });
+  }
+
+  async submitTaxpayerTaxCreditRequest(userId, payload = {}) {
+    return this.queueSessionAction(userId, 'taxpayer.taxCredit.viewDownload', async () => {
+      const session = await this.requireSession(userId);
+      const { page, downloadDir } = session;
+      const assessmentYear = String(payload.assessmentYear || payload.assessment_year || '').trim();
+      const viewType = String(payload.viewType || payload.view_type || 'HTML').trim();
+
+      if (!assessmentYear) {
+        return { success: false, status_code: 400, error: 'Please select Assessment Year.' };
+      }
+
+      if (this.normalizeSessionType(session.sessionType) !== SESSION_TYPES.TAXPAYER || session.status !== 'ACTIVE') {
+        return { success: false, status_code: 400, error: 'TAX PAYER session inactive. Please login again.' };
+      }
+
+      const pageResult = await this.openTaxpayerTaxCreditPage(page);
+      if (!pageResult.success) {
+        return { success: false, status_code: 400, error: pageResult.error || 'Failed to open View/Verify Tax Credit page.' };
+      }
+
+      await page.selectOption('#AssessmentYearDropDown', assessmentYear);
+      await page.selectOption('#viewType', viewType);
+
+      const submitButton = page.locator('#btnSubmit').first();
+      await submitButton.waitFor({ state: 'visible', timeout: 10000 });
+      await this.markLocatorRed(submitButton);
+
+      const normalizedViewType = viewType.toLowerCase();
+      const outcomePromise = this.waitForTaxCreditSubmitOutcome(page, normalizedViewType === 'html'
+        ? { downloadTimeout: 15000, dialogTimeout: 15000, overallTimeout: 16000 }
+        : { downloadTimeout: 60000, dialogTimeout: 15000, overallTimeout: 61000 });
+      await submitButton.click({ force: true });
+      const result = await outcomePromise;
+
+      if (result?.kind === 'REQUEST_DIALOG') {
+        session.currentModule = 'taxpayer-tax-credit';
+        session.lastActiveAt = new Date().toISOString();
+        return this.getTaxpayerForm26asRequestDialogPayload(page, assessmentYear, viewType);
+      }
+
+      if (result?.kind === 'ERROR_DIALOG') {
+        const dialog = page.locator('.ui-dialog:visible').first();
+        const message = await dialog.locator('.ui-dialog-content').innerText({ timeout: 2000 }).catch(() => 'Failed to fetch/download Form 26AS.');
+        return { success: false, status_code: 400, error: message.replace(/\s+/g, ' ').trim() };
+      }
+
+      if (normalizedViewType === 'html') {
+        await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(1500);
+        const rawPayload = await this.collectTaxCreditHtmlPayload(page);
+        session.currentModule = 'taxpayer-tax-credit';
+        session.lastActiveAt = new Date().toISOString();
+        return {
+          success: true,
+          assessmentYear,
+          viewType,
+          panNumber: session.panNumber || session.tracesUserId || null,
+          rawPayload,
+          message: 'Form 26AS request completed successfully.'
+        };
+      }
+
+      if (result?.kind === 'download') {
+        const download = result.download;
+        const suggested = download.suggestedFilename();
+        const ext = path.extname(suggested) || (normalizedViewType === 'pdf' ? '.pdf' : normalizedViewType === 'excel' ? '.xls' : '.txt');
+        const safeBase = path.basename(suggested || `form-26as-${assessmentYear}`, ext).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const tempName = `${safeBase}-${Date.now()}-${uuidv4()}${ext}`;
+        const filePath = path.join(downloadDir, tempName);
+        await download.saveAs(filePath);
+        session.currentModule = 'taxpayer-tax-credit';
+        session.lastActiveAt = new Date().toISOString();
+        return {
+          success: true,
+          assessmentYear,
+          viewType,
+          panNumber: session.panNumber || session.tracesUserId || null,
+          filePath,
+          originalFileName: suggested || tempName,
+          mimeType: this.getTaxCreditMimeType(viewType, suggested || tempName),
+          message: 'Tax credit file downloaded successfully.'
+        };
+      }
+
+      if (result?.kind === 'popup') {
+        const popup = result.popup;
+        await popup.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
+        const rawPayload = await this.collectTaxCreditHtmlPayload(popup).catch(async () => ({
+          url: popup.url(),
+          title: await popup.title().catch(() => ''),
+          text: '',
+          tables: []
+        }));
+        const tempName = `form-26as-${assessmentYear}-${Date.now()}-${uuidv4()}.html`;
+        const filePath = path.join(downloadDir, tempName);
+        await fs.promises.writeFile(filePath, JSON.stringify(rawPayload, null, 2), 'utf8');
+        session.currentModule = 'taxpayer-tax-credit';
+        session.lastActiveAt = new Date().toISOString();
+        return {
+          success: true,
+          assessmentYear,
+          viewType,
+          panNumber: session.panNumber || session.tracesUserId || null,
+          filePath,
+          originalFileName: tempName,
+          mimeType: 'text/html',
+          rawPayload,
+          message: 'Form 26AS request completed successfully.'
+        };
+      }
+
+      return { success: false, status_code: 400, error: 'Failed to fetch/download Form 26AS.' };
     });
   }
 

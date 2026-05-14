@@ -1,5 +1,6 @@
-﻿import { AppWindow, BadgeAlert, Download, FileText, Home, Landmark, Mail, ReceiptText, ShieldCheck } from "lucide-react";
+import { AppWindow, Home, Landmark, ReceiptText, ShieldCheck } from "lucide-react";
 import type { PrimaryNavItem } from "../../../components/ModuleShell";
+import { EXTERNAL_CONNECTORS_ROUTES } from ".";
 
 export const EXTERNAL_CONNECTORS_PRIMARY_ITEMS: PrimaryNavItem[] = [
   {
@@ -7,20 +8,16 @@ export const EXTERNAL_CONNECTORS_PRIMARY_ITEMS: PrimaryNavItem[] = [
     label: "Traces",
     icon: ShieldCheck,
     items: [
-      { to: "/module/external-connectors/traces/dashboard", label: "Dashboard", icon: Home },
-      { to: "/module/external-connectors/traces/downloads", label: "Downloads", icon: Download },
-      { to: "/module/external-connectors/traces/compliance", label: "Compliance", icon: ShieldCheck },
-      { to: "/module/external-connectors/traces/forms", label: "Forms", icon: FileText },
-      { to: "/module/external-connectors/traces/communications", label: "Communications", icon: Mail },
-      { to: "/module/external-connectors/traces/defaults", label: "Defaults", icon: BadgeAlert },
-      { to: "/module/external-connectors/traces/statements-payments", label: "Statements / Payments", icon: ReceiptText }
+      { to: EXTERNAL_CONNECTORS_ROUTES.tracesDashboard, label: "Dashboard", icon: Home },
+      { to: EXTERNAL_CONNECTORS_ROUTES.tracesDeductor, label: "Deductor", icon: ShieldCheck, matchChildren: true },
+      { to: EXTERNAL_CONNECTORS_ROUTES.tracesTaxPayers, label: "TAX Payers", icon: ReceiptText, matchChildren: true }
     ]
   },
   {
     key: "income-tax",
     label: "Income Tax",
     icon: Landmark,
-    items: [{ to: "/module/external-connectors/income-tax", label: "Income Tax", icon: Landmark }]
+    items: [{ to: EXTERNAL_CONNECTORS_ROUTES.incomeTax, label: "Income Tax", icon: Landmark }]
   }
 ];
 

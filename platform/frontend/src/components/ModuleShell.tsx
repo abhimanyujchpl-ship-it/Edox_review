@@ -18,6 +18,7 @@ export type SecondaryNavItem = {
   to: string;
   label: string;
   icon: LucideIcon;
+  matchChildren?: boolean;
   children?: SecondaryNavItem[];
 };
 
@@ -308,7 +309,7 @@ export default function ModuleShell({
 
   function renderSecondaryNav(items: SecondaryNavItem[], compact = false, level = 0) {
     return items.map((item) => {
-      const isActive = pathEquals(location.pathname, item.to);
+      const isActive = item.matchChildren ? pathMatches(location.pathname, item.to) : pathEquals(location.pathname, item.to);
       const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
       return (
         <div key={item.to}>
