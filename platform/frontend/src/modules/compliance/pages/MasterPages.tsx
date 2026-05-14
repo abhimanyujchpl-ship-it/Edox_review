@@ -1,9 +1,12 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { Building2, Search, UserRound } from "lucide-react";
 import * as XLSX from "xlsx";
 
 import { tdsApi } from "../../../../../../modules/Compliance_TDS/frontend/lib/api";
+
+const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 
 type MasterRecord = {
   id: number;
@@ -67,11 +70,65 @@ type VendorUploadGridRow = {
   address: string;
   errorText: string;
 };
+type VendorSummaryCategory = "new" | "modified" | "deleted" | "duplicate" | "invalid";
+type VendorSummarySortBy = "category" | "name" | "pan" | "status";
+type VendorSummarySortDir = "asc" | "desc";
+type VendorSummaryItem = {
+  local_id: string;
+  row: VendorWorkingRow;
+  category: VendorSummaryCategory;
+  rowStatus: VendorRowStatus;
+  validationErrors: string[];
+  duplicateReason: string;
+  modifiedFields: Array<{ field: string; oldValue: string; newValue: string }>;
+  saveable: boolean;
+};
 
 const VENDOR_PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const VENDOR_GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
 const VENDOR_TAN_REGEX = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 const VENDOR_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const VENDOR_SUMMARY_CATEGORY_META: Record<VendorSummaryCategory, { label: string; card: string; chip: string; row: string }> = {
+  new: {
+    label: "Newly Added",
+    card: "border-emerald-200 bg-emerald-50 text-emerald-900",
+    chip: "border-emerald-300 bg-emerald-100 text-emerald-800",
+    row: "bg-emerald-50/40",
+  },
+  modified: {
+    label: "Modified",
+    card: "border-amber-200 bg-amber-50 text-amber-900",
+    chip: "border-amber-300 bg-amber-100 text-amber-800",
+    row: "bg-amber-50/40",
+  },
+  deleted: {
+    label: "Deleted",
+    card: "border-rose-200 bg-rose-50 text-rose-900",
+    chip: "border-rose-300 bg-rose-100 text-rose-800",
+    row: "bg-rose-50/40",
+  },
+  duplicate: {
+    label: "Duplicates",
+    card: "border-violet-200 bg-violet-50 text-violet-900",
+    chip: "border-violet-300 bg-violet-100 text-violet-800",
+    row: "bg-violet-50/40",
+  },
+  invalid: {
+    label: "Invalid",
+    card: "border-orange-200 bg-orange-50 text-orange-900",
+    chip: "border-orange-300 bg-orange-100 text-orange-800",
+    row: "bg-orange-50/40",
+  },
+};
+const VENDOR_COMPARABLE_FIELDS: Array<{ key: keyof VendorDraft; label: string }> = [
+  { key: "name", label: "Name" },
+  { key: "pan", label: "PAN" },
+  { key: "gstin", label: "GSTIN" },
+  { key: "tan", label: "TAN" },
+  { key: "email", label: "Email" },
+  { key: "phoneNumber", label: "Phone Number" },
+  { key: "address", label: "Address" },
+];
 
 const CUSTOMER_SEED: MasterRecord[] = [
   {
@@ -120,6 +177,18 @@ function emptyVendorDraft(): VendorDraft {
     email: "",
     phoneNumber: "",
     address: "",
+  };
+}
+
+function normalizeVendorDraftInput(input: VendorDraft): VendorDraft {
+  return {
+    name: String(input.name || "").trim(),
+    pan: normalizePan(input.pan),
+    gstin: normalizeGstin(input.gstin),
+    tan: normalizeTan(input.tan),
+    email: String(input.email || "").trim(),
+    phoneNumber: String(input.phoneNumber || "").trim(),
+    address: String(input.address || "").trim(),
   };
 }
 
@@ -215,7 +284,7 @@ function buildVendorRecordKey(row: Pick<VendorWorkingRow, "pan" | "name" | "reco
 }
 
 function getVendorComparableValues(row: VendorWorkingRow): VendorDraft {
-  return {
+  return normalizeVendorDraftInput({
     name: String(row.name || "").trim(),
     pan: normalizePan(row.pan),
     gstin: normalizeGstin(row.gstin),
@@ -223,12 +292,12 @@ function getVendorComparableValues(row: VendorWorkingRow): VendorDraft {
     email: String(row.email || "").trim().toLowerCase(),
     phoneNumber: String(row.phoneNumber || "").trim(),
     address: String(row.address || "").trim(),
-  };
+  });
 }
 
-function hasVendorChanges(base: VendorWorkingRow, next: VendorWorkingRow): boolean {
-  const b = getVendorComparableValues(base);
-  const n = getVendorComparableValues(next);
+function hasVendorDraftChanges(base: VendorDraft, next: VendorDraft): boolean {
+  const b = normalizeVendorDraftInput(base);
+  const n = normalizeVendorDraftInput(next);
   return (
     b.name !== n.name
     || b.pan !== n.pan
@@ -238,6 +307,36 @@ function hasVendorChanges(base: VendorWorkingRow, next: VendorWorkingRow): boole
     || b.phoneNumber !== n.phoneNumber
     || b.address !== n.address
   );
+}
+
+function hasVendorChanges(base: VendorWorkingRow, next: VendorWorkingRow): boolean {
+  return hasVendorDraftChanges(getVendorComparableValues(base), getVendorComparableValues(next));
+}
+
+function stringifyCellValue(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "-";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function getVendorModifiedFields(row: VendorWorkingRow, baseline?: VendorWorkingRow): Array<{ field: string; oldValue: string; newValue: string }> {
+  if (!baseline) return [];
+  const changes: Array<{ field: string; oldValue: string; newValue: string }> = [];
+  for (const field of VENDOR_COMPARABLE_FIELDS) {
+    const oldRaw = baseline[field.key];
+    const newRaw = row[field.key];
+    const oldValue = stringifyCellValue(oldRaw);
+    const newValue = stringifyCellValue(newRaw);
+    if (oldValue !== newValue) {
+      changes.push({ field: field.label, oldValue, newValue });
+    }
+  }
+  return changes;
 }
 
 function validateVendorInput(input: VendorDraft): string[] {
@@ -279,6 +378,26 @@ function formatDateTime(value: string | null | undefined): string {
   const dt = new Date(value);
   if (Number.isNaN(dt.getTime())) return value;
   return dt.toLocaleString();
+}
+
+function omitLocalKey<T>(source: Record<string, T>, localId: string): Record<string, T> {
+  if (!(localId in source)) return source;
+  const next = { ...source };
+  delete next[localId];
+  return next;
+}
+
+function omitLocalKeys<T>(source: Record<string, T>, localIds: string[]): Record<string, T> {
+  if (!localIds.length) return source;
+  const next = { ...source };
+  let changed = false;
+  localIds.forEach((localId) => {
+    if (localId in next) {
+      delete next[localId];
+      changed = true;
+    }
+  });
+  return changed ? next : source;
 }
 
 function matchesSearch(record: MasterRecord, query: string) {
@@ -608,22 +727,62 @@ export function VendorMasterPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [rowEditing, setRowEditing] = useState<Record<string, boolean>>({});
+  const [rowEditDrafts, setRowEditDrafts] = useState<Record<string, VendorDraft>>({});
+  const [rowEditBaselines, setRowEditBaselines] = useState<Record<string, VendorDraft>>({});
+  const [rowUndoSnapshots, setRowUndoSnapshots] = useState<Record<string, VendorDraft>>({});
   const [draft, setDraft] = useState<VendorDraft>(emptyVendorDraft());
   const [uploadPreview, setUploadPreview] = useState<VendorUploadPreviewResponse | null>(null);
   const [uploadPreviewSearch, setUploadPreviewSearch] = useState("");
   const [uploadPreviewStatusFilter, setUploadPreviewStatusFilter] = useState<"all" | "valid" | "invalid">("all");
   const [uploadPreviewPage, setUploadPreviewPage] = useState(1);
   const [uploadPreviewPageSize, setUploadPreviewPageSize] = useState(10);
+  const [showSummary, setShowSummary] = useState(false);
+  const [summarySearch, setSummarySearch] = useState("");
+  const [summaryCategoryFilter, setSummaryCategoryFilter] = useState<"all" | VendorSummaryCategory>("all");
+  const [summarySortBy, setSummarySortBy] = useState<VendorSummarySortBy>("category");
+  const [summarySortDir, setSummarySortDir] = useState<VendorSummarySortDir>("asc");
+  const [summaryPage, setSummaryPage] = useState(1);
+  const [summaryPageSize, setSummaryPageSize] = useState(10);
+  const [summarySelection, setSummarySelection] = useState<Record<string, boolean>>({});
+  const [summarySubmitting, setSummarySubmitting] = useState(false);
+  const [summaryFailures, setSummaryFailures] = useState<Record<string, string>>({});
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  function syncEntityContext() {
+    const latest = getSelectedEntityContext();
+    setEntity((current) => {
+      if (current.entityId === latest.entityId && current.entityName === latest.entityName) {
+        return current;
+      }
+      return latest;
+    });
+    return latest;
+  }
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === "selected_company_id" || event.key === "selected_company_name") {
-        setEntity(getSelectedEntityContext());
+        syncEntityContext();
       }
     };
+    const onCompanyChange = () => {
+      syncEntityContext();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) syncEntityContext();
+    };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    window.addEventListener(SELECTED_COMPANY_EVENT, onCompanyChange as EventListener);
+    window.addEventListener("focus", onCompanyChange);
+    document.addEventListener("visibilitychange", onVisibility);
+    syncEntityContext();
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(SELECTED_COMPANY_EVENT, onCompanyChange as EventListener);
+      window.removeEventListener("focus", onCompanyChange);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -745,6 +904,101 @@ export function VendorMasterPage() {
 
   const selectedCount = useMemo(() => Object.values(selected).filter(Boolean).length, [selected]);
 
+  const summaryItems = useMemo<VendorSummaryItem[]>(() => {
+    return gridRows
+      .map((row) => {
+        const rowStatus = rowStatusMap[row.local_id] || "Saved";
+        if (rowStatus === "Saved") return null;
+        const category: VendorSummaryCategory =
+          rowStatus === "New"
+            ? "new"
+            : rowStatus === "Modified"
+              ? "modified"
+              : rowStatus === "Deleted"
+                ? "deleted"
+                : rowStatus === "Duplicate"
+                  ? "duplicate"
+                  : "invalid";
+        const baseline = row.id ? snapshotById.get(row.id) : snapshotByRecordKey.get(row.record_key);
+        const validationErrors = rowStatus === "Invalid" ? validateVendorInput(getVendorComparableValues(row)) : [];
+        return {
+          local_id: row.local_id,
+          row,
+          category,
+          rowStatus,
+          validationErrors,
+          duplicateReason: rowStatus === "Duplicate" ? "PAN duplicated in working grid." : "",
+          modifiedFields: rowStatus === "Modified" ? getVendorModifiedFields(row, baseline) : [],
+          saveable: rowStatus === "New" || rowStatus === "Modified" || rowStatus === "Deleted",
+        } as VendorSummaryItem;
+      })
+      .filter(Boolean) as VendorSummaryItem[];
+  }, [gridRows, rowStatusMap, snapshotById, snapshotByRecordKey]);
+
+  const summaryCounts = useMemo<Record<VendorSummaryCategory, number>>(() => {
+    return summaryItems.reduce(
+      (acc, item) => {
+        acc[item.category] += 1;
+        return acc;
+      },
+      { new: 0, modified: 0, deleted: 0, duplicate: 0, invalid: 0 },
+    );
+  }, [summaryItems]);
+
+  const summaryFilteredItems = useMemo(() => {
+    const q = summarySearch.trim().toLowerCase();
+    const rows = summaryItems.filter((item) => {
+      if (summaryCategoryFilter !== "all" && item.category !== summaryCategoryFilter) return false;
+      if (!q) return true;
+      const haystack = [
+        item.row.name,
+        item.row.pan,
+        item.row.gstin,
+        item.row.tan,
+        item.row.email,
+        item.row.phoneNumber,
+        item.row.address,
+        item.rowStatus,
+        item.duplicateReason,
+        item.validationErrors.join(" "),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+
+    rows.sort((a, b) => {
+      const fieldValue = (item: VendorSummaryItem) => {
+        if (summarySortBy === "category") return item.category;
+        if (summarySortBy === "name") return item.row.name;
+        if (summarySortBy === "pan") return item.row.pan;
+        return item.rowStatus;
+      };
+      const aValue = String(fieldValue(a) || "").toLowerCase();
+      const bValue = String(fieldValue(b) || "").toLowerCase();
+      const compared = aValue.localeCompare(bValue);
+      return summarySortDir === "asc" ? compared : -compared;
+    });
+
+    return rows;
+  }, [summaryCategoryFilter, summaryItems, summarySearch, summarySortBy, summarySortDir]);
+
+  const summaryTotalPages = Math.max(1, Math.ceil(summaryFilteredItems.length / summaryPageSize));
+  const summarySafePage = Math.min(summaryPage, summaryTotalPages);
+  const summaryPageRows = summaryFilteredItems.slice(
+    (summarySafePage - 1) * summaryPageSize,
+    summarySafePage * summaryPageSize,
+  );
+
+  const summarySelectedCount = useMemo(
+    () => summaryPageRows.filter((item) => !!summarySelection[item.local_id]).length,
+    [summaryPageRows, summarySelection],
+  );
+  const summarySelectedValidCount = useMemo(
+    () => summaryItems.filter((item) => !!summarySelection[item.local_id] && item.saveable).length,
+    [summaryItems, summarySelection],
+  );
+
   const uploadPreviewRows = useMemo<VendorUploadGridRow[]>(() => {
     if (!uploadPreview?.preview_rows?.length) return [];
     return uploadPreview.preview_rows.map((row, idx) => {
@@ -816,6 +1070,10 @@ export function VendorMasterPage() {
       setSnapshotRows(rows);
       setGridRows(rows.map((row) => ({ ...row })));
       setSelected({});
+      setRowEditing({});
+      setRowEditDrafts({});
+      setRowEditBaselines({});
+      setRowUndoSnapshots({});
       setPage(1);
       setToast(`Vendor rows loaded: ${rows.length}`);
     } catch (err: any) {
@@ -825,17 +1083,110 @@ export function VendorMasterPage() {
     }
   }
 
+  function clearRowInlineState(localId: string, keepUndo = false) {
+    setRowEditing((current) => omitLocalKey(current, localId));
+    setRowEditDrafts((current) => omitLocalKey(current, localId));
+    setRowEditBaselines((current) => omitLocalKey(current, localId));
+    if (!keepUndo) setRowUndoSnapshots((current) => omitLocalKey(current, localId));
+  }
+
+  function startRowEdit(row: VendorWorkingRow) {
+    if (row.marked_deleted) return;
+    const editable = getVendorComparableValues(row);
+    setRowEditing((current) => ({ ...current, [row.local_id]: true }));
+    setRowEditDrafts((current) => ({ ...current, [row.local_id]: editable }));
+    setRowEditBaselines((current) => ({ ...current, [row.local_id]: editable }));
+  }
+
+  function updateRowEditDraft(row: VendorWorkingRow, patch: Partial<VendorDraft>) {
+    setRowEditDrafts((current) => {
+      const base = current[row.local_id] || getVendorComparableValues(row);
+      const next = {
+        ...base,
+        ...patch,
+        pan: patch.pan !== undefined ? normalizePan(patch.pan) : base.pan,
+        gstin: patch.gstin !== undefined ? normalizeGstin(patch.gstin) : base.gstin,
+        tan: patch.tan !== undefined ? normalizeTan(patch.tan) : base.tan,
+      };
+      return { ...current, [row.local_id]: next };
+    });
+  }
+
+  function cancelRowEdit(localId: string) {
+    clearRowInlineState(localId, true);
+  }
+
+  function commitRowEdit(row: VendorWorkingRow) {
+    const baseline = rowEditBaselines[row.local_id] || getVendorComparableValues(row);
+    const rawDraft = rowEditDrafts[row.local_id] || baseline;
+    const draftValues = normalizeVendorDraftInput(rawDraft);
+    if (!hasVendorDraftChanges(baseline, draftValues)) {
+      clearRowInlineState(row.local_id, true);
+      return;
+    }
+    const validationErrors = validateVendorInput(draftValues);
+    if (validationErrors.length > 0) {
+      setError(validationErrors[0]);
+      return;
+    }
+    const duplicate = gridRows.some(
+      (item) =>
+        item.local_id !== row.local_id
+        && !item.marked_deleted
+        && normalizePan(item.pan) === draftValues.pan,
+    );
+    if (duplicate) {
+      setError("PAN already exists in the working grid.");
+      return;
+    }
+    setGridRows((current) =>
+      current.map((item) =>
+        item.local_id === row.local_id
+          ? {
+              ...item,
+              ...draftValues,
+            }
+          : item,
+      ),
+    );
+    setRowUndoSnapshots((current) => ({ ...current, [row.local_id]: baseline }));
+    clearRowInlineState(row.local_id, true);
+    setError("");
+  }
+
+  function undoCommittedRowEdit(localId: string) {
+    const snapshot = rowUndoSnapshots[localId];
+    if (!snapshot) return;
+    const normalizedSnapshot = normalizeVendorDraftInput(snapshot);
+    setGridRows((current) =>
+      current.map((item) =>
+        item.local_id === localId
+          ? {
+              ...item,
+              ...normalizedSnapshot,
+            }
+          : item,
+      ),
+    );
+    clearRowInlineState(localId);
+    setError("");
+  }
+
+  function toggleRowDelete(row: VendorWorkingRow) {
+    clearRowInlineState(row.local_id);
+    setGridRows((current) =>
+      current
+        .map((item) => {
+          if (item.local_id !== row.local_id) return item;
+          if (item.id) return { ...item, marked_deleted: !item.marked_deleted };
+          return { ...item, marked_deleted: true };
+        })
+        .filter((item) => !(item.marked_deleted && !item.id)),
+    );
+  }
+
   function addVendor() {
-    const normalizedDraft: VendorDraft = {
-      ...draft,
-      name: String(draft.name || "").trim(),
-      pan: normalizePan(draft.pan),
-      gstin: normalizeGstin(draft.gstin),
-      tan: normalizeTan(draft.tan),
-      email: String(draft.email || "").trim(),
-      phoneNumber: String(draft.phoneNumber || "").trim(),
-      address: String(draft.address || "").trim(),
-    };
+    const normalizedDraft = normalizeVendorDraftInput(draft);
 
     const errors = validateVendorInput(normalizedDraft);
     if (errors.length > 0) {
@@ -869,21 +1220,6 @@ export function VendorMasterPage() {
     setToast("Vendor staged. Click Save Records to persist.");
   }
 
-  function updateRow(localId: string, patch: Partial<VendorDraft>) {
-    setGridRows((current) =>
-      current.map((row) => {
-        if (row.local_id !== localId) return row;
-        return {
-          ...row,
-          ...patch,
-          pan: patch.pan !== undefined ? normalizePan(patch.pan) : row.pan,
-          gstin: patch.gstin !== undefined ? normalizeGstin(patch.gstin) : row.gstin,
-          tan: patch.tan !== undefined ? normalizeTan(patch.tan) : row.tan,
-        };
-      }),
-    );
-  }
-
   function toggleRowSelection(localId: string, checked: boolean) {
     setSelected((current) => ({ ...current, [localId]: checked }));
   }
@@ -898,23 +1234,8 @@ export function VendorMasterPage() {
     });
   }
 
-  function markDeleteRow(localId: string) {
-    setGridRows((current) =>
-      current
-        .map((row) => {
-          if (row.local_id !== localId) return row;
-          if (!row.id) return null;
-          return { ...row, marked_deleted: true };
-        })
-        .filter(Boolean) as VendorWorkingRow[],
-    );
-  }
-
-  function undoDeleteRow(localId: string) {
-    setGridRows((current) => current.map((row) => (row.local_id === localId ? { ...row, marked_deleted: false } : row)));
-  }
-
   function deleteSelectedRows() {
+    const selectedKeys = Object.keys(selected).filter((key) => !!selected[key]);
     let stagedDeleteCount = 0;
     let removedNewCount = 0;
     setGridRows((current) =>
@@ -930,67 +1251,116 @@ export function VendorMasterPage() {
         })
         .filter(Boolean) as VendorWorkingRow[],
     );
+    setRowEditing((current) => omitLocalKeys(current, selectedKeys));
+    setRowEditDrafts((current) => omitLocalKeys(current, selectedKeys));
+    setRowEditBaselines((current) => omitLocalKeys(current, selectedKeys));
+    setRowUndoSnapshots((current) => omitLocalKeys(current, selectedKeys));
     setSelected({});
     setToast(`Selected rows processed. Marked deleted: ${stagedDeleteCount}, removed new: ${removedNewCount}.`);
   }
 
-  async function saveRecords() {
-    if (!entity.entityId) {
+  function applyCategorySelection(category: VendorSummaryCategory, checked: boolean) {
+    setSummarySelection((current) => {
+      const next = { ...current };
+      summaryItems
+        .filter((item) => item.category === category)
+        .forEach((item) => {
+          next[item.local_id] = checked;
+        });
+      return next;
+    });
+  }
+
+  function applyGlobalSummarySelection(checked: boolean) {
+    setSummarySelection((current) => {
+      const next = { ...current };
+      summaryItems.forEach((item) => {
+        next[item.local_id] = checked;
+      });
+      return next;
+    });
+  }
+
+  function toggleSummaryRow(localId: string, checked: boolean) {
+    setSummarySelection((current) => ({ ...current, [localId]: checked }));
+  }
+
+  function openSaveSummary() {
+    const activeEntity = syncEntityContext();
+    if (!activeEntity.entityId) {
       setError("Select an entity first.");
       return;
     }
-
-    const pendingRows = gridRows.filter((row) => {
-      const status = rowStatusMap[row.local_id] || "Saved";
-      return status === "New" || status === "Modified" || status === "Deleted";
-    });
-
-    if (!pendingRows.length) {
+    if (!summaryItems.length) {
       setToast("No staged changes to save.");
+      return;
+    }
+    const defaultSelection: Record<string, boolean> = {};
+    summaryItems.forEach((item) => {
+      defaultSelection[item.local_id] = item.saveable;
+    });
+    setSummarySelection(defaultSelection);
+    setSummaryFailures({});
+    setSummarySearch("");
+    setSummaryCategoryFilter("all");
+    setSummarySortBy("category");
+    setSummarySortDir("asc");
+    setSummaryPage(1);
+    setShowSummary(true);
+  }
+
+  async function confirmSaveSelected() {
+    const activeEntity = syncEntityContext();
+    if (!activeEntity.entityId) {
+      setError("Select an entity first.");
+      return;
+    }
+    const selectedSaveable = summaryItems.filter((item) => !!summarySelection[item.local_id] && item.saveable);
+    if (!selectedSaveable.length) {
+      setError("Select at least one valid row in Save Summary.");
       return;
     }
 
     setSaving(true);
+    setSummarySubmitting(true);
     setError("");
-    const failures: string[] = [];
+    const failures: Record<string, string> = {};
 
     try {
-      for (const row of pendingRows) {
-        const rowStatus = rowStatusMap[row.local_id] || "Saved";
-        if (rowStatus === "Invalid" || rowStatus === "Duplicate") {
-          failures.push(`${row.name || row.pan || row.local_id}: resolve validation/duplicate issues first.`);
-          continue;
-        }
-
+      for (const item of selectedSaveable) {
+        const row = item.row;
         const recordKey = buildVendorRecordKey(row);
         const payload = toVendorPayload(row);
         const status = row.marked_deleted ? "deleted" : "active";
 
         try {
-          await tdsApi.saveMaster("vendor", recordKey, payload, status, entity.entityId);
+          await tdsApi.saveMaster("vendor", recordKey, payload, status, activeEntity.entityId);
         } catch (err: any) {
-          failures.push(`${row.name || row.pan || recordKey}: ${err?.response?.data?.detail || "Save failed"}`);
+          failures[item.local_id] = err?.response?.data?.detail || "Save failed";
         }
       }
 
-      await loadRows(entity.entityId);
-
-      if (failures.length) {
-        setError(failures.slice(0, 3).join(" | "));
+      setSummaryFailures(failures);
+      await loadRows(activeEntity.entityId);
+      if (Object.keys(failures).length) {
+        setError(Object.values(failures).slice(0, 3).join(" | "));
       } else {
+        setShowSummary(false);
         setToast("Vendor records saved successfully.");
       }
     } finally {
+      setSummarySubmitting(false);
       setSaving(false);
     }
   }
 
   async function refreshRows() {
+    const activeEntity = syncEntityContext();
     if (unsavedCount > 0) {
       const allow = window.confirm("You have unsaved vendor changes. Discard and refresh?");
       if (!allow) return;
     }
-    await loadRows(entity.entityId);
+    await loadRows(activeEntity.entityId);
   }
 
   async function downloadTemplate() {
@@ -1002,8 +1372,16 @@ export function VendorMasterPage() {
       anchor.download = "tds_vendor_template.xlsx";
       anchor.click();
       URL.revokeObjectURL(url);
-    } catch (err: any) {
-      setError(err?.response?.data?.detail || "Unable to download vendor template.");
+      return;
+    } catch {
+      const workbook = XLSX.utils.book_new();
+      const worksheet = XLSX.utils.aoa_to_sheet([
+        ["name", "pan", "gstin", "tan", "email", "phone_number", "address"],
+        ["Example Vendor", "ABCDE1234F", "29ABCDE1234F1Z5", "ABCD12345E", "vendor@example.com", "9876543210", "Bengaluru, Karnataka"],
+      ]);
+      XLSX.utils.book_append_sheet(workbook, worksheet, "VendorMaster");
+      XLSX.writeFile(workbook, "tds_vendor_template.xlsx");
+      setToast("Template downloaded using local fallback.");
     }
   }
 
@@ -1198,7 +1576,7 @@ export function VendorMasterPage() {
             Refresh
           </button>
           <button
-            onClick={saveRecords}
+            onClick={openSaveSummary}
             disabled={saving || loading || unsavedCount < 1}
             className="h-10 rounded-full bg-teal-600 px-5 text-sm font-semibold text-white disabled:opacity-50"
           >
@@ -1352,6 +1730,188 @@ export function VendorMasterPage() {
         </section>
       ) : null}
 
+      {showSummary && typeof document !== "undefined"
+        ? createPortal(
+            <div className="fixed inset-0 z-[90] bg-black/45 p-1 sm:p-2">
+              <div className="mx-auto flex h-[calc(100vh-8px)] w-[calc(100vw-8px)] max-w-none flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:h-[calc(100vh-16px)] sm:w-[calc(100vw-16px)]">
+                <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 p-4">
+                  <h4 className="text-lg font-semibold text-slate-900">Save Summary</h4>
+                  <p className="text-xs text-slate-600">Entity ID: {entity.entityId}</p>
+                  <p className="mt-1 text-xs text-slate-500">Confirm Save will process only selected valid items (New / Modified / Deleted).</p>
+                </div>
+
+                <div className="flex-1 overflow-auto p-4 md:p-5">
+                  <div className="grid gap-2 text-xs md:grid-cols-5">
+                    {(["new", "modified", "deleted", "duplicate", "invalid"] as VendorSummaryCategory[]).map((category) => (
+                      <div key={category} className={`rounded-lg border p-2 ${VENDOR_SUMMARY_CATEGORY_META[category].card}`}>
+                        <p className="font-semibold">{VENDOR_SUMMARY_CATEGORY_META[category].label}: {summaryCounts[category]}</p>
+                        <div className="mt-2 flex gap-2">
+                          <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyCategorySelection(category, true)}>Select All</button>
+                          <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyCategorySelection(category, false)}>Unselect</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button onClick={() => applyGlobalSummarySelection(true)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Select All</button>
+                    <button onClick={() => applyGlobalSummarySelection(false)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Clear Selection</button>
+                    <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700">Selected (Page): {summarySelectedCount}</span>
+                    <span className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs text-emerald-800">Valid Selected: {summarySelectedValidCount}</span>
+                    <input value={summarySearch} onChange={(event) => { setSummarySearch(event.target.value); setSummaryPage(1); }} placeholder="Search in summary" className="ml-auto min-w-[220px] rounded border border-slate-300 px-3 py-1 text-xs" />
+                    <select value={summaryCategoryFilter} onChange={(event) => { setSummaryCategoryFilter(event.target.value as "all" | VendorSummaryCategory); setSummaryPage(1); }} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                      <option value="all">All Categories</option>
+                      <option value="new">Newly Added</option>
+                      <option value="modified">Modified</option>
+                      <option value="deleted">Deleted</option>
+                      <option value="duplicate">Duplicates</option>
+                      <option value="invalid">Invalid</option>
+                    </select>
+                    <select value={summarySortBy} onChange={(event) => setSummarySortBy(event.target.value as VendorSummarySortBy)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                      <option value="category">Sort by Category</option>
+                      <option value="name">Sort by Name</option>
+                      <option value="pan">Sort by PAN</option>
+                      <option value="status">Sort by Status</option>
+                    </select>
+                    <select value={summarySortDir} onChange={(event) => setSummarySortDir(event.target.value as VendorSummarySortDir)} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                      <option value="asc">Asc</option>
+                      <option value="desc">Desc</option>
+                    </select>
+                  </div>
+
+                  {Object.keys(summaryFailures).length ? (
+                    <div className="mt-3 rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
+                      {Object.values(summaryFailures).slice(0, 5).join(" | ")}
+                    </div>
+                  ) : null}
+
+                  <div className="mt-3 max-h-[calc(100vh-290px)] overflow-auto rounded-xl border border-slate-200">
+                    <table className="min-w-[1800px] text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-50">
+                        <tr className="text-left text-slate-600">
+                          <th className="px-2 py-2">Select</th>
+                          <th className="px-2 py-2">Category</th>
+                          <th className="px-2 py-2">Name</th>
+                          <th className="px-2 py-2">PAN</th>
+                          <th className="px-2 py-2">GSTIN</th>
+                          <th className="px-2 py-2">TAN</th>
+                          <th className="px-2 py-2">Email</th>
+                          <th className="px-2 py-2">Phone</th>
+                          <th className="px-2 py-2">Status</th>
+                          <th className="px-2 py-2">Source</th>
+                          <th className="px-2 py-2">Created By</th>
+                          <th className="px-2 py-2">Created Date</th>
+                          <th className="px-2 py-2">Modified By</th>
+                          <th className="px-2 py-2">Modified Date</th>
+                          <th className="px-2 py-2">Change / Error Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summaryPageRows.map((item) => {
+                          const sourceLabel = item.row.source === "uploaded" ? "Uploaded" : "Manual";
+                          return (
+                            <tr key={item.local_id} className={`border-t border-slate-100 align-top ${VENDOR_SUMMARY_CATEGORY_META[item.category].row}`}>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="checkbox"
+                                  checked={!!summarySelection[item.local_id]}
+                                  onChange={(event) => toggleSummaryRow(item.local_id, event.target.checked)}
+                                  aria-label={`Select summary row ${item.row.pan}`}
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <span className={`rounded-full border px-2 py-0.5 ${VENDOR_SUMMARY_CATEGORY_META[item.category].chip}`}>{VENDOR_SUMMARY_CATEGORY_META[item.category].label}</span>
+                              </td>
+                              <td className="px-2 py-2 font-medium text-slate-800">{item.row.name || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.pan || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.gstin || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.tan || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.email || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.phoneNumber || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.rowStatus}</td>
+                              <td className="px-2 py-2 text-slate-700">{sourceLabel}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.created_by || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{formatDateTime(item.row.created_at)}</td>
+                              <td className="px-2 py-2 text-slate-700">{item.row.updated_by || "-"}</td>
+                              <td className="px-2 py-2 text-slate-700">{formatDateTime(item.row.updated_at)}</td>
+                              <td className="px-2 py-2">
+                                {item.category === "modified" && item.modifiedFields.length ? (
+                                  <div className="overflow-auto rounded border border-amber-200 bg-amber-50">
+                                    <table className="min-w-[420px] text-[11px]">
+                                      <thead>
+                                        <tr className="text-left text-amber-900">
+                                          <th className="px-2 py-1">Field</th>
+                                          <th className="px-2 py-1">Old Value</th>
+                                          <th className="px-2 py-1">New Value</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {item.modifiedFields.map((change) => (
+                                          <tr key={`${item.local_id}-${change.field}`} className="border-t border-amber-200">
+                                            <td className="px-2 py-1 font-semibold text-amber-900">{change.field}</td>
+                                            <td className="px-2 py-1 text-rose-700">{change.oldValue}</td>
+                                            <td className="px-2 py-1 font-semibold text-emerald-800">{change.newValue}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                ) : item.category === "duplicate" ? (
+                                  <p className="text-violet-700">{item.duplicateReason || "Duplicate row detected"}</p>
+                                ) : item.category === "invalid" ? (
+                                  <p className="text-orange-700">{item.validationErrors.join(" ") || "Validation failed"}</p>
+                                ) : (
+                                  <p className="text-slate-600">Ready to save</p>
+                                )}
+                                {summaryFailures[item.local_id] ? (
+                                  <p className="mt-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] text-rose-700">Save failed: {summaryFailures[item.local_id]}</p>
+                                ) : null}
+                                {!item.saveable ? <p className="mt-1 text-[11px] text-slate-500">Not saveable</p> : null}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!summaryPageRows.length ? (
+                          <tr>
+                            <td colSpan={15} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
+                          </tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
+                    <div>Page {summarySafePage}/{summaryTotalPages}</div>
+                    <div className="flex gap-2">
+                      <button onClick={() => setSummaryPage((value) => Math.max(1, value - 1))} className="rounded border px-2 py-1">Prev</button>
+                      <button onClick={() => setSummaryPage((value) => Math.min(summaryTotalPages, value + 1))} className="rounded border px-2 py-1">Next</button>
+                      <select value={summaryPageSize} onChange={(event) => { setSummaryPageSize(Number(event.target.value)); setSummaryPage(1); }} className="rounded border px-2 py-1">
+                        <option value={10}>10</option>
+                        <option value={25}>25</option>
+                        <option value={50}>50</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="shrink-0 border-t border-slate-200 bg-white p-4">
+                  <div className="flex gap-2">
+                    <button onClick={() => setShowSummary(false)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
+                    <button
+                      disabled={summarySubmitting || loading || summarySelectedValidCount < 1}
+                      onClick={confirmSaveSelected}
+                      className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {summarySubmitting ? "Saving..." : "Confirm Save"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="mb-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
           <label className="relative md:col-span-2 xl:col-span-2">
@@ -1445,6 +2005,11 @@ export function VendorMasterPage() {
                 pageRows.map((row) => {
                   const rowStatus = rowStatusMap[row.local_id] || "Saved";
                   const isDeleted = !!row.marked_deleted;
+                  const isEditing = Boolean(rowEditing[row.local_id]) && !isDeleted;
+                  const baselineValues = rowEditBaselines[row.local_id] || getVendorComparableValues(row);
+                  const draftValues = rowEditDrafts[row.local_id] || baselineValues;
+                  const isDraftChanged = hasVendorDraftChanges(baselineValues, draftValues);
+                  const showUndoCommittedEdit = !isEditing && Boolean(rowUndoSnapshots[row.local_id]);
                   const rowErrors = validateVendorInput(getVendorComparableValues(row));
                   const rowTone =
                     rowStatus === "New"
@@ -1471,57 +2036,57 @@ export function VendorMasterPage() {
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.name}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { name: event.target.value })}
+                          value={isEditing ? draftValues.name : row.name}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { name: event.target.value })}
                           className="h-8 w-[220px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.pan}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { pan: event.target.value })}
+                          value={isEditing ? draftValues.pan : row.pan}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { pan: event.target.value })}
                           className="h-8 w-[150px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.gstin}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { gstin: event.target.value })}
+                          value={isEditing ? draftValues.gstin : row.gstin}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { gstin: event.target.value })}
                           className="h-8 w-[190px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.tan}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { tan: event.target.value })}
+                          value={isEditing ? draftValues.tan : row.tan}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { tan: event.target.value })}
                           className="h-8 w-[150px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.email}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { email: event.target.value })}
+                          value={isEditing ? draftValues.email : row.email}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { email: event.target.value })}
                           className="h-8 w-[240px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.phoneNumber}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { phoneNumber: event.target.value })}
+                          value={isEditing ? draftValues.phoneNumber : row.phoneNumber}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { phoneNumber: event.target.value })}
                           className="h-8 w-[140px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
                       <td className="px-2 py-2">
                         <input
-                          value={row.address}
-                          disabled={isDeleted}
-                          onChange={(event) => updateRow(row.local_id, { address: event.target.value })}
+                          value={isEditing ? draftValues.address : row.address}
+                          disabled={!isEditing}
+                          onChange={(event) => updateRowEditDraft(row, { address: event.target.value })}
                           className="h-8 w-[260px] rounded border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:bg-slate-100"
                         />
                       </td>
@@ -1539,21 +2104,44 @@ export function VendorMasterPage() {
                       <td className="px-2 py-2 text-slate-700">{row.created_by || "-"}</td>
                       <td className="px-2 py-2 text-slate-700">{formatDateTime(row.updated_at)}</td>
                       <td className="px-2 py-2">
-                        {isDeleted ? (
+                        <div className="flex items-center gap-2">
+                          {!isDeleted ? (
+                            isEditing ? (
+                              <button
+                                onClick={() => (isDraftChanged ? commitRowEdit(row) : cancelRowEdit(row.local_id))}
+                                className={`rounded border px-2 py-1 text-xs ${
+                                  isDraftChanged
+                                    ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                    : "border-slate-300 bg-white text-slate-700"
+                                }`}
+                              >
+                                {isDraftChanged ? "Done" : "Cancel"}
+                              </button>
+                            ) : showUndoCommittedEdit ? (
+                              <button
+                                onClick={() => undoCommittedRowEdit(row.local_id)}
+                                className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-700"
+                              >
+                                Undo
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => startRowEdit(row)}
+                                className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-xs text-blue-700"
+                              >
+                                Edit
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Deleted</span>
+                          )}
                           <button
-                            onClick={() => undoDeleteRow(row.local_id)}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
-                          >
-                            Undo Delete
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => markDeleteRow(row.local_id)}
+                            onClick={() => toggleRowDelete(row)}
                             className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-xs text-rose-700"
                           >
-                            Mark Delete
+                            {isDeleted ? "Undo Delete" : "Delete"}
                           </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1587,14 +2175,4 @@ export function VendorMasterPage() {
   );
 }
 
-export function CustomerMasterPage() {
-  return (
-    <MasterRegistryPage
-      title="Customer Master"
-      subtitle="Maintain customer metadata for compliance workflows."
-      codePrefix="CUS"
-      initialData={CUSTOMER_SEED}
-      icon={UserRound}
-    />
-  );
-}
+export { CustomerMasterPage } from "./CustomerMasterPage";

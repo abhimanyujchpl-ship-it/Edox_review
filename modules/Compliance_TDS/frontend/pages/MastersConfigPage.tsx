@@ -7,6 +7,7 @@ import * as XLSX from "xlsx";
 
 type Area =
   | "deductor"
+  | "upload_config"
   | "vendor"
   | "deductee"
   | "lower_no_deduction"
@@ -48,6 +49,7 @@ type DeducteeForm = {
   pan: string;
   residentialStatus: string;
   personStatus: string;
+  employee: "Yes" | "No";
   panValidityStatus: "validated" | "invalid" | "pending";
   lastPanValidationDate: string;
 };
@@ -62,6 +64,7 @@ type DeducteeWorkingRow = {
   pan: string;
   residential_status: string;
   person_status: string;
+  employee: "Yes" | "No";
   pan_validity_status: "validated" | "invalid" | "pending";
   last_pan_validation_date: string;
   marked_deleted?: boolean;
@@ -73,7 +76,7 @@ type DeducteeWorkingRow = {
 };
 type DeducteeEditableValues = Pick<
   DeducteeWorkingRow,
-  "name" | "pan" | "residential_status" | "person_status" | "pan_validity_status" | "last_pan_validation_date"
+  "name" | "pan" | "residential_status" | "person_status" | "employee" | "pan_validity_status" | "last_pan_validation_date"
 >;
 type DeducteeUploadPreviewRow = {
   row_number?: number;
@@ -98,6 +101,7 @@ type DeducteeUploadPreviewGridRow = {
   pan: string;
   residentialStatus: string;
   personStatus: string;
+  employee: string;
   panValidityStatus: string;
   lastPanValidationDate: string;
   errorText: string;
@@ -156,6 +160,16 @@ type ApplicabilityRule = {
   paymentMode: string;
   status: string;
 };
+type ApplicabilitySortState = {
+  col: keyof ApplicabilityRule;
+  dir: "asc" | "desc";
+} | null;
+type ApplicabilityFilterPopupState = {
+  open: boolean;
+  col: keyof ApplicabilityRule | "";
+  top: number;
+  left: number;
+};
 
 type PersonConfigDraft = {
   recordKey: string;
@@ -186,8 +200,34 @@ type KeywordEditableRow = {
   pre_delete_status?: "active" | "inactive";
 };
 
+type UploadConfigSource = "edox_connector" | "edox_books" | "tally" | "zoho";
+type UploadConfigMultiBranch = "Yes" | "No";
+type UploadConfigBranchMode = "single_tally_multiple_branches" | "multiple_tally_per_branch";
+type UploadConfigEditableRow = {
+  local_id: string;
+  record_key: string;
+  source: UploadConfigSource;
+  has_multiple_branches: UploadConfigMultiBranch;
+  tally_branch_mode: UploadConfigBranchMode | "";
+  branch_name: string;
+  tally_name: string;
+  status: "active" | "inactive" | "deleted";
+  is_new: boolean;
+  is_editing: boolean;
+  edit_snapshot?: {
+    source: UploadConfigSource;
+    has_multiple_branches: UploadConfigMultiBranch;
+    tally_branch_mode: UploadConfigBranchMode | "";
+    branch_name: string;
+    tally_name: string;
+    status: "active" | "inactive" | "deleted";
+  };
+  pre_delete_status?: "active" | "inactive";
+};
+
 const tabs: Array<{ key: Area; label: string }> = [
   { key: "deductor", label: "Deductor" },
+  { key: "upload_config", label: "Upload Config" },
   { key: "deductee", label: "Deductee" },
   { key: "lower_no_deduction", label: "Lower / No Deduction" },
   { key: "exclusion", label: "Exclusion" },
@@ -257,7 +297,17 @@ function normalizePersonType(value: string): string {
   return matched || "Unmapped Person";
 }
 
-const yearBaseOptions = ["FY 2025-26", "FY 2026-27", "FY 2027-28", "FY 2028-29", "FY 2029-30"];
+const defaultApplicabilityNatures = ["Work Contract", "Commission", "Profession fees"];
+const uploadConfigSourceOptions: Array<{ key: UploadConfigSource; label: string }> = [
+  { key: "edox_connector", label: "Edox Connector" },
+  { key: "edox_books", label: "Edox Books" },
+  { key: "tally", label: "Tally" },
+  { key: "zoho", label: "Zoho" },
+];
+const uploadConfigBranchModeOptions: Array<{ key: UploadConfigBranchMode; label: string }> = [
+  { key: "single_tally_multiple_branches", label: "Multiple branches in single tally" },
+  { key: "multiple_tally_per_branch", label: "Multiple tally for each branch" },
+];
 
 const applicabilityColumns: Array<{ key: keyof ApplicabilityRule; label: string; filter: "select" | "text" }> = [
   { key: "sectionNumber", label: "Section Number", filter: "select" },
@@ -284,7 +334,8 @@ function pick(payload: Record<string, any>, keys: string[], fallback = ""): stri
 }
 
 function isMasterArea(area: Area): boolean {
-  return ["deductor", "vendor", "deductee", "applicability", "exclusion", "person", "keyword"].includes(area);
+  // Deductee uses a dedicated panel + API flow; keep it out of generic master loading.
+  return ["deductor", "upload_config", "vendor", "applicability", "exclusion", "person", "keyword"].includes(area);
 }
 
 function shouldShowPoem(companyType: string, residentialStatus: string): boolean {
@@ -292,6 +343,39 @@ function shouldShowPoem(companyType: string, residentialStatus: string): boolean
   const normalizedResidential = String(residentialStatus || "").trim().toLowerCase();
   if (normalizedResidential === "" || normalizedResidential === "any") return false;
   return normalizedType.includes("domestic") || normalizedType.includes("foreign");
+}
+
+function FilterHeaderIcon({ active, sortDir }: { active: boolean; sortDir: "asc" | "desc" | null }) {
+  const tone = active || sortDir ? "text-cyan-700" : "text-slate-500";
+  return (
+    <span className={`inline-flex items-center gap-0.5 ${tone}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 5h18l-7 8v6l-4-2v-4L3 5z" />
+      </svg>
+      {sortDir && (
+        <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" fill="currentColor">
+          {sortDir === "asc" ? <path d="M5 2L8 6H2L5 2z" /> : <path d="M2 4h6L5 8 2 4z" />}
+        </svg>
+      )}
+    </span>
+  );
+}
+
+function normalizeFilterValue(value: unknown): string {
+  return String(value ?? "").trim();
+}
+
+function getApplicabilityColumnDisplayValue(rule: ApplicabilityRule, columnKey: keyof ApplicabilityRule): string {
+  if (columnKey === "deducteePoem") {
+    return shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
+      ? String(rule.deducteePoem || "Not Set")
+      : "-";
+  }
+  if (columnKey === "tdsRate") {
+    const normalized = String(rule.tdsRate ?? "").replace(/%/g, "").trim();
+    return normalized ? `${normalized}%` : "";
+  }
+  return String(rule[columnKey] ?? "");
 }
 
 function listToCsv(value: string[]): string {
@@ -349,6 +433,42 @@ function normalizeFinancialYearLabel(value: unknown): string {
   return upper;
 }
 
+function financialYearStartYear(value: unknown): number | null {
+  const normalized = normalizeFinancialYearLabel(value);
+  const match = normalized.match(/^(\d{4})-\d{2}$/);
+  if (!match) return null;
+  return Number(match[1]);
+}
+
+function formatFinancialYearLabel(startYear: number): string {
+  const endYear = String((startYear + 1) % 100).padStart(2, "0");
+  return `FY ${startYear}-${endYear}`;
+}
+
+function toDisplayFinancialYearLabel(value: unknown): string {
+  const startYear = financialYearStartYear(value);
+  if (startYear === null) return String(value || "").trim();
+  return formatFinancialYearLabel(startYear);
+}
+
+function getCurrentFinancialYearLabel(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = now.getMonth(); // 0-based, April is 3.
+  const startYear = month >= 3 ? year : year - 1;
+  return formatFinancialYearLabel(startYear);
+}
+
+function buildFinancialYearWindow(anchorYear: unknown, yearsBack = 2, yearsAhead = 3): string[] {
+  const anchorStart = financialYearStartYear(anchorYear);
+  const currentStart = financialYearStartYear(getCurrentFinancialYearLabel());
+  const seedStart = anchorStart ?? currentStart ?? new Date().getFullYear();
+  const options: string[] = [];
+  for (let year = seedStart - yearsBack; year <= seedStart + yearsAhead; year += 1) {
+    options.push(formatFinancialYearLabel(year));
+  }
+  return options;
+}
+
 function isSameFinancialYear(a: unknown, b: unknown): boolean {
   const left = normalizeFinancialYearLabel(a);
   const right = normalizeFinancialYearLabel(b);
@@ -363,6 +483,58 @@ function slugifyKey(value: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 80);
+}
+
+function normalizeUploadConfigSource(value: unknown): UploadConfigSource {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "edox_connector" || raw === "edox connector") return "edox_connector";
+  if (raw === "edox_books" || raw === "edox books") return "edox_books";
+  if (raw === "zoho") return "zoho";
+  return "tally";
+}
+
+function normalizeUploadConfigMultiBranch(value: unknown): UploadConfigMultiBranch {
+  const raw = String(value || "").trim().toLowerCase();
+  if (["yes", "y", "true", "1"].includes(raw)) return "Yes";
+  return "No";
+}
+
+function normalizeUploadConfigBranchMode(value: unknown): UploadConfigBranchMode | "" {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "single_tally_multiple_branches") return "single_tally_multiple_branches";
+  if (raw === "multiple_tally_per_branch") return "multiple_tally_per_branch";
+  return "";
+}
+
+function normalizeUploadConfigStatus(value: unknown): "active" | "inactive" | "deleted" {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "deleted") return "deleted";
+  if (raw === "inactive") return "inactive";
+  return "active";
+}
+
+function applyUploadConfigDependencies(row: UploadConfigEditableRow): UploadConfigEditableRow {
+  const next: UploadConfigEditableRow = { ...row };
+  if (next.source !== "tally") {
+    next.has_multiple_branches = "No";
+    next.tally_branch_mode = "";
+    next.branch_name = "";
+    next.tally_name = "";
+    return next;
+  }
+  if (next.has_multiple_branches !== "Yes") {
+    next.has_multiple_branches = "No";
+    next.tally_branch_mode = "";
+    next.branch_name = "";
+    return next;
+  }
+  if (next.tally_branch_mode !== "multiple_tally_per_branch") {
+    next.branch_name = "";
+  }
+  if (!next.tally_branch_mode) {
+    next.branch_name = "";
+  }
+  return next;
 }
 
 function getEmptyDeductorForm(): DeductorForm {
@@ -411,9 +583,14 @@ export default function MastersConfigPage() {
   const [deductorForm, setDeductorForm] = useState<DeductorForm>(getEmptyDeductorForm());
   const [deductorMessage, setDeductorMessage] = useState("");
   const [deductorError, setDeductorError] = useState("");
-  const [selectedYear, setSelectedYear] = useState("FY 2025-26");
+  const [selectedYear, setSelectedYear] = useState(() => getCurrentFinancialYearLabel());
   const [manualApplicabilityRows, setManualApplicabilityRows] = useState<ApplicabilityRule[]>([]);
-  const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
+  const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>({});
+  const [applicabilitySortState, setApplicabilitySortState] = useState<ApplicabilitySortState>(null);
+  const [filterPopup, setFilterPopup] = useState<ApplicabilityFilterPopupState>({ open: false, col: "", top: 0, left: 0 });
+  const [filterSearch, setFilterSearch] = useState("");
+  const [filterTempSelection, setFilterTempSelection] = useState<string[]>([]);
+  const filterSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [expandedRowKey, setExpandedRowKey] = useState<string>("");
   const [personDraft, setPersonDraft] = useState<PersonConfigDraft>(getDefaultPersonConfigDraft());
   const [personSaving, setPersonSaving] = useState(false);
@@ -421,6 +598,9 @@ export default function MastersConfigPage() {
   const [keywordNatureOptions, setKeywordNatureOptions] = useState<string[]>([]);
   const [keywordSaving, setKeywordSaving] = useState(false);
   const [keywordInputDrafts, setKeywordInputDrafts] = useState<Record<string, string>>({});
+  const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigEditableRow[]>([]);
+  const [uploadConfigSaving, setUploadConfigSaving] = useState(false);
+  const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
 
   async function loadData() {
     setLoading(true);
@@ -439,7 +619,7 @@ export default function MastersConfigPage() {
       const res = await tdsApi.listMaster(area, { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
       setRows(res.rows || []);
     } catch (e: any) {
-      setError(e?.response?.data?.detail || "Unable to load records");
+      setError(e?.response?.data?.detail || e?.message || "Unable to load records");
     } finally {
       setLoading(false);
     }
@@ -449,6 +629,10 @@ export default function MastersConfigPage() {
     setMessage("");
     setError("");
     setColumnFilters({});
+    setApplicabilitySortState(null);
+    setFilterPopup({ open: false, col: "", top: 0, left: 0 });
+    setFilterSearch("");
+    setFilterTempSelection([]);
     setExpandedRowKey("");
   }, [active]);
 
@@ -487,16 +671,26 @@ export default function MastersConfigPage() {
 
   const yearOptions = useMemo(() => {
     const fromRows = rows
-      .map((row) => String(row.payload?.financial_year || row.payload?.financialYear || "").trim())
+      .map((row) => toDisplayFinancialYearLabel(row.payload?.financial_year || row.payload?.financialYear || ""))
       .filter(Boolean);
-    return Array.from(new Set([...yearBaseOptions, ...fromRows])).sort((a, b) => a.localeCompare(b));
-  }, [rows]);
+    const baseOptions = buildFinancialYearWindow(selectedYear);
+    return Array.from(new Set([selectedYear, currentFinancialYear, ...baseOptions, ...fromRows]))
+      .filter(Boolean)
+      .sort((a, b) => {
+        const left = financialYearStartYear(a);
+        const right = financialYearStartYear(b);
+        if (left !== null && right !== null) return left - right;
+        if (left !== null) return -1;
+        if (right !== null) return 1;
+        return a.localeCompare(b);
+      });
+  }, [rows, selectedYear, currentFinancialYear]);
 
-  const applicabilityRows = useMemo<ApplicabilityRule[]>(() => {
+  const applicabilityBaseRows = useMemo<ApplicabilityRule[]>(() => {
     const mapped = rows
       .filter((row) => {
         const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
-        return fy === selectedYear;
+        return !selectedYear || isSameFinancialYear(fy, selectedYear);
       })
       .map((row) => ({
         recordKey: row.record_key,
@@ -643,16 +837,45 @@ export default function MastersConfigPage() {
       });
     }
 
-    return merged.filter((rule) =>
+    return merged;
+  }, [rows, selectedYear, manualApplicabilityRows]);
+
+  const applicabilityFilterOptions = useMemo(() => {
+    const options: Record<string, string[]> = {};
+    for (const column of applicabilityColumns) {
+      options[column.key] = Array.from(
+        new Set(
+          applicabilityBaseRows
+            .map((rule) => normalizeFilterValue(getApplicabilityColumnDisplayValue(rule, column.key)))
+            .filter(Boolean),
+        ),
+      ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+    }
+    return options;
+  }, [applicabilityBaseRows]);
+
+  const applicabilityRows = useMemo<ApplicabilityRule[]>(() => {
+    const filtered = applicabilityBaseRows.filter((rule) =>
       applicabilityColumns.every((column) => {
-        const filter = (columnFilters[column.key] || "").trim().toLowerCase();
-        if (!filter) return true;
-        const rawValue = rule[column.key];
-        const value = Array.isArray(rawValue) ? rawValue.join(", ").toLowerCase() : String(rawValue ?? "").toLowerCase();
-        return value.includes(filter);
+        const selected = (columnFilters[column.key] || []).map(normalizeFilterValue).filter(Boolean);
+        if (!selected.length) return true;
+        const value = normalizeFilterValue(getApplicabilityColumnDisplayValue(rule, column.key));
+        return selected.includes(value);
       }),
     );
-  }, [rows, selectedYear, columnFilters, manualApplicabilityRows]);
+
+    const sorted = [...filtered];
+    if (applicabilitySortState && applicabilitySortState.col) {
+      sorted.sort((a, b) => {
+        const av = normalizeFilterValue(getApplicabilityColumnDisplayValue(a, applicabilitySortState.col));
+        const bv = normalizeFilterValue(getApplicabilityColumnDisplayValue(b, applicabilitySortState.col));
+        return applicabilitySortState.dir === "asc"
+          ? av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" })
+          : bv.localeCompare(av, undefined, { numeric: true, sensitivity: "base" });
+      });
+    }
+    return sorted;
+  }, [applicabilityBaseRows, columnFilters, applicabilitySortState]);
 
   function addApplicabilityUiRow() {
     const now = Date.now();
@@ -714,6 +937,52 @@ export default function MastersConfigPage() {
   }, [active, rows]);
 
   useEffect(() => {
+    if (active !== "upload_config") return;
+    const mapped = (rows || []).map((row, idx) => {
+      const source = normalizeUploadConfigSource(pick(row.payload, ["source", "data_source"], "tally"));
+      const hasMultipleBranches = normalizeUploadConfigMultiBranch(
+        row.payload?.has_multiple_branches ?? row.payload?.multiple_branches ?? row.payload?.is_multiple_branch ?? false,
+      );
+      const branchMode = normalizeUploadConfigBranchMode(
+        pick(row.payload, ["tally_branch_mode", "branch_mode", "tally_mode"], ""),
+      );
+      const nextRow: UploadConfigEditableRow = {
+        local_id: `uc-${row.id || row.record_key || idx}`,
+        record_key: String(row.record_key || ""),
+        source,
+        has_multiple_branches: hasMultipleBranches,
+        tally_branch_mode: branchMode,
+        branch_name: pick(row.payload, ["branch_name", "branch"], ""),
+        tally_name: pick(row.payload, ["tally_name", "tally"], ""),
+        status: normalizeUploadConfigStatus(row.status),
+        is_new: false,
+        is_editing: false,
+      };
+      return applyUploadConfigDependencies(nextRow);
+    });
+    setUploadConfigRows(mapped);
+  }, [active, rows]);
+
+  useEffect(() => {
+    if (active !== "upload_config") return;
+    if (uploadConfigRows.length > 0) return;
+    setUploadConfigRows([
+      {
+        local_id: `uc-default-${Date.now()}`,
+        record_key: "",
+        source: "tally",
+        has_multiple_branches: "No",
+        tally_branch_mode: "",
+        branch_name: "",
+        tally_name: "",
+        status: "active",
+        is_new: true,
+        is_editing: true,
+      },
+    ]);
+  }, [active, uploadConfigRows.length]);
+
+  useEffect(() => {
     if (active !== "keyword") return;
     const mapped = (rows || [])
       .filter((row) => {
@@ -746,21 +1015,50 @@ export default function MastersConfigPage() {
 
     async function loadKeywordNatureOptions() {
       try {
-        const res = await tdsApi.listMaster("keyword", { entity_id: entity.entityId || undefined });
-        const optionSet = new Set<string>();
+        const res = await tdsApi.listMaster("applicability", { entity_id: entity.entityId || undefined });
+        const optionMap = new Map<string, string>();
+        const addOption = (value: unknown) => {
+          const next = String(value || "").trim();
+          if (!next) return;
+          const key = next.toLowerCase();
+          if (!optionMap.has(key)) optionMap.set(key, next);
+        };
+        defaultApplicabilityNatures.forEach(addOption);
+        manualApplicabilityRows.forEach((rule) => addOption(rule.natureOfTransaction));
+        (rows || []).forEach((row: RecordRow) => {
+          if (String(row.status || "").trim().toLowerCase() === "deleted") return;
+          const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
+          if (selectedYear && fy && !isSameFinancialYear(fy, selectedYear)) return;
+          addOption(pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], ""));
+        });
         (res.rows || []).forEach((row: RecordRow) => {
           if (String(row.status || "").trim().toLowerCase() === "deleted") return;
           const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
-          if (selectedYear && !isSameFinancialYear(fy, selectedYear)) return;
-          const nature = pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], "").trim();
-          if (nature) optionSet.add(nature);
+          if (selectedYear && fy && !isSameFinancialYear(fy, selectedYear)) return;
+          const nature = pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature", "nature"], "").trim();
+          addOption(nature);
         });
-        const fallbackNatures = ["Work Contract", "Commission", "Profession fees"];
-        const options = Array.from(optionSet).sort((a, b) => a.localeCompare(b));
-        const resolved = options.length ? options : fallbackNatures;
-        if (!cancelled) setKeywordNatureOptions(resolved);
+        const options = Array.from(optionMap.values()).sort((a, b) => a.localeCompare(b));
+        if (!cancelled) setKeywordNatureOptions(options);
       } catch {
-        if (!cancelled) setKeywordNatureOptions(["Work Contract", "Commission", "Profession fees"]);
+        if (!cancelled) {
+          const optionMap = new Map<string, string>();
+          const addOption = (value: unknown) => {
+            const next = String(value || "").trim();
+            if (!next) return;
+            const key = next.toLowerCase();
+            if (!optionMap.has(key)) optionMap.set(key, next);
+          };
+          defaultApplicabilityNatures.forEach(addOption);
+          manualApplicabilityRows.forEach((rule) => addOption(rule.natureOfTransaction));
+          (rows || []).forEach((row: RecordRow) => {
+            if (String(row.status || "").trim().toLowerCase() === "deleted") return;
+            const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
+            if (selectedYear && fy && !isSameFinancialYear(fy, selectedYear)) return;
+            addOption(pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], ""));
+          });
+          setKeywordNatureOptions(Array.from(optionMap.values()).sort((a, b) => a.localeCompare(b)));
+        }
       }
     }
 
@@ -768,26 +1066,125 @@ export default function MastersConfigPage() {
     return () => {
       cancelled = true;
     };
-  }, [active, selectedYear, entity.entityId]);
+  }, [active, selectedYear, entity.entityId, manualApplicabilityRows, rows]);
 
-  const columnSelectOptions = useMemo(() => {
-    const options: Record<string, string[]> = {};
-    for (const column of applicabilityColumns) {
-      if (column.filter !== "select") continue;
-      options[column.key] = Array.from(
-        new Set(
-          applicabilityRows
-            .map((row) => String(row[column.key] ?? "").trim())
-            .filter(Boolean),
-        ),
-      ).sort((a, b) => a.localeCompare(b));
+  const applicabilityColumnLabels = useMemo(
+    () => Object.fromEntries(applicabilityColumns.map((column) => [column.key, column.label])) as Record<string, string>,
+    [],
+  );
+
+  const closeFilterPopup = () => {
+    setFilterPopup({ open: false, col: "", top: 0, left: 0 });
+    setFilterSearch("");
+  };
+
+  const getSelectedFiltersForColumn = (col: keyof ApplicabilityRule): string[] => columnFilters[col] || [];
+
+  const applyFilterSelection = (col: keyof ApplicabilityRule, selection: string[]) => {
+    const allOptions = (applicabilityFilterOptions[col] || []).map(normalizeFilterValue).filter(Boolean);
+    const normalizedSelection = Array.from(new Set(selection.map(normalizeFilterValue).filter(Boolean)));
+    const shouldClear = normalizedSelection.length === 0 || (allOptions.length > 0 && allOptions.every((option) => normalizedSelection.includes(option)));
+    const nextValues = shouldClear ? [] : normalizedSelection;
+    setColumnFilters((prev) => {
+      const next = { ...prev };
+      if (nextValues.length) next[col] = nextValues;
+      else delete next[col];
+      return next;
+    });
+  };
+
+  const isColumnFiltered = (col: keyof ApplicabilityRule): boolean => Boolean(getSelectedFiltersForColumn(col).length);
+  const sortDirForColumn = (col: keyof ApplicabilityRule): "asc" | "desc" | null =>
+    applicabilitySortState && applicabilitySortState.col === col ? applicabilitySortState.dir : null;
+
+  const openFilterPopup = (col: keyof ApplicabilityRule, anchorEl?: HTMLElement | null) => {
+    const current = getSelectedFiltersForColumn(col);
+    const fallbackAll = applicabilityFilterOptions[col] || [];
+    const popupWidth = 360;
+    const viewportPadding = 12;
+    const popupGap = 8;
+    let top = Math.max(viewportPadding, Math.round(window.innerHeight * 0.2));
+    let left = Math.max(viewportPadding, Math.round((window.innerWidth - popupWidth) / 2));
+    if (anchorEl) {
+      const rect = anchorEl.getBoundingClientRect();
+      const canOpenBelow = rect.bottom + popupGap + 320 <= window.innerHeight - viewportPadding;
+      top = canOpenBelow
+        ? Math.round(rect.bottom + popupGap)
+        : Math.max(viewportPadding, Math.round(rect.top - popupGap - 420));
+      left = Math.round(rect.left);
     }
-    return options;
-  }, [applicabilityRows]);
+    left = Math.min(Math.max(viewportPadding, left), window.innerWidth - popupWidth - viewportPadding);
+    setFilterTempSelection(current.length ? [...current] : [...fallbackAll]);
+    setFilterSearch("");
+    setFilterPopup({ open: true, col, top, left });
+  };
+
+  const popupOptions = useMemo(() => {
+    if (!filterPopup.open || !filterPopup.col) return [];
+    const options = applicabilityFilterOptions[filterPopup.col] || [];
+    return options.filter((value) => value.toLowerCase().includes(filterSearch.toLowerCase()));
+  }, [filterPopup, filterSearch, applicabilityFilterOptions]);
 
   const isDeductorConfigured = useMemo(() => {
     return Boolean(deductorForm.tan.trim() && deductorForm.name.trim() && deductorForm.deductorType.trim());
   }, [deductorForm]);
+
+  const primaryUploadConfigRow = useMemo(
+    () => uploadConfigRows.find((row) => row.status !== "deleted") || uploadConfigRows[0] || null,
+    [uploadConfigRows],
+  );
+
+  const isUploadConfigPerBranchMode = useMemo(
+    () =>
+      Boolean(
+        primaryUploadConfigRow
+        && primaryUploadConfigRow.source === "tally"
+        && primaryUploadConfigRow.has_multiple_branches === "Yes"
+        && primaryUploadConfigRow.tally_branch_mode === "multiple_tally_per_branch",
+      ),
+    [primaryUploadConfigRow],
+  );
+
+  const isUploadConfigTallyMode = useMemo(
+    () => Boolean(primaryUploadConfigRow && primaryUploadConfigRow.source === "tally"),
+    [primaryUploadConfigRow],
+  );
+
+  const canAddUploadConfigRow = useMemo(() => {
+    return isUploadConfigPerBranchMode;
+  }, [isUploadConfigPerBranchMode]);
+
+  function updatePrimaryUploadConfig(patch: Partial<UploadConfigEditableRow>) {
+    setUploadConfigRows((prev) => {
+      if (!prev.length) return prev;
+      const primaryIdx = prev.findIndex((row) => row.status !== "deleted");
+      const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+
+      return prev.map((row, idx) => {
+        const globalPatch: Partial<UploadConfigEditableRow> = {};
+        if (patch.source !== undefined) globalPatch.source = patch.source;
+        if (patch.has_multiple_branches !== undefined) globalPatch.has_multiple_branches = patch.has_multiple_branches;
+        if (patch.tally_branch_mode !== undefined) globalPatch.tally_branch_mode = patch.tally_branch_mode;
+
+        if (idx !== targetIdx) {
+          if (!Object.keys(globalPatch).length) return row;
+          return applyUploadConfigDependencies({ ...row, ...globalPatch });
+        }
+        const next = applyUploadConfigDependencies({ ...row, ...patch });
+        if (patch.status && patch.status !== "deleted") next.pre_delete_status = undefined;
+        return next;
+      });
+    });
+  }
+
+  function updatePrimaryUploadConfigTallyName(value: string) {
+    setUploadConfigRows((prev) => {
+      if (!prev.length) return prev;
+      const primaryIdx = prev.findIndex((row) => row.status !== "deleted");
+      const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+      return prev.map((row, idx) => (idx === targetIdx ? { ...row, tally_name: value } : row));
+    });
+  }
 
   function updateDeductorField<K extends keyof DeductorForm>(key: K, value: DeductorForm[K]) {
     setDeductorForm((prev) => ({ ...prev, [key]: value }));
@@ -931,15 +1328,254 @@ export default function MastersConfigPage() {
     }
   }
 
+  function addUploadConfigRow() {
+    setError("");
+    setUploadConfigRows((prev) => {
+      const base = prev.find((row) => row.status !== "deleted") || prev[0];
+      const source = base?.source || "tally";
+      const hasMultiple = base?.has_multiple_branches || "No";
+      const branchMode = base?.tally_branch_mode || "";
+      return [
+        {
+          local_id: `uc-new-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+          record_key: "",
+          source,
+          has_multiple_branches: hasMultiple,
+          tally_branch_mode: branchMode,
+          branch_name: "",
+          tally_name: "",
+          status: "active",
+          is_new: true,
+          is_editing: true,
+        },
+        ...prev,
+      ];
+    });
+  }
+
+  function updateUploadConfigRow(localId: string, patch: Partial<UploadConfigEditableRow>) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        const next = applyUploadConfigDependencies({ ...row, ...patch });
+        if (patch.status && patch.status !== "deleted") next.pre_delete_status = undefined;
+        return next;
+      }),
+    );
+  }
+
+  function startUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId || row.status === "deleted" || row.is_editing) return row;
+        return {
+          ...row,
+          is_editing: true,
+          edit_snapshot: {
+            source: row.source,
+            has_multiple_branches: row.has_multiple_branches,
+            tally_branch_mode: row.tally_branch_mode,
+            branch_name: row.branch_name,
+            tally_name: row.tally_name,
+            status: row.status,
+          },
+        };
+      }),
+    );
+  }
+
+  function cancelUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        if (!row.edit_snapshot) return { ...row, is_editing: false };
+        return applyUploadConfigDependencies({
+          ...row,
+          source: row.edit_snapshot.source,
+          has_multiple_branches: row.edit_snapshot.has_multiple_branches,
+          tally_branch_mode: row.edit_snapshot.tally_branch_mode,
+          branch_name: row.edit_snapshot.branch_name,
+          tally_name: row.edit_snapshot.tally_name,
+          status: row.edit_snapshot.status,
+          is_editing: false,
+          edit_snapshot: undefined,
+        });
+      }),
+    );
+  }
+
+  function commitUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) =>
+        row.local_id === localId
+          ? applyUploadConfigDependencies({
+              ...row,
+              branch_name: row.branch_name.trim(),
+              tally_name: row.tally_name.trim(),
+              is_editing: false,
+              edit_snapshot: undefined,
+            })
+          : row,
+      ),
+    );
+  }
+
+  function toggleUploadConfigRowDelete(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        if (row.status === "deleted") {
+          return {
+            ...row,
+            status: row.pre_delete_status || "active",
+            pre_delete_status: undefined,
+            is_editing: false,
+            edit_snapshot: undefined,
+          };
+        }
+        return {
+          ...row,
+          status: "deleted",
+          pre_delete_status: row.status === "inactive" ? "inactive" : "active",
+          is_editing: false,
+          edit_snapshot: undefined,
+        };
+      }),
+    );
+  }
+
+  async function saveUploadConfig() {
+    setError("");
+    setMessage("");
+    if (!uploadConfigRows.length) {
+      setError("No upload config rows available. Add at least one row.");
+      return;
+    }
+    const primary = uploadConfigRows.find((row) => row.status !== "deleted") || uploadConfigRows[0];
+    if (!primary) {
+      setError("No upload config row available.");
+      return;
+    }
+    const normalizedPrimary = applyUploadConfigDependencies(primary);
+    const perBranchMode =
+      normalizedPrimary.source === "tally"
+      && normalizedPrimary.has_multiple_branches === "Yes"
+      && normalizedPrimary.tally_branch_mode === "multiple_tally_per_branch";
+    const queue = perBranchMode
+      ? uploadConfigRows.filter((row) => !(row.status === "deleted" && !row.record_key.trim()))
+      : [normalizedPrimary];
+
+    if (!queue.length) {
+      setMessage("No database rows to save.");
+      return;
+    }
+
+    if (!normalizedPrimary.source) {
+      setError("Source is required.");
+      return;
+    }
+    if (normalizedPrimary.source === "tally") {
+      if (!normalizedPrimary.tally_name.trim() && !perBranchMode) {
+        setError("Tally name is required.");
+        return;
+      }
+      if (normalizedPrimary.has_multiple_branches === "Yes" && !normalizedPrimary.tally_branch_mode) {
+        setError("Select branch setup mode.");
+        return;
+      }
+    }
+
+    if (perBranchMode) {
+      for (let index = 0; index < queue.length; index += 1) {
+        const row = applyUploadConfigDependencies(queue[index]);
+        if (row.status === "deleted") continue;
+        if (!row.branch_name.trim()) {
+          setError(`Branch name is required for row ${index + 1}.`);
+          return;
+        }
+        if (!row.tally_name.trim()) {
+          setError(`Tally name is required for row ${index + 1}.`);
+          return;
+        }
+      }
+    }
+
+    setUploadConfigSaving(true);
+    try {
+      const usedKeys = new Set<string>();
+      for (let idx = 0; idx < queue.length; idx += 1) {
+        const row = applyUploadConfigDependencies(queue[idx]);
+        const slugSeed = [row.source, row.branch_name, row.tally_name, row.has_multiple_branches, row.tally_branch_mode].join("-");
+        const fallback = slugifyKey(slugSeed) || `row_${idx + 1}`;
+        const baseKey = row.record_key.trim() || `upload-config-${fallback}`;
+        let key = baseKey;
+        let suffix = 1;
+        while (usedKeys.has(key)) {
+          suffix += 1;
+          key = `${baseKey}-${suffix}`;
+        }
+        usedKeys.add(key);
+
+        await tdsApi.saveMaster(
+          "upload_config",
+          key,
+          {
+            source: normalizedPrimary.source,
+            data_source: normalizedPrimary.source,
+            has_multiple_branches: normalizedPrimary.has_multiple_branches === "Yes",
+            tally_branch_mode:
+              normalizedPrimary.source === "tally" && normalizedPrimary.has_multiple_branches === "Yes"
+                ? normalizedPrimary.tally_branch_mode
+                : "",
+            branch_name:
+              normalizedPrimary.source === "tally"
+              && normalizedPrimary.has_multiple_branches === "Yes"
+              && normalizedPrimary.tally_branch_mode === "multiple_tally_per_branch"
+                ? row.branch_name.trim()
+                : "",
+            tally_name:
+              normalizedPrimary.source === "tally"
+                ? (
+                  normalizedPrimary.tally_branch_mode === "multiple_tally_per_branch"
+                    ? row.tally_name.trim()
+                    : normalizedPrimary.tally_name.trim()
+                )
+                : "",
+          },
+          row.status,
+          entity.entityId || undefined,
+        );
+      }
+      await loadData();
+      setMessage("Upload config saved entity-wise.");
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e?.message || "Unable to save upload config");
+    } finally {
+      setUploadConfigSaving(false);
+    }
+  }
+
   function addKeywordRow() {
+    setError("");
     setKeywordEditableRows((prev) => {
+      if (!keywordNatureOptions.length) {
+        setError(`No Nature of Transaction found in Applicability Rules for ${selectedYear}.`);
+        return prev;
+      }
       const selectedNatures = new Set(
         prev
           .filter((row) => isSameFinancialYear(row.financial_year, selectedYear) && row.status !== "deleted")
           .map((row) => row.nature.trim().toLowerCase())
           .filter(Boolean),
       );
-      const nextNature = keywordNatureOptions.find((option) => !selectedNatures.has(option.trim().toLowerCase())) || "";
+      const availableOptions = keywordNatureOptions.filter(
+        (option) => !selectedNatures.has(option.trim().toLowerCase()),
+      );
+      if (!availableOptions.length) {
+        setError(`All Nature of Transaction options are already used for ${selectedYear}.`);
+        return prev;
+      }
+      const nextNature = availableOptions[0] || "";
       return [
         {
           local_id: `kw-new-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
@@ -1150,12 +1786,41 @@ export default function MastersConfigPage() {
     }
   }
 
+  useEffect(() => {
+    if (!filterPopup.open) return;
+    filterSearchInputRef.current?.focus();
+  }, [filterPopup.open]);
+
+  useEffect(() => {
+    if (!filterPopup.open) return;
+    const onResize = () => closeFilterPopup();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [filterPopup.open, closeFilterPopup]);
+
+  useEffect(() => {
+    if (!filterPopup.open || !filterPopup.col) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeFilterPopup();
+        return;
+      }
+      if (event.key === "Enter") {
+        applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+        closeFilterPopup();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyFilterSelection, closeFilterPopup, filterPopup, filterTempSelection]);
+
   return (
     <div className="space-y-4 animate-fade-up">
       <PageCard
         title="Master & Configuration"
-        subtitle="Year-wise applicability rules with filterable columns"
+        subtitle={entity.entityName || "Selected Entity"}
         actions={<StatusPill label={loading ? "Loading" : "Ready"} tone={loading ? "amber" : "emerald"} />}
+        showAmountToggle={false}
       >
         <div className="mb-4 flex flex-wrap items-center gap-2">
           {tabs.map((tab) => (
@@ -1171,9 +1836,6 @@ export default function MastersConfigPage() {
               {tab.label}
             </button>
           ))}
-          <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700">
-            Entity: {entity.entityName} (ID: {entity.entityId || "-"})
-          </span>
           {active === "applicability" ? (
             <div className="ml-auto flex items-center gap-2 rounded-full border border-cyan-200 bg-gradient-to-r from-cyan-50 to-blue-50 px-3 py-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-cyan-800">Financial Year</span>
@@ -1300,6 +1962,201 @@ export default function MastersConfigPage() {
                 </button>
               </div>
             </div>
+          ) : active === "upload_config" ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <p className="text-xs font-semibold text-slate-700">Upload Configuration (Entity-wise)</p>
+                <span className="rounded-full border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] text-slate-600">
+                  Entity ID: {entity.entityId || "-"}
+                </span>
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={saveUploadConfig}
+                    disabled={uploadConfigSaving}
+                    className="rounded border border-emerald-300 bg-emerald-50 px-4 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {uploadConfigSaving ? "Saving..." : "Save"}
+                  </button>
+                </div>
+              </div>
+
+              <p className="mb-3 text-[11px] text-slate-600">
+                Choose source. For Tally, select branch handling: multiple branches in single tally or multiple tally for each branch.
+              </p>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Source</p>
+                  <select
+                    value={primaryUploadConfigRow?.source || "tally"}
+                    onChange={(e) => updatePrimaryUploadConfig({ source: e.target.value as UploadConfigSource })}
+                    className="w-full rounded border border-slate-300 px-2 py-2"
+                  >
+                    {uploadConfigSourceOptions.map((source) => (
+                      <option key={source.key} value={source.key}>
+                        {source.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Multiple Branch?</p>
+                  <select
+                    value={primaryUploadConfigRow?.has_multiple_branches || "No"}
+                    onChange={(e) => updatePrimaryUploadConfig({ has_multiple_branches: e.target.value as UploadConfigMultiBranch })}
+                    disabled={!isUploadConfigTallyMode}
+                    className="w-full rounded border border-slate-300 px-2 py-2 disabled:bg-slate-100 disabled:text-slate-500"
+                  >
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Branch Setup</p>
+                  <select
+                    value={primaryUploadConfigRow?.tally_branch_mode || ""}
+                    onChange={(e) => updatePrimaryUploadConfig({ tally_branch_mode: e.target.value as UploadConfigBranchMode })}
+                    disabled={!isUploadConfigTallyMode || (primaryUploadConfigRow?.has_multiple_branches || "No") !== "Yes"}
+                    className="w-full rounded border border-slate-300 px-2 py-2 disabled:bg-slate-100 disabled:text-slate-500"
+                  >
+                    <option value="">Select mode</option>
+                    {uploadConfigBranchModeOptions.map((mode) => (
+                      <option key={mode.key} value={mode.key}>
+                        {mode.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {isUploadConfigTallyMode && !isUploadConfigPerBranchMode ? (
+                <div className="mt-3 max-w-md">
+                  <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Tally Name</p>
+                  <input
+                    value={primaryUploadConfigRow?.tally_name || ""}
+                    onChange={(e) => updatePrimaryUploadConfigTallyName(e.target.value)}
+                    placeholder="Tally Name"
+                    className="w-full rounded border border-slate-300 px-2 py-2"
+                  />
+                </div>
+              ) : null}
+
+              {canAddUploadConfigRow ? (
+                <div className="mt-3">
+                  <button
+                    onClick={addUploadConfigRow}
+                    className="rounded border border-sky-300 bg-sky-50 px-4 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+                  >
+                    Add Row
+                  </button>
+                </div>
+              ) : null}
+
+              {isUploadConfigPerBranchMode ? (
+                <div className="mt-3 overflow-auto rounded-xl border border-slate-200">
+                  <table className="min-w-[760px] text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-left text-slate-600">
+                        <th className="px-2 py-2">Branch Name</th>
+                        <th className="px-2 py-2">Tally Name</th>
+                        <th className="px-2 py-2">Status</th>
+                        <th className="px-2 py-2">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {uploadConfigRows.map((row) => {
+                        const rowDisabled = row.status === "deleted" || !row.is_editing;
+                        return (
+                          <tr key={row.local_id} className={`border-t border-slate-100 ${row.status === "deleted" ? "bg-slate-100/60 opacity-75" : ""}`}>
+                            <td className="px-2 py-2">
+                              <input
+                                value={row.branch_name}
+                                onChange={(e) => updateUploadConfigRow(row.local_id, { branch_name: e.target.value })}
+                                placeholder="Branch Name"
+                                disabled={rowDisabled}
+                                className="w-full rounded border border-slate-300 px-2 py-2 disabled:bg-slate-100 disabled:text-slate-600"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                value={row.tally_name}
+                                onChange={(e) => updateUploadConfigRow(row.local_id, { tally_name: e.target.value })}
+                                placeholder="Tally Name"
+                                disabled={rowDisabled}
+                                className="w-full rounded border border-slate-300 px-2 py-2 disabled:bg-slate-100 disabled:text-slate-600"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <select
+                                value={row.status === "deleted" ? "inactive" : row.status}
+                                onChange={(e) => updateUploadConfigRow(row.local_id, { status: e.target.value as "active" | "inactive" })}
+                                disabled={rowDisabled}
+                                className="rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-600"
+                              >
+                                <option value="active">active</option>
+                                <option value="inactive">inactive</option>
+                              </select>
+                            </td>
+                            <td className="px-2 py-2">
+                              <div className="flex items-center gap-2">
+                                {row.status === "deleted" ? (
+                                  <>
+                                    <span className="text-[11px] text-slate-500">Deleted</span>
+                                    <button
+                                      onClick={() => toggleUploadConfigRowDelete(row.local_id)}
+                                      className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700"
+                                    >
+                                      Undo Delete
+                                    </button>
+                                  </>
+                                ) : row.is_editing ? (
+                                  <>
+                                    <button
+                                      onClick={() => commitUploadConfigRowEdit(row.local_id)}
+                                      className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700"
+                                    >
+                                      Done
+                                    </button>
+                                    <button
+                                      onClick={() => cancelUploadConfigRowEdit(row.local_id)}
+                                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => startUploadConfigRowEdit(row.local_id)}
+                                      className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      onClick={() => toggleUploadConfigRowDelete(row.local_id)}
+                                      className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700"
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {!uploadConfigRows.length ? (
+                        <tr>
+                          <td colSpan={4} className="px-2 py-4 text-center text-slate-500">
+                            No rows found. Click Add Row to create branch-wise tally mapping.
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+            </div>
           ) : active === "deductee" ? (
             <DeducteeManagementPanel />
           ) : active === "lower_no_deduction" ? (
@@ -1403,7 +2260,7 @@ export default function MastersConfigPage() {
                 </div>
               </div>
               <p className="mb-2 text-[11px] text-slate-600">
-                Nature options are sourced from Keyword master for {selectedYear}.
+                Nature options are sourced from Applicability Rules for {selectedYear}.
               </p>
               <div className="overflow-auto rounded-xl">
                 <table className="min-w-[1000px] text-xs">
@@ -1429,12 +2286,17 @@ export default function MastersConfigPage() {
                           .map((other) => other.nature.trim().toLowerCase())
                           .filter(Boolean),
                       );
-                      const optionValues = keywordNatureOptions.filter(
-                        (option) => !selectedByOtherRows.has(option.trim().toLowerCase()),
-                      );
+                      const optionValues = keywordNatureOptions;
+                      const normalizedCurrentNature = row.nature.trim().toLowerCase();
                       const hasCurrentNatureOption = optionValues.some(
-                        (option) => option.trim().toLowerCase() === row.nature.trim().toLowerCase(),
+                        (option) => option.trim().toLowerCase() === normalizedCurrentNature,
                       );
+                      const isNatureUsedByAnotherRow = (option: string) => {
+                        const normalized = option.trim().toLowerCase();
+                        if (!normalized) return false;
+                        if (normalized === normalizedCurrentNature) return false;
+                        return selectedByOtherRows.has(normalized);
+                      };
                       const disabledRow = row.status === "deleted" || !row.is_editing;
                       const keywordTags = keywordCsvToList(row.keywords);
                       const keywordDraft = keywordInputDrafts[row.local_id] || "";
@@ -1450,8 +2312,8 @@ export default function MastersConfigPage() {
                             >
                               <option value="">Select nature of transaction</option>
                               {optionValues.map((option) => (
-                                <option key={option} value={option}>
-                                  {option}
+                                <option key={option} value={option} disabled={isNatureUsedByAnotherRow(option)}>
+                                  {isNatureUsedByAnotherRow(option) ? `${option} (Already used)` : option}
                                 </option>
                               ))}
                               {row.nature && !hasCurrentNatureOption ? (
@@ -1604,28 +2466,14 @@ export default function MastersConfigPage() {
                     </th>
                     {applicabilityColumns.map((column) => (
                       <th key={column.key} className="sticky top-0 z-20 border-b border-slate-200 bg-gradient-to-r from-cyan-100 to-blue-100 px-2 py-2 font-semibold">
-                        <div>{column.label}</div>
-                        {column.filter === "select" ? (
-                          <select
-                            value={columnFilters[column.key] || ""}
-                            onChange={(e) => setColumnFilters((prev) => ({ ...prev, [column.key]: e.target.value }))}
-                            className="mt-1 w-full rounded-md border border-indigo-200 bg-white px-2 py-1 text-[11px] text-slate-700 outline-none focus:ring-1 focus:ring-indigo-300"
-                          >
-                            <option value="">All</option>
-                            {(columnSelectOptions[column.key] || []).map((value) => (
-                              <option key={value} value={value}>
-                                {value}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <input
-                            value={columnFilters[column.key] || ""}
-                            onChange={(e) => setColumnFilters((prev) => ({ ...prev, [column.key]: e.target.value }))}
-                            placeholder="Filter"
-                            className="mt-1 w-full rounded-md border border-fuchsia-200 bg-white px-2 py-1 text-[11px] text-slate-700 outline-none focus:ring-1 focus:ring-fuchsia-300"
-                          />
-                        )}
+                        <button
+                          type="button"
+                          className={`flex items-center gap-1 ${isColumnFiltered(column.key) || sortDirForColumn(column.key) ? "text-cyan-700" : "text-slate-700 hover:text-slate-900"}`}
+                          onClick={(e) => openFilterPopup(column.key, e.currentTarget)}
+                        >
+                          <span>{column.label}</span>
+                          <FilterHeaderIcon active={isColumnFiltered(column.key)} sortDir={sortDirForColumn(column.key)} />
+                        </button>
                       </th>
                     ))}
                   </tr>
@@ -1640,19 +2488,16 @@ export default function MastersConfigPage() {
                         <td className="sticky left-0 z-10 bg-inherit px-2 py-2 font-semibold text-slate-600">{idx + 1}</td>
                         {applicabilityColumns.map((column) => (
                           <td key={`${rule.recordKey}-${column.key}`} className="px-2 py-2 text-slate-700">
-                            {column.key === "deductorType" ? (
-                              <div className="font-medium text-slate-800">{rule.deductorType}</div>
-                            ) : column.key === "deducteeType" ? (
-                              <div className="font-medium text-slate-800">{rule.deducteeType}</div>
-                            ) : column.key === "deducteePoem" ? (
-                              shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus) ? String(rule.deducteePoem || "Not Set") : "-"
-                            ) : column.key === "natureOfTransaction" ? (
-                              <span>{String(rule.natureOfTransaction || "")}</span>
-                            ) : column.key === "tdsRate" ? (
-                              <span>{String(rule.tdsRate).replace(/%/g, "")}%</span>
-                            ) : (
-                              String(rule[column.key] ?? "")
-                            )}
+                            {(() => {
+                              const displayValue = getApplicabilityColumnDisplayValue(rule, column.key);
+                              if (column.key === "deductorType") {
+                                return <div className="font-medium text-slate-800">{displayValue}</div>;
+                              }
+                              if (column.key === "deducteeType") {
+                                return <div className="font-medium text-slate-800">{displayValue}</div>;
+                              }
+                              return <span>{displayValue}</span>;
+                            })()}
                           </td>
                         ))}
                       </tr>
@@ -1700,6 +2545,92 @@ export default function MastersConfigPage() {
             </div>
           )}
         </div>
+        {filterPopup.open && filterPopup.col && (
+          <div className="fixed inset-0 z-50 bg-black/10" onClick={closeFilterPopup}>
+            <div
+              className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
+              style={{ top: filterPopup.top, left: filterPopup.left, maxHeight: "calc(100vh - 24px)" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-900">{applicabilityColumnLabels[filterPopup.col] || filterPopup.col}</p>
+                <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeFilterPopup}>Close</button>
+              </div>
+              <div className="mt-2 flex gap-2 text-sm">
+                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "asc" })}>Sort A to Z</button>
+                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "desc" })}>Sort Z to A</button>
+              </div>
+              <div className="mt-2">
+                <input
+                  ref={filterSearchInputRef}
+                  value={filterSearch}
+                  onChange={(e) => setFilterSearch(e.target.value)}
+                  placeholder="Search"
+                  className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                />
+              </div>
+              <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
+                <label className="mb-1 flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={popupOptions.length > 0 && popupOptions.every((value) => filterTempSelection.includes(value))}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setFilterTempSelection(Array.from(new Set([...filterTempSelection, ...popupOptions])));
+                      } else {
+                        setFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
+                      }
+                    }}
+                  />
+                  <span>(Select All)</span>
+                </label>
+                {popupOptions.length === 0 && <p className="py-2 text-xs text-slate-500">No values found.</p>}
+                {popupOptions.map((value) => (
+                  <label key={value} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={filterTempSelection.includes(value)}
+                      onChange={(e) =>
+                        setFilterTempSelection((prev) =>
+                          e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
+                        )
+                      }
+                    />
+                    <span>{value}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="mt-2 text-xs text-slate-500">
+                {isColumnFiltered(filterPopup.col as keyof ApplicabilityRule)
+                  ? `Active filter values: ${getSelectedFiltersForColumn(filterPopup.col as keyof ApplicabilityRule).length}`
+                  : "No active filter on this column."}
+              </div>
+              <div className="mt-3 flex justify-between gap-2">
+                <button
+                  className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
+                  onClick={() => {
+                    applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, []);
+                    closeFilterPopup();
+                  }}
+                >
+                  Clear Filter
+                </button>
+                <div className="flex gap-2">
+                  <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeFilterPopup}>Cancel</button>
+                  <button
+                    className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                    onClick={() => {
+                      applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+                      closeFilterPopup();
+                    }}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </PageCard>
     </div>
   );
@@ -1711,6 +2642,12 @@ function getSelectedEntityContext() {
   return { entityId: Number.isFinite(id) && id > 0 ? id : 0, entityName: name };
 }
 
+function normalizeEmployeeValue(value: unknown): "Yes" | "No" {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (["yes", "y", "true", "1", "employee"].includes(raw)) return "Yes";
+  return "No";
+}
+
 function mapServerDeducteeToWorking(row: any): DeducteeWorkingRow {
   return {
     local_id: `db-${row.id}`,
@@ -1719,6 +2656,7 @@ function mapServerDeducteeToWorking(row: any): DeducteeWorkingRow {
     pan: String(row.pan || ""),
     residential_status: String(row.residential_status || "Resident"),
     person_status: String(row.person_status || "Individual"),
+    employee: normalizeEmployeeValue(row.employee ?? row.is_employee),
     pan_validity_status: (String(row.pan_validity_status || "pending").toLowerCase() as "validated" | "invalid" | "pending"),
     last_pan_validation_date: String(row.last_pan_validation_date || ""),
     marked_deleted: false,
@@ -1808,6 +2746,7 @@ const DEDUCTEE_COMPARABLE_FIELDS: Array<{ key: keyof DeducteeWorkingRow; label: 
   { key: "pan", label: "PAN" },
   { key: "residential_status", label: "Residential Status" },
   { key: "person_status", label: "Person Status" },
+  { key: "employee", label: "Employee" },
   { key: "pan_validity_status", label: "PAN Validity Status" },
   { key: "last_pan_validation_date", label: "Last PAN Validation Date" },
 ];
@@ -1876,6 +2815,49 @@ const CHANGE_LOG_LND_FIELDS = new Set([
   "remarks",
 ]);
 
+const TRACES_TERMINAL_STATES = new Set([
+  "failed",
+  "start_failed",
+  "stopped",
+  "permission_denied",
+  "session_expired",
+  "authenticated_session_ready",
+  "invalid_credentials",
+]);
+const TRACES_CAPTCHA_AUTO_SUBMIT_MIN_LENGTH = 6;
+const TRACES_CAPTCHA_AUTO_SUBMIT_MAX_LENGTH = 8;
+const TRACES_ENABLE_CAPTCHA_AUTO_SUBMIT = false;
+
+function isTerminalTracesState(state: string | null | undefined): boolean {
+  return TRACES_TERMINAL_STATES.has(String(state || "").trim().toLowerCase());
+}
+
+function formatTracesState(state: string | null | undefined): string {
+  const normalized = String(state || "").trim();
+  if (!normalized) return "Not Started";
+  return normalized
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function tracesStateBadgeClasses(state: string | null | undefined): string {
+  const normalized = String(state || "").trim().toLowerCase();
+  if (normalized === "authenticated_session_ready") {
+    return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  }
+  if (normalized === "permission_denied" || normalized === "failed" || normalized === "start_failed" || normalized === "session_expired" || normalized === "invalid_credentials") {
+    return "border-rose-200 bg-rose-50 text-rose-700";
+  }
+  if (normalized === "still_on_login" || normalized === "awaiting_captcha" || normalized === "captcha_invalid") {
+    return "border-amber-200 bg-amber-50 text-amber-700";
+  }
+  if (normalized === "stopped") {
+    return "border-slate-200 bg-slate-100 text-slate-700";
+  }
+  return "border-blue-200 bg-blue-50 text-blue-700";
+}
+
 function formatDateTime(value: string | null | undefined): string {
   if (!value) return "-";
   const dt = new Date(value);
@@ -1894,6 +2876,7 @@ function getDeducteeEditableValues(row: DeducteeWorkingRow): DeducteeEditableVal
     pan: String(row.pan || "").toUpperCase(),
     residential_status: row.residential_status,
     person_status: row.person_status,
+    employee: row.employee,
     pan_validity_status: row.pan_validity_status,
     last_pan_validation_date: row.last_pan_validation_date || "",
   };
@@ -1905,6 +2888,7 @@ function hasDeducteeEditableChanges(base: DeducteeEditableValues, next: Deductee
     || String(base.pan || "").toUpperCase() !== String(next.pan || "").toUpperCase()
     || base.residential_status !== next.residential_status
     || base.person_status !== next.person_status
+    || base.employee !== next.employee
     || base.pan_validity_status !== next.pan_validity_status
     || (base.last_pan_validation_date || "") !== (next.last_pan_validation_date || "")
   );
@@ -1957,6 +2941,7 @@ function getCurrentRole(): string {
 function resolveChangeLogSectionName(area: string, entityType: string): string {
   const areaMap: Record<string, string> = {
     deductor: "Deductor",
+    upload_config: "Upload Config",
     vendor: "Vendor",
     deductee: "Deductee",
     lower_deduction: "Lower / No Deduction",
@@ -1969,6 +2954,7 @@ function resolveChangeLogSectionName(area: string, entityType: string): string {
   };
   const entityMap: Record<string, string> = {
     deductor_master: "Deductor",
+    upload_config_master: "Upload Config",
     vendor_master: "Vendor",
     deductee_master: "Deductee",
     lower_deduction_master: "Lower / No Deduction",
@@ -1993,6 +2979,7 @@ function resolveFieldLevelSectionName(fieldName: string, fallback: string, entit
   if (!normalizedField) return fallback;
   if (normalizedEntity.includes("lower_no_deduction")) return "Lower / No Deduction";
   if (normalizedEntity.includes("deductor")) return "Deductor";
+  if (normalizedEntity.includes("upload_config")) return "Upload Config";
   if (normalizedEntity.includes("person")) return "Person";
   if (normalizedEntity.includes("keyword")) return "Keyword";
   if (normalizedEntity.includes("exclusion")) return "Exclusion";
@@ -2189,7 +3176,15 @@ function DeducteeManagementPanel() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [draft, setDraft] = useState<DeducteeForm>({ name: "", pan: "", residentialStatus: "Resident", personStatus: "Individual", panValidityStatus: "pending", lastPanValidationDate: "" });
+  const [draft, setDraft] = useState<DeducteeForm>({
+    name: "",
+    pan: "",
+    residentialStatus: "Resident",
+    personStatus: "Individual",
+    employee: "No",
+    panValidityStatus: "pending",
+    lastPanValidationDate: "",
+  });
   const [showSummary, setShowSummary] = useState(false);
   const [summarySearch, setSummarySearch] = useState("");
   const [summaryCategoryFilter, setSummaryCategoryFilter] = useState<"all" | SaveSummaryCategory>("all");
@@ -2211,10 +3206,24 @@ function DeducteeManagementPanel() {
   const [uploadPreviewPageSize, setUploadPreviewPageSize] = useState(10);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [showPanCheckModal, setShowPanCheckModal] = useState(false);
+  const [panCheckTargetRows, setPanCheckTargetRows] = useState<DeducteeWorkingRow[]>([]);
   const [panCheckPassword, setPanCheckPassword] = useState("");
   const [deductorTan, setDeductorTan] = useState("");
-  const [captchaScreenshot, setCaptchaScreenshot] = useState<string | null>(null);
-  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
+  const [panAuthStage, setPanAuthStage] = useState<"credentials" | "captcha" | "authenticated">("credentials");
+  const [panCaptchaImage, setPanCaptchaImage] = useState("");
+  const [panCaptchaInput, setPanCaptchaInput] = useState("");
+  const [loadingPanStart, setLoadingPanStart] = useState(false);
+  const [loadingPanContinue, setLoadingPanContinue] = useState(false);
+  const [loadingPanRefreshCaptcha, setLoadingPanRefreshCaptcha] = useState(false);
+  const [loadingPanStop, setLoadingPanStop] = useState(false);
+  const [tracesSessionId, setTracesSessionId] = useState("");
+  const [tracesSessionState, setTracesSessionState] = useState("");
+  const [tracesSessionMessage, setTracesSessionMessage] = useState("");
+  const [tracesSessionUrl, setTracesSessionUrl] = useState("");
+  const [tracesSessionUpdatedAt, setTracesSessionUpdatedAt] = useState("");
+  const [tracesSessionBuild, setTracesSessionBuild] = useState("");
+  const [tracesSessionEvents, setTracesSessionEvents] = useState<Array<{ at?: string; state?: string; message?: string; url?: string }>>([]);
+  const captchaAutoSubmitKeyRef = useRef("");
 
   const snapshotById = useMemo(() => Object.fromEntries(snapshotRows.filter((x) => x.id).map((x) => [x.id as number, x])), [snapshotRows]);
   const rowStatusMap = useMemo<Record<string, DeducteeRowStatus>>(() => {
@@ -2236,6 +3245,7 @@ function DeducteeManagementPanel() {
           && snap.pan === row.pan
           && snap.residential_status === row.residential_status
           && snap.person_status === row.person_status
+          && snap.employee === row.employee
           && snap.pan_validity_status === row.pan_validity_status
           && (snap.last_pan_validation_date || "") === (row.last_pan_validation_date || "");
         result[row.local_id] = same ? "Saved" : "Modified";
@@ -2352,6 +3362,7 @@ function DeducteeManagementPanel() {
         pan: String(payload.pan || "").toUpperCase(),
         residentialStatus: String(payload.residential_status || "-"),
         personStatus: String(payload.person_status || "-"),
+        employee: normalizeEmployeeValue(payload.employee ?? payload.is_employee),
         panValidityStatus: String(payload.pan_validity_status || "-"),
         lastPanValidationDate: String(payload.last_pan_validation_date || ""),
         errorText: errors.join("; "),
@@ -2371,6 +3382,7 @@ function DeducteeManagementPanel() {
         || row.pan.toLowerCase().includes(q)
         || row.errorText.toLowerCase().includes(q)
         || row.personStatus.toLowerCase().includes(q)
+        || row.employee.toLowerCase().includes(q)
         || row.residentialStatus.toLowerCase().includes(q),
       );
     }
@@ -2415,6 +3427,7 @@ function DeducteeManagementPanel() {
                 pan: String(r.payload?.pan || ""),
                 residential_status: String(r.payload?.residential_status || "Resident"),
                 person_status: String(r.payload?.person_status || "Individual"),
+                employee: normalizeEmployeeValue(r.payload?.employee ?? r.payload?.is_employee),
                 pan_validity_status: String(r.payload?.pan_validity_status || r.payload?.pan_status || "pending"),
                 last_pan_validation_date: String(r.payload?.last_pan_validation_date || r.payload?.pan_validation_date || ""),
               }),
@@ -2572,6 +3585,7 @@ function DeducteeManagementPanel() {
       pan: String(x.pan || "").toUpperCase(),
       residential_status: String(x.residential_status || "Resident"),
       person_status: String(x.person_status || "Individual"),
+      employee: normalizeEmployeeValue(x.employee ?? x.is_employee),
       pan_validity_status: String(x.pan_validity_status || "pending") as "validated" | "invalid" | "pending",
       last_pan_validation_date: String(x.last_pan_validation_date || ""),
       marked_deleted: false,
@@ -2622,6 +3636,7 @@ function DeducteeManagementPanel() {
       pan,
       residential_status: draft.residentialStatus,
       person_status: draft.personStatus,
+      employee: draft.employee,
       pan_validity_status: draft.panValidityStatus,
       last_pan_validation_date: draft.lastPanValidationDate,
       marked_deleted: false,
@@ -2631,7 +3646,15 @@ function DeducteeManagementPanel() {
       updated_by: "",
       source: "manual",
     }, ...prev]);
-    setDraft({ name: "", pan: "", residentialStatus: "Resident", personStatus: "Individual", panValidityStatus: "pending", lastPanValidationDate: "" });
+    setDraft({
+      name: "",
+      pan: "",
+      residentialStatus: "Resident",
+      personStatus: "Individual",
+      employee: "No",
+      panValidityStatus: "pending",
+      lastPanValidationDate: "",
+    });
     setToast("Deductee staged. Click Save Records to commit.");
   }
 
@@ -2742,6 +3765,7 @@ function DeducteeManagementPanel() {
         pan: x.pan,
         residential_status: x.residential_status,
         person_status: x.person_status,
+        employee: x.employee,
         pan_validity_status: x.pan_validity_status,
         last_pan_validation_date: x.last_pan_validation_date || "",
       })),
@@ -2751,6 +3775,7 @@ function DeducteeManagementPanel() {
         pan: x.pan,
         residential_status: x.residential_status,
         person_status: x.person_status,
+        employee: x.employee,
         pan_validity_status: x.pan_validity_status,
         last_pan_validation_date: x.last_pan_validation_date || "",
       })),
@@ -2814,20 +3839,53 @@ function DeducteeManagementPanel() {
     }
   }
 
-  async function loadDeductorTan() {
+  async function loadDeductorTan(): Promise<string> {
     try {
       const res = await tdsApi.listMaster("deductor", { entity_id: entity.entityId || undefined });
       const deductorRow = (res.rows || []).find((r: any) => String(r.status || "").toLowerCase() !== "deleted");
       if (deductorRow) {
-        const tan = String(deductorRow.payload?.tan || deductorRow.payload?.deductor_tan || "").trim();
-        setDeductorTan(tan);
+        const tan = String(deductorRow.payload?.tan || deductorRow.payload?.deductor_tan || "").trim().toUpperCase();
+        if (tan) {
+          setDeductorTan(tan);
+        }
+        return tan;
       }
     } catch (e: any) {
       console.error("Failed to load deductor TAN:", e);
     }
+    return "";
   }
 
-  function openPanCheckModal() {
+  function resetTracesSessionState() {
+    captchaAutoSubmitKeyRef.current = "";
+    setTracesSessionId("");
+    setTracesSessionState("");
+    setTracesSessionMessage("");
+    setTracesSessionUrl("");
+    setTracesSessionUpdatedAt("");
+    setTracesSessionBuild("");
+    setTracesSessionEvents([]);
+    setPanAuthStage("credentials");
+    setPanCaptchaImage("");
+    setPanCaptchaInput("");
+    setLoadingPanStart(false);
+    setLoadingPanContinue(false);
+    setLoadingPanRefreshCaptcha(false);
+    setLoadingPanStop(false);
+  }
+
+  function applyTracesSessionState(session: any) {
+    const next = session || {};
+    setTracesSessionId(String(next.sessionId || next.session_id || ""));
+    setTracesSessionState(String(next.state || ""));
+    setTracesSessionMessage(String(next.message || ""));
+    setTracesSessionUrl(String(next.currentUrl || next.current_url || ""));
+    setTracesSessionUpdatedAt(String(next.updatedAt || next.updated_at || ""));
+    setTracesSessionBuild(String(next.serviceBuild || next.service_build || ""));
+    setTracesSessionEvents(Array.isArray(next.events) ? next.events : []);
+  }
+
+  async function openPanCheckModal() {
     const selectedKeys = Object.keys(selected).filter((k) => selected[k]);
     if (!selectedKeys.length) {
       setError("No rows selected. Please select rows to check PAN status.");
@@ -2845,81 +3903,257 @@ function DeducteeManagementPanel() {
       return;
     }
 
-    loadDeductorTan();
+    const tanFromMaster = await loadDeductorTan();
+    const resolvedTan = String(tanFromMaster || deductorTan || "").trim().toUpperCase();
+    const savedPassword = String(panCheckPassword || "").trim();
+
+    setPanCheckTargetRows(validPanRows);
+    resetTracesSessionState();
     setShowPanCheckModal(true);
-    setPanCheckPassword("");
-  }
-
-  function closePanCheckModal() {
-    setShowPanCheckModal(false);
-    setPanCheckPassword("");
-    setCaptchaScreenshot(null);
-  }
-
-  async function captureCaptchaScreenshot() {
-    if (!deductorTan) {
-      setError("Deductor TAN not found. Please configure deductor details first.");
-      return;
-    }
-
-    if (!panCheckPassword.trim()) {
-      setError("Password is required to check PAN status.");
-      return;
-    }
-
-    setLoadingCaptcha(true);
+    setPanAuthStage("captcha");
+    setToast("Opening TRACES portal and loading CAPTCHA preview...");
     setError("");
 
+    if (!resolvedTan) {
+      setPanAuthStage("credentials");
+      setToast("");
+      setError("User ID (TAN) is required. Configure deductor TAN first.");
+      return;
+    }
+
+    void startTracesAuthentication({ userId: resolvedTan, password: savedPassword, autoOpened: true });
+  }
+
+  async function stopTracesSession(silent = false) {
+    const targetSessionId = String(tracesSessionId || "").trim();
+    if (!targetSessionId) return;
+    setLoadingPanStop(true);
+    setError("");
     try {
-      const tracesUrl = "https://traces.tdscpc.gov.in/auth/";
-      
-      // Open TRACES portal in new window
-      const tracesWindow = window.open(tracesUrl, "_blank", "width=1200,height=800");
-      
-      if (!tracesWindow) {
-        setError("Popup blocked. Please allow popups for this site.");
-        setLoadingCaptcha(false);
-        return;
+      const res = await tdsApi.stopTracesSession(targetSessionId);
+      applyTracesSessionState({
+        sessionId: targetSessionId,
+        state: "stopped",
+        message: String(res?.message || "TRACES session stopped."),
+        updatedAt: new Date().toISOString(),
+      });
+      if (!silent) {
+        setToast("TRACES session stopped.");
       }
-      
-      setToast(`TRACES portal opened. Login with TAN: ${deductorTan}. After you see the captcha, take a screenshot of the 'Verification Code' area manually using your system's screenshot tool (Windows: Win+Shift+S, Mac: Cmd+Shift+4).`);
-      
-      // Call backend API to capture screenshot of captcha area from the specific element
-      try {
-        const response = await tdsApi.captureCaptchaScreenshot(tracesUrl);
-        if (response.screenshot) {
-          setCaptchaScreenshot(response.screenshot);
-          setToast("Captcha area captured successfully from TRACES portal.");
-          
-          // Auto-download the screenshot
-          downloadCaptchaScreenshot(response.screenshot);
-        } else {
-          setError("Backend capture not available. Please take a manual screenshot of the 'Verification Code' area on the TRACES login page.");
-        }
-      } catch (apiError: any) {
-        // Backend capture failed - provide manual instructions
-        setError("Automated capture not available. Please manually screenshot the 'Verification Code' area from the TRACES login page that just opened.");
-        setToast("Manual screenshot required: Capture the area from 'Verification Code' label to the text input box on the TRACES login page.");
-      }
-      
-      setLoadingCaptcha(false);
     } catch (e: any) {
-      setError(e?.message || "Failed to open TRACES portal");
-      setLoadingCaptcha(false);
+      if (!silent) {
+        setError(e?.response?.data?.detail || e?.message || "Unable to stop TRACES session");
+      }
+    } finally {
+      setLoadingPanStop(false);
     }
   }
 
-  function downloadCaptchaScreenshot(screenshotData?: string) {
-    const dataToDownload = screenshotData || captchaScreenshot;
-    if (!dataToDownload) return;
-    
-    const link = document.createElement("a");
-    link.href = dataToDownload;
-    link.download = `traces_captcha_${new Date().getTime()}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setToast("Captcha screenshot downloaded successfully.");
+  async function closePanCheckModal() {
+    if (tracesSessionId && !isTerminalTracesState(tracesSessionState)) {
+      await stopTracesSession(true);
+    }
+    setShowPanCheckModal(false);
+    setPanCheckTargetRows([]);
+    resetTracesSessionState();
+  }
+
+  async function startTracesAuthentication(options?: { userId?: string; password?: string; autoOpened?: boolean }) {
+    const userId = String(options?.userId ?? deductorTan ?? "").trim();
+    const passwordValue = String(options?.password ?? panCheckPassword ?? "");
+    if (!userId) {
+      setPanAuthStage("credentials");
+      setError("User ID (TAN) is required.");
+      return;
+    }
+
+    setLoadingPanStart(true);
+    setError("");
+    setToast("");
+
+    try {
+      const res = await tdsApi.startTracesSession(userId, passwordValue.trim(), true);
+      applyTracesSessionState(res || {});
+      const nextState = String(res?.state || "").toLowerCase();
+      const nextSessionId = String(res?.sessionId || res?.session_id || "").trim();
+      const sessionMessage = String(res?.message || "").trim();
+      const captchaImage = String(res?.captchaImage || "");
+      const stayOnCredentials =
+        nextState === "invalid_credentials"
+        || nextState === "permission_denied"
+        || nextState === "stopped";
+      const shouldMoveToCaptcha =
+        Boolean(nextSessionId)
+        && !stayOnCredentials
+        && nextState !== "authenticated_session_ready";
+
+      if (res?.alreadyAuthenticated || nextState === "authenticated_session_ready") {
+        setPanAuthStage("authenticated");
+        setToast(sessionMessage || "TRACES session is already authenticated.");
+        return;
+      }
+
+      if (captchaImage) {
+        setPanCaptchaImage(captchaImage);
+      }
+
+      if (shouldMoveToCaptcha) {
+        setPanCaptchaInput("");
+        setPanAuthStage("captcha");
+        if (res?.success === false) {
+          setError(sessionMessage || "TRACES session is active, but CAPTCHA preview is still loading. Click Refresh CAPTCHA.");
+        } else if (sessionMessage) {
+          setToast(sessionMessage);
+        } else {
+          setToast("TRACES login opened. Enter CAPTCHA and click Login.");
+        }
+        return;
+      }
+
+      if (res?.success === false) {
+        setPanAuthStage("credentials");
+        setError(sessionMessage || "Failed to start TRACES session");
+        return;
+      }
+
+      if (!captchaImage) {
+        setPanAuthStage("credentials");
+        setError("Captcha could not be loaded from TRACES. Please retry.");
+        return;
+      }
+
+      setPanCaptchaInput("");
+      setPanAuthStage("captcha");
+      if (sessionMessage) {
+        setToast(sessionMessage);
+      } else {
+        setToast("TRACES login opened. Enter CAPTCHA and click Login.");
+      }
+    } catch (e: any) {
+      const detail = String(e?.response?.data?.detail || e?.message || "Failed to start TRACES session");
+      if (detail.toLowerCase().includes("timeout")) {
+        setError("Opening TRACES timed out before CAPTCHA was returned. Please retry.");
+        return;
+      }
+      setError(detail);
+    } finally {
+      setLoadingPanStart(false);
+    }
+  }
+
+  async function continueTracesAuthentication() {
+    const targetSessionId = String(tracesSessionId || "").trim();
+    if (!targetSessionId) {
+      setError("Start a TRACES session first.");
+      return;
+    }
+    if (!panCaptchaInput.trim()) {
+      setError("Captcha is required.");
+      return;
+    }
+    if (!String(panCheckPassword || "").trim()) {
+      setError("Password is required.");
+      return;
+    }
+    setLoadingPanContinue(true);
+    setError("");
+    try {
+      const res = await tdsApi.submitTracesSessionCaptcha(targetSessionId, panCaptchaInput.trim(), {
+        password: String(panCheckPassword || ""),
+        autoLogin: true,
+      });
+      applyTracesSessionState(res || {});
+      const nextState = String(res?.state || "").toLowerCase();
+      if (res?.success || nextState === "authenticated_session_ready") {
+        setPanAuthStage("authenticated");
+        setPanCaptchaInput("");
+        captchaAutoSubmitKeyRef.current = "";
+        setToast(
+          String(
+            res?.message
+              || `Logged in successfully. TRACES session is active for ${panCheckTargetRows.length || 0} selected PAN(s). Continue PAN verification.`,
+          ),
+        );
+      } else {
+        const nextCaptchaImage = String(res?.captchaImage || "");
+        if (nextCaptchaImage) setPanCaptchaImage(nextCaptchaImage);
+        setPanCaptchaInput("");
+        captchaAutoSubmitKeyRef.current = "";
+        setPanAuthStage("captcha");
+        if (nextState === "captcha_invalid") {
+          setError("Invalid CAPTCHA. A new CAPTCHA has been loaded. Please try again.");
+          if (!nextCaptchaImage) {
+            await refreshTracesCaptcha({ silent: true });
+          }
+          return;
+        }
+        setError(String(res?.message || "Authentication did not complete. Please retry CAPTCHA."));
+      }
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e?.message || "Unable to continue TRACES authentication");
+    } finally {
+      setLoadingPanContinue(false);
+    }
+  }
+
+  async function refreshTracesCaptcha(options?: { silent?: boolean }) {
+    const targetSessionId = String(tracesSessionId || "").trim();
+    if (!targetSessionId) return;
+    setLoadingPanRefreshCaptcha(true);
+    setPanCaptchaImage("");
+    if (!options?.silent) {
+      setError("");
+    }
+    try {
+      const res = await tdsApi.refreshTracesSessionCaptcha(targetSessionId);
+      applyTracesSessionState(res || {});
+      const nextCaptchaImage = String(res?.captchaImage || "");
+      setPanCaptchaImage(nextCaptchaImage);
+      if (!nextCaptchaImage && !options?.silent) {
+        setError("Refresh was clicked in TRACES portal, but captcha image is still loading. Click Refresh CAPTCHA again.");
+      }
+      setPanCaptchaInput("");
+      captchaAutoSubmitKeyRef.current = "";
+      setPanAuthStage("captcha");
+      if (!options?.silent) {
+        setToast(String(res?.message || "CAPTCHA refreshed."));
+      }
+    } catch (e: any) {
+      if (!options?.silent) {
+        setError(e?.response?.data?.detail || e?.message || "Unable to refresh CAPTCHA");
+      }
+    } finally {
+      setLoadingPanRefreshCaptcha(false);
+    }
+  }
+
+  async function refreshTracesSessionStatus(targetSessionId = tracesSessionId) {
+    const sessionId = String(targetSessionId || "").trim();
+    if (!sessionId) return;
+    try {
+      const res = await tdsApi.getTracesSessionStatus(sessionId);
+      applyTracesSessionState(res || {});
+      const nextCaptchaImage = String(res?.captchaImage || "");
+      if (nextCaptchaImage) {
+        setPanCaptchaImage(nextCaptchaImage);
+      }
+      const nextState = String(res?.state || "").toLowerCase();
+      if (nextState === "authenticated_session_ready") {
+        setPanAuthStage("authenticated");
+        return;
+      }
+      const nextSessionId = String(res?.sessionId || res?.session_id || sessionId).trim();
+      if (nextSessionId && nextState !== "invalid_credentials" && nextState !== "permission_denied" && nextState !== "stopped") {
+        setPanAuthStage("captcha");
+      }
+    } catch (e: any) {
+      const detail = String(e?.response?.data?.detail || e?.message || "");
+      if (detail.toLowerCase().includes("not found")) {
+        resetTracesSessionState();
+        return;
+      }
+      setError(detail || "Unable to fetch TRACES session status");
+    }
   }
 
   async function downloadTemplate() {
@@ -2966,13 +4200,67 @@ function DeducteeManagementPanel() {
   useEffect(() => {
     if (uploadPreviewPage !== uploadPreviewSafePage) setUploadPreviewPage(uploadPreviewSafePage);
   }, [uploadPreviewPage, uploadPreviewSafePage]);
+  useEffect(() => {
+    if (!showPanCheckModal) return;
+    if (!tracesSessionId) return;
+    if (isTerminalTracesState(tracesSessionState)) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      await refreshTracesSessionStatus(tracesSessionId);
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 800);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [showPanCheckModal, tracesSessionId, tracesSessionState]);
+  useEffect(() => {
+    if (!showPanCheckModal) return;
+    if (panAuthStage !== "captcha") return;
+    if (!TRACES_ENABLE_CAPTCHA_AUTO_SUBMIT) return;
+    if (!tracesSessionId.trim()) return;
+    if (loadingPanStart || loadingPanContinue || loadingPanRefreshCaptcha || loadingPanStop) return;
+
+    const captchaValue = String(panCaptchaInput || "").trim();
+    if (
+      captchaValue.length < TRACES_CAPTCHA_AUTO_SUBMIT_MIN_LENGTH
+      || captchaValue.length > TRACES_CAPTCHA_AUTO_SUBMIT_MAX_LENGTH
+    ) {
+      return;
+    }
+
+    const submissionKey = `${tracesSessionId.trim()}::${captchaValue}`;
+    if (captchaAutoSubmitKeyRef.current === submissionKey) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      captchaAutoSubmitKeyRef.current = submissionKey;
+      void continueTracesAuthentication();
+    }, 420);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    showPanCheckModal,
+    panAuthStage,
+    tracesSessionId,
+    panCaptchaInput,
+    loadingPanStart,
+    loadingPanContinue,
+    loadingPanRefreshCaptcha,
+    loadingPanStop,
+  ]);
 
   return (
     <div className="w-full max-w-none space-y-3">
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <h3 className="text-base font-semibold text-slate-900">Deductee Management</h3>
-          <span className="rounded-full border border-slate-300 px-3 py-1 text-xs text-slate-700">Entity: {entity.entityName} (ID: {entity.entityId || "-"})</span>
           <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-800">Unsaved changes: {unsavedCount}</span>
           <span className="rounded-full border border-sky-300 bg-sky-50 px-3 py-1 text-xs text-sky-800">Rows loaded: {gridRows.filter((x) => !x.marked_deleted).length}</span>
         </div>
@@ -2990,6 +4278,7 @@ function DeducteeManagementPanel() {
           />
           <Select value={draft.residentialStatus} onChange={(v) => setDraft((p) => ({ ...p, residentialStatus: v }))} placeholder="Residential Status" options={["Resident", "Non-Resident"]} />
           <Select value={draft.personStatus} onChange={(v) => setDraft((p) => ({ ...p, personStatus: v }))} placeholder="Person Status" options={["Individual", "Company", "HUF", "Firm", "AOP", "Trust", "BOI", "Local Authority", "Artificial Juridical Person", "Government"]} />
+          <Select value={draft.employee} onChange={(v) => setDraft((p) => ({ ...p, employee: v as "Yes" | "No" }))} placeholder="Employee" options={["No", "Yes"]} />
           <Select value={draft.panValidityStatus} onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))} placeholder="PAN Validity Status" options={["validated", "invalid", "pending"]} />
           <input aria-label="Last PAN Validation Date" type="date" value={draft.lastPanValidationDate} onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }} className={fieldBaseClasses()} />
         </div>
@@ -3005,7 +4294,14 @@ function DeducteeManagementPanel() {
           <button onClick={downloadTemplate} className="rounded-full border border-indigo-300 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-800 transition hover:bg-indigo-100">Download Template</button>
           <button onClick={() => { if (unsavedCount > 0 && !window.confirm("Discard unsaved changes and refresh from DB?")) return; loadFromDb(); }} className="rounded-full border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">Refresh</button>
           <button disabled={!unsavedCount || loading} onClick={openSaveSummary} className="rounded-full bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50">Save Records</button>
-          <button onClick={openPanCheckModal} disabled={Object.keys(selected).filter(k => selected[k]).length === 0 || loading} className="rounded-full border-2 border-purple-600 bg-gradient-to-r from-pink-500 via-purple-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-lg transition hover:from-pink-600 hover:via-purple-600 hover:to-indigo-600 focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-50 disabled:cursor-not-allowed">Check PAN Status</button>
+          <button
+            onClick={() => { void openPanCheckModal(); }}
+            disabled={Object.keys(selected).filter(k => selected[k]).length === 0 || loading}
+            className="rounded-full border-2 px-4 py-3 text-sm font-semibold shadow-lg transition hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:brightness-100"
+            style={{ backgroundColor: "#0B3B8C", borderColor: "#0B3B8C", color: "#FFFFFF" }}
+          >
+            Check PAN Status
+          </button>
           <button onClick={deleteSelectedRows} className="rounded-full border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800 transition hover:bg-rose-100">Delete Selected</button>
         </div>
       </div>
@@ -3020,7 +4316,7 @@ function DeducteeManagementPanel() {
           <select value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="asc">Asc</option><option value="desc">Desc</option></select>
         </div>
         <div className="max-h-[66vh] overflow-auto rounded-xl border border-slate-200">
-          <table className="min-w-[1720px] text-xs">
+          <table className="min-w-[1840px] text-xs">
             <thead>
               <tr className="sticky top-0 z-10 bg-slate-50 text-left text-slate-600">
                 <th className="px-2 py-2">
@@ -3039,6 +4335,7 @@ function DeducteeManagementPanel() {
                 <th className="px-2 py-2">PAN</th>
                 <th className="px-2 py-2">Residential</th>
                 <th className="px-2 py-2">Person</th>
+                <th className="px-2 py-2">Employee</th>
                 <th className="px-2 py-2">PAN Validity</th>
                 <th className="px-2 py-2">Validation Date</th>
                 <th className="px-2 py-2">Source</th>
@@ -3079,6 +4376,12 @@ function DeducteeManagementPanel() {
                         <option>Government</option>
                       </select>
                     </td>
+                    <td className="px-2 py-2">
+                      <select value={isEditing ? draftValues.employee : row.employee} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { employee: e.target.value as "Yes" | "No" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700">
+                        <option>No</option>
+                        <option>Yes</option>
+                      </select>
+                    </td>
                     <td className="px-2 py-2"><select value={isEditing ? draftValues.pan_validity_status : row.pan_validity_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan_validity_status: e.target.value as "validated" | "invalid" | "pending" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select></td>
                     <td className="px-2 py-2"><input type="date" value={isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || ""} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { last_pan_validation_date: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
                     <td className="px-2 py-2">
@@ -3113,7 +4416,7 @@ function DeducteeManagementPanel() {
                   </tr>
                 );
               })}
-              {!pageRows.length ? <tr><td colSpan={14} className="px-2 py-4 text-center text-slate-500">No rows</td></tr> : null}
+              {!pageRows.length ? <tr><td colSpan={15} className="px-2 py-4 text-center text-slate-500">No rows</td></tr> : null}
             </tbody>
           </table>
         </div>
@@ -3170,7 +4473,7 @@ function DeducteeManagementPanel() {
           </div>
 
           <div className="mt-3 max-h-[50vh] overflow-auto rounded-xl border border-slate-200">
-            <table className="min-w-[1250px] text-xs">
+            <table className="min-w-[1360px] text-xs">
               <thead className="sticky top-0 z-10 bg-slate-50 text-left text-slate-600">
                 <tr>
                   <th className="px-2 py-2">Row</th>
@@ -3179,6 +4482,7 @@ function DeducteeManagementPanel() {
                   <th className="px-2 py-2">PAN</th>
                   <th className="px-2 py-2">Residential</th>
                   <th className="px-2 py-2">Person</th>
+                  <th className="px-2 py-2">Employee</th>
                   <th className="px-2 py-2">PAN Validity</th>
                   <th className="px-2 py-2">Validation Date</th>
                   <th className="px-2 py-2">Error</th>
@@ -3197,6 +4501,7 @@ function DeducteeManagementPanel() {
                     <td className="px-2 py-2 text-slate-700">{row.pan || "-"}</td>
                     <td className="px-2 py-2 text-slate-700">{row.residentialStatus || "-"}</td>
                     <td className="px-2 py-2 text-slate-700">{row.personStatus || "-"}</td>
+                    <td className="px-2 py-2 text-slate-700">{row.employee || "-"}</td>
                     <td className="px-2 py-2 text-slate-700">{row.panValidityStatus || "-"}</td>
                     <td className="px-2 py-2 text-slate-700">{row.lastPanValidationDate || "-"}</td>
                     <td className="px-2 py-2 text-rose-700">{row.errorText || "-"}</td>
@@ -3204,7 +4509,7 @@ function DeducteeManagementPanel() {
                 ))}
                 {!uploadPreviewPageRows.length ? (
                   <tr>
-                    <td colSpan={9} className="px-2 py-4 text-center text-slate-500">No upload preview rows match current filters.</td>
+                    <td colSpan={10} className="px-2 py-4 text-center text-slate-500">No upload preview rows match current filters.</td>
                   </tr>
                 ) : null}
               </tbody>
@@ -3404,78 +4709,184 @@ function DeducteeManagementPanel() {
 
       {showPanCheckModal && typeof document !== "undefined"
         ? createPortal(
-            <div className="fixed inset-0 z-[100] flex items-start justify-center bg-black/50 p-4">
-              <div className="mt-20 w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
-                <div className="border-b border-slate-200 bg-gradient-to-r from-blue-50 to-indigo-50 px-6 py-4">
-                  <h3 className="text-lg font-semibold text-slate-900">Check PAN Status</h3>
-                  <p className="mt-1 text-xs text-slate-600">Enter credentials to verify PAN on TRACES portal</p>
+            <div className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/50 p-4 sm:p-6">
+              <div className="mt-6 w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-2xl sm:mt-10">
+                <div className="border-b border-slate-200 bg-gradient-to-r from-blue-50 to-cyan-50 px-5 py-4 sm:px-6">
+                  <h3 className="text-lg font-semibold text-slate-900">Enter TRACES CAPTCHA</h3>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Controlled TRACES login is active. Enter CAPTCHA and click Login to auto-fill portal fields and sign in.
+                  </p>
                 </div>
 
-                <div className="space-y-4 p-6">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">User ID (TAN)</label>
-                    <input
-                      type="text"
-                      value={deductorTan}
-                      disabled
-                      className="w-full rounded-lg border border-slate-300 bg-slate-100 px-4 py-2.5 text-sm text-slate-700 cursor-not-allowed"
-                      placeholder="TAN from Deductor Master"
-                    />
-                    {!deductorTan && (
-                      <p className="mt-1 text-xs text-rose-600">TAN not found. Please configure deductor details first.</p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700">Password *</label>
-                    <input
-                      type="password"
-                      value={panCheckPassword}
-                      onChange={(e) => setPanCheckPassword(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") captureCaptchaScreenshot(); }}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                      placeholder="Enter TRACES portal password"
-                      autoFocus
-                    />
-                  </div>
-
-                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
-                    <p className="text-xs text-blue-800">
-                      <span className="font-semibold">Instructions:</span> Click "Check" to open the TRACES portal. On the login page, locate the <span className="font-semibold">"Verification Code"</span> section (captcha area). The system will attempt to capture this area automatically. If automatic capture fails, please manually screenshot the area from the "Verification Code" label down to the text input box.
-                    </p>
-                  </div>
-
-                  {captchaScreenshot && (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                      <p className="mb-2 text-xs font-semibold text-emerald-800">Captcha Screenshot Captured</p>
-                      <img src={captchaScreenshot} alt="Captcha" className="w-full rounded border border-emerald-300" />
+                <div className="space-y-4 p-5 sm:p-6">
+                  {error ? (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      {typeof error === "string" ? error : JSON.stringify(error)}
                     </div>
-                  )}
+                  ) : null}
+                  {toast ? (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                      {toast}
+                    </div>
+                  ) : null}
+
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-xs font-semibold text-amber-900">CAPTCHA Preview</p>
+                    <div className="mt-2 flex min-h-20 items-center justify-center rounded-lg border border-amber-200 bg-white px-2 py-2">
+                      {panCaptchaImage ? (
+                        <img src={panCaptchaImage} alt="TRACES captcha" className="h-16 rounded" />
+                      ) : (
+                        <p className="text-xs text-amber-700">
+                          {loadingPanStart ? "Opening TRACES and capturing CAPTCHA..." : "Loading CAPTCHA image..."}
+                        </p>
+                      )}
+                    </div>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto]">
+                      <input
+                        value={panCaptchaInput}
+                        onChange={(e) => setPanCaptchaInput(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && panAuthStage === "captcha") void continueTracesAuthentication(); }}
+                        disabled={panAuthStage !== "captcha" || loadingPanContinue}
+                        placeholder="Enter CAPTCHA (auto-login)"
+                        className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => { void refreshTracesCaptcha(); }}
+                        disabled={loadingPanRefreshCaptcha || panAuthStage === "authenticated" || !tracesSessionId}
+                        className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {loadingPanRefreshCaptcha ? "Refreshing..." : "Refresh CAPTCHA"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">User ID (TAN)</label>
+                      <input
+                        type="text"
+                        value={deductorTan}
+                        onChange={(e) => setDeductorTan(e.target.value.toUpperCase())}
+                        disabled={loadingPanStart || loadingPanContinue || loadingPanStop}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        placeholder="TRACES User ID from deductor TAN"
+                        autoFocus
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
+                      <input
+                        type="password"
+                        value={panCheckPassword}
+                        onChange={(e) => setPanCheckPassword(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && panAuthStage === "credentials") void startTracesAuthentication(); }}
+                        disabled={loadingPanStart || loadingPanContinue || loadingPanStop}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                        placeholder="Used for TRACES auto-fill and login"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+                    Expected flow: Open TRACES portal, enter password and CAPTCHA here, click Login below, and system auto-fills User ID/password/CAPTCHA then submits Login in portal.
+                    {panCheckTargetRows.length ? (
+                      <span className="ml-1 font-semibold">Selected PAN rows: {panCheckTargetRows.length}</span>
+                    ) : null}
+                  </div>
+
+                  {tracesSessionId ? (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tracesStateBadgeClasses(tracesSessionState)}`}>
+                          {formatTracesState(tracesSessionState)}
+                        </span>
+                        <span className="text-[11px] text-slate-500">Updated: {formatDateTime(tracesSessionUpdatedAt)}</span>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-700">{tracesSessionMessage || "TRACES session started."}</p>
+                      {tracesSessionUrl ? (
+                        <p className="mt-1 break-all text-[11px] text-slate-500">{tracesSessionUrl}</p>
+                      ) : null}
+                      {tracesSessionBuild ? (
+                        <p className="mt-1 text-[11px] text-slate-500">Backend build: {tracesSessionBuild}</p>
+                      ) : null}
+                      {tracesSessionEvents.length ? (
+                        <div className="mt-2 max-h-32 overflow-auto rounded border border-slate-200 bg-white p-2">
+                          {tracesSessionEvents.slice(-6).map((ev, index) => (
+                            <div key={`${ev.at || "evt"}-${index}`} className="mb-1 border-b border-slate-100 pb-1 text-[11px] text-slate-700 last:mb-0 last:border-b-0 last:pb-0">
+                              <div className="font-semibold text-slate-800">
+                                {formatDateTime(ev.at || "")} - {formatTracesState(ev.state)}
+                              </div>
+                              <div>{ev.message || "-"}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => { void refreshTracesSessionStatus(); }}
+                          disabled={!tracesSessionId}
+                          className="rounded-lg border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Refresh Status
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { void stopTracesSession(); }}
+                          disabled={loadingPanStop || !tracesSessionId}
+                          className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {loadingPanStop ? "Stopping..." : "Stop Session"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {panAuthStage === "authenticated" ? (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                      TRACES login successful. Session is active and ready for PAN status verification.
+                    </div>
+                  ) : null}
                 </div>
 
-                <div className="flex gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:px-6">
                   <button
-                    onClick={closePanCheckModal}
-                    className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                    onClick={() => { void closePanCheckModal(); }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 sm:w-auto sm:min-w-[120px]"
                   >
                     Cancel
                   </button>
-                  {captchaScreenshot ? (
-                    <button
-                      onClick={() => downloadCaptchaScreenshot()}
-                      className="flex-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:from-emerald-600 hover:to-teal-600"
-                    >
-                      Download Screenshot
-                    </button>
-                  ) : (
                   <button
-                      onClick={captureCaptchaScreenshot}
-                      disabled={!deductorTan || !panCheckPassword.trim() || loadingCaptcha}
-                      className="flex-1 rounded-lg border-2 border-blue-600 bg-gradient-to-r from-cyan-500 via-blue-500 to-purple-500 px-4 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-cyan-600 hover:via-blue-600 hover:to-purple-600 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {loadingCaptcha ? "Capturing..." : "Check"}
-                    </button>
-                  )}
+                    onClick={() => {
+                      if (panAuthStage === "captcha") {
+                        void continueTracesAuthentication();
+                        return;
+                      }
+                      if (panAuthStage === "credentials") {
+                        void startTracesAuthentication();
+                      }
+                    }}
+                    disabled={
+                      panAuthStage === "authenticated"
+                      || loadingPanStart
+                      || loadingPanContinue
+                      || loadingPanStop
+                      || loadingPanRefreshCaptcha
+                      || (panAuthStage === "credentials" && !deductorTan.trim())
+                      || (panAuthStage === "captcha" && !String(panCheckPassword || "").trim())
+                      || (panAuthStage === "captcha" && !panCaptchaInput.trim())
+                    }
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border-2 border-blue-600 bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-cyan-600 hover:to-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:flex-1"
+                  >
+                    {loadingPanContinue ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/80 border-t-transparent" /> : null}
+                    {panAuthStage === "authenticated"
+                      ? "Logged In"
+                      : panAuthStage === "captcha"
+                        ? (loadingPanContinue ? "Logging In..." : "Login")
+                        : (loadingPanStart ? "Opening TRACES..." : "Open TRACES")}
+                  </button>
                 </div>
               </div>
             </div>,
@@ -3653,7 +5064,7 @@ function ChangeLogPanel({ entityId }: { entityId: number }) {
         </span>
       </div>
 
-      {error ? <div className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{error}</div> : null}
+      {error ? <div className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
 
       <div className="grid gap-2 md:grid-cols-8">
         <input
@@ -3850,3 +5261,4 @@ function Tag({ label, tone }: { label: string; tone: "emerald" | "indigo" | "vio
   };
   return <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${toneMap[tone]}`}>{label}</span>;
 }
+

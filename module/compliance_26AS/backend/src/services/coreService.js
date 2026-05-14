@@ -35,6 +35,49 @@ function assessmentYearFromFY(financialYear) {
   return `${ayStart}-${String((ayStart + 1) % 100).padStart(2, '0')}`;
 }
 
+function normalizeFinancialYear(value) {
+  const text = String(value || '').trim();
+  const fullMatch = text.match(/^(\d{4})-(\d{4})$/);
+  if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
+  const shortMatch = text.match(/^(\d{4})-(\d{2})$/);
+  if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
+  return '';
+}
+
+function resolveClientYearScope(clientId, clientYearId) {
+  const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(clientYearId || ''));
+  const scopedClientId = String(clientId || selectedYear?.clientId || '');
+  const scopedFinancialYear = normalizeFinancialYear(selectedYear?.financialYear || '');
+  const yearIds = new Set();
+  if (clientYearId) yearIds.add(String(clientYearId));
+  if (scopedClientId && scopedFinancialYear) {
+    db.clientYears.forEach((row) => {
+      if (String(row.clientId || '') !== scopedClientId) return;
+      if (normalizeFinancialYear(row.financialYear) !== scopedFinancialYear) return;
+      yearIds.add(String(row.id || ''));
+    });
+  }
+  return {
+    scopedClientId,
+    scopedFinancialYear,
+    yearIds,
+    hasClientYearFilter: Boolean(clientYearId)
+  };
+}
+
+function inClientYearScope(scope, row) {
+  const rowClientId = String(row.clientId || row.client_id || '');
+  if (scope.scopedClientId && rowClientId !== scope.scopedClientId) return false;
+  if (!scope.hasClientYearFilter) return true;
+
+  const rowClientYearId = String(row.clientYearId || row.client_year_id || '');
+  if (rowClientYearId && scope.yearIds.has(rowClientYearId)) return true;
+
+  const rowFinancialYear = normalizeFinancialYear(row.financialYear || row.financial_year || '');
+  if (scope.scopedFinancialYear && rowFinancialYear && rowFinancialYear === scope.scopedFinancialYear) return true;
+  return false;
+}
+
 function parseForm26ASRawText(rawText) {
   const lines = String(rawText || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   if (!lines.length) return [];
@@ -60,24 +103,38 @@ function parseForm26ASRawText(rawText) {
 }
 
 function getReconciliationSets(clientId, clientYearId, config) {
-  const byScope = (item) => {
-    const sameClient = String(item.clientId || '') === String(clientId || '');
-    if (!clientYearId) return sameClient;
-    return sameClient && String(item.clientYearId || '') === String(clientYearId || '');
-  };
+  const scope = resolveClientYearScope(clientId, clientYearId);
 
   const set26Modern = db.form26ASData.filter((x) => {
-    const sameClient = String(x.client_id || x.clientId || '') === String(clientId || '');
-    if (!clientYearId) return sameClient;
-    return sameClient && String(x.client_year_id || x.clientYearId || '') === String(clientYearId || '');
+    return inClientYearScope(scope, {
+      clientId: x.client_id || x.clientId,
+      clientYearId: x.client_year_id || x.clientYearId,
+      financialYear: x.financial_year || x.financialYear
+    });
   }).map((row) => normalize26ASForMatch(row, config));
 
   const setBooksModern = db.booksDataEntries
-    .filter((x) => byScope({ clientId: x.clientId, clientYearId: x.clientYearId }))
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financial_year || x.financialYear
+    }))
     .map((row) => normalizeBooksForMatch(row, config));
 
-  const set26Legacy = db.form26asRecords.filter((x) => byScope(x)).map((row) => normalize26ASForMatch(row, config));
-  const setBooksLegacy = db.booksRecords.filter((x) => byScope(x)).map((row) => normalizeBooksForMatch(row, config));
+  const set26Legacy = db.form26asRecords
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financialYear || x.financial_year
+    }))
+    .map((row) => normalize26ASForMatch(row, config));
+  const setBooksLegacy = db.booksRecords
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financialYear || x.financial_year
+    }))
+    .map((row) => normalizeBooksForMatch(row, config));
 
   const set26 = set26Modern.length ? set26Modern : set26Legacy;
   const setBooks = setBooksModern.length ? setBooksModern : setBooksLegacy;
@@ -139,7 +196,23 @@ export const service = {
     return found;
   },
   addYear: (input, actorId = 'system') => {
-    const year = createEntity({ locked: false, ...input });
+    const clientId = String(input.clientId || '');
+    const financialYear = normalizeFinancialYear(input.financialYear || input.financial_year) || String(input.financialYear || input.financial_year || '');
+    const assessmentYear = String(input.assessmentYear || input.assessment_year || assessmentYearFromFY(financialYear) || '');
+    const existing = db.clientYears.find((row) =>
+      String(row.clientId || '') === clientId
+        && normalizeFinancialYear(row.financialYear) === normalizeFinancialYear(financialYear)
+    );
+    if (existing) {
+      return existing;
+    }
+    const year = createEntity({
+      locked: false,
+      ...input,
+      clientId,
+      financialYear,
+      assessmentYear
+    });
     db.clientYears.push(year);
     pushAudit(actorId, 'ADD_YEAR', 'ClientYear', year.id, null, year);
     return year;
@@ -651,9 +724,23 @@ export const service = {
     return item;
   },
   listReconciliationRuns: ({ clientId, clientYearId } = {}) => {
+    const scope = resolveClientYearScope(clientId, clientYearId);
+    const hasYearFilter = Boolean(clientYearId);
+    const runYearIdToFinancialYear = new Map();
+    if (hasYearFilter) {
+      db.clientYears.forEach((row) => {
+        runYearIdToFinancialYear.set(String(row.id || ''), normalizeFinancialYear(row.financialYear));
+      });
+    }
     return [...db.reconciliationRuns]
-      .filter((run) => !clientId || String(run.clientId || '') === String(clientId))
-      .filter((run) => !clientYearId || String(run.clientYearId || '') === String(clientYearId))
+      .filter((run) => !scope.scopedClientId || String(run.clientId || '') === scope.scopedClientId)
+      .filter((run) => {
+        if (!hasYearFilter) return true;
+        const runClientYearId = String(run.clientYearId || '');
+        if (scope.yearIds.has(runClientYearId)) return true;
+        const runFinancialYear = runYearIdToFinancialYear.get(runClientYearId) || '';
+        return Boolean(scope.scopedFinancialYear && runFinancialYear === scope.scopedFinancialYear);
+      })
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   },
   getReconciliationResults: (runId) => {

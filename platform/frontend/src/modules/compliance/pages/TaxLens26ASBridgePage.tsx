@@ -12,6 +12,12 @@ type Company = {
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
+const TAXLENS_ENTITY_CHANGED_EVENT = "taxlens-entity-changed";
+const TAXLENS_26AS_API_BASE =
+  ((import.meta as any).env?.VITE_26AS_API_BASE_URL as string | undefined)?.trim() || "/api/compliance_26as";
+
+(globalThis as any).__TAXLENS_26AS_API__ = TAXLENS_26AS_API_BASE;
 
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -45,12 +51,19 @@ export default function TaxLens26ASBridgePage() {
   useEffect(() => {
     let mounted = true;
 
+    function publishEntityContext(id: number | null, name: string | null) {
+      (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id, name };
+      if (name) localStorage.setItem(SELECTED_COMPANY_NAME_KEY, name);
+      else localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
+      window.dispatchEvent(new CustomEvent(TAXLENS_ENTITY_CHANGED_EVENT, { detail: { id, name } }));
+    }
+
     async function syncEntityContext() {
       const selectedId = getSelectedCompanyId();
       setEntityId(selectedId);
       if (!selectedId) {
         setEntityName("No Entity Selected");
-        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: null, name: null };
+        publishEntityContext(null, null);
         return;
       }
 
@@ -60,11 +73,12 @@ export default function TaxLens26ASBridgePage() {
         const company = (response.data || []).find((item) => item.id === selectedId);
         const nextName = company?.display_name || company?.tally_company_name || `Entity #${selectedId}`;
         setEntityName(nextName);
-        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: selectedId, name: nextName };
+        publishEntityContext(selectedId, nextName);
       } catch {
         if (!mounted) return;
-        setEntityName(`Entity #${selectedId}`);
-        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: selectedId, name: `Entity #${selectedId}` };
+        const fallbackName = `Entity #${selectedId}`;
+        setEntityName(fallbackName);
+        publishEntityContext(selectedId, fallbackName);
       }
     }
 

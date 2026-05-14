@@ -523,7 +523,13 @@ export const form26asZipService = {
     });
     db.form26ASImportBatch = db.form26ASImportBatch.filter((x) => x.import_batch_id !== importBatchId);
     db.form26ASImportBatch.push(batch);
-    db.form26ASDocument.push(createEntity({ import_batch_id: importBatchId, source_file_name: file.originalname, extracted_file_name: selected, raw_text: rawText }));
+    db.form26ASDocument.push(createEntity({
+      import_batch_id: importBatchId,
+      source_file_name: file.originalname,
+      extracted_file_name: selected,
+      raw_text: rawText,
+      parsed_json: parsed
+    }));
     pushAudit(actorId, 'FORM26AS_FILE_PARSED', 'Form26ASImportBatch', importBatchId, null, { records: parsed.summary.reduce((count, part) => count + part.record_count, 0) });
     return { import_batch_id: importBatchId, header: parsed.header, candidates, selected_file: selected, parts: parsed.parts, summary: parsed.summary, preview_rows: [...parsed.normalized.tds, ...parsed.normalized.tcs, ...parsed.normalized.defaults] };
   },
@@ -547,7 +553,8 @@ export const form26asZipService = {
     if (assessment_year !== undefined) batch.assessment_year = assessment_year;
     const docs = db.form26ASDocument.find((x) => x.import_batch_id === import_batch_id);
     if (!docs) throw new Error('Parsed document not found');
-    const parsed = parse26AS(docs.raw_text);
+    const parsed = docs.parsed_json || parse26AS(docs.raw_text);
+    if (!docs.parsed_json) docs.parsed_json = parsed;
     db.form26ASPart = db.form26ASPart.filter((part) => part.import_batch_id !== import_batch_id);
     db.form26ASTable = db.form26ASTable.filter((table) => table.import_batch_id !== import_batch_id);
     db.form26ASRow = db.form26ASRow.filter((row) => row.import_batch_id !== import_batch_id);
@@ -584,10 +591,36 @@ export const form26asZipService = {
         });
       }
     }
+    const inScope = (record) =>
+      String(record.pan || '') === String(batch.pan || '')
+      && String(record.financial_year || '') === String(batch.financial_year || '');
     const existingKeys = new Set(
-      [...db.form26ASData, ...db.form26ASTCSData].map((record) => duplicateKey({
-        tan: record.tan, section_code: record.section_code, transaction_date: record.transaction_date, amount: record.amount_paid_or_credited || record.amount_paid_or_debited, tax_value: record.tds_deducted ?? record.tax_collected, booking_date: record.booking_date
-      }, batch))
+      [
+        ...db.form26ASData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: record.section_code,
+          transaction_date: record.transaction_date,
+          amount: record.amount_paid_or_credited || record.amount_paid_or_debited,
+          tax_value: record.tds_deducted ?? record.tax_collected,
+          booking_date: record.booking_date
+        }, batch)),
+        ...db.form26ASTCSData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: record.section_code,
+          transaction_date: record.transaction_date,
+          amount: record.amount_paid_or_credited || record.amount_paid_or_debited,
+          tax_value: record.tds_deducted ?? record.tax_collected,
+          booking_date: record.booking_date
+        }, batch)),
+        ...db.form26ASDefaultData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: '',
+          transaction_date: '',
+          amount: record.short_payment,
+          tax_value: record.short_deduction_or_collection,
+          booking_date: ''
+        }, batch))
+      ]
     );
     const normalizedRows = [
       ...parsed.normalized.tds.map((row) => ({ ...row, part: 'PART-I', amount: row.amount_paid_or_credited, tax_value: row.tds_deducted, booking_date: row.booking_date })),
@@ -596,12 +629,12 @@ export const form26asZipService = {
     ];
     const duplicates = normalizedRows.filter((row) => existingKeys.has(duplicateKey(row, batch)));
     if (duplicates.length && !duplicate_action) {
-      return { duplicate_warning: true, duplicate_count: duplicates.length, options: ['skip', 'replace', 'new_version'] };
+      return { duplicate_warning: true, duplicate_count: duplicates.length, options: ['skip', 'overwrite_all', 'append', 'replace', 'new_version'] };
     }
-    if (duplicate_action === 'replace') {
-      db.form26ASData = db.form26ASData.filter((x) => x.import_batch_id !== import_batch_id);
-      db.form26ASTCSData = db.form26ASTCSData.filter((x) => x.import_batch_id !== import_batch_id);
-      db.form26ASDefaultData = db.form26ASDefaultData.filter((x) => x.import_batch_id !== import_batch_id);
+    if (duplicate_action === 'replace' || duplicate_action === 'overwrite_all') {
+      db.form26ASData = db.form26ASData.filter((x) => !inScope(x));
+      db.form26ASTCSData = db.form26ASTCSData.filter((x) => !inScope(x));
+      db.form26ASDefaultData = db.form26ASDefaultData.filter((x) => !inScope(x));
     }
     let skipSet = new Set();
     if (duplicate_action === 'skip') {
@@ -641,6 +674,8 @@ export const form26asZipService = {
     if (!batch) throw new Error('Import batch not found');
     const doc = db.form26ASDocument.find((x) => x.import_batch_id === import_batch_id);
     if (!doc) throw new Error('Document not found');
-    return parse26AS(doc.raw_text);
+    const parsed = doc.parsed_json || parse26AS(doc.raw_text);
+    if (!doc.parsed_json) doc.parsed_json = parsed;
+    return parsed;
   }
 };

@@ -45,7 +45,8 @@ import {
 } from "./modules/compliance/pages/GstPages";
 import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
 import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
-import { CustomerMasterPage, VendorMasterPage } from "./modules/compliance/pages/MasterPages";
+import { VendorMasterPage } from "./modules/compliance/pages/MasterPages";
+import { CustomerMasterPage } from "./modules/compliance/pages/CustomerMasterPage";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -78,6 +79,16 @@ import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
 import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
+import BuilderToPortalModuleLayout from "./modules/builder-to-portal/BuilderToPortalModuleLayout";
+import BuilderDashboardPage from "./modules/builder-to-portal/pages/BuilderDashboardPage";
+import PortalSetupPage from "./modules/builder-to-portal/pages/PortalSetupPage";
+import SelectorBuilderPage from "./modules/builder-to-portal/pages/SelectorBuilderPage";
+import WorkflowBuilderPage from "./modules/builder-to-portal/pages/WorkflowBuilderPage";
+import TestRunPage from "./modules/builder-to-portal/pages/TestRunPage";
+import SessionsPage from "./modules/builder-to-portal/pages/SessionsPage";
+import ExecutionHistoryPage from "./modules/builder-to-portal/pages/ExecutionHistoryPage";
+import DownloadsPage from "./modules/builder-to-portal/pages/DownloadsPage";
+import BuilderSettingsPage from "./modules/builder-to-portal/pages/BuilderSettingsPage";
 
 function ProtectedRoute({
   children,
@@ -370,6 +381,26 @@ function AppRoutes() {
         <Route path="masters/provisions/import-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/export-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/upload-batch" element={<TrackerProvisionsPage />} />
+      </Route>
+
+      <Route
+        path="/module/builder-to-portal"
+        element={
+          <ProtectedRoute>
+            <BuilderToPortalModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="dashboard" replace />} />
+        <Route path="dashboard" element={<BuilderDashboardPage />} />
+        <Route path="portals" element={<PortalSetupPage />} />
+        <Route path="selectors" element={<SelectorBuilderPage />} />
+        <Route path="workflows" element={<WorkflowBuilderPage />} />
+        <Route path="test-run" element={<TestRunPage />} />
+        <Route path="sessions" element={<SessionsPage />} />
+        <Route path="execution-history" element={<ExecutionHistoryPage />} />
+        <Route path="downloads" element={<DownloadsPage />} />
+        <Route path="settings" element={<BuilderSettingsPage />} />
       </Route>
 
       <Route

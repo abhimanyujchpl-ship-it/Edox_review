@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
+import { formatInr } from "../lib/currency";
 
 type ChallanRow = {
   challan: string;
@@ -191,9 +192,9 @@ export default function ChallanManagementPage() {
         {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
 
         <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-3"><p className="text-xs text-cyan-700">Total Challan Amount</p><p className="text-lg font-semibold text-cyan-900">{summary?.total_challan_amount || 0}</p></div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Utilized Amount</p><p className="text-lg font-semibold text-emerald-900">{summary?.utilized_amount || 0}</p></div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs text-amber-700">Balance Amount</p><p className="text-lg font-semibold text-amber-900">{summary?.balance_amount || 0}</p></div>
+          <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-3"><p className="text-xs text-cyan-700">Total Challan Amount</p><p className="text-lg font-semibold text-cyan-900">{formatInr(summary?.total_challan_amount || 0)}</p></div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3"><p className="text-xs text-emerald-700">Utilized Amount</p><p className="text-lg font-semibold text-emerald-900">{formatInr(summary?.utilized_amount || 0)}</p></div>
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs text-amber-700">Balance Amount</p><p className="text-lg font-semibold text-amber-900">{formatInr(summary?.balance_amount || 0)}</p></div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs text-slate-700">Unutilized Challans</p><p className="text-lg font-semibold text-slate-900">{summary?.unutilized_challans || 0}</p></div>
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-3"><p className="text-xs text-rose-700">Duplicate Challans</p><p className="text-lg font-semibold text-rose-900">{summary?.duplicate_challans || 0}</p></div>
         </div>
@@ -228,9 +229,9 @@ export default function ChallanManagementPage() {
                     <td className="px-2 py-2 font-medium">{row.challan_number}</td>
                     <td className="px-2 py-2">{row.bsr_code || "-"}</td>
                     <td className="px-2 py-2">{row.deposit_date || "-"}</td>
-                    <td className="px-2 py-2">{row.amount_paid}</td>
-                    <td className="px-2 py-2">{row.amount_utilized}</td>
-                    <td className="px-2 py-2">{row.balance_amount}</td>
+                    <td className="px-2 py-2">{formatInr(row.amount_paid)}</td>
+                    <td className="px-2 py-2">{formatInr(row.amount_utilized)}</td>
+                    <td className="px-2 py-2">{formatInr(row.balance_amount)}</td>
                     <td className="px-2 py-2">{row.source}</td>
                     <td className="px-2 py-2"><StatusPill label={row.status.replace(/_/g, " ")} tone={row.is_duplicate || row.excess_utilization ? "rose" : row.zero_utilization ? "amber" : "emerald"} /></td>
                   </tr>
@@ -277,7 +278,7 @@ export default function ChallanManagementPage() {
                   {mappingRows.map((row) => (
                     <tr key={row.transaction_key} className="border-t border-slate-100">
                       <td className="px-2 py-2"><input type="checkbox" checked={!!selectedTx[row.transaction_key]} onChange={(e) => setSelectedTx((prev) => ({ ...prev, [row.transaction_key]: e.target.checked }))} /></td>
-                      <td className="px-2 py-2">{row.transaction_key}</td><td className="px-2 py-2">{row.amount}</td><td className="px-2 py-2">{row.vendor || "-"}</td><td className="px-2 py-2">{row.section || "-"}</td><td className="px-2 py-2">{row.source || "-"}</td>
+                      <td className="px-2 py-2">{row.transaction_key}</td><td className="px-2 py-2">{formatInr(row.amount)}</td><td className="px-2 py-2">{row.vendor || "-"}</td><td className="px-2 py-2">{row.section || "-"}</td><td className="px-2 py-2">{row.source || "-"}</td>
                     </tr>
                   ))}
                   {!mappingRows.length ? <tr><td colSpan={6} className="px-2 py-5 text-center text-slate-500">No deduction mappings found for this challan.</td></tr> : null}

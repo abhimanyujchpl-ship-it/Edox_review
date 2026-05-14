@@ -13,6 +13,7 @@ import ReportsDashboardsPage from "./pages/ReportsDashboardsPage";
 import AdjustmentsCorrectionsPage from "./pages/AdjustmentsCorrectionsPage";
 import ValidationSystemControlsPage from "./pages/ValidationSystemControlsPage";
 import BuilderPage from "./pages/BuilderPage";
+import TdsFilingPage from "./pages/TdsFilingPage";
 import TdsErrorBoundary from "./components/TdsErrorBoundary";
 
 function TdsShell() {
@@ -41,6 +42,7 @@ export default function TdsModulePage() {
           <Route path="adjustments" element={<AdjustmentsCorrectionsPage />} />
           <Route path="system-controls" element={<ValidationSystemControlsPage />} />
           <Route path="builder" element={<BuilderPage />} />
+          <Route path="filing" element={<TdsFilingPage />} />
         </Route>
       </Routes>
     </TdsErrorBoundary>

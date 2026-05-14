@@ -2,6 +2,7 @@ import { useAsyncData } from "../lib/useAsyncData";
 import { tdsApi } from "../lib/api";
 import { PageCard, StatusPill } from "../components/Ui";
 import { Link } from "../../../../platform/frontend/node_modules/react-router-dom";
+import { formatInr } from "../lib/currency";
 
 export default function TdsLandingPage() {
   const { loading, error, data } = useAsyncData(() => tdsApi.landing(), []);
@@ -40,7 +41,7 @@ function Metric({ label, value }: { label: string; value: number }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
       <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
-      <p className="mt-1 text-lg font-bold text-slate-900">{value.toFixed(2)}</p>
+      <p className="mt-1 text-lg font-bold text-slate-900">{formatInr(value)}</p>
     </div>
   );
 }

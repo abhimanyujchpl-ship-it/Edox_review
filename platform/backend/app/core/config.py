@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5002/api"
     COMPLIANCE_GST_TIMEOUT_SECONDS: float = 120.0
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
+    COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3210/api/compliance_26as"
+    COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
 
     @property
     def allowed_origins_list(self) -> List[str]:

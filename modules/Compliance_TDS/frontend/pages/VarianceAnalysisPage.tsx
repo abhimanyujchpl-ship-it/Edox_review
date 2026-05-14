@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
+import { formatInr } from "../lib/currency";
 
-type ComparisonType = "books_vs_traces" | "traces_vs_applicable" | "books_vs_applicable";
+type ComparisonType = "books_vs_traces" | "traces_vs_applicable" | "books_vs_applicable" | "traces_vs_tds_working";
 
 export default function VarianceAnalysisPage() {
   const [loading, setLoading] = useState(false);
@@ -17,6 +18,7 @@ export default function VarianceAnalysisPage() {
   const [vendor, setVendor] = useState("");
   const [section, setSection] = useState("");
   const [challan, setChallan] = useState("");
+  const [financialYear, setFinancialYear] = useState("");
   const [varianceStatus, setVarianceStatus] = useState("");
   const [toleranceStatus, setToleranceStatus] = useState("");
   const [amountTolerance, setAmountTolerance] = useState("1");
@@ -29,6 +31,7 @@ export default function VarianceAnalysisPage() {
     try {
       const res = await tdsApi.varianceAnalysis({
         comparison_type: comparisonType,
+        financial_year: financialYear || undefined,
         pan: pan || undefined,
         vendor: vendor || undefined,
         section: section || undefined,
@@ -103,6 +106,7 @@ export default function VarianceAnalysisPage() {
     try {
       const res = await tdsApi.applyVarianceRoundOff({
         comparison_type: comparisonType,
+        financial_year: financialYear || undefined,
         amount_tolerance: Number(amountTolerance),
         percentage_tolerance: Number(percentageTolerance),
         round_off_limit: Number(roundOffLimit),
@@ -131,8 +135,10 @@ export default function VarianceAnalysisPage() {
           <button onClick={() => setComparisonType("books_vs_traces")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "books_vs_traces" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>Books vs TRACES</button>
           <button onClick={() => setComparisonType("traces_vs_applicable")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "traces_vs_applicable" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>TRACES vs Applicable TDS</button>
           <button onClick={() => setComparisonType("books_vs_applicable")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "books_vs_applicable" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>Books vs Applicable TDS</button>
+          <button onClick={() => setComparisonType("traces_vs_tds_working")} className={`rounded-lg px-3 py-2 text-xs ${comparisonType === "traces_vs_tds_working" ? "bg-slate-900 text-white" : "border border-slate-300 bg-white"}`}>TRACES vs TDS Working</button>
         </div>
         <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <input value={financialYear} onChange={(e) => setFinancialYear(e.target.value)} placeholder="FY/Tax Year (e.g. 2025-26)" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <input value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Vendor" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <input value={section} onChange={(e) => setSection(e.target.value)} placeholder="Section" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -149,10 +155,10 @@ export default function VarianceAnalysisPage() {
           <button disabled={busy || !previewRows.length} onClick={saveRoundOff} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 disabled:opacity-60">Save Round-Off Adjustments</button>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <Summary label="Total variance" value={summary.total_variance || 0} tone="amber" />
-          <Summary label="Acceptable variance" value={summary.acceptable_variance || 0} tone="emerald" />
+          <Summary label="Total variance" value={formatInr(summary.total_variance || 0)} tone="amber" />
+          <Summary label="Acceptable variance" value={formatInr(summary.acceptable_variance || 0)} tone="emerald" />
           <Summary label="Mismatches" value={summary.mismatches || 0} tone="rose" />
-          <Summary label="Round-off adjustments" value={summary.round_off_adjustments || 0} tone="slate" />
+          <Summary label="Round-off adjustments" value={formatInr(summary.round_off_adjustments || 0)} tone="slate" />
           <Summary label="Unresolved items" value={summary.unresolved_items || 0} tone="rose" />
         </div>
       </PageCard>
@@ -171,7 +177,7 @@ export default function VarianceAnalysisPage() {
                 <tbody>
                   {groupedRows.map((row: any) => (
                     <tr key={row.group_key} className="border-t border-slate-100 hover:bg-slate-50">
-                      <td className="px-2 py-2 font-medium">{row.group_key}</td><td className="px-2 py-2">{row.transactions}</td><td className="px-2 py-2">{Number(row.variance || 0).toFixed(2)}</td><td className="px-2 py-2">{Number(row.acceptable || 0).toFixed(2)}</td><td className="px-2 py-2">{row.mismatch}</td>
+                      <td className="px-2 py-2 font-medium">{row.group_key}</td><td className="px-2 py-2">{row.transactions}</td><td className="px-2 py-2">{formatInr(row.variance || 0)}</td><td className="px-2 py-2">{formatInr(row.acceptable || 0)}</td><td className="px-2 py-2">{row.mismatch}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -188,7 +194,7 @@ export default function VarianceAnalysisPage() {
                 <tbody>
                   {previewRows.map((row: any) => (
                     <tr key={row.transaction} className="border-t border-slate-100 bg-amber-50/40">
-                      <td className="px-2 py-2 font-medium">{row.transaction}</td><td className="px-2 py-2">{Number(row.existing_variance || 0).toFixed(2)}</td><td className="px-2 py-2">{Number(row.round_off_adjustment || 0).toFixed(2)}</td><td className="px-2 py-2">{Number(row.adjusted_variance || 0).toFixed(2)}</td>
+                      <td className="px-2 py-2 font-medium">{row.transaction}</td><td className="px-2 py-2">{formatInr(row.existing_variance || 0)}</td><td className="px-2 py-2">{formatInr(row.round_off_adjustment || 0)}</td><td className="px-2 py-2">{formatInr(row.adjusted_variance || 0)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -208,7 +214,7 @@ export default function VarianceAnalysisPage() {
                   {records.slice(0, 100).map((row: any) => (
                     <tr key={row.transaction} className={`border-t border-slate-100 transition ${row.variance_status === "acceptable_variance" ? "bg-emerald-50/40" : row.round_off_status === "suggested" ? "bg-amber-50/40" : "bg-rose-50/30"}`}>
                       <td className="px-2 py-2"><input type="radio" checked={selectedTx?.transaction === row.transaction} onChange={() => setSelectedTx(row)} /></td>
-                      <td className="px-2 py-2 font-medium">{row.transaction}</td><td className="px-2 py-2">{row.pan}</td><td className="px-2 py-2">{row.vendor}</td><td className="px-2 py-2">{row.section}</td><td className="px-2 py-2">{Number(row.variance_amount || 0).toFixed(2)} ({Number(row.variance_pct || 0).toFixed(2)}%)</td>
+                      <td className="px-2 py-2 font-medium">{row.transaction}</td><td className="px-2 py-2">{row.pan}</td><td className="px-2 py-2">{row.vendor}</td><td className="px-2 py-2">{row.section}</td><td className="px-2 py-2">{formatInr(row.variance_amount || 0)} ({Number(row.variance_pct || 0).toFixed(2)}%)</td>
                       <td className="px-2 py-2"><StatusPill label={String(row.tolerance_status || "").replace(/_/g, " ")} tone={row.tolerance_status === "within_tolerance" ? "emerald" : "rose"} /></td>
                       <td className="px-2 py-2"><StatusPill label={String(row.round_off_status || "none")} tone={row.round_off_status === "suggested" ? "amber" : "slate"} /></td>
                     </tr>
@@ -220,11 +226,11 @@ export default function VarianceAnalysisPage() {
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 <Detail label="Transaction" value={selectedTx.transaction} />
                 <Detail label="Comparison" value={selectedTx.comparison_type} />
-                <Detail label="Left amount" value={Number(selectedTx.left_amount || 0).toFixed(2)} />
-                <Detail label="Right amount" value={Number(selectedTx.right_amount || 0).toFixed(2)} />
+                <Detail label="Left amount" value={formatInr(selectedTx.left_amount || 0)} />
+                <Detail label="Right amount" value={formatInr(selectedTx.right_amount || 0)} />
                 <Detail label="Variance status" value={String(selectedTx.variance_status || "").replace(/_/g, " ")} />
                 <Detail label="Tolerance status" value={String(selectedTx.tolerance_status || "").replace(/_/g, " ")} />
-                <Detail label="Round-off suggestion" value={Number(selectedTx.round_off_suggestion || 0).toFixed(2)} />
+                <Detail label="Round-off suggestion" value={formatInr(selectedTx.round_off_suggestion || 0)} />
                 <Detail label="Unresolved" value={selectedTx.unresolved ? "Yes" : "No"} />
               </div>
             ) : null}

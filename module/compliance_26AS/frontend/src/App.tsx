@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card } from './components/Ui';
 import { screenRegistry } from './pages/screens';
+import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from './lib/currency';
 
 const modules = [
   'Tax Hub','Data Dock','Match Engine','Gap Finder','Tax Impact','Action Desk','Report Studio','Review Flow','Control Panel'
@@ -17,10 +18,13 @@ const primaryNavScreens = [
 
 export function App() {
   const [current, setCurrent] = useState('Match Engine');
+  const [showAmountDecimals, setShowAmountDecimals] = useState(getShowAmountDecimals());
   const Screen = useMemo(() => screenRegistry[current], [current]);
 
+  useEffect(() => onAmountDecimalPreferenceChange(setShowAmountDecimals), []);
+
   return (
-    <div className="shell">
+    <div className="shell" data-show-decimals={showAmountDecimals ? '1' : '0'}>
       <aside className="sidebar">
         <h1>TaxLens 26AS</h1>
         <p>Simple 26AS Reconciliation</p>

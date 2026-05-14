@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 
@@ -8,6 +8,12 @@ type ActionType = "edit" | "override" | "recompute" | "approve" | "reject" | "de
 type ComputationRow = {
   transaction: string;
   transaction_id?: string;
+  accounting_date?: string;
+  vch_typ?: string;
+  voucher_no?: string;
+  party_name?: string;
+  party_pan?: string;
+  party_gstin?: string;
   vendor?: string;
   deductee_name?: string;
   pan?: string;
@@ -123,6 +129,12 @@ type EditState = {
   remarks: string;
 };
 
+type RemarksModalState = {
+  open: boolean;
+  transaction: string;
+  remarks: string;
+};
+
 type ColumnConfig = {
   key: string;
   label: string;
@@ -179,48 +191,155 @@ const defaultFilters: FilterState = {
 };
 const computedColumns: ColumnConfig[] = [
   { key: "transaction_id", label: "Transaction ID", sortable: true, minWidth: "min-w-[130px]" },
-  { key: "deductee_name", label: "Deductee", sortable: true, minWidth: "min-w-[160px]" },
-  { key: "pan", label: "PAN", sortable: true, minWidth: "min-w-[110px]" },
-  { key: "keyword_matched", label: "Matched Keyword", sortable: true, minWidth: "min-w-[170px]" },
-  { key: "uploaded_nature_of_transaction", label: "Uploaded Nature", sortable: true, minWidth: "min-w-[200px]" },
-  { key: "derived_nature_from_keyword", label: "Derived Nature", sortable: true, minWidth: "min-w-[170px]" },
-  { key: "nature_of_transaction", label: "Resolved Nature", sortable: true, minWidth: "min-w-[180px]" },
-  { key: "residential_status", label: "Residential", sortable: true, minWidth: "min-w-[120px]" },
-  { key: "applicability_check_status", label: "Applicability Check status", sortable: false, minWidth: "min-w-[320px]" },
-  { key: "amount", label: "Amount", sortable: true, minWidth: "min-w-[110px]" },
-  { key: "single_threshold_status", label: "Single Threshold Status", sortable: true, minWidth: "min-w-[170px]" },
-  { key: "aggregate_threshold_status", label: "Aggregate Threshold Status", sortable: true, minWidth: "min-w-[190px]" },
-  { key: "threshold_status", label: "Threshold Result", sortable: true, minWidth: "min-w-[140px]" },
-  { key: "threshold_considered", label: "Threshold Used", sortable: true, minWidth: "min-w-[120px]" },
-  { key: "applied_rate", label: "Rate %", sortable: true, minWidth: "min-w-[90px]" },
+  {
+    key: "accounting_date",
+    label: "Accounting date",
+    sortable: true,
+    minWidth: "min-w-[140px]",
+    source: true,
+    sourceKeys: ["accounting_date", "Accounting date", "acounting date", "date"],
+  },
+  {
+    key: "vch_typ",
+    label: "Vch typ",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["vch_typ", "vch typ", "voucher_type", "voucher type"],
+  },
+  {
+    key: "voucher_no",
+    label: "Vch no",
+    sortable: true,
+    minWidth: "min-w-[140px]",
+    source: true,
+    sourceKeys: ["voucher_no", "vch no", "voucher ref no", "invoice_no", "invoice no"],
+  },
+  {
+    key: "party_name",
+    label: "Party name",
+    sortable: true,
+    minWidth: "min-w-[190px]",
+    source: true,
+    sourceKeys: ["party_name", "party name", "vendor_name", "vendor name", "deductee_name"],
+  },
+  {
+    key: "party_pan",
+    label: "Party PAN",
+    sortable: true,
+    minWidth: "min-w-[140px]",
+    source: true,
+    sourceKeys: ["party_pan", "party pan", "Party PAN", "vendor_pan", "pan", "PAN"],
+  },
+  {
+    key: "party_gstin",
+    label: "Party GSTIN",
+    sortable: true,
+    minWidth: "min-w-[160px]",
+    source: true,
+    sourceKeys: ["party_gstin", "party gstin", "Party GSTIN", "vendor_gstin", "gstin", "GSTIN"],
+  },
+  {
+    key: "party_tan",
+    label: "Party TAN",
+    sortable: true,
+    minWidth: "min-w-[140px]",
+    source: true,
+    sourceKeys: ["party_tan", "party tan", "Party TAN"],
+  },
+  {
+    key: "expense_name",
+    label: "Expense Name",
+    sortable: true,
+    minWidth: "min-w-[210px]",
+    source: true,
+    sourceKeys: ["expense_acs_classification", "expense_a_cs_classification", "expense_a_c_classification", "expense_account_classification", "expense_category", "expense_name"],
+  },
+  {
+    key: "bill_reference",
+    label: "Bill Reference",
+    sortable: true,
+    minWidth: "min-w-[170px]",
+    source: true,
+    sourceKeys: ["bill_reference", "bill reference", "invoice_no", "invoice no", "Invoice no", "voucher_no", "vch_no", "vch no"],
+  },
+  {
+    key: "taxable",
+    label: "TAXABLE",
+    sortable: true,
+    minWidth: "min-w-[120px]",
+    source: true,
+    sourceKeys: ["taxable_value", "taxable value", "taxable amount", "taxable_amount"],
+  },
+  {
+    key: "gst",
+    label: "GST",
+    sortable: true,
+    minWidth: "min-w-[110px]",
+    source: true,
+    sourceKeys: ["gst_amount", "gst amount", "GST"],
+  },
+  {
+    key: "other",
+    label: "OTHER",
+    sortable: true,
+    minWidth: "min-w-[110px]",
+    source: true,
+    sourceKeys: ["other", "other_amount", "other amount"],
+  },
+  {
+    key: "invoice_value",
+    label: "Invoice Value",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["total_invoice_amount", "Total invoice amount", "Total Invoice value", "invoice_value", "invoice amount"],
+  },
+  {
+    key: "books_tds_amount",
+    label: "TDS Amount",
+    sortable: true,
+    minWidth: "min-w-[120px]",
+    source: true,
+    sourceKeys: ["tds_payable_amount", "TDS Payable amount", "tds amount", "tds_amount"],
+  },
+  { key: "applicability_check_status", label: "Applicability Check Status", sortable: false, minWidth: "min-w-[320px]" },
+  { key: "amount", label: "Transaction Amount", sortable: true, minWidth: "min-w-[140px]" },
+  { key: "aggregate_transaction_value", label: "Aggregate Transaction Amount", sortable: true, minWidth: "min-w-[210px]" },
+  { key: "applied_rate", label: "TDS Rate %", sortable: true, minWidth: "min-w-[110px]" },
   { key: "tds_applicable", label: "TDS Applicable", sortable: true, minWidth: "min-w-[120px]" },
-  { key: "computed_amount", label: "Taxable Amount", sortable: true, minWidth: "min-w-[130px]" },
-  { key: "tds_amount", label: "TDS Amount", sortable: true, minWidth: "min-w-[110px]" },
+  { key: "computed_amount", label: "Applicable Amount", sortable: true, minWidth: "min-w-[140px]" },
+  { key: "tds_amount", label: "TDS Computed", sortable: true, minWidth: "min-w-[130px]" },
   { key: "computation_status", label: "Computation Status", sortable: true, minWidth: "min-w-[160px]" },
   { key: "exception_reason", label: "Exception Reason", sortable: true, minWidth: "min-w-[200px]" },
-  { key: "status", label: "Status", sortable: true, minWidth: "min-w-[120px]" },
   { key: "remarks", label: "Remarks", sortable: false, minWidth: "min-w-[260px]" },
-  { key: "data_ingestion_batch", label: "Ingestion Batch", sortable: true, minWidth: "min-w-[170px]" },
-  { key: "data_ingestion_book", label: "Ingestion Book", sortable: true, minWidth: "min-w-[170px]" },
 ];
 
 const defaultVisibleColumns = new Set([
   "transaction_id",
-  "deductee_name",
-  "pan",
-  "keyword_matched",
-  "uploaded_nature_of_transaction",
-  "nature_of_transaction",
-  "residential_status",
+  "accounting_date",
+  "vch_typ",
+  "voucher_no",
+  "party_name",
+  "party_pan",
+  "party_gstin",
+  "party_tan",
+  "expense_name",
+  "bill_reference",
+  "taxable",
+  "gst",
+  "other",
+  "invoice_value",
+  "books_tds_amount",
   "applicability_check_status",
   "amount",
+  "aggregate_transaction_value",
   "applied_rate",
   "tds_applicable",
   "computed_amount",
   "tds_amount",
   "computation_status",
   "exception_reason",
-  "status",
   "remarks",
 ]);
 
@@ -303,7 +422,18 @@ function isDateColumn(key: string): boolean {
 const SOURCE_COLUMN_CANONICAL_ALIASES: Record<string, string> = {
   accounting_date: "accounting_date",
   accounted_date: "accounting_date",
+  acounting_date: "accounting_date",
+  vch_typ: "vch_typ",
+  voucher_type: "vch_typ",
+  voucher_no: "voucher_no",
+  vch_no: "voucher_no",
   party_name: "party_name",
+  party_pan: "party_pan",
+  party_gstin: "party_gstin",
+  vendor_pan: "party_pan",
+  vendor_gstin: "party_gstin",
+  gstin: "party_gstin",
+  pan: "party_pan",
   books_ledger_name: "party_name",
   ledger_name: "party_name",
   expense_acs_classification: "expense_acs_classification",
@@ -315,7 +445,11 @@ const SOURCE_COLUMN_CANONICAL_ALIASES: Record<string, string> = {
 
 const SOURCE_COLUMN_LABEL_OVERRIDES: Record<string, string> = {
   accounting_date: "Accounting date",
+  vch_typ: "Vch typ",
+  voucher_no: "Vch no",
   party_name: "Party name",
+  party_pan: "Party PAN",
+  party_gstin: "Party GSTIN",
   expense_acs_classification: "Expense",
 };
 
@@ -439,10 +573,10 @@ function getApplicabilityDetail(row: ComputationRow, flag: ApplicabilityFlag): A
 
 function getSelectedEntityContext(): number | null {
   const candidates = [
-    localStorage.getItem("selectedCompanyId"),
     localStorage.getItem("selected_company_id"),
-    localStorage.getItem("selectedEntityId"),
     localStorage.getItem("selected_entity_id"),
+    localStorage.getItem("selectedEntityId"),
+    localStorage.getItem("selectedCompanyId"),
   ];
   for (const candidate of candidates) {
     const parsed = Number(candidate || "");
@@ -469,7 +603,16 @@ function labelCase(value: string): string {
     .replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
+function buildRemarksPreview(value: string, maxLength = 110): { text: string; truncated: boolean } {
+  const normalized = String(value || "").trim();
+  if (!normalized) return { text: "-", truncated: false };
+  if (normalized.length <= maxLength) return { text: normalized, truncated: false };
+  return { text: `${normalized.slice(0, maxLength).trimEnd()}...`, truncated: true };
+}
+
 export default function ComputationEnginePage() {
+  const [entityId, setEntityId] = useState<number | null>(() => getSelectedEntityContext());
+  const entityIdRef = useRef<number | null>(entityId);
   const [rows, setRows] = useState<ComputationRow[]>([]);
   const [summary, setSummary] = useState<ComputationSummary>(defaultSummary);
   const [total, setTotal] = useState(0);
@@ -542,6 +685,11 @@ export default function ComputationEnginePage() {
     row: null,
     flag: null,
   });
+  const [remarksModal, setRemarksModal] = useState<RemarksModalState>({
+    open: false,
+    transaction: "",
+    remarks: "",
+  });
 
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>(() => {
     const next: Record<string, boolean> = {};
@@ -567,7 +715,7 @@ export default function ComputationEnginePage() {
 
   const totalPages = useMemo(() => Math.max(1, Math.ceil(total / pageSize)), [total, pageSize]);
 
-  const allColumns = useMemo(() => [...sourceColumns, ...computedColumns], [sourceColumns]);
+  const allColumns = useMemo(() => [...computedColumns, ...sourceColumns], [sourceColumns]);
 
   const visibleColumnList = useMemo(
     () => allColumns.filter((col) => visibleColumns[col.key]),
@@ -596,7 +744,33 @@ export default function ComputationEnginePage() {
     [rows, selected],
   );
 
-  const entityId = useMemo(() => getSelectedEntityContext(), []);
+  useEffect(() => {
+    entityIdRef.current = entityId;
+  }, [entityId]);
+
+  useEffect(() => {
+    const syncEntity = () => {
+      const nextEntityId = getSelectedEntityContext();
+      if (entityIdRef.current === nextEntityId) return;
+      entityIdRef.current = nextEntityId;
+      setEntityId(nextEntityId);
+      setSelected({});
+      setPage(1);
+    };
+
+    const onStorage = () => syncEntity();
+    const onSelectedCompanyChange = () => syncEntity();
+    const timer = window.setInterval(syncEntity, 1000);
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("selected-company-id-change", onSelectedCompanyChange as EventListener);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("selected-company-id-change", onSelectedCompanyChange as EventListener);
+    };
+  }, []);
 
   async function loadRows() {
     setLoading(true);
@@ -688,7 +862,7 @@ export default function ComputationEnginePage() {
   useEffect(() => {
     loadRows();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, sortBy, sortDir, filters]);
+  }, [entityId, page, pageSize, sortBy, sortDir, filters]);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -703,6 +877,10 @@ export default function ComputationEnginePage() {
     setFilterDraft(defaultFilters);
     setFilters(defaultFilters);
     setPage(1);
+  }
+
+  function refreshRows() {
+    void loadRows();
   }
 
   function toggleSort(column: string) {
@@ -924,11 +1102,20 @@ export default function ComputationEnginePage() {
         if (isDateColumn(key)) {
           return <span>{formatDateDDMMYYYY(sourceValue)}</span>;
         }
+        if (["taxable", "gst", "other", "invoice_value", "books_tds_amount"].includes(key)) {
+          return <span>{fmtMoney(sourceValue)}</span>;
+        }
         return <span>{String(sourceValue ?? "-") || "-"}</span>;
+      }
+      if (key === "books_tds_amount") {
+        return <span>{fmtMoney(row.books_tds)}</span>;
       }
     }
     if (key === "transaction_date") {
       return <span>{formatDateDDMMYYYY(row.transaction_date)}</span>;
+    }
+    if (key === "party_pan") {
+      return <span>{String(row.party_pan || row.pan || "-") || "-"}</span>;
     }
     if (key === "applicability_check_status") {
       return (
@@ -980,13 +1167,26 @@ export default function ComputationEnginePage() {
       return <span className="text-rose-700">{text}</span>;
     }
     if (key === "remarks") {
+      const remarks = String(row.remarks || "").trim();
+      const preview = buildRemarksPreview(remarks);
       return (
-        <div className="max-w-[380px] text-[11px] text-slate-700" title={String(row.remarks || "")}>
-          {String(row.remarks || "-")}
+        <div className="max-w-[320px] text-[11px] text-slate-700">
+          <p className="whitespace-normal break-all leading-4" title={remarks}>
+            {preview.text}
+          </p>
+          {preview.truncated ? (
+            <button
+              type="button"
+              onClick={() => setRemarksModal({ open: true, transaction: String(row.transaction || ""), remarks })}
+              className="mt-1 text-[11px] font-semibold text-cyan-700 hover:underline"
+            >
+              View full
+            </button>
+          ) : null}
         </div>
       );
     }
-    if (["amount", "threshold", "single_transaction_threshold", "aggregate_threshold", "threshold_considered", "tds_amount", "surcharge_amount", "cess_amount", "computed_amount", "books_tds", "variance"].includes(key)) {
+    if (["amount", "threshold", "single_transaction_threshold", "aggregate_threshold", "threshold_considered", "aggregate_transaction_value", "tds_amount", "surcharge_amount", "cess_amount", "computed_amount", "books_tds", "variance"].includes(key)) {
       const value = number(row[key]);
       return <span className={key === "variance" ? (value > 0 ? "text-rose-700 font-semibold" : value < 0 ? "text-emerald-700 font-semibold" : "text-slate-700") : ""}>{fmtMoney(value)}</span>;
     }
@@ -1003,7 +1203,7 @@ export default function ComputationEnginePage() {
         subtitle="Rule-driven, keyword-mapped TDS computation with enterprise review workflow"
         actions={<StatusPill label={loading || busy || Boolean(exporting) ? "Processing" : "Ready"} tone={loading || busy || Boolean(exporting) ? "amber" : "emerald"} />}
       >
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
 
         <div className="mb-4 rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1075,6 +1275,7 @@ export default function ComputationEnginePage() {
             />
             <button onClick={applyFilters} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">Apply</button>
             <button onClick={clearFilters} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">Reset</button>
+            <button disabled={loading || busy} onClick={refreshRows} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50">{loading ? "Refreshing..." : "Refresh"}</button>
             <button onClick={() => setColumnPickerOpen((prev) => !prev)} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">Columns</button>
             <button disabled={busy} onClick={recomputeAll} className="rounded-xl bg-slate-900 px-3 py-2 text-xs text-white hover:bg-slate-800 disabled:opacity-60">Recompute All</button>
           </div>
@@ -1202,7 +1403,7 @@ export default function ComputationEnginePage() {
                     </button>
                   </th>
                 ))}
-                <th className="sticky right-0 z-30 min-w-[360px] border-l border-slate-200 bg-slate-50 px-2 py-2">Action</th>
+                <th className="min-w-[360px] border-l border-slate-200 bg-slate-50 px-2 py-2">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1233,7 +1434,7 @@ export default function ComputationEnginePage() {
                             {renderCell(row, column)}
                           </td>
                         ))}
-                        <td className="sticky right-0 z-10 border-l border-slate-200 bg-white px-2 py-2 shadow-[-8px_0_10px_-10px_rgba(15,23,42,0.35)]">
+                        <td className="border-l border-slate-200 bg-white px-2 py-2">
                           <div className="flex flex-wrap gap-1">
                             <button onClick={() => openDetail(row.transaction)} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">View</button>
                             <button onClick={() => openEdit(row, "edit")} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
@@ -1438,6 +1639,28 @@ export default function ComputationEnginePage() {
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setEditState((prev) => ({ ...prev, open: false }))} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700">Cancel</button>
               <button disabled={busy} onClick={saveEdit} className="rounded-xl bg-slate-900 px-3 py-2 text-xs text-white disabled:opacity-60">{busy ? "Saving..." : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {remarksModal.open ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-3xl rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">Complete Remark</h3>
+                <p className="text-xs text-slate-500">Transaction: {remarksModal.transaction || "-"}</p>
+              </div>
+              <button
+                onClick={() => setRemarksModal({ open: false, transaction: "", remarks: "" })}
+                className="rounded border border-slate-300 px-2 py-1 text-xs"
+              >
+                Close
+              </button>
+            </div>
+            <div className="mt-3 max-h-[60vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="whitespace-pre-wrap break-all text-sm leading-6 text-slate-800">{remarksModal.remarks || "-"}</p>
             </div>
           </div>
         </div>

@@ -726,7 +726,7 @@ export default function LowerNoDeductionPage() {
             </span>
           </div>
 
-          {error ? <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{error}</div> : null}
+          {error ? <div className="mb-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
           {message ? <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-700">{message}</div> : null}
           {uploadSummary ? <div className="mb-2 rounded-lg border border-sky-200 bg-sky-50 p-2 text-xs text-sky-700">{uploadSummary}</div> : null}
 

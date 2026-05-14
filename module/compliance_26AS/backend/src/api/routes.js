@@ -176,6 +176,50 @@ function validateBooksRows(rows) {
   });
 }
 
+function normalizeFinancialYear(value) {
+  const text = String(value || '').trim();
+  const fullMatch = text.match(/^(\d{4})-(\d{4})$/);
+  if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
+  const shortMatch = text.match(/^(\d{4})-(\d{2})$/);
+  if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
+  return '';
+}
+
+function resolveClientYearScope({ clientId = '', clientYearId = '', financialYear = '' }) {
+  const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(clientYearId || ''));
+  const scopedClientId = String(clientId || selectedYear?.clientId || '');
+  const scopedFinancialYear = normalizeFinancialYear(financialYear || selectedYear?.financialYear || '');
+  const clientYearIds = new Set();
+  if (clientYearId) clientYearIds.add(String(clientYearId));
+  if (scopedClientId && scopedFinancialYear) {
+    db.clientYears.forEach((row) => {
+      if (String(row.clientId || '') !== scopedClientId) return;
+      if (normalizeFinancialYear(row.financialYear) !== scopedFinancialYear) return;
+      clientYearIds.add(String(row.id || ''));
+    });
+  }
+  return {
+    clientId: scopedClientId,
+    financialYear: scopedFinancialYear,
+    clientYearIds,
+    hasYearFilter: Boolean(clientYearId || scopedFinancialYear)
+  };
+}
+
+function matchesScope(row, scope, entityId = '') {
+  const rowClientId = String(row.clientId || row.client_id || '');
+  const rowClientYearId = String(row.clientYearId || row.client_year_id || '');
+  const rowFinancialYear = normalizeFinancialYear(row.financialYear || row.financial_year || '');
+  const rowEntityId = String(row.entity_id || '');
+
+  if (scope.clientId && rowClientId !== scope.clientId) return false;
+  if (entityId && rowEntityId !== String(entityId)) return false;
+  if (!scope.hasYearFilter) return true;
+  if (rowClientYearId && scope.clientYearIds.has(rowClientYearId)) return true;
+  if (scope.financialYear && rowFinancialYear && rowFinancialYear === scope.financialYear) return true;
+  return false;
+}
+
 router.get('/health', (_req, res) => res.json({ module: 'TaxLens 26AS', ok: true }));
 
 router.get('/dashboard', (_req, res) => {
@@ -247,18 +291,128 @@ router.post('/data-dock/books/upload-preview', upload.single('file'), (req, res)
     if (!req.file) return res.status(400).json({ error: 'Books file is required' });
     const rows = parseBooksFile(req.file);
     const validatedRows = validateBooksRows(rows);
+    const previewSessionId = String(req.body.preview_session_id || `BOOKS-PREVIEW-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
     const draft = createEntity({
       clientId: req.body.clientId || '',
       clientYearId: req.body.clientYearId || '',
+      entity_id: req.body.entity_id || '',
+      entity_name: req.body.entity_name || '',
+      financial_year: req.body.financial_year || '',
+      assessment_year: req.body.assessment_year || '',
+      preview_session_id: previewSessionId,
       fileName: req.file.originalname,
       rows: validatedRows
     });
     db.booksUploadDrafts.push(draft);
     const errors = validatedRows.flatMap((row) => row._errors.map((message) => ({ row: row._row_no, message })));
-    return res.status(201).json({ draft_id: draft.id, rows: validatedRows, total_rows: validatedRows.length, error_count: errors.length, errors });
+    return res.status(201).json({
+      draft_id: draft.id,
+      preview_session_id: previewSessionId,
+      rows: validatedRows,
+      total_rows: validatedRows.length,
+      error_count: errors.length,
+      errors
+    });
   } catch (error) {
     return res.status(400).json({ error: error.message || 'Unable to parse Books upload' });
   }
+});
+
+router.get('/data-dock/books/preview', (req, res) => {
+  const q = req.query || {};
+  const clientId = String(q.client_id || '');
+  const clientYearId = String(q.client_year_id || '');
+  const entityId = String(q.entity_id || '');
+  const financialYear = String(q.financial_year || '');
+  const requestedSessionId = String(q.preview_session_id || '');
+  const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
+
+  const scopedDrafts = db.booksUploadDrafts
+    .filter((draft) => {
+      return matchesScope({
+        clientId: draft.clientId,
+        clientYearId: draft.clientYearId,
+        financialYear: draft.financial_year,
+        entity_id: draft.entity_id
+      }, scope, entityId);
+    })
+    .sort((left, right) => String(right.updatedAt || right.createdAt || '').localeCompare(String(left.updatedAt || left.createdAt || '')));
+
+  if (!scopedDrafts.length) {
+    const scopedSavedRows = db.booksDataEntries.filter((row) => {
+      return matchesScope({
+        clientId: row.clientId,
+        clientYearId: row.clientYearId,
+        financialYear: row.financial_year,
+        entity_id: row.entity_id
+      }, scope, entityId);
+    }).sort((left, right) => String(right.updatedAt || right.createdAt || '').localeCompare(String(left.updatedAt || left.createdAt || '')));
+
+    if (!scopedSavedRows.length) return res.status(404).json({ error: 'Books preview not found for selected scope' });
+
+    const rows = scopedSavedRows.map((row, index) => ({
+      accounting_date: row.accounting_date || '',
+      voucher_type: row.voucher_type || '',
+      voucher_no: row.voucher_no || '',
+      invoice_date: row.invoice_date || '',
+      invoice_no: row.invoice_no || '',
+      party_name: row.party_name || '',
+      party_pan: row.party_pan || '',
+      party_tan: row.party_tan || '',
+      party_accounts_classification: row.party_accounts_classification || '',
+      party_head_classification: row.party_head_classification || '',
+      books_ledger_name: row.books_ledger_name || '',
+      expense_accounts_classification: row.expense_accounts_classification || '',
+      expense_head_classification: row.expense_head_classification || '',
+      taxable_value: Number(row.taxable_value || 0),
+      gst_amount: Number(row.gst_amount || 0),
+      other: Number(row.other || 0),
+      total_invoice_amount: Number(row.total_invoice_amount || 0),
+      tds_payable_amount: Number(row.tds_payable_amount || 0),
+      tds_receivable_amount: Number(row.tds_receivable_amount || 0),
+      narration: row.narration || '',
+      _row_no: index + 1,
+      _errors: [],
+      _is_valid: true,
+      _source: 'saved_db'
+    }));
+    return res.json({
+      preview_session_id: 'SAVED_DB',
+      draft_ids: [],
+      draft_count: 0,
+      rows,
+      total_rows: rows.length,
+      valid_rows: rows.length,
+      invalid_rows: 0,
+      updated_at: String(scopedSavedRows[0]?.updatedAt || scopedSavedRows[0]?.createdAt || ''),
+      preview_source: 'saved_db'
+    });
+  }
+
+  const resolvedSessionId = requestedSessionId || String(scopedDrafts[0].preview_session_id || '');
+  const selectedDrafts = resolvedSessionId
+    ? scopedDrafts.filter((draft) => String(draft.preview_session_id || '') === resolvedSessionId)
+    : [scopedDrafts[0]];
+
+  if (!selectedDrafts.length) return res.status(404).json({ error: 'Books preview session not found for selected scope' });
+
+  const rows = selectedDrafts.flatMap((draft) => Array.isArray(draft.rows) ? draft.rows : []);
+  const invalidRows = rows.filter((row) => !row._is_valid).length;
+  const latestUpdatedAt = selectedDrafts
+    .map((draft) => String(draft.updatedAt || draft.createdAt || ''))
+    .sort((left, right) => right.localeCompare(left))[0] || '';
+
+  return res.json({
+    preview_session_id: resolvedSessionId || '',
+    draft_ids: selectedDrafts.map((draft) => draft.id),
+    draft_count: selectedDrafts.length,
+    rows,
+    total_rows: rows.length,
+    valid_rows: rows.length - invalidRows,
+    invalid_rows: invalidRows,
+    updated_at: latestUpdatedAt,
+    preview_source: 'draft'
+  });
 });
 
 router.post('/data-dock/books/save', (req, res) => {
@@ -272,61 +426,85 @@ router.post('/data-dock/books/save', (req, res) => {
   const scopeAssessmentYear = String(req.body.assessment_year || '');
   const scopeEntityId = String(req.body.entity_id || '');
   const scopeEntityName = String(req.body.entity_name || '');
-  const saved = draft.rows.map((row) => createEntity({
-    clientId: scopeClientId,
-    clientYearId: scopeClientYearId,
-    entity_id: scopeEntityId,
-    entity_name: scopeEntityName,
-    financial_year: scopeFinancialYear,
-    assessment_year: scopeAssessmentYear,
-    accounting_date: row.accounting_date,
-    voucher_type: row.voucher_type,
-    voucher_no: row.voucher_no,
-    invoice_date: row.invoice_date,
-    invoice_no: row.invoice_no,
-    party_name: row.party_name,
-    party_pan: row.party_pan,
-    party_tan: row.party_tan,
-    party_accounts_classification: row.party_accounts_classification,
-    party_head_classification: row.party_head_classification,
-    books_ledger_name: row.books_ledger_name,
-    expense_accounts_classification: row.expense_accounts_classification,
-    expense_head_classification: row.expense_head_classification,
-    taxable_value: Number(row.taxable_value || 0),
-    gst_amount: Number(row.gst_amount || 0),
-    other: Number(row.other || 0),
-    total_invoice_amount: Number(row.total_invoice_amount || 0),
-    tds_payable_amount: Number(row.tds_payable_amount || 0),
-    tds_receivable_amount: Number(row.tds_receivable_amount || 0),
-    narration: row.narration
-  }));
-  db.booksDataEntries.push(...saved);
+  let savedCount = 0;
+  for (const row of draft.rows) {
+    db.booksDataEntries.push(createEntity({
+      clientId: scopeClientId,
+      clientYearId: scopeClientYearId,
+      entity_id: scopeEntityId,
+      entity_name: scopeEntityName,
+      financial_year: scopeFinancialYear,
+      assessment_year: scopeAssessmentYear,
+      accounting_date: row.accounting_date,
+      voucher_type: row.voucher_type,
+      voucher_no: row.voucher_no,
+      invoice_date: row.invoice_date,
+      invoice_no: row.invoice_no,
+      party_name: row.party_name,
+      party_pan: row.party_pan,
+      party_tan: row.party_tan,
+      party_accounts_classification: row.party_accounts_classification,
+      party_head_classification: row.party_head_classification,
+      books_ledger_name: row.books_ledger_name,
+      expense_accounts_classification: row.expense_accounts_classification,
+      expense_head_classification: row.expense_head_classification,
+      taxable_value: Number(row.taxable_value || 0),
+      gst_amount: Number(row.gst_amount || 0),
+      other: Number(row.other || 0),
+      total_invoice_amount: Number(row.total_invoice_amount || 0),
+      tds_payable_amount: Number(row.tds_payable_amount || 0),
+      tds_receivable_amount: Number(row.tds_receivable_amount || 0),
+      narration: row.narration
+    }));
+    savedCount += 1;
+  }
   pushAudit(req.headers['x-user-id'] || 'system', 'BOOKS_DATA_SAVE', 'BooksData', draft.id, null, {
-    saved: saved.length,
+    saved: savedCount,
     clientId: scopeClientId,
     clientYearId: scopeClientYearId
   });
-  return res.status(201).json({ saved_count: saved.length, clientId: scopeClientId, clientYearId: scopeClientYearId });
+  return res.status(201).json({ saved_count: savedCount, clientId: scopeClientId, clientYearId: scopeClientYearId });
 });
 
 router.get('/data-dock/books/saved', (req, res) => {
-  let rows = [...db.booksDataEntries];
   const q = req.query || {};
-  if (q.client_id) rows = rows.filter((x) => String(x.clientId || '') === String(q.client_id));
-  if (q.client_year_id) rows = rows.filter((x) => String(x.clientYearId || '') === String(q.client_year_id));
-  if (q.from_date) rows = rows.filter((x) => String(x.accounting_date || '') >= String(q.from_date));
-  if (q.to_date) rows = rows.filter((x) => String(x.accounting_date || '') <= String(q.to_date));
-  if (q.party_name) rows = rows.filter((x) => String(x.party_name || '').toLowerCase().includes(String(q.party_name).toLowerCase()));
-  if (q.pan) rows = rows.filter((x) => String(x.party_pan || '').toLowerCase().includes(String(q.pan).toLowerCase()));
-  if (q.invoice_no) rows = rows.filter((x) => String(x.invoice_no || '').toLowerCase().includes(String(q.invoice_no).toLowerCase()));
-  if (q.voucher_type) rows = rows.filter((x) => String(x.voucher_type || '').toLowerCase().includes(String(q.voucher_type).toLowerCase()));
-  const totals = rows.reduce((acc, row) => ({
-    taxable_value: acc.taxable_value + Number(row.taxable_value || 0),
-    gst_amount: acc.gst_amount + Number(row.gst_amount || 0),
-    total_invoice_amount: acc.total_invoice_amount + Number(row.total_invoice_amount || 0),
-    tds_payable_amount: acc.tds_payable_amount + Number(row.tds_payable_amount || 0),
-    tds_receivable_amount: acc.tds_receivable_amount + Number(row.tds_receivable_amount || 0)
-  }), { taxable_value: 0, gst_amount: 0, total_invoice_amount: 0, tds_payable_amount: 0, tds_receivable_amount: 0 });
+  const clientId = String(q.client_id || '');
+  const clientYearId = String(q.client_year_id || '');
+  const financialYear = String(q.financial_year || '');
+  const fromDate = String(q.from_date || '');
+  const toDate = String(q.to_date || '');
+  const partyName = String(q.party_name || '').toLowerCase();
+  const pan = String(q.pan || '').toLowerCase();
+  const invoiceNo = String(q.invoice_no || '').toLowerCase();
+  const voucherType = String(q.voucher_type || '').toLowerCase();
+  const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
+  const rows = [];
+  const totals = {
+    taxable_value: 0,
+    gst_amount: 0,
+    total_invoice_amount: 0,
+    tds_payable_amount: 0,
+    tds_receivable_amount: 0
+  };
+  for (const row of db.booksDataEntries) {
+    if (!matchesScope({
+      clientId: row.clientId,
+      clientYearId: row.clientYearId,
+      financialYear: row.financial_year
+    }, scope)) continue;
+    if (fromDate && String(row.accounting_date || '') < fromDate) continue;
+    if (toDate && String(row.accounting_date || '') > toDate) continue;
+    if (partyName && !String(row.party_name || '').toLowerCase().includes(partyName)) continue;
+    if (pan && !String(row.party_pan || '').toLowerCase().includes(pan)) continue;
+    if (invoiceNo && !String(row.invoice_no || '').toLowerCase().includes(invoiceNo)) continue;
+    if (voucherType && !String(row.voucher_type || '').toLowerCase().includes(voucherType)) continue;
+    rows.push(row);
+    totals.taxable_value += Number(row.taxable_value || 0);
+    totals.gst_amount += Number(row.gst_amount || 0);
+    totals.total_invoice_amount += Number(row.total_invoice_amount || 0);
+    totals.tds_payable_amount += Number(row.tds_payable_amount || 0);
+    totals.tds_receivable_amount += Number(row.tds_receivable_amount || 0);
+  }
   return res.json({ rows, totals, total_rows: rows.length });
 });
 
@@ -345,10 +523,17 @@ router.delete('/data-dock/books/saved/:id', (req, res) => {
 
 router.get('/data-dock/books/export/:format', (req, res) => {
   const q = req.query || {};
+  const scope = resolveClientYearScope({
+    clientId: String(q.client_id || ''),
+    clientYearId: String(q.client_year_id || ''),
+    financialYear: String(q.financial_year || '')
+  });
   const rows = db.booksDataEntries.filter((row) => {
-    if (q.client_id && String(row.clientId || '') !== String(q.client_id)) return false;
-    if (q.client_year_id && String(row.clientYearId || '') !== String(q.client_year_id)) return false;
-    return true;
+    return matchesScope({
+      clientId: row.clientId,
+      clientYearId: row.clientYearId,
+      financialYear: row.financial_year
+    }, scope);
   });
   const header = BOOKS_COLUMNS;
   const csvRows = rows.map((row) => ([
@@ -377,9 +562,168 @@ router.post('/data-dock/26as/upload-zip', upload.single('file'), async (req, res
     return res.status(400).json({ error: error.message });
   }
 });
+router.get('/data-dock/26as/preview', (req, res) => {
+  try {
+    const q = req.query || {};
+    const importBatchId = String(q.import_batch_id || '');
+    if (importBatchId) {
+      const parsed = form26asZipService.listPreview({ import_batch_id: importBatchId });
+      return res.json({ import_batch_id: importBatchId, ...parsed });
+    }
+
+    const clientId = String(q.client_id || '');
+    const clientYearId = String(q.client_year_id || '');
+    const entityId = String(q.entity_id || '');
+    const financialYear = String(q.financial_year || '');
+    const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
+    const matchingBatches = db.form26ASImportBatch
+      .filter((batch) => {
+        return matchesScope({
+          clientId: batch.client_id,
+          clientYearId: batch.client_year_id,
+          financialYear: batch.financial_year,
+          entity_id: batch.entity_id
+        }, scope, entityId);
+      })
+      .sort((left, right) => String(right.updatedAt || right.createdAt || '').localeCompare(String(left.updatedAt || left.createdAt || '')));
+
+    const latestBatch = matchingBatches.find((batch) => db.form26ASDocument.some((doc) => doc.import_batch_id === batch.import_batch_id));
+    if (latestBatch) {
+      const parsed = form26asZipService.listPreview({ import_batch_id: latestBatch.import_batch_id });
+      return res.json({ import_batch_id: latestBatch.import_batch_id, preview_source: 'parsed_batch', ...parsed });
+    }
+
+    const inScope26 = (row) => matchesScope({
+      clientId: row.client_id,
+      clientYearId: row.client_year_id,
+      financialYear: row.financial_year,
+      entity_id: row.entity_id
+    }, scope, entityId);
+    const tdsRows = db.form26ASData.filter(inScope26);
+    const tcsRows = db.form26ASTCSData.filter(inScope26);
+    const defaultRows = db.form26ASDefaultData.filter(inScope26);
+    if (!tdsRows.length && !tcsRows.length && !defaultRows.length) {
+      return res.status(404).json({ error: '26AS preview not found for selected scope' });
+    }
+
+    const sortedSavedRows = [...tdsRows, ...tcsRows, ...defaultRows]
+      .sort((left, right) => String(right.updatedAt || right.createdAt || '').localeCompare(String(left.updatedAt || left.createdAt || '')));
+    const latest = sortedSavedRows[0] || {};
+    const latestBatchId = String(latest.import_batch_id || '');
+    const scopedTds = latestBatchId ? tdsRows.filter((row) => String(row.import_batch_id || '') === latestBatchId) : tdsRows;
+    const scopedTcs = latestBatchId ? tcsRows.filter((row) => String(row.import_batch_id || '') === latestBatchId) : tcsRows;
+    const scopedDefaults = latestBatchId ? defaultRows.filter((row) => String(row.import_batch_id || '') === latestBatchId) : defaultRows;
+
+    const normalized = {
+      tds: scopedTds.map((row) => ({
+        deductor_name: row.deductor_name || '',
+        tan: row.tan || '',
+        section_code: row.section_code || '',
+        transaction_date: row.transaction_date || '',
+        booking_status: row.booking_status || '',
+        booking_date: row.booking_date || '',
+        remarks: row.remarks || '',
+        amount_paid_or_credited: Number(row.amount_paid_or_credited || 0),
+        tds_deducted: Number(row.tds_deducted || 0),
+        tds_deposited: Number(row.tds_deposited || 0),
+        raw_row: row.raw_row || ''
+      })),
+      tcs: scopedTcs.map((row) => ({
+        collector_name: row.collector_name || '',
+        tan: row.tan || '',
+        section_code: row.section_code || '',
+        transaction_date: row.transaction_date || '',
+        booking_status: row.booking_status || '',
+        booking_date: row.booking_date || '',
+        remarks: row.remarks || '',
+        amount_paid_or_debited: Number(row.amount_paid_or_debited || 0),
+        tax_collected: Number(row.tax_collected || 0),
+        tcs_deposited: Number(row.tcs_deposited || 0),
+        raw_row: row.raw_row || ''
+      })),
+      defaults: scopedDefaults.map((row) => ({
+        financial_year: row.financial_year || '',
+        tan: row.tan || '',
+        short_payment: Number(row.short_payment || 0),
+        short_deduction_or_collection: Number(row.short_deduction_or_collection || 0),
+        interest_payment_default: Number(row.interest_payment_default || 0),
+        interest_deduction_collection_default: Number(row.interest_deduction_collection_default || 0),
+        late_filing_fee_234e: Number(row.late_filing_fee_234e || 0),
+        interest_220_2: Number(row.interest_220_2 || 0),
+        total_default: Number(row.total_default || 0),
+        raw_row: row.raw_row || ''
+      }))
+    };
+
+    const parts = [
+      {
+        part_name: 'PART-I',
+        part_title: 'TDS Details',
+        status: normalized.tds.length ? 'HAS_DATA' : 'NO_TRANSACTIONS',
+        order_no: 1,
+        tables: normalized.tds.length ? [{
+          table_name: 'Saved Preview',
+          columns: ['deductor_name', 'tan', 'section_code', 'transaction_date', 'booking_status', 'booking_date', 'remarks', 'amount_paid_or_credited', 'tds_deducted', 'tds_deposited'],
+          rows: normalized.tds
+        }] : []
+      },
+      {
+        part_name: 'PART-VI',
+        part_title: 'TCS Details',
+        status: normalized.tcs.length ? 'HAS_DATA' : 'NO_TRANSACTIONS',
+        order_no: 2,
+        tables: normalized.tcs.length ? [{
+          table_name: 'Saved Preview',
+          columns: ['collector_name', 'tan', 'section_code', 'transaction_date', 'booking_status', 'booking_date', 'remarks', 'amount_paid_or_debited', 'tax_collected', 'tcs_deposited'],
+          rows: normalized.tcs
+        }] : []
+      },
+      {
+        part_name: 'PART-X',
+        part_title: 'Defaults',
+        status: normalized.defaults.length ? 'HAS_DATA' : 'NO_TRANSACTIONS',
+        order_no: 3,
+        tables: normalized.defaults.length ? [{
+          table_name: 'Saved Preview',
+          columns: ['financial_year', 'tan', 'short_payment', 'short_deduction_or_collection', 'interest_payment_default', 'interest_deduction_collection_default', 'late_filing_fee_234e', 'interest_220_2', 'total_default'],
+          rows: normalized.defaults
+        }] : []
+      }
+    ];
+    const summary = parts.map((part) => ({
+      part_name: part.part_name,
+      part_title: part.part_title,
+      status: part.status,
+      table_count: part.tables.length,
+      record_count: part.tables.reduce((count, table) => count + (table.rows || []).length, 0)
+    }));
+    const header = {
+      pan: String(latest.pan || ''),
+      financial_year: String(latest.financial_year || financialYear || ''),
+      assessment_year: String(latest.assessment_year || ''),
+      name_of_assessee: String(latest.entity_name || ''),
+      file_creation_date: '',
+      address: ''
+    };
+    return res.json({
+      import_batch_id: '',
+      preview_source: 'saved_db',
+      header,
+      parts,
+      summary,
+      normalized
+    });
+  } catch (error) {
+    if (String(error?.message || '').toLowerCase().includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    return res.status(400).json({ error: error.message });
+  }
+});
 router.get('/data-dock/26as/preview/:importBatchId', (req, res) => {
   try {
-    return res.json(form26asZipService.listPreview({ import_batch_id: req.params.importBatchId }));
+    const parsed = form26asZipService.listPreview({ import_batch_id: req.params.importBatchId });
+    return res.json({ import_batch_id: req.params.importBatchId, ...parsed });
   } catch (error) {
     return res.status(400).json({ error: error.message });
   }
@@ -452,7 +796,46 @@ router.post('/data-dock/traces/export/xlsx', upload.single('file'), (req, res) =
 
 router.post('/data/import', (req, res) => res.status(201).json(service.importRecords(req.body, req.headers['x-user-id'])));
 router.get('/data/import-history', (_req, res) => res.json({ batches: db.importBatches, documents: db.uploadedDocuments }));
-router.get('/data/preview', (_req, res) => res.json({ form26as: db.form26asRecords.slice(0, 50), books: db.booksRecords.slice(0, 50) }));
+router.get('/data/preview', (req, res) => {
+  const q = req.query || {};
+  const clientId = String(q.client_id || '');
+  const clientYearId = String(q.client_year_id || '');
+  const entityId = String(q.entity_id || '');
+  const financialYear = String(q.financial_year || '');
+  const scope = resolveClientYearScope({ clientId, clientYearId, financialYear });
+
+  const inScope = (row) => matchesScope({
+    clientId: row.client_id || row.clientId,
+    clientYearId: row.client_year_id || row.clientYearId,
+    financialYear: row.financial_year || row.financialYear,
+    entity_id: row.entity_id
+  }, scope, entityId);
+
+  const form26as = db.form26ASData
+    .filter(inScope)
+    .slice(-200)
+    .map((row) => ({
+      pan: row.pan,
+      tan: row.tan,
+      deductorName: row.deductor_name,
+      section: row.section_code,
+      tdsDeducted: Number(row.tds_deducted || 0),
+      quarter: row.transaction_date || '-'
+    }));
+  const books = db.booksDataEntries
+    .filter(inScope)
+    .slice(-200)
+    .map((row) => ({
+      pan: row.party_pan,
+      tan: row.party_tan,
+      deductorName: row.party_name,
+      section: row.expense_head_classification || row.voucher_type || '-',
+      tdsDeducted: Number(row.tds_payable_amount || 0),
+      quarter: row.accounting_date || '-'
+    }));
+
+  return res.json({ form26as, books });
+});
 
 router.post('/reconciliation/run', (req, res) => {
   try {

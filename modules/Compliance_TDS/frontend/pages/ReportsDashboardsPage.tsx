@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import { exportCsv, exportExcel } from "../../../../platform/frontend/src/lib/export";
+import { formatInr } from "../lib/currency";
 
 type TabKey = "vendor_wise" | "pan_wise" | "section_wise" | "challan_wise";
 
@@ -61,7 +62,7 @@ export default function ReportsDashboardsPage() {
     return source.map((row: any) => ({
       label: row[tabMeta[tab].keyField],
       width: Math.max(6, Math.round((Number(row.total_approved_tds || 0) / max) * 100)),
-      amount: Number(row.total_approved_tds || 0).toFixed(2),
+      amount: formatInr(row.total_approved_tds || 0),
     }));
   }, [reportRows, tab, tabMeta]);
 
@@ -187,9 +188,9 @@ export default function ReportsDashboardsPage() {
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Kpi label="Transactions" value={kpis.total_transactions || 0} tone="slate" />
-          <Kpi label="Approved TDS" value={Number(kpis.total_approved_tds || 0).toFixed(2)} tone="emerald" />
-          <Kpi label="Variance" value={Number(kpis.total_variance || 0).toFixed(2)} tone="amber" />
-          <Kpi label="Unutilized Challan Amt" value={Number(kpis.unutilized_amount || 0).toFixed(2)} tone="rose" />
+          <Kpi label="Approved TDS" value={formatInr(kpis.total_approved_tds || 0)} tone="emerald" />
+          <Kpi label="Variance" value={formatInr(kpis.total_variance || 0)} tone="amber" />
+          <Kpi label="Unutilized Challan Amt" value={formatInr(kpis.unutilized_amount || 0)} tone="rose" />
         </div>
       </PageCard>
 
@@ -212,8 +213,8 @@ export default function ReportsDashboardsPage() {
                       <tr key={row[tabMeta[tab].keyField]} className="border-t border-slate-100 hover:bg-slate-50">
                         <td className="px-2 py-2 font-medium">{row[tabMeta[tab].keyField]}</td>
                         <td className="px-2 py-2">{row.transactions}</td>
-                        <td className="px-2 py-2">{Number(row.total_approved_tds || 0).toFixed(2)}</td>
-                        <td className="px-2 py-2">{Number(row.total_variance || 0).toFixed(2)}</td>
+                        <td className="px-2 py-2">{formatInr(row.total_approved_tds || 0)}</td>
+                        <td className="px-2 py-2">{formatInr(row.total_variance || 0)}</td>
                         <td className="px-2 py-2"><button onClick={() => runDrillDown(row)} className="rounded-md border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-100">Drill-down</button></td>
                       </tr>
                     ))}
@@ -248,7 +249,7 @@ export default function ReportsDashboardsPage() {
               <p className="text-xs font-semibold text-slate-800">Variance Summary</p>
               {!varianceTop.length ? <p className="mt-2 text-xs text-slate-500">No variance records.</p> : (
                 <div className="mt-2 space-y-1">
-                  {varianceTop.slice(0, 5).map((row: any) => <p key={row.transaction} className="text-xs text-slate-700">{row.transaction}: <b>{Number(row.variance_amount || 0).toFixed(2)}</b></p>)}
+                  {varianceTop.slice(0, 5).map((row: any) => <p key={row.transaction} className="text-xs text-slate-700">{row.transaction}: <b>{formatInr(row.variance_amount || 0)}</b></p>)}
                 </div>
               )}
             </div>
@@ -256,7 +257,7 @@ export default function ReportsDashboardsPage() {
               <p className="text-xs font-semibold text-slate-800">Unutilized Challans</p>
               {!unutilizedRows.length ? <p className="mt-2 text-xs text-slate-500">No unutilized challan found.</p> : (
                 <div className="mt-2 space-y-1">
-                  {unutilizedRows.slice(0, 5).map((row: any) => <p key={row.challan} className="text-xs text-slate-700">{row.challan}: <b>{Number(row.remaining_amount || 0).toFixed(2)}</b></p>)}
+                  {unutilizedRows.slice(0, 5).map((row: any) => <p key={row.challan} className="text-xs text-slate-700">{row.challan}: <b>{formatInr(row.remaining_amount || 0)}</b></p>)}
                 </div>
               )}
             </div>
@@ -278,10 +279,10 @@ export default function ReportsDashboardsPage() {
                     <td className="px-2 py-2">{row.section}</td>
                     <td className="px-2 py-2">{row.quarter}</td>
                     <td className="px-2 py-2">{row.challan}</td>
-                    <td className="px-2 py-2">{Number(row.approved_tds || 0).toFixed(2)}</td>
-                    <td className="px-2 py-2">{Number(row.books_tds || 0).toFixed(2)}</td>
-                    <td className="px-2 py-2">{Number(row.traces_tds || 0).toFixed(2)}</td>
-                    <td className="px-2 py-2">{Number(row.variance_amount || 0).toFixed(2)}</td>
+                    <td className="px-2 py-2">{formatInr(row.approved_tds || 0)}</td>
+                    <td className="px-2 py-2">{formatInr(row.books_tds || 0)}</td>
+                    <td className="px-2 py-2">{formatInr(row.traces_tds || 0)}</td>
+                    <td className="px-2 py-2">{formatInr(row.variance_amount || 0)}</td>
                     <td className="px-2 py-2"><StatusPill label={String(row.reconciliation_status || "").replace(/_/g, " ")} tone={row.reconciliation_status === "matched" ? "emerald" : row.reconciliation_status === "partially_matched" ? "amber" : "rose"} /></td>
                   </tr>
                 ))}

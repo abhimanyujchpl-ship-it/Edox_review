@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import type { TdsLedgerRecord, TdsLedgerSummary } from "../lib/types";
+import { formatInr } from "../lib/currency";
 
 type Filters = {
   classification: string;
@@ -125,13 +126,13 @@ export default function LedgerReconciliationPage() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Metric label="Opening Balance" value={summaries?.opening_balance ?? 0} />
-          <Metric label="Total Deductions" value={summaries?.total_deductions ?? 0} />
-          <Metric label="Total Payments" value={summaries?.total_payments ?? 0} />
-          <Metric label="Total Transfers" value={summaries?.total_transfers ?? 0} />
-          <Metric label="Total Adjustments" value={summaries?.total_adjustments ?? 0} />
-          <Metric label="Closing Balance" value={summaries?.closing_balance ?? 0} />
-          <Metric label="Unreconciled Amount" value={summaries?.unreconciled_amount ?? 0} tone={(summaries?.unreconciled_amount || 0) > 0 ? "rose" : "emerald"} />
+          <Metric label="Opening Balance" value={summaries?.opening_balance ?? 0} currency />
+          <Metric label="Total Deductions" value={summaries?.total_deductions ?? 0} currency />
+          <Metric label="Total Payments" value={summaries?.total_payments ?? 0} currency />
+          <Metric label="Total Transfers" value={summaries?.total_transfers ?? 0} currency />
+          <Metric label="Total Adjustments" value={summaries?.total_adjustments ?? 0} currency />
+          <Metric label="Closing Balance" value={summaries?.closing_balance ?? 0} currency />
+          <Metric label="Unreconciled Amount" value={summaries?.unreconciled_amount ?? 0} currency tone={(summaries?.unreconciled_amount || 0) > 0 ? "rose" : "emerald"} />
           <Metric label="Records" value={data?.count ?? 0} />
         </div>
       </PageCard>
@@ -141,7 +142,7 @@ export default function LedgerReconciliationPage() {
           <div className="space-y-2">
             {validationErrors.map((item, idx) => (
               <div key={`${item.code}-${idx}`} className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">
-                <span className="font-semibold">{item.code}:</span> {item.message} {Number.isFinite(item.difference) ? `(${Number(item.difference).toFixed(2)})` : ""}
+                <span className="font-semibold">{item.code}:</span> {item.message} {Number.isFinite(item.difference) ? `(${formatInr(item.difference)})` : ""}
               </div>
             ))}
           </div>
@@ -165,7 +166,7 @@ export default function LedgerReconciliationPage() {
                     <td className="px-2 py-2 font-medium">{row.voucher_no}</td>
                     <td className="px-2 py-2">{row.voucher_date || "-"}</td>
                     <td className="px-2 py-2 max-w-[300px] truncate">{row.narration || "-"}</td>
-                    <td className="px-2 py-2">{Number(row.amount || 0).toFixed(2)}</td>
+                    <td className="px-2 py-2">{formatInr(row.amount || 0)}</td>
                     <td className="px-2 py-2">
                       <select value={overrideClass[row.record_key] ?? row.classification} onChange={(e) => setOverrideClass((s) => ({ ...s, [row.record_key]: e.target.value }))} className="rounded border border-slate-300 px-2 py-1 text-xs">
                         <option value="opening">Opening</option><option value="deduction">Deduction</option><option value="payment">Payment</option><option value="transfer">Transfer</option><option value="adjustment">Adjustment</option><option value="others">Others</option>
@@ -194,9 +195,9 @@ export default function LedgerReconciliationPage() {
   );
 }
 
-function Metric({ label, value, tone = "slate" }: { label: string; value: string | number; tone?: "slate" | "emerald" | "rose" }) {
+function Metric({ label, value, tone = "slate", currency = false }: { label: string; value: string | number; tone?: "slate" | "emerald" | "rose"; currency?: boolean }) {
   const style = tone === "emerald" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : tone === "rose" ? "border-rose-200 bg-rose-50 text-rose-900" : "border-slate-200 bg-slate-50 text-slate-900";
-  const display = typeof value === "number" ? value.toFixed(2) : value;
+  const display = currency ? formatInr(value) : value;
   return <div className={`rounded-xl border p-3 ${style}`}><p className="text-[11px] uppercase tracking-wide opacity-80">{label}</p><p className="mt-1 text-lg font-semibold">{display}</p></div>;
 }
 

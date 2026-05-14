@@ -1,6 +1,58 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clipboard,
+  Clock3,
+  Download,
+  Eye,
+  EyeOff,
+  Filter,
+  History,
+  Keyboard,
+  Mail,
+  Printer,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Target,
+  TriangleAlert,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
+import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from "../lib/currency";
+
+type Tone = "slate" | "emerald" | "amber" | "rose";
+type WorkflowStatus = "Pending Review" | "In Progress" | "Resolved" | "Approved" | "Closed";
+type SyncStatus = "Live" | "Syncing" | "Failed" | "Stale";
+type TabId = "overview" | "pan" | "transaction" | "challan" | "exceptions" | "history";
+type Severity = "low" | "medium" | "high";
+type PagerKey = "tx" | "pan" | "challan" | "panReco" | "exceptions" | "history";
+type CompareMode = "last_quarter" | "last_fy";
+
+type TxComment = {
+  id?: string;
+  timestamp?: string;
+  author?: string;
+  text?: string;
+};
+
+type TxAuditTrail = {
+  id?: string;
+  timestamp?: string;
+  actor?: string;
+  action?: string;
+  from_status?: string;
+  to_status?: string;
+  assignee?: string;
+  comment?: string;
+};
 
 type TxRow = {
   transaction: string;
@@ -18,38 +70,442 @@ type TxRow = {
   variance_type: string;
   variance_amount: number;
   flagged: boolean;
+  workflow_status?: WorkflowStatus | string;
+  assignee?: string;
+  comments?: TxComment[];
+  audit_trail?: TxAuditTrail[];
+  last_action_at?: string;
+  last_action_by?: string;
 };
 
+type PanRecoRow = {
+  pan: string;
+  deductee_name: string;
+  books_total_amount: number;
+  books_total_tds: number;
+  traces_total_amount: number;
+  traces_total_tds: number;
+  difference_total_amount: number;
+  difference_total_tds: number;
+  status: "matched" | "unmatched" | "partially_matched";
+};
+
+type EnrichedTxRow = TxRow & {
+  severity: Severity;
+  risk_score: number;
+  recurring_count: number;
+  recurring_key: string;
+  searchable_text: string;
+  workflow_status: WorkflowStatus;
+  assignee: string;
+  comments: TxComment[];
+  audit_trail: TxAuditTrail[];
+};
+
+type SavedFilterView = {
+  id: string;
+  name: string;
+  filters: {
+    pan: string;
+    vendor: string;
+    section: string;
+    challan: string;
+    status: string;
+    varianceType: string;
+    globalSearch: string;
+    materialOnly: boolean;
+    recurringOnly: boolean;
+  };
+  created_at: string;
+};
+
+type UiError = {
+  code: string;
+  what: string;
+  why: string;
+  fix: string;
+  raw: string;
+  timestamp: string;
+};
+
+type PagerState = {
+  page: number;
+  pageSize: number;
+  jumpTo: string;
+};
+
+type TxColumnKey =
+  | "transaction"
+  | "pan"
+  | "vendor"
+  | "section"
+  | "challan"
+  | "variance"
+  | "severity"
+  | "workflow"
+  | "assignee"
+  | "status";
+
+type UserPrefs = {
+  focusMode: boolean;
+  highContrast: boolean;
+  pageSize: number;
+  visibleColumns: Record<TxColumnKey, boolean>;
+};
+
+const WORKFLOW_STATUSES: WorkflowStatus[] = ["Pending Review", "In Progress", "Resolved", "Approved", "Closed"];
+const DEFAULT_PAGE_SIZE = 25;
+const STORAGE_PREFS = "tds.reconciliation.prefs.v2";
+const STORAGE_VIEWS = "tds.reconciliation.saved_views.v2";
+const STORAGE_RECENT = "tds.reconciliation.recent_searches.v2";
+
+const defaultVisibleColumns: Record<TxColumnKey, boolean> = {
+  transaction: true,
+  pan: true,
+  vendor: true,
+  section: true,
+  challan: true,
+  variance: true,
+  severity: true,
+  workflow: true,
+  assignee: true,
+  status: true,
+};
+
+function readLocal<T>(key: string, fallback: T): T {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocal<T>(key: string, value: T) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore
+  }
+}
+
+const formatCurrency = (value: unknown): string => {
+  const num = Number(value);
+  const showDecimals = getShowAmountDecimals();
+  if (!Number.isFinite(num)) {
+    return (0).toLocaleString("en-IN", {
+      style: "currency",
+      currency: "INR",
+      minimumFractionDigits: showDecimals ? 2 : 0,
+      maximumFractionDigits: showDecimals ? 2 : 0,
+    });
+  }
+  const displayValue = showDecimals ? num : (num >= 0 ? Math.round(num) : -Math.round(Math.abs(num)));
+  return displayValue.toLocaleString("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: showDecimals ? 2 : 0,
+    maximumFractionDigits: showDecimals ? 2 : 0,
+  });
+};
+
+const calcPct = (value: number, total: number): number => {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((value / total) * 100)));
+};
+
+const deriveAyFromFy = (fy: string): string => {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(fy || "").trim());
+  if (!match) return "";
+  const start = Number(match[1]) + 1;
+  const end = String((Number(match[2]) + 1) % 100).padStart(2, "0");
+  return `${start}-${end}`;
+};
+
+const severityFromVariance = (value: number): Severity => {
+  const abs = Math.abs(Number(value || 0));
+  if (abs < 100) return "low";
+  if (abs <= 1000) return "medium";
+  return "high";
+};
+
+const fuzzyMatch = (source: string, query: string): boolean => {
+  const hay = source.toLowerCase();
+  const needle = query.toLowerCase().trim();
+  if (!needle) return true;
+  if (hay.includes(needle)) return true;
+  let index = 0;
+  for (let i = 0; i < hay.length && index < needle.length; i += 1) {
+    if (hay[i] === needle[index]) index += 1;
+  }
+  return index === needle.length;
+};
+
+const formatRelativeTime = (iso: string | null | undefined): string => {
+  if (!iso) return "Never";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "Unknown";
+  const diffMs = Date.now() - parsed.getTime();
+  if (diffMs < 0) return "just now";
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} minute${mins === 1 ? "" : "s"} ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+};
+
+function toUiError(defaultCode: string, error: any): UiError {
+  const status = error?.response?.status;
+  const detail = error?.response?.data?.detail;
+  const detailText = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : "Unknown backend error";
+  const code = status ? `${defaultCode}_${status}` : defaultCode;
+  return {
+    code,
+    what: detailText || error?.message || "Failed to fetch reconciliation data.",
+    why:
+      status === 401
+        ? "Session may have expired."
+        : status === 404
+          ? "Requested reconciliation source was not found."
+          : "Request could not complete due to backend, network, or data availability issues.",
+    fix:
+      status === 401
+        ? "Re-authenticate and retry refresh."
+        : "Retry refresh. If this persists, verify ingestion data and backend health.",
+    raw: JSON.stringify(
+      {
+        message: error?.message,
+        status,
+        detail,
+        url: error?.config?.url,
+      },
+      null,
+      2,
+    ),
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function clampPage(page: number, pageCount: number): number {
+  if (pageCount <= 0) return 1;
+  if (page < 1) return 1;
+  if (page > pageCount) return pageCount;
+  return page;
+}
+
+function paginateRows<T>(rows: T[], pager: PagerState) {
+  const total = rows.length;
+  const pageCount = Math.max(1, Math.ceil(total / Math.max(1, pager.pageSize)));
+  const current = clampPage(pager.page, pageCount);
+  const start = (current - 1) * pager.pageSize;
+  const end = Math.min(total, start + pager.pageSize);
+  return {
+    total,
+    pageCount,
+    current,
+    start,
+    end,
+    rows: rows.slice(start, end),
+  };
+}
+
+function getWorkflowTone(status: WorkflowStatus): Tone {
+  if (status === "Closed" || status === "Approved") return "emerald";
+  if (status === "Resolved" || status === "In Progress") return "amber";
+  return "rose";
+}
+
+function normalizeWorkflowStatus(value: string): WorkflowStatus {
+  if (WORKFLOW_STATUSES.includes(value as WorkflowStatus)) return value as WorkflowStatus;
+  return "Pending Review";
+}
+
+function buildReportHtml(params: {
+  summary: {
+    total: number;
+    matched: number;
+    unmatched: number;
+    partial: number;
+    variance: number;
+  };
+  filters: Record<string, string>;
+  fy: string;
+  ay: string;
+  generatedAt: string;
+}) {
+  const { summary, filters, fy, ay, generatedAt } = params;
+  const filterText = Object.entries(filters)
+    .filter(([, value]) => String(value || "").trim())
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(" | ");
+  return `
+  <html>
+    <head>
+      <title>TRACES Reconciliation Report</title>
+      <style>
+        body { font-family: Arial, sans-serif; margin: 24px; color: #0f172a; }
+        .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+        .logo { width: 120px; height: 34px; border-radius: 8px; background: linear-gradient(90deg,#0369a1,#16a34a); color: #fff; font-weight: 700; display:flex; align-items:center; justify-content:center; }
+        .cards { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-bottom: 16px; }
+        .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
+        .muted { color: #475569; font-size: 12px; }
+      </style>
+    </head>
+    <body>
+      <div class="header">
+        <div>
+          <div class="logo">EDOX</div>
+          <h2>TRACES Reconciliation Report</h2>
+          <div class="muted">Generated: ${generatedAt}</div>
+        </div>
+        <div class="muted">FY: ${fy || "All"} | AY: ${ay || "All"}</div>
+      </div>
+      <div class="cards">
+        <div class="card"><strong>Total Records</strong><div>${summary.total}</div></div>
+        <div class="card"><strong>Matched</strong><div>${summary.matched}</div></div>
+        <div class="card"><strong>Partial</strong><div>${summary.partial}</div></div>
+        <div class="card"><strong>Unmatched</strong><div>${summary.unmatched}</div></div>
+        <div class="card"><strong>Variance Amount</strong><div>${formatCurrency(summary.variance)}</div></div>
+        <div class="card"><strong>Filters Applied</strong><div>${filterText || "None"}</div></div>
+      </div>
+      <p class="muted">This report includes reconciliation summary, applied filters, and metadata for audit support.</p>
+    </body>
+  </html>
+`;
+}
+
 export default function ReconciliationCenterPage() {
+  const prefs = readLocal<UserPrefs>(STORAGE_PREFS, {
+    focusMode: false,
+    highContrast: false,
+    pageSize: DEFAULT_PAGE_SIZE,
+    visibleColumns: defaultVisibleColumns,
+  });
+  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [focusMode, setFocusMode] = useState<boolean>(prefs.focusMode);
+  const [highContrast, setHighContrast] = useState<boolean>(prefs.highContrast);
+  const [visibleColumns, setVisibleColumns] = useState<Record<TxColumnKey, boolean>>(prefs.visibleColumns || defaultVisibleColumns);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [data, setData] = useState<any>(null);
-  const [selectedTx, setSelectedTx] = useState<TxRow | null>(null);
-  const [drilldown, setDrilldown] = useState<"transactions" | "pan" | "challan">("transactions");
+  const [panRecoLoading, setPanRecoLoading] = useState(false);
+  const [panRecoBusy, setPanRecoBusy] = useState(false);
+  const [workflowBusy, setWorkflowBusy] = useState(false);
 
+  const [data, setData] = useState<any>({});
+  const [panRecoData, setPanRecoData] = useState<any>({});
+  const [performance, setPerformance] = useState<any>({});
+  const [historyRows, setHistoryRows] = useState<any[]>([]);
+  const [trendRows, setTrendRows] = useState<Array<{ label: string; match_rate: number; variance: number }>>([]);
+  const [trendLoading, setTrendLoading] = useState(false);
+  const [comparisonMode, setComparisonMode] = useState<CompareMode>("last_quarter");
+  const [comparisonSummary, setComparisonSummary] = useState<{ label: string; current: number; previous: number; delta: number } | null>(null);
+
+  const [mainError, setMainError] = useState<UiError | null>(null);
+  const [panError, setPanError] = useState<UiError | null>(null);
+  const [message, setMessage] = useState("");
+  const [successPulse, setSuccessPulse] = useState(false);
+
+  const [globalSearch, setGlobalSearch] = useState("");
   const [pan, setPan] = useState("");
   const [vendor, setVendor] = useState("");
   const [section, setSection] = useState("");
   const [challan, setChallan] = useState("");
   const [status, setStatus] = useState("");
   const [varianceType, setVarianceType] = useState("");
-  const formatNumber = (value: unknown, digits = 2) => {
-    const num = Number(value);
-    return Number.isFinite(num) ? num.toFixed(digits) : "0.00";
-  };
+  const [showMaterialOnly, setShowMaterialOnly] = useState(false);
+  const [showRecurringOnly, setShowRecurringOnly] = useState(false);
 
-  const getErrorMessage = (e: any): string => {
+  const [panRecoFy, setPanRecoFy] = useState("");
+  const [panRecoAy, setPanRecoAy] = useState("");
+  const [panRecoReturnType, setPanRecoReturnType] = useState("");
+  const [panRecoQuarter, setPanRecoQuarter] = useState("");
+
+  const [selectedTxKey, setSelectedTxKey] = useState("");
+  const [workflowStatusDraft, setWorkflowStatusDraft] = useState<WorkflowStatus>("Pending Review");
+  const [assigneeDraft, setAssigneeDraft] = useState("");
+  const [commentDraft, setCommentDraft] = useState("");
+  const [showDrilldown, setShowDrilldown] = useState(true);
+
+  const [lastUpdatedAt, setLastUpdatedAt] = useState("");
+
+  const [savedViews, setSavedViews] = useState<SavedFilterView[]>(() => readLocal<SavedFilterView[]>(STORAGE_VIEWS, []));
+  const [newViewName, setNewViewName] = useState("");
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readLocal<string[]>(STORAGE_RECENT, []));
+
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({
+    filters: false,
+    checklist: false,
+    drilldown: false,
+    columns: true,
+    tips: false,
+  });
+
+  const [pagers, setPagers] = useState<Record<PagerKey, PagerState>>({
+    tx: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+    pan: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+    challan: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+    panReco: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+    exceptions: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+    history: { page: 1, pageSize: prefs.pageSize || DEFAULT_PAGE_SIZE, jumpTo: "" },
+  });
+
+  const [selectedVisibleIndex, setSelectedVisibleIndex] = useState(0);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [, setAmountPrefVersion] = useState(0);
+
+  const getErrorMessage = useCallback((e: any): string => {
     const detail = e?.response?.data?.detail;
     if (typeof detail === "string") return detail;
     if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
     return e?.message || "Failed to load reconciliation data";
-  };
+  }, []);
 
-  async function load() {
+  const loadPerformance = useCallback(async () => {
+    try {
+      const perf = await tdsApi.performanceStatus();
+      setPerformance(perf || {});
+    } catch {
+      setPerformance({});
+    }
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const res = await tdsApi.auditLogs({ module: "reconciliation", page: 1, page_size: 200 });
+      setHistoryRows(Array.isArray(res?.rows) ? res.rows : []);
+    } catch {
+      setHistoryRows([]);
+    }
+  }, []);
+
+  const loadPanWiseReconciliation = useCallback(async () => {
+    setPanRecoLoading(true);
+    setPanError(null);
+    try {
+      const res = await tdsApi.panBooksVsTracesReconciliation({
+        financial_year: panRecoFy || undefined,
+        assessment_year: panRecoAy || undefined,
+        quarter: panRecoQuarter || undefined,
+        return_type: panRecoReturnType || undefined,
+      });
+      setPanRecoData(res || {});
+      return true;
+    } catch (e: any) {
+      setPanError(toUiError("PAN_RECO", e));
+      setPanRecoData({});
+      return false;
+    } finally {
+      setPanRecoLoading(false);
+    }
+  }, [panRecoFy, panRecoAy, panRecoQuarter, panRecoReturnType]);
+
+  const load = useCallback(async () => {
     setLoading(true);
-    setError("");
+    setMainError(null);
     try {
       const res = await tdsApi.reconciliation({
         pan: pan || undefined,
@@ -60,11 +516,7 @@ export default function ReconciliationCenterPage() {
         variance_type: varianceType || undefined,
       });
       setData(res || {});
-      const safeRows = Array.isArray(res?.rows) ? res.rows : [];
-      setSelectedTx(safeRows[0] || null);
-      if (!safeRows.length) {
-        setMessage("No records found for the selected filters.");
-      }
+      setLastUpdatedAt(new Date().toISOString());
       return true;
     } catch (e: any) {
       console.error("TDS reconciliation API failed", {
@@ -73,172 +525,1815 @@ export default function ReconciliationCenterPage() {
         params: e?.config?.params,
         data: e?.response?.data,
       });
-      setError(getErrorMessage(e));
+      setMainError(toUiError("RECO_FETCH", e));
       setData({});
-      setSelectedTx(null);
       return false;
     } finally {
       setLoading(false);
     }
-  }
+  }, [pan, vendor, section, challan, status, varianceType]);
+
+  const refreshAll = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      setBusy(true);
+      const [okMain, okPan] = await Promise.all([load(), loadPanWiseReconciliation()]);
+      await Promise.all([loadPerformance(), loadHistory()]);
+      if (!options.silent) {
+        if (okMain || okPan) {
+          setMessage("Reconciliation data refreshed successfully.");
+          setSuccessPulse(true);
+          setTimeout(() => setSuccessPulse(false), 900);
+        } else {
+          setMessage("Refresh completed with issues. See error cards for fixes.");
+        }
+      }
+      setBusy(false);
+    },
+    [load, loadPanWiseReconciliation, loadPerformance, loadHistory],
+  );
+
+  const loadTrend = useCallback(async () => {
+    const fyOptions: string[] = Array.isArray(panRecoData?.options?.financial_year) ? panRecoData.options.financial_year : [];
+    const candidate = Array.from(new Set([...(panRecoFy ? [panRecoFy] : []), ...fyOptions])).filter(Boolean).sort().slice(-6);
+    if (!candidate.length) {
+      setTrendRows([]);
+      return;
+    }
+    setTrendLoading(true);
+    try {
+      const results = await Promise.all(
+        candidate.map(async (fy) => {
+          const res = await tdsApi.panBooksVsTracesReconciliation({
+            financial_year: fy,
+            quarter: panRecoQuarter || undefined,
+            return_type: panRecoReturnType || undefined,
+          });
+          const rows: PanRecoRow[] = Array.isArray(res?.rows) ? res.rows : [];
+          const matched = rows.filter((row) => row.status === "matched").length;
+          const variance = rows.reduce((sum, row) => sum + Math.abs(Number(row.difference_total_tds || 0)), 0);
+          return {
+            label: fy,
+            match_rate: rows.length ? Number(((matched / rows.length) * 100).toFixed(1)) : 0,
+            variance: Number(variance.toFixed(2)),
+          };
+        }),
+      );
+      setTrendRows(results);
+    } catch {
+      setTrendRows([]);
+    } finally {
+      setTrendLoading(false);
+    }
+  }, [panRecoData?.options?.financial_year, panRecoFy, panRecoQuarter, panRecoReturnType]);
+
+  const loadComparison = useCallback(async () => {
+    const currentRows: PanRecoRow[] = Array.isArray(panRecoData?.rows) ? panRecoData.rows : [];
+    if (!currentRows.length) {
+      setComparisonSummary(null);
+      return;
+    }
+    const currentMatched = currentRows.filter((row) => row.status === "matched").length;
+    const currentRate = currentRows.length ? (currentMatched / currentRows.length) * 100 : 0;
+
+    let compareFy = panRecoFy;
+    let compareQuarter = panRecoQuarter;
+    let label = "";
+
+    if (comparisonMode === "last_fy") {
+      const match = /^(\d{4})-(\d{2})$/.exec(compareFy || "");
+      if (match) {
+        const start = Number(match[1]) - 1;
+        const end = String((Number(match[2]) + 99) % 100).padStart(2, "0");
+        compareFy = `${start}-${end}`;
+        label = `Compared with FY ${compareFy}`;
+      }
+    } else {
+      const q = (compareQuarter || "Q1").toUpperCase();
+      if (q === "Q1") {
+        const match = /^(\d{4})-(\d{2})$/.exec(compareFy || "");
+        if (match) {
+          const start = Number(match[1]) - 1;
+          const end = String((Number(match[2]) + 99) % 100).padStart(2, "0");
+          compareFy = `${start}-${end}`;
+        }
+        compareQuarter = "Q4";
+      } else if (q === "Q2") compareQuarter = "Q1";
+      else if (q === "Q3") compareQuarter = "Q2";
+      else if (q === "Q4") compareQuarter = "Q3";
+      label = `Compared with ${compareQuarter || "Q?"} ${compareFy || ""}`.trim();
+    }
+
+    try {
+      const previous = await tdsApi.panBooksVsTracesReconciliation({
+        financial_year: compareFy || undefined,
+        assessment_year: compareFy ? deriveAyFromFy(compareFy) : undefined,
+        quarter: compareQuarter || undefined,
+        return_type: panRecoReturnType || undefined,
+      });
+      const prevRows: PanRecoRow[] = Array.isArray(previous?.rows) ? previous.rows : [];
+      const prevMatched = prevRows.filter((row) => row.status === "matched").length;
+      const prevRate = prevRows.length ? (prevMatched / prevRows.length) * 100 : 0;
+      setComparisonSummary({
+        label,
+        current: Number(currentRate.toFixed(1)),
+        previous: Number(prevRate.toFixed(1)),
+        delta: Number((currentRate - prevRate).toFixed(1)),
+      });
+    } catch {
+      setComparisonSummary(null);
+    }
+  }, [panRecoData?.rows, panRecoFy, panRecoQuarter, panRecoReturnType, comparisonMode]);
 
   useEffect(() => {
-    load();
+    void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const rows: TxRow[] = Array.isArray(data?.rows) ? data.rows : [];
+  useEffect(() => onAmountDecimalPreferenceChange(() => {
+    setAmountPrefVersion((version) => version + 1);
+  }), []);
+
+  useEffect(() => {
+    if (activeTab === "history") {
+      void Promise.all([loadTrend(), loadComparison()]);
+    }
+  }, [activeTab, loadTrend, loadComparison]);
+
+  useEffect(() => {
+    writeLocal(STORAGE_VIEWS, savedViews);
+  }, [savedViews]);
+
+  useEffect(() => {
+    writeLocal(STORAGE_RECENT, recentSearches);
+  }, [recentSearches]);
+
+  useEffect(() => {
+    writeLocal(STORAGE_PREFS, {
+      focusMode,
+      highContrast,
+      pageSize: pagers.tx.pageSize,
+      visibleColumns,
+    } satisfies UserPrefs);
+  }, [focusMode, highContrast, pagers.tx.pageSize, visibleColumns]);
+
+  const isLoadingAny = loading || busy || panRecoLoading || panRecoBusy || workflowBusy;
+  const syncStatus: SyncStatus = useMemo(() => {
+    if (isLoadingAny) return "Syncing";
+    if (mainError || panError) return "Failed";
+    if (!lastUpdatedAt) return "Stale";
+    const staleMs = 5 * 60 * 1000;
+    if (Date.now() - new Date(lastUpdatedAt).getTime() > staleMs) return "Stale";
+    return "Live";
+  }, [isLoadingAny, mainError, panError, lastUpdatedAt]);
+
+  const txRows: TxRow[] = Array.isArray(data?.rows) ? data.rows : [];
   const panRows = Array.isArray(data?.pan_level?.rows) ? data.pan_level.rows : [];
   const challanRows = Array.isArray(data?.challan_level?.rows) ? data.challan_level.rows : [];
+  const panRecoRows: PanRecoRow[] = Array.isArray(panRecoData?.rows) ? panRecoData.rows : [];
+  const panRecoSummary = panRecoData?.summary || {};
 
-  const statusTone = (value: string) => {
-    if (value === "matched") return "emerald";
-    if (value === "partially_matched") return "amber";
-    return "rose";
-  };
+  const panRecoFyOptions = useMemo(() => {
+    const set = new Set<string>(Array.isArray(panRecoData?.options?.financial_year) ? panRecoData.options.financial_year : []);
+    if (panRecoFy) set.add(panRecoFy);
+    return Array.from(set).sort();
+  }, [panRecoData?.options?.financial_year, panRecoFy]);
 
-  const comparisonRows = useMemo(() => rows.slice(0, 12), [rows]);
+  const panRecoAyOptions = useMemo(() => {
+    const set = new Set<string>(Array.isArray(panRecoData?.options?.assessment_year) ? panRecoData.options.assessment_year : []);
+    if (panRecoAy) set.add(panRecoAy);
+    return Array.from(set).sort();
+  }, [panRecoData?.options?.assessment_year, panRecoAy]);
 
-  async function applyFilters() {
+  const panRecoQuarterOptions = useMemo(() => {
+    const set = new Set<string>(["Q1", "Q2", "Q3", "Q4"]);
+    (Array.isArray(panRecoData?.options?.quarter) ? panRecoData.options.quarter : []).forEach((item: string) => set.add(item));
+    if (panRecoQuarter) set.add(panRecoQuarter);
+    return Array.from(set);
+  }, [panRecoData?.options?.quarter, panRecoQuarter]);
+
+  const panRecoReturnTypeOptions = useMemo(() => {
+    const set = new Set<string>(["24Q", "26Q", "27Q", "27EQ"]);
+    (Array.isArray(panRecoData?.options?.return_type) ? panRecoData.options.return_type : []).forEach((item: string) => set.add(item));
+    if (panRecoReturnType) set.add(panRecoReturnType);
+    return Array.from(set);
+  }, [panRecoData?.options?.return_type, panRecoReturnType]);
+
+  const recurringMap = useMemo(() => {
+    const map = new Map<string, number>();
+    txRows.forEach((row) => {
+      const key = `${row.pan}|${row.vendor}|${row.section}|${row.variance_type}`;
+      map.set(key, (map.get(key) || 0) + 1);
+    });
+    return map;
+  }, [txRows]);
+
+  const enrichedTxRows: EnrichedTxRow[] = useMemo(() => {
+    const sorted = txRows.map((row) => {
+      const recurring_key = `${row.pan}|${row.vendor}|${row.section}|${row.variance_type}`;
+      const recurring_count = recurringMap.get(recurring_key) || 1;
+      const severity = severityFromVariance(Number(row.variance_amount || 0));
+      const workflow_status = normalizeWorkflowStatus(String(row.workflow_status || (row.status === "matched" ? "Closed" : "Pending Review")));
+      const comments = Array.isArray(row.comments) ? row.comments : [];
+      const audit_trail = Array.isArray(row.audit_trail) ? row.audit_trail : [];
+      const risk_score =
+        Math.abs(Number(row.variance_amount || 0)) +
+        (severity === "high" ? 3000 : severity === "medium" ? 800 : 100) +
+        recurring_count * 120 +
+        (row.status === "unmatched" ? 500 : row.status === "partially_matched" ? 200 : 0);
+      const searchable_text = `${row.transaction} ${row.pan} ${row.vendor} ${row.section} ${row.challan} ${row.variance_type} ${workflow_status}`.toLowerCase();
+      return {
+        ...row,
+        workflow_status,
+        assignee: String(row.assignee || ""),
+        comments,
+        audit_trail,
+        recurring_key,
+        recurring_count,
+        severity,
+        risk_score,
+        searchable_text,
+      };
+    });
+    sorted.sort((a, b) => b.risk_score - a.risk_score || Math.abs(b.variance_amount) - Math.abs(a.variance_amount));
+    return sorted;
+  }, [txRows, recurringMap]);
+
+  const filteredTxRows = useMemo(() => {
+    return enrichedTxRows.filter((row) => {
+      if (showMaterialOnly && Math.abs(Number(row.variance_amount || 0)) <= 1000) return false;
+      if (showRecurringOnly && row.recurring_count <= 1) return false;
+      if (focusMode && (row.workflow_status === "Resolved" || row.workflow_status === "Approved" || row.workflow_status === "Closed")) return false;
+      if (globalSearch && !fuzzyMatch(row.searchable_text, globalSearch)) return false;
+      return true;
+    });
+  }, [enrichedTxRows, showMaterialOnly, showRecurringOnly, focusMode, globalSearch]);
+
+  const exceptionsRows = useMemo(
+    () => filteredTxRows.filter((row) => row.status !== "matched" || row.workflow_status !== "Closed"),
+    [filteredTxRows],
+  );
+
+  const txBreakdown = useMemo(() => {
+    const counts = filteredTxRows.reduce(
+      (acc, row) => {
+        acc.total += 1;
+        if (row.status === "matched") acc.matched += 1;
+        else if (row.status === "partially_matched") acc.partial += 1;
+        else acc.unmatched += 1;
+        return acc;
+      },
+      { total: 0, matched: 0, partial: 0, unmatched: 0 },
+    );
+    return counts;
+  }, [filteredTxRows]);
+
+  const panRecoBreakdown = useMemo(() => {
+    return panRecoRows.reduce(
+      (acc, row) => {
+        acc.total += 1;
+        if (row.status === "matched") acc.matched += 1;
+        else if (row.status === "partially_matched") acc.partial += 1;
+        else acc.unmatched += 1;
+        return acc;
+      },
+      { total: 0, matched: 0, partial: 0, unmatched: 0 },
+    );
+  }, [panRecoRows]);
+
+  const totalRecords = Number(data?.summary_cards?.total_records || txBreakdown.total || 0);
+  const matchedRecords = Number(data?.summary_cards?.matched_records || txBreakdown.matched || 0);
+  const unmatchedRecords = Number(data?.summary_cards?.unmatched_records || txBreakdown.unmatched || 0);
+  const partialRecords = Math.max(txBreakdown.partial, totalRecords - matchedRecords - unmatchedRecords, 0);
+  const varianceAmount = Number(data?.summary_cards?.variance_amount || 0);
+
+  const matchedPct = calcPct(matchedRecords, totalRecords);
+  const partialPct = calcPct(partialRecords, totalRecords);
+  const unmatchedPct = Math.max(0, 100 - matchedPct - partialPct);
+
+  const hiddenTxRecords = Math.max(0, enrichedTxRows.length - filteredTxRows.length);
+
+  const pagedTx = paginateRows(filteredTxRows, pagers.tx);
+  const pagedPan = paginateRows(panRows, pagers.pan);
+  const pagedChallan = paginateRows(challanRows, pagers.challan);
+  const pagedPanReco = paginateRows(panRecoRows, pagers.panReco);
+  const pagedExceptions = paginateRows(exceptionsRows, pagers.exceptions);
+  const pagedHistory = paginateRows(historyRows, pagers.history);
+
+  useEffect(() => {
+    setPagers((prev) => {
+      const next = { ...prev };
+      (Object.keys(next) as PagerKey[]).forEach((key) => {
+        const targetCount =
+          key === "tx"
+            ? pagedTx.pageCount
+            : key === "pan"
+              ? pagedPan.pageCount
+              : key === "challan"
+                ? pagedChallan.pageCount
+                : key === "panReco"
+                  ? pagedPanReco.pageCount
+                  : key === "exceptions"
+                    ? pagedExceptions.pageCount
+                    : pagedHistory.pageCount;
+        next[key] = { ...next[key], page: clampPage(next[key].page, targetCount) };
+      });
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    filteredTxRows.length,
+    panRows.length,
+    challanRows.length,
+    panRecoRows.length,
+    exceptionsRows.length,
+    historyRows.length,
+  ]);
+
+  const selectedTx = useMemo(() => {
+    if (!filteredTxRows.length) return null;
+    const byKey = filteredTxRows.find((row) => row.transaction === selectedTxKey);
+    if (byKey) return byKey;
+    return pagedTx.rows[0] || filteredTxRows[0] || null;
+  }, [filteredTxRows, selectedTxKey, pagedTx.rows]);
+
+  useEffect(() => {
+    if (!selectedTx && filteredTxRows.length) {
+      setSelectedTxKey(filteredTxRows[0].transaction);
+    }
+  }, [selectedTx, filteredTxRows]);
+
+  useEffect(() => {
+    if (!selectedTx) return;
+    setWorkflowStatusDraft(selectedTx.workflow_status);
+    setAssigneeDraft(selectedTx.assignee || "");
+  }, [selectedTx?.transaction]);
+
+  useEffect(() => {
+    const visibleRows = pagedTx.rows;
+    if (!visibleRows.length) {
+      setSelectedVisibleIndex(0);
+      return;
+    }
+    const idx = visibleRows.findIndex((row) => row.transaction === selectedTxKey);
+    setSelectedVisibleIndex(idx >= 0 ? idx : 0);
+  }, [pagedTx.rows, selectedTxKey]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (activeTab !== "transaction") return;
+      if (isInput) return;
+
+      const visibleRows = pagedTx.rows;
+      if (!visibleRows.length) return;
+
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = Math.min(visibleRows.length - 1, selectedVisibleIndex + 1);
+        setSelectedVisibleIndex(next);
+        setSelectedTxKey(visibleRows[next].transaction);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        const next = Math.max(0, selectedVisibleIndex - 1);
+        setSelectedVisibleIndex(next);
+        setSelectedTxKey(visibleRows[next].transaction);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        setShowDrilldown(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        setShowDrilldown(false);
+      }
+    };
+    globalThis.addEventListener("keydown", onKeyDown);
+    return () => globalThis.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, pagedTx.rows, selectedVisibleIndex]);
+
+  const applyFilters = async () => {
     setBusy(true);
     setMessage("");
     const ok = await load();
     if (ok) {
-      setMessage("Reconciliation refreshed successfully.");
+      setMessage("Filters applied. Reconciliation rows updated.");
+      if (globalSearch.trim()) {
+        setRecentSearches((prev) => [globalSearch.trim(), ...prev.filter((item) => item !== globalSearch.trim())].slice(0, 8));
+      }
     }
     setBusy(false);
-  }
+  };
+
+  const clearFilters = () => {
+    setPan("");
+    setVendor("");
+    setSection("");
+    setChallan("");
+    setStatus("");
+    setVarianceType("");
+    setGlobalSearch("");
+    setShowMaterialOnly(false);
+    setShowRecurringOnly(false);
+  };
+
+  const saveCurrentView = () => {
+    const name = newViewName.trim();
+    if (!name) return;
+    const view: SavedFilterView = {
+      id: `view-${Date.now()}`,
+      name,
+      filters: {
+        pan,
+        vendor,
+        section,
+        challan,
+        status,
+        varianceType,
+        globalSearch,
+        materialOnly: showMaterialOnly,
+        recurringOnly: showRecurringOnly,
+      },
+      created_at: new Date().toISOString(),
+    };
+    setSavedViews((prev) => [view, ...prev].slice(0, 20));
+    setNewViewName("");
+    setMessage(`Saved filter view: ${name}`);
+  };
+
+  const applyView = (view: SavedFilterView) => {
+    setPan(view.filters.pan);
+    setVendor(view.filters.vendor);
+    setSection(view.filters.section);
+    setChallan(view.filters.challan);
+    setStatus(view.filters.status);
+    setVarianceType(view.filters.varianceType);
+    setGlobalSearch(view.filters.globalSearch);
+    setShowMaterialOnly(Boolean(view.filters.materialOnly));
+    setShowRecurringOnly(Boolean(view.filters.recurringOnly));
+    setMessage(`Applied saved view: ${view.name}`);
+  };
+
+  const deleteView = (id: string) => {
+    setSavedViews((prev) => prev.filter((view) => view.id !== id));
+  };
+
+  const updatePager = (key: PagerKey, patch: Partial<PagerState>) => {
+    setPagers((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+  };
+
+  const runWorkflowAction = async (
+    action: "mark_reviewed" | "resolve_variance" | "approve" | "close" | "status_update" | "assign" | "comment",
+  ) => {
+    if (!selectedTx) return;
+    setWorkflowBusy(true);
+    setMessage("");
+    try {
+      await tdsApi.reconciliationWorkflowAction({
+        transaction_key: selectedTx.transaction,
+        action,
+        workflow_status: action === "status_update" ? workflowStatusDraft : undefined,
+        assignee: action === "assign" || action === "status_update" ? assigneeDraft : undefined,
+        comment: action === "comment" ? commentDraft : undefined,
+      });
+      if (action === "comment") setCommentDraft("");
+      setMessage(`Action saved: ${action.replace(/_/g, " ")}.`);
+      await Promise.all([load(), loadHistory()]);
+    } catch (e: any) {
+      setMainError(toUiError("WORKFLOW_ACTION", e));
+      setMessage(getErrorMessage(e));
+    } finally {
+      setWorkflowBusy(false);
+    }
+  };
+
+  const filterChips = [
+    pan ? { key: "pan", label: `PAN: ${pan}`, clear: () => setPan("") } : null,
+    vendor ? { key: "vendor", label: `Vendor: ${vendor}`, clear: () => setVendor("") } : null,
+    section ? { key: "section", label: `Section: ${section}`, clear: () => setSection("") } : null,
+    challan ? { key: "challan", label: `Challan: ${challan}`, clear: () => setChallan("") } : null,
+    status ? { key: "status", label: `Status: ${status}`, clear: () => setStatus("") } : null,
+    varianceType ? { key: "variance", label: `Variance: ${varianceType.replace(/_/g, " ")}`, clear: () => setVarianceType("") } : null,
+    globalSearch ? { key: "search", label: `Search: ${globalSearch}`, clear: () => setGlobalSearch("") } : null,
+    showMaterialOnly ? { key: "material", label: "Material only", clear: () => setShowMaterialOnly(false) } : null,
+    showRecurringOnly ? { key: "recurring", label: "Recurring only", clear: () => setShowRecurringOnly(false) } : null,
+  ].filter(Boolean) as Array<{ key: string; label: string; clear: () => void }>;
+
+  const recurringHighlights = useMemo(() => {
+    const map = new Map<string, { key: string; count: number; sample: EnrichedTxRow }>();
+    filteredTxRows.forEach((row) => {
+      if (row.recurring_count <= 1) return;
+      if (!map.has(row.recurring_key)) {
+        map.set(row.recurring_key, { key: row.recurring_key, count: row.recurring_count, sample: row });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 12);
+  }, [filteredTxRows]);
+
+  const checklist = useMemo(() => {
+    const hasResolved = filteredTxRows.some((row) => row.workflow_status === "Resolved" || row.workflow_status === "Approved" || row.workflow_status === "Closed");
+    const hasApproved = filteredTxRows.some((row) => row.workflow_status === "Approved" || row.workflow_status === "Closed");
+    const hasReviewed = filteredTxRows.some((row) => row.workflow_status !== "Pending Review");
+    return [
+      { key: "load", label: "Load Data", done: Boolean(lastUpdatedAt) },
+      { key: "summary", label: "Review Summary", done: totalRecords > 0 },
+      { key: "investigate", label: "Investigate Mismatches", done: hasReviewed },
+      { key: "resolve", label: "Resolve Variances", done: hasResolved },
+      { key: "approve", label: "Approve", done: hasApproved },
+      { key: "export", label: "Export Report", done: false },
+    ];
+  }, [lastUpdatedAt, totalRecords, filteredTxRows]);
+
+  const nextAction = useMemo(() => {
+    if (!lastUpdatedAt) return "Load data first by clicking Refresh";
+    if (!totalRecords) return "Ingest or broaden filters to fetch reconciliation rows";
+    if (!selectedTx) return "Open Transaction tab and pick the top high-risk mismatch";
+    if (selectedTx.workflow_status === "Pending Review") return "Mark selected mismatch as Reviewed and assign ownership";
+    if (selectedTx.workflow_status === "In Progress") return "Resolve variance or add a comment for blocker visibility";
+    if (selectedTx.workflow_status === "Resolved") return "Approve resolved variance";
+    if (selectedTx.workflow_status === "Approved") return "Close approved mismatch and export report";
+    return "Export final report or compare with previous period";
+  }, [lastUpdatedAt, totalRecords, selectedTx]);
+
+  const syncDetailText = useMemo(() => {
+    if (syncStatus === "Syncing") return "Reconciliation is refreshing.";
+    if (syncStatus === "Failed") return "Sync failed. Open error cards and retry.";
+    if (syncStatus === "Stale") return "Data is stale. Refresh recommended.";
+    return "Data is live.";
+  }, [syncStatus]);
+
+  const processingState = data?.processing_state || {};
+
+  const exportTableToExcel = (name: string, rows: Record<string, unknown>[]) => {
+    if (!rows.length) {
+      setMessage("No rows available for export.");
+      return;
+    }
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Reconciliation");
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+    XLSX.writeFile(workbook, `${name}_${stamp}.xlsx`);
+    setMessage(`${name} exported to Excel.`);
+  };
+
+  const printOrPdfReport = (mode: "print" | "pdf") => {
+    const html = buildReportHtml({
+      summary: {
+        total: totalRecords,
+        matched: matchedRecords,
+        unmatched: unmatchedRecords,
+        partial: partialRecords,
+        variance: varianceAmount,
+      },
+      filters: {
+        PAN: pan,
+        Vendor: vendor,
+        Section: section,
+        Challan: challan,
+        Status: status,
+        Variance: varianceType,
+        Search: globalSearch,
+      },
+      fy: panRecoFy,
+      ay: panRecoAy,
+      generatedAt: new Date().toLocaleString("en-IN"),
+    });
+    const popup = globalThis.open("", "_blank", "width=1000,height=700");
+    if (!popup) {
+      setMessage("Pop-up blocked. Enable pop-ups to print/download report.");
+      return;
+    }
+    popup.document.write(html);
+    popup.document.close();
+    popup.focus();
+    popup.print();
+    setMessage(mode === "pdf" ? "Use browser Save as PDF in print dialog." : "Print dialog opened.");
+  };
+
+  const emailSummary = () => {
+    const subject = encodeURIComponent("TRACES Reconciliation Summary");
+    const body = encodeURIComponent(
+      `Summary\n\nTotal: ${totalRecords}\nMatched: ${matchedRecords}\nPartial: ${partialRecords}\nUnmatched: ${unmatchedRecords}\nVariance: ${formatCurrency(varianceAmount)}\nFY/AY: ${panRecoFy || "All"}/${panRecoAy || "All"}\nGenerated: ${new Date().toLocaleString("en-IN")}`,
+    );
+    globalThis.location.href = `mailto:?subject=${subject}&body=${body}`;
+  };
+
+  const rootClass = highContrast
+    ? "relative space-y-4 pb-2 animate-fade-up bg-slate-950 text-slate-100 [&_section]:border-slate-700 [&_section]:bg-slate-900 [&_table]:text-slate-100"
+    : "relative space-y-4 pb-2 animate-fade-up";
+
+  const controlClass =
+    "rounded-xl border border-sky-200 bg-white/90 px-3 py-2 text-xs text-slate-700 shadow-sm transition duration-200 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200";
+  const buttonPrimaryClass =
+    "inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-sky-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:from-cyan-500 hover:to-sky-500 disabled:opacity-60";
+  const refreshButtonClass =
+    "inline-flex items-center justify-center gap-2 rounded-xl border border-white/35 bg-gradient-to-r from-amber-500 via-orange-500 to-red-500 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(249,115,22,0.38)] transition duration-200 hover:-translate-y-0.5 hover:from-amber-400 hover:via-orange-400 hover:to-red-400 disabled:opacity-70";
+  const buttonGhostClass =
+    "inline-flex items-center justify-center gap-2 rounded-xl border border-sky-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition duration-200 hover:-translate-y-0.5 hover:bg-sky-50 disabled:opacity-60";
 
   return (
-    <div className="space-y-4 animate-fade-up">
-      <PageCard title="Reconciliation Center" subtitle="Multi-level, PAN-level, and challan-level reconciliation" actions={<StatusPill label={loading || busy ? "Refreshing" : "Live"} tone={loading || busy ? "amber" : "emerald"} />}>
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
-
-        <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
-          <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="Filter PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <input value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Filter vendor" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <input value={section} onChange={(e) => setSection(e.target.value)} placeholder="Filter section" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <input value={challan} onChange={(e) => setChallan(e.target.value)} placeholder="Filter challan" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
-            <option value="">Any status</option><option value="matched">Matched</option><option value="partially_matched">Partially matched</option><option value="unmatched">Unmatched</option>
-          </select>
-          <select value={varianceType} onChange={(e) => setVarianceType(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
-            <option value="">Any variance</option><option value="books_vs_applicable">Books vs Applicable</option><option value="books_vs_traces">Books vs TRACES</option><option value="traces_vs_applicable">TRACES vs Applicable</option><option value="none">No variance</option>
-          </select>
-        </div>
-
-        <div className="mb-4 flex flex-wrap gap-2">
-          <button disabled={busy} onClick={applyFilters} className="rounded-lg bg-slate-900 px-3 py-2 text-xs text-white hover:bg-slate-800 disabled:opacity-60">Apply Filters</button>
-          <button disabled={busy} onClick={() => { setPan(""); setVendor(""); setSection(""); setChallan(""); setStatus(""); setVarianceType(""); }} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs hover:bg-slate-50">Clear Filters</button>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <Summary label="Total records" value={data?.summary_cards?.total_records || 0} tone="slate" onClick={() => setDrilldown("transactions")} />
-          <Summary label="Matched records" value={data?.summary_cards?.matched_records || 0} tone="emerald" onClick={() => setDrilldown("transactions")} />
-          <Summary label="Unmatched records" value={data?.summary_cards?.unmatched_records || 0} tone="rose" onClick={() => setDrilldown("transactions")} />
-          <Summary label="Variance amount" value={data?.summary_cards?.variance_amount || 0} tone="amber" onClick={() => setDrilldown("transactions")} />
-          <Summary label="Challan utilization" value={data?.summary_cards?.challan_utilization_status || "n/a"} tone={(data?.summary_cards?.challan_utilization_status === "healthy" ? "emerald" : "amber")} onClick={() => setDrilldown("challan")} />
-        </div>
-      </PageCard>
-
-      <PageCard title="Multi-Level Reconciliation" subtitle="Books vs Applicable, Books vs TRACES, and TRACES vs Applicable transaction comparisons">
-        {!comparisonRows.length ? <EmptyState text={loading ? "Loading reconciliation records..." : "No reconciliation records available."} /> : (
-          <div className="overflow-auto rounded-xl border border-slate-200">
-            <table className="min-w-full text-xs">
-              <thead>
-                <tr className="bg-slate-50 text-left text-slate-500">
-                  <th className="px-2 py-2">Pick</th><th className="px-2 py-2">Transaction</th><th className="px-2 py-2">PAN</th><th className="px-2 py-2">Books vs Applicable</th><th className="px-2 py-2">Books vs TRACES</th><th className="px-2 py-2">TRACES vs Applicable</th><th className="px-2 py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {comparisonRows.map((row) => (
-                  <tr key={row.transaction} className={`border-t border-slate-100 transition-all duration-200 hover:bg-slate-50 ${row.status === "matched" ? "bg-emerald-50/40" : row.status === "partially_matched" ? "bg-amber-50/40" : "bg-rose-50/30"}`}>
-                    <td className="px-2 py-2"><input type="radio" checked={selectedTx?.transaction === row.transaction} onChange={() => { setSelectedTx(row); setDrilldown("transactions"); }} /></td>
-                    <td className="px-2 py-2 font-medium">{row.transaction}</td>
-                    <td className="px-2 py-2">{row.pan}</td>
-                    <td className="px-2 py-2">{formatNumber(row.books_vs_applicable)}</td>
-                    <td className="px-2 py-2">{formatNumber(row.books_vs_traces)}</td>
-                    <td className="px-2 py-2">{formatNumber(row.traces_vs_applicable)}</td>
-                    <td className="px-2 py-2"><StatusPill label={String(row.status || "unmatched").replace(/_/g, " ")} tone={statusTone(String(row.status || "unmatched")) as any} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </PageCard>
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <PageCard title="PAN-Level Reconciliation" subtitle="Aggregate TDS and PAN-wise matching with TRACES records">
-          {!panRows.length ? <EmptyState text="No PAN-level records for current filters." /> : (
-            <div className="overflow-auto rounded-xl border border-slate-200">
-              <table className="min-w-full text-xs">
-                <thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">PAN</th><th className="px-2 py-2">Books</th><th className="px-2 py-2">Applicable</th><th className="px-2 py-2">TRACES</th><th className="px-2 py-2">Variance</th><th className="px-2 py-2">Status</th></tr></thead>
-                <tbody>
-                  {panRows.map((row: any) => (
-                    <tr key={row.pan} className="border-t border-slate-100 cursor-pointer hover:bg-slate-50" onClick={() => { setPan(row.pan); setDrilldown("pan"); }}>
-                      <td className="px-2 py-2 font-medium">{row.pan || "UNKNOWN"}</td><td className="px-2 py-2">{formatNumber(row.books_tds)}</td><td className="px-2 py-2">{formatNumber(row.applicable_tds)}</td><td className="px-2 py-2">{formatNumber(row.traces_tds)}</td><td className="px-2 py-2">{formatNumber(row.variance_amount)}</td><td className="px-2 py-2"><StatusPill label={String(row.status || "unmatched").replace(/_/g, " ")} tone={statusTone(String(row.status || "unmatched")) as any} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </PageCard>
-
-        <PageCard title="Challan-Level Reconciliation" subtitle="Mapped deductions and challan utilization validation">
-          {!challanRows.length ? <EmptyState text="No challan-level records for current filters." /> : (
-            <div className="overflow-auto rounded-xl border border-slate-200">
-              <table className="min-w-full text-xs">
-                <thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">Challan</th><th className="px-2 py-2">Paid</th><th className="px-2 py-2">Utilized</th><th className="px-2 py-2">Balance</th><th className="px-2 py-2">Mapped deductions</th><th className="px-2 py-2">Status</th></tr></thead>
-                <tbody>
-                  {challanRows.map((row: any) => (
-                    <tr key={row.challan} className="border-t border-slate-100 cursor-pointer hover:bg-slate-50" onClick={() => { setChallan(row.challan); setDrilldown("challan"); }}>
-                      <td className="px-2 py-2 font-medium">{row.challan || "UNASSIGNED"}</td><td className="px-2 py-2">{formatNumber(row.amount_paid)}</td><td className="px-2 py-2">{formatNumber(row.utilized)}</td><td className="px-2 py-2">{formatNumber(row.balance)}</td><td className="px-2 py-2">{Number.isFinite(Number(row.mapped_deductions)) ? String(row.mapped_deductions) : "0"}</td><td className="px-2 py-2"><StatusPill label={String(row.utilization_status || "unmatched").replace(/_/g, " ")} tone={statusTone(String(row.utilization_status || "unmatched")) as any} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </PageCard>
+    <div className={rootClass}>
+      <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[540px] overflow-hidden">
+        <div className="absolute -left-8 top-2 h-44 w-44 rounded-full bg-cyan-300/35 blur-3xl animate-orb-float" />
+        <div className="absolute right-0 top-12 h-56 w-56 rounded-full bg-emerald-300/30 blur-3xl animate-orb-float-delayed" />
+        <div className="absolute left-1/2 top-36 h-48 w-48 -translate-x-1/2 rounded-full bg-indigo-300/25 blur-3xl animate-orb-float-slow" />
       </div>
 
-      <PageCard title="Drill-Down" subtitle="Detailed transaction, PAN, or challan-level reconciliation details">
-        {drilldown === "transactions" && selectedTx ? (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Detail label="Transaction" value={selectedTx.transaction} />
-            <Detail label="Vendor" value={selectedTx.vendor} />
-            <Detail label="Section" value={selectedTx.section} />
-            <Detail label="Variance Type" value={selectedTx.variance_type} />
-            <Detail label="Books TDS" value={formatNumber(selectedTx.books_tds)} />
-            <Detail label="Applicable TDS" value={formatNumber(selectedTx.applicable_tds)} />
-            <Detail label="TRACES TDS" value={formatNumber(selectedTx.traces_tds)} />
-            <Detail label="Status" value={String(selectedTx.status || "unmatched").replace(/_/g, " ")} />
+      <section className="animate-section-in card-sheen relative overflow-hidden rounded-2xl border border-sky-200/70 bg-gradient-to-br from-cyan-50 via-white to-emerald-50 p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="inline-flex items-center gap-2 rounded-full border border-cyan-200 bg-white/85 px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-cyan-700">
+              <Sparkles className="h-3.5 w-3.5" /> Reconciliation Command Center
+            </p>
+            <h1 className="mt-2 text-xl font-semibold text-slate-900">TRACES Reconciliation Center</h1>
+            <p className="mt-1 text-xs text-slate-600">Action-oriented workflow for accountants, managers, and auditors across desktop and mobile.</p>
           </div>
-        ) : drilldown === "pan" ? (
-          <p className="text-xs text-slate-600">PAN drill-down ready. Click "Apply Filters" to load only selected PAN records.</p>
-        ) : (
-          <p className="text-xs text-slate-600">Challan drill-down ready. Click "Apply Filters" to load selected challan utilization records.</p>
-        )}
-      </PageCard>
+          <div className="space-y-2">
+            <SyncPill status={syncStatus} />
+            <p className="text-[11px] text-slate-600">Last updated: {formatRelativeTime(lastUpdatedAt)}</p>
+          </div>
+        </div>
+
+        <div className="mt-3 grid gap-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-cyan-200 bg-white/85 p-3 text-xs">
+            <p className="font-semibold text-cyan-700">Sync status</p>
+            <p className="mt-1 text-slate-600">{syncDetailText}</p>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-white/85 p-3 text-xs">
+            <p className="font-semibold text-emerald-700">Refresh mode</p>
+            <p className="mt-1 text-slate-600">Manual refresh only</p>
+          </div>
+          <div className="rounded-xl border border-indigo-200 bg-white/85 p-3 text-xs">
+            <p className="font-semibold text-indigo-700">Backend processing</p>
+            <p className="mt-1 text-slate-600">
+              {(loading || busy) && !processingState?.status
+                ? "Reconciliation is running"
+                : `${String(processingState?.status || "idle").toUpperCase()}${processingState?.batch_id ? ` | ${processingState.batch_id}` : ""}`}
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white/85 p-3 text-xs">
+            <p className="font-semibold text-slate-700">Keyboard</p>
+            <p className="mt-1 text-slate-600">Ctrl/Cmd+F search, Arrow keys navigate, Enter drill-down, Esc close.</p>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button aria-label="Refresh reconciliation now" disabled={busy} onClick={() => void refreshAll()} className={refreshButtonClass}>
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+            {busy ? "Refreshing..." : "Refresh"}
+          </button>
+          <button
+            aria-label="Toggle focus mode"
+            className={buttonGhostClass}
+            onClick={() => setFocusMode((prev) => !prev)}
+            title="Focus mode hides secondary widgets and shows mismatches needing action"
+          >
+            {focusMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />} {focusMode ? "Exit Focus Mode" : "Focus Mode"}
+          </button>
+          <button aria-label="Toggle high contrast mode" className={buttonGhostClass} onClick={() => setHighContrast((prev) => !prev)}>
+            <Target className="h-3.5 w-3.5" /> {highContrast ? "Normal Contrast" : "High Contrast"}
+          </button>
+        </div>
+      </section>
+
+      {mainError ? (
+        <ActionableErrorCard
+          error={mainError}
+          onRetry={() => {
+            void load();
+          }}
+        />
+      ) : null}
+
+      {panError ? (
+        <ActionableErrorCard
+          error={panError}
+          onRetry={() => {
+            void loadPanWiseReconciliation();
+          }}
+        />
+      ) : null}
+
+      {message ? (
+        <div className={`rounded-xl border p-3 text-xs ${successPulse ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-sky-200 bg-sky-50 text-sky-700"}`}>
+          {message}
+        </div>
+      ) : null}
+
+      <SectionWrap>
+        <PageCard
+          title="Search & Actions"
+          subtitle="Use one global search first, then optional advanced filters"
+          actions={<StatusPill label={syncStatus} tone={syncStatus === "Live" ? "emerald" : syncStatus === "Syncing" ? "amber" : "rose"} />}
+        >
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[260px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                ref={searchInputRef}
+                aria-label="Global reconciliation search"
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder="Search PAN, Vendor, Challan, Section, Amount..."
+                className="w-full rounded-xl border border-sky-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-700 shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+              />
+            </div>
+            <button className={buttonGhostClass} onClick={() => exportTableToExcel("transactions_reconciliation", filteredTxRows)}>
+              <Download className="h-3.5 w-3.5" /> Export Excel
+            </button>
+            <button className={buttonGhostClass} onClick={() => printOrPdfReport("pdf")}>
+              <Download className="h-3.5 w-3.5" /> Download PDF
+            </button>
+            <button className={buttonGhostClass} onClick={() => printOrPdfReport("print")}>
+              <Printer className="h-3.5 w-3.5" /> Print Report
+            </button>
+            <button className={buttonGhostClass} onClick={emailSummary}>
+              <Mail className="h-3.5 w-3.5" /> Email Summary
+            </button>
+          </div>
+
+          <div className="mb-3 flex flex-wrap gap-2">
+            {filterChips.length ? (
+              filterChips.map((chip) => <FilterChip key={chip.key} label={chip.label} onClear={chip.clear} />)
+            ) : (
+              <span className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-3 py-1 text-[11px] text-slate-500">No active filter chips</span>
+            )}
+          </div>
+
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <button className={buttonGhostClass} onClick={() => setCollapsed((prev) => ({ ...prev, filters: !prev.filters }))}>
+              <Filter className="h-3.5 w-3.5" />
+              {collapsed.filters ? "Show Advanced Filters" : "Hide Advanced Filters"}
+            </button>
+            <button className={buttonPrimaryClass} onClick={() => void applyFilters()} disabled={busy}>
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+              Apply Filters
+            </button>
+            <button className={buttonGhostClass} onClick={clearFilters}>Clear Filters</button>
+            <label className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700">
+              <input type="checkbox" checked={showMaterialOnly} onChange={(e) => setShowMaterialOnly(e.target.checked)} />
+              Show only material variances
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-700">
+              <input type="checkbox" checked={showRecurringOnly} onChange={(e) => setShowRecurringOnly(e.target.checked)} />
+              Highlight recurring only
+            </label>
+          </div>
+
+          {!collapsed.filters ? (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+              <input aria-label="Filter PAN" value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="Filter PAN" className={controlClass} />
+              <input aria-label="Filter vendor" value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Filter vendor" className={controlClass} />
+              <input aria-label="Filter section" value={section} onChange={(e) => setSection(e.target.value)} placeholder="Filter section" className={controlClass} />
+              <input aria-label="Filter challan" value={challan} onChange={(e) => setChallan(e.target.value)} placeholder="Filter challan" className={controlClass} />
+              <select aria-label="Filter status" value={status} onChange={(e) => setStatus(e.target.value)} className={controlClass}>
+                <option value="">Any status</option>
+                <option value="matched">Matched</option>
+                <option value="partially_matched">Partially matched</option>
+                <option value="unmatched">Unmatched</option>
+              </select>
+              <select aria-label="Filter variance type" value={varianceType} onChange={(e) => setVarianceType(e.target.value)} className={controlClass}>
+                <option value="">Any variance</option>
+                <option value="books_vs_applicable">Books vs Applicable</option>
+                <option value="books_vs_traces">Books vs TRACES</option>
+                <option value="traces_vs_applicable">TRACES vs Applicable</option>
+                <option value="none">No variance</option>
+              </select>
+            </div>
+          ) : null}
+
+          <div className="mt-3 grid gap-2 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="mb-2 text-xs font-semibold text-slate-700">Saved filter views</p>
+              <div className="mb-2 flex gap-2">
+                <input value={newViewName} onChange={(e) => setNewViewName(e.target.value)} className={controlClass} placeholder="View name" />
+                <button className={buttonGhostClass} onClick={saveCurrentView}>Save View</button>
+              </div>
+              <div className="space-y-1">
+                {savedViews.length ? (
+                  savedViews.slice(0, 5).map((view) => (
+                    <div key={view.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs">
+                      <button className="text-left text-slate-700 hover:text-sky-700" onClick={() => applyView(view)}>
+                        {view.name}
+                      </button>
+                      <button aria-label={`Delete view ${view.name}`} onClick={() => deleteView(view.id)} className="rounded p-1 hover:bg-rose-50">
+                        <X className="h-3 w-3 text-rose-500" />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-slate-500">No saved views yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="mb-2 text-xs font-semibold text-slate-700">Recent searches</p>
+              <div className="flex flex-wrap gap-2">
+                {recentSearches.length ? (
+                  recentSearches.map((item) => (
+                    <button key={item} className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-600 hover:bg-sky-50" onClick={() => setGlobalSearch(item)}>
+                      {item}
+                    </button>
+                  ))
+                ) : (
+                  <p className="text-xs text-slate-500">Recent queries appear here after you apply filters.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        </PageCard>
+      </SectionWrap>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <TabButton active={activeTab === "overview"} onClick={() => setActiveTab("overview")} label="Overview" />
+          <TabButton active={activeTab === "pan"} onClick={() => setActiveTab("pan")} label="traces vs TDS Working (Pan Wise)" />
+          <TabButton active={activeTab === "transaction"} onClick={() => setActiveTab("transaction")} label="Transaction Reconciliation" />
+          <TabButton active={activeTab === "challan"} onClick={() => setActiveTab("challan")} label="Challan Reconciliation" />
+          <TabButton active={activeTab === "exceptions"} onClick={() => setActiveTab("exceptions")} label="Exceptions" />
+          <TabButton active={activeTab === "history"} onClick={() => setActiveTab("history")} label="History" />
+        </div>
+      </div>
+
+      {focusMode ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
+          Focus Mode is active: secondary widgets are hidden and only action-required mismatches are prioritized.
+        </div>
+      ) : null}
+
+      {activeTab === "overview" ? (
+        <SectionWrap>
+          <PageCard title="Overview" subtitle="Reconciliation health, checklist, and recommended next action">
+            {loading ? (
+              <LoadingSkeleton rows={3} />
+            ) : (
+              <>
+                <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                  <Summary label="Total records" value={totalRecords} tone="slate" />
+                  <Summary label="Matched records" value={matchedRecords} tone="emerald" />
+                  <Summary label="Partially matched" value={partialRecords} tone="amber" />
+                  <Summary label="Unmatched records" value={unmatchedRecords} tone="rose" />
+                  <Summary label="Variance amount" value={formatCurrency(varianceAmount)} tone="amber" />
+                </div>
+
+                <div className="mb-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">Reconciliation health</p>
+                  <div className="space-y-2">
+                    <ProgressStrip label="Matched" tone="emerald" value={matchedPct} />
+                    <ProgressStrip label="Partially matched" tone="amber" value={partialPct} />
+                    <ProgressStrip label="Unmatched" tone="rose" value={unmatchedPct} />
+                  </div>
+                </div>
+
+                {!focusMode ? (
+                  <CollapsiblePanel
+                    title="Guided checklist"
+                    subtitle="Progress through the reconciliation workflow"
+                    open={!collapsed.checklist}
+                    onToggle={() => setCollapsed((prev) => ({ ...prev, checklist: !prev.checklist }))}
+                  >
+                    <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                      {checklist.map((step) => (
+                        <ChecklistStep key={step.key} label={step.label} done={step.done} />
+                      ))}
+                    </div>
+                    <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-700">
+                      <p className="font-semibold">Next recommended action</p>
+                      <p className="mt-1">{nextAction}</p>
+                    </div>
+                  </CollapsiblePanel>
+                ) : null}
+
+                <div className="grid gap-3 xl:grid-cols-2">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs">
+                    <p className="font-semibold text-emerald-700">PAN summary</p>
+                    <p className="mt-1 text-emerald-700">Matched PANs: {panRecoBreakdown.matched} / {panRecoBreakdown.total || 0}</p>
+                    <p className="text-emerald-700">Net TDS diff: {formatCurrency(Number(panRecoSummary?.difference_total_tds || 0))}</p>
+                  </div>
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 text-xs">
+                    <p className="font-semibold text-indigo-700">Actionable load</p>
+                    <p className="mt-1 text-indigo-700">Mismatches needing attention: {exceptionsRows.length}</p>
+                    <p className="text-indigo-700">Hidden by current search/filters: {hiddenTxRecords}</p>
+                  </div>
+                </div>
+              </>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {activeTab === "pan" ? (
+        <SectionWrap>
+          <PageCard
+            title="traces vs TDS Working (Pan Wise)"
+            subtitle="Books vs TRACES PAN-wise comparison with FY/AY auto-derivation"
+            actions={<StatusPill label={panRecoLoading || panRecoBusy ? "Refreshing" : "Live"} tone={panRecoLoading || panRecoBusy ? "amber" : "emerald"} />}
+          >
+            <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <select
+                value={panRecoFy}
+                onChange={(e) => {
+                  const nextFy = e.target.value;
+                  setPanRecoFy(nextFy);
+                  if (!nextFy) {
+                    setPanRecoAy("");
+                    return;
+                  }
+                  const derivedAy = deriveAyFromFy(nextFy);
+                  if (!panRecoAy || panRecoAy === deriveAyFromFy(panRecoFy)) setPanRecoAy(derivedAy);
+                }}
+                className={controlClass}
+              >
+                <option value="">Financial Year (All)</option>
+                {panRecoFyOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <select value={panRecoAy} onChange={(e) => setPanRecoAy(e.target.value)} className={controlClass}>
+                <option value="">Assessment Year (All)</option>
+                {panRecoAyOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <select value={panRecoReturnType} onChange={(e) => setPanRecoReturnType(e.target.value)} className={controlClass}>
+                <option value="">Return Type (All)</option>
+                {panRecoReturnTypeOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <select value={panRecoQuarter} onChange={(e) => setPanRecoQuarter(e.target.value)} className={controlClass}>
+                <option value="">Quarter (All)</option>
+                {panRecoQuarterOptions.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                onClick={async () => {
+                  setPanRecoBusy(true);
+                  const ok = await loadPanWiseReconciliation();
+                  if (ok) setMessage("PAN-wise reconciliation refreshed.");
+                  setPanRecoBusy(false);
+                }}
+                className={buttonPrimaryClass}
+                disabled={panRecoBusy}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${panRecoBusy ? "animate-spin" : ""}`} />
+                Refresh PAN
+              </button>
+            </div>
+
+            <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <Summary label="PAN rows" value={panRecoSummary?.total_pans || 0} tone="slate" />
+              <Summary label="Books TDS total" value={formatCurrency(Number(panRecoSummary?.books_total_tds || 0))} tone="emerald" />
+              <Summary label="TRACES TDS total" value={formatCurrency(Number(panRecoSummary?.traces_total_tds || 0))} tone="amber" />
+              <Summary label="Net TDS diff" value={formatCurrency(Number(panRecoSummary?.difference_total_tds || 0))} tone="rose" />
+            </div>
+
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("pan_reconciliation", pagedPanReco.rows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export PAN Table
+              </button>
+              <PaginationControls pager={pagers.panReco} pageCount={pagedPanReco.pageCount} total={pagedPanReco.total} onChange={(patch) => updatePager("panReco", patch)} />
+            </div>
+
+            {!pagedPanReco.rows.length ? (
+              <EmptyState text={panRecoLoading ? "Loading PAN reconciliation..." : "No PAN rows available. Try changing FY/AY/Quarter filters."} />
+            ) : (
+              <div className="overflow-auto rounded-2xl border border-sky-100 bg-white shadow-inner">
+                <table className="min-w-[980px] text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 text-left text-slate-700">
+                      <th className="border-b border-slate-200 px-2 py-2">Sl.</th>
+                      <th className="border-b border-slate-200 px-2 py-2">PAN</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Deductee</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Books Amount</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Books TDS</th>
+                      <th className="border-b border-slate-200 px-2 py-2">TRACES Amount</th>
+                      <th className="border-b border-slate-200 px-2 py-2">TRACES TDS</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Diff Amount</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Diff TDS</th>
+                      <th className="border-b border-slate-200 px-2 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedPanReco.rows.map((row, idx) => (
+                      <tr key={`${row.pan}-${idx}`} className="border-t border-slate-100 hover:bg-sky-50/60">
+                        <td className="px-2 py-2">{pagedPanReco.start + idx + 1}</td>
+                        <td className="px-2 py-2 font-medium">{row.pan || "UNKNOWN"}</td>
+                        <td className="px-2 py-2">{row.deductee_name || "UNKNOWN"}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.books_total_amount)}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.books_total_tds)}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.traces_total_amount)}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.traces_total_tds)}</td>
+                        <td className={`px-2 py-2 ${Math.abs(Number(row.difference_total_amount || 0)) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>{formatCurrency(row.difference_total_amount)}</td>
+                        <td className={`px-2 py-2 font-semibold ${Math.abs(Number(row.difference_total_tds || 0)) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>{formatCurrency(row.difference_total_tds)}</td>
+                        <td className="px-2 py-2">
+                          <StatusWithIcon status={row.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {activeTab === "transaction" ? (
+        <SectionWrap>
+          <PageCard title="Transaction Reconciliation" subtitle="Risk-ranked mismatch queue with workflow and collaboration actions">
+            <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+              <Summary label="Showing" value={`${pagedTx.start + (pagedTx.total ? 1 : 0)}-${pagedTx.end} of ${pagedTx.total}`} tone="slate" />
+              <Summary label="Hidden/filtered" value={hiddenTxRecords} tone="amber" />
+              <Summary label="High severity" value={filteredTxRows.filter((row) => row.severity === "high").length} tone="rose" />
+              <Summary label="Recurring issues" value={filteredTxRows.filter((row) => row.recurring_count > 1).length} tone="amber" />
+              <Summary label="Need action" value={filteredTxRows.filter((row) => !["Resolved", "Approved", "Closed"].includes(row.workflow_status)).length} tone="rose" />
+            </div>
+
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("transaction_reconciliation", pagedTx.rows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export Current Page
+              </button>
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("transaction_reconciliation_full", filteredTxRows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export All Filtered
+              </button>
+              <button className={buttonGhostClass} onClick={() => setCollapsed((prev) => ({ ...prev, columns: !prev.columns }))}>
+                {collapsed.columns ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />} Columns
+              </button>
+              <PaginationControls pager={pagers.tx} pageCount={pagedTx.pageCount} total={pagedTx.total} onChange={(patch) => updatePager("tx", patch)} />
+            </div>
+
+            {!collapsed.columns ? (
+              <div className="mb-3 flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2">
+                {(Object.keys(visibleColumns) as TxColumnKey[]).map((key) => (
+                  <label key={key} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={visibleColumns[key]}
+                      onChange={(e) => setVisibleColumns((prev) => ({ ...prev, [key]: e.target.checked }))}
+                    />
+                    {key.replace(/_/g, " ")}
+                  </label>
+                ))}
+              </div>
+            ) : null}
+
+            {loading ? (
+              <LoadingSkeleton rows={8} />
+            ) : !pagedTx.rows.length ? (
+              <EmptyState text="No transaction rows available for current filters and search." />
+            ) : filteredTxRows.length > 1500 && pagers.tx.pageSize >= 100 ? (
+              <VirtualizedTxList
+                rows={pagedTx.rows}
+                selectedKey={selectedTxKey}
+                onSelect={(row) => {
+                  setSelectedTxKey(row.transaction);
+                  setShowDrilldown(true);
+                }}
+              />
+            ) : (
+              <div className="overflow-auto rounded-2xl border border-sky-100 bg-white shadow-inner">
+                <table className="min-w-[1320px] text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-left text-slate-500">
+                      <th className="sticky left-0 z-10 bg-slate-50 px-2 py-2">Pick</th>
+                      {visibleColumns.transaction ? <th className="px-2 py-2">Transaction</th> : null}
+                      {visibleColumns.pan ? <th className="px-2 py-2">PAN</th> : null}
+                      {visibleColumns.vendor ? <th className="px-2 py-2">Vendor</th> : null}
+                      {visibleColumns.section ? <th className="px-2 py-2">Section</th> : null}
+                      {visibleColumns.challan ? <th className="px-2 py-2">Challan</th> : null}
+                      {visibleColumns.variance ? <th className="px-2 py-2">Variance</th> : null}
+                      {visibleColumns.severity ? <th className="px-2 py-2">Severity</th> : null}
+                      {visibleColumns.workflow ? <th className="px-2 py-2">Workflow</th> : null}
+                      {visibleColumns.assignee ? <th className="px-2 py-2">Assign to</th> : null}
+                      {visibleColumns.status ? <th className="px-2 py-2">Reco Status</th> : null}
+                      <th className="px-2 py-2">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedTx.rows.map((row, idx) => {
+                      const selected = row.transaction === selectedTxKey;
+                      return (
+                        <tr
+                          key={row.transaction}
+                          className={`border-t border-slate-100 transition duration-200 hover:bg-sky-50/60 ${selected ? "bg-sky-50" : ""}`}
+                          onClick={() => {
+                            setSelectedTxKey(row.transaction);
+                            setSelectedVisibleIndex(idx);
+                          }}
+                        >
+                          <td className="sticky left-0 z-10 bg-white px-2 py-2">
+                            <input
+                              type="radio"
+                              checked={selected}
+                              onChange={() => {
+                                setSelectedTxKey(row.transaction);
+                                setSelectedVisibleIndex(idx);
+                                setShowDrilldown(true);
+                              }}
+                              aria-label={`Select transaction ${row.transaction}`}
+                            />
+                          </td>
+                          {visibleColumns.transaction ? <td className="px-2 py-2 font-medium">{row.transaction}</td> : null}
+                          {visibleColumns.pan ? <td className="px-2 py-2">{row.pan || "UNKNOWN"}</td> : null}
+                          {visibleColumns.vendor ? <td className="px-2 py-2">{row.vendor}</td> : null}
+                          {visibleColumns.section ? <td className="px-2 py-2">{row.section}</td> : null}
+                          {visibleColumns.challan ? <td className="px-2 py-2">{row.challan}</td> : null}
+                          {visibleColumns.variance ? <td className="px-2 py-2 font-medium">{formatCurrency(row.variance_amount)}</td> : null}
+                          {visibleColumns.severity ? (
+                            <td className="px-2 py-2">
+                              <SeverityBadge severity={row.severity} recurring={row.recurring_count > 1} />
+                            </td>
+                          ) : null}
+                          {visibleColumns.workflow ? (
+                            <td className="px-2 py-2">
+                              <StatusPill label={row.workflow_status} tone={getWorkflowTone(row.workflow_status)} />
+                            </td>
+                          ) : null}
+                          {visibleColumns.assignee ? <td className="px-2 py-2">{row.assignee || "Unassigned"}</td> : null}
+                          {visibleColumns.status ? (
+                            <td className="px-2 py-2">
+                              <StatusWithIcon status={row.status} />
+                            </td>
+                          ) : null}
+                          <td className="px-2 py-2">
+                            <div className="flex flex-wrap gap-1">
+                              <button
+                                className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] text-sky-700"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setSelectedTxKey(row.transaction);
+                                  void runWorkflowAction("mark_reviewed");
+                                }}
+                              >
+                                Mark Reviewed
+                              </button>
+                              <button
+                                className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] text-emerald-700"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setSelectedTxKey(row.transaction);
+                                  void runWorkflowAction("resolve_variance");
+                                }}
+                              >
+                                Resolve
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="mt-2 text-xs text-slate-500">Sorted by risk/value by default. Recurring mismatches are marked with a recurring badge.</div>
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {activeTab === "challan" ? (
+        <SectionWrap>
+          <PageCard title="Challan Reconciliation" subtitle="Utilization validation and mapping health">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("challan_reconciliation", pagedChallan.rows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export Challan Table
+              </button>
+              <PaginationControls pager={pagers.challan} pageCount={pagedChallan.pageCount} total={pagedChallan.total} onChange={(patch) => updatePager("challan", patch)} />
+            </div>
+            {!pagedChallan.rows.length ? (
+              <EmptyState text="No challan-level rows for current filters." />
+            ) : (
+              <div className="overflow-auto rounded-2xl border border-sky-100 bg-white shadow-inner">
+                <table className="min-w-[880px] text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-left text-slate-500">
+                      <th className="px-2 py-2">Challan</th>
+                      <th className="px-2 py-2">Paid</th>
+                      <th className="px-2 py-2">Utilized</th>
+                      <th className="px-2 py-2">Balance</th>
+                      <th className="px-2 py-2">Mapped deductions</th>
+                      <th className="px-2 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedChallan.rows.map((row: any) => (
+                      <tr key={row.challan} className="border-t border-slate-100 hover:bg-sky-50/60">
+                        <td className="px-2 py-2 font-medium">{row.challan || "UNASSIGNED"}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.amount_paid)}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.utilized)}</td>
+                        <td className="px-2 py-2">{formatCurrency(row.balance)}</td>
+                        <td className="px-2 py-2">{Number(row.mapped_deductions || 0)}</td>
+                        <td className="px-2 py-2">
+                          <StatusWithIcon status={String(row.utilization_status || "unmatched")} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {activeTab === "exceptions" ? (
+        <SectionWrap>
+          <PageCard title="Exceptions" subtitle="Action queue: unresolved mismatches and material variances">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("reconciliation_exceptions", pagedExceptions.rows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export Exceptions
+              </button>
+              <PaginationControls pager={pagers.exceptions} pageCount={pagedExceptions.pageCount} total={pagedExceptions.total} onChange={(patch) => updatePager("exceptions", patch)} />
+            </div>
+            {!pagedExceptions.rows.length ? (
+              <EmptyState text="No exception rows. Great work - all current rows look reconciled." />
+            ) : (
+              <div className="space-y-2">
+                {pagedExceptions.rows.map((row) => (
+                  <div key={row.transaction} className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-900">{row.transaction}</p>
+                      <div className="flex items-center gap-2">
+                        <SeverityBadge severity={row.severity} recurring={row.recurring_count > 1} />
+                        <StatusPill label={row.workflow_status} tone={getWorkflowTone(row.workflow_status)} />
+                      </div>
+                    </div>
+                    <p className="mt-1 text-slate-600">PAN: {row.pan} | Vendor: {row.vendor} | Section: {row.section} | Variance: {formatCurrency(row.variance_amount)}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button className="rounded border border-sky-200 bg-white px-2 py-1" onClick={() => { setSelectedTxKey(row.transaction); void runWorkflowAction("mark_reviewed"); }}>
+                        Mark as Reviewed
+                      </button>
+                      <button className="rounded border border-emerald-200 bg-white px-2 py-1" onClick={() => { setSelectedTxKey(row.transaction); void runWorkflowAction("resolve_variance"); }}>
+                        Resolve Variance
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {activeTab === "history" ? (
+        <SectionWrap>
+          <PageCard title="History & Trends" subtitle="Previous-period comparison, recurring patterns, and action audit trail">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <select value={comparisonMode} onChange={(e) => setComparisonMode(e.target.value as CompareMode)} className={controlClass}>
+                <option value="last_quarter">Compare with last quarter</option>
+                <option value="last_fy">Compare with last FY</option>
+              </select>
+              <button className={buttonGhostClass} onClick={() => void loadComparison()}>
+                <History className="h-3.5 w-3.5" /> Refresh comparison
+              </button>
+              <button className={buttonGhostClass} onClick={() => void loadTrend()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh trend
+              </button>
+            </div>
+
+            {comparisonSummary ? (
+              <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                <p className="font-semibold text-slate-700">{comparisonSummary.label || "Previous period comparison"}</p>
+                <p className="mt-1 text-slate-600">
+                  Current match rate: {comparisonSummary.current}% | Previous: {comparisonSummary.previous}% |{" "}
+                  <span className={comparisonSummary.delta >= 0 ? "text-emerald-700" : "text-rose-700"}>
+                    {comparisonSummary.delta >= 0 ? `Improved by ${comparisonSummary.delta}%` : `Deteriorated by ${Math.abs(comparisonSummary.delta)}%`}
+                  </span>
+                </p>
+              </div>
+            ) : (
+              <div className="mb-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-xs text-slate-500">
+                Comparison unavailable for selected period. Choose FY/Quarter in PAN tab and refresh.
+              </div>
+            )}
+
+            <div className="mb-4 h-64 rounded-xl border border-slate-200 bg-white p-2">
+              {trendLoading ? (
+                <LoadingSkeleton rows={4} />
+              ) : trendRows.length ? (
+                <div className="grid h-full content-start gap-2 overflow-auto p-2">
+                  {trendRows.map((point) => {
+                    const matchWidth = Math.max(0, Math.min(100, Number(point.match_rate || 0)));
+                    const varianceWidth = Math.max(0, Math.min(100, Number(point.variance || 0) / 1000));
+                    return (
+                      <div key={point.label} className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs">
+                        <p className="font-semibold text-slate-700">{point.label}</p>
+                        <p className="text-slate-500">Match Rate: {point.match_rate}% | Variance: {formatCurrency(point.variance)}</p>
+                        <div className="mt-1 space-y-1">
+                          <div className="h-2 rounded-full bg-slate-200">
+                            <div className="h-2 rounded-full bg-sky-500" style={{ width: `${matchWidth}%` }} />
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-200">
+                            <div className="h-2 rounded-full bg-rose-500" style={{ width: `${varianceWidth}%` }} />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <EmptyState text="Trend data unavailable. Refresh PAN reconciliation first." />
+              )}
+            </div>
+
+            <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+              <p className="text-xs font-semibold text-amber-700">Recurring issue detection</p>
+              {!recurringHighlights.length ? (
+                <p className="mt-1 text-xs text-amber-700">No recurring mismatch pattern found in current filtered view.</p>
+              ) : (
+                <div className="mt-2 grid gap-2 lg:grid-cols-2">
+                  {recurringHighlights.map((item) => (
+                    <div key={item.key} className="rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs">
+                      <p className="font-semibold text-slate-800">{item.sample.pan} | {item.sample.vendor}</p>
+                      <p className="text-slate-600">Section {item.sample.section} | {item.sample.variance_type} | repeated {item.count} times</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel("reconciliation_history", pagedHistory.rows as unknown as Record<string, unknown>[])}>
+                <Download className="h-3.5 w-3.5" /> Export History
+              </button>
+              <PaginationControls pager={pagers.history} pageCount={pagedHistory.pageCount} total={pagedHistory.total} onChange={(patch) => updatePager("history", patch)} />
+            </div>
+
+            {!pagedHistory.rows.length ? (
+              <EmptyState text="No audit history yet for reconciliation actions." />
+            ) : (
+              <div className="overflow-auto rounded-2xl border border-sky-100 bg-white shadow-inner">
+                <table className="min-w-[980px] text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-left text-slate-500">
+                      <th className="px-2 py-2">When</th>
+                      <th className="px-2 py-2">Event</th>
+                      <th className="px-2 py-2">Actor</th>
+                      <th className="px-2 py-2">Entity</th>
+                      <th className="px-2 py-2">Status</th>
+                      <th className="px-2 py-2">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedHistory.rows.map((row: any) => (
+                      <tr key={`${row.id}-${row.created_at}`} className="border-t border-slate-100 hover:bg-sky-50/60">
+                        <td className="px-2 py-2">{row.created_at ? new Date(row.created_at).toLocaleString("en-IN") : "-"}</td>
+                        <td className="px-2 py-2 font-medium">{row.event_type}</td>
+                        <td className="px-2 py-2">{row.actor || "system"}</td>
+                        <td className="px-2 py-2">{row.entity_key || row.entity_type}</td>
+                        <td className="px-2 py-2">{row.status}</td>
+                        <td className="px-2 py-2 text-slate-600">{Object.keys(row.details || {}).length ? JSON.stringify(row.details) : "-"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : null}
+
+      {showDrilldown ? (
+        <SectionWrap>
+          <PageCard title="Drill-Down & Workflow" subtitle="Inline comments, assignment, status actions, and audit trail">
+            {!selectedTx ? (
+              <EmptyState text="Select a transaction row to open detailed reconciliation actions." />
+            ) : (
+              <div className="space-y-3 transition-all duration-300">
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <Detail label="Transaction" value={selectedTx.transaction} />
+                  <Detail label="PAN" value={selectedTx.pan} />
+                  <Detail label="Vendor" value={selectedTx.vendor} />
+                  <Detail label="Section" value={selectedTx.section} />
+                  <Detail label="Variance Type" value={selectedTx.variance_type} />
+                  <Detail label="Variance Amount" value={formatCurrency(selectedTx.variance_amount)} />
+                  <Detail label="Workflow Status" value={selectedTx.workflow_status} />
+                  <Detail label="Assign To" value={selectedTx.assignee || "Unassigned"} />
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="mb-2 text-xs font-semibold text-slate-700">Workflow actions</p>
+                  <div className="grid gap-2 md:grid-cols-4">
+                    <select value={workflowStatusDraft} onChange={(e) => setWorkflowStatusDraft(e.target.value as WorkflowStatus)} className={controlClass}>
+                      {WORKFLOW_STATUSES.map((item) => (
+                        <option key={item} value={item}>
+                          {item}
+                        </option>
+                      ))}
+                    </select>
+                    <input value={assigneeDraft} onChange={(e) => setAssigneeDraft(e.target.value)} className={controlClass} placeholder="Assign to user/team" />
+                    <button className={buttonGhostClass} onClick={() => void runWorkflowAction("status_update")} disabled={workflowBusy}>
+                      <UserCheck className="h-3.5 w-3.5" /> Save Status/Assignee
+                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button className="rounded-lg border border-sky-200 bg-white px-2 py-2 text-xs text-sky-700" onClick={() => void runWorkflowAction("mark_reviewed")} disabled={workflowBusy}>
+                        Mark as Reviewed
+                      </button>
+                      <button className="rounded-lg border border-emerald-200 bg-white px-2 py-2 text-xs text-emerald-700" onClick={() => void runWorkflowAction("resolve_variance")} disabled={workflowBusy}>
+                        Resolve Variance
+                      </button>
+                      <button className="rounded-lg border border-emerald-200 bg-white px-2 py-2 text-xs text-emerald-700" onClick={() => void runWorkflowAction("approve")} disabled={workflowBusy}>
+                        Approve
+                      </button>
+                      <button className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-700" onClick={() => void runWorkflowAction("close")} disabled={workflowBusy}>
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 xl:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="mb-2 text-xs font-semibold text-slate-700">Inline comments</p>
+                    <div className="mb-2 flex gap-2">
+                      <input value={commentDraft} onChange={(e) => setCommentDraft(e.target.value)} className={controlClass} placeholder="Add comment for audit and collaboration" />
+                      <button className={buttonGhostClass} onClick={() => void runWorkflowAction("comment")} disabled={workflowBusy || !commentDraft.trim()}>
+                        Save Comment
+                      </button>
+                    </div>
+                    <div className="max-h-44 space-y-2 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      {selectedTx.comments.length ? (
+                        selectedTx.comments
+                          .slice()
+                          .reverse()
+                          .map((comment, idx) => (
+                            <div key={`${comment.id || idx}`} className="rounded border border-slate-200 bg-white p-2 text-xs">
+                              <p className="font-semibold text-slate-700">{comment.author || "user"}</p>
+                              <p className="text-slate-500">{comment.timestamp ? new Date(comment.timestamp).toLocaleString("en-IN") : "-"}</p>
+                              <p className="mt-1 text-slate-700">{comment.text || "-"}</p>
+                            </div>
+                          ))
+                      ) : (
+                        <p className="text-xs text-slate-500">No comments yet.</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-3">
+                    <p className="mb-2 text-xs font-semibold text-slate-700">Audit trail</p>
+                    <div className="max-h-44 space-y-2 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      {selectedTx.audit_trail.length ? (
+                        selectedTx.audit_trail
+                          .slice()
+                          .reverse()
+                          .map((entry, idx) => (
+                            <div key={`${entry.id || idx}`} className="rounded border border-slate-200 bg-white p-2 text-xs">
+                              <p className="font-semibold text-slate-700">{entry.action || "action"} by {entry.actor || "system"}</p>
+                              <p className="text-slate-500">{entry.timestamp ? new Date(entry.timestamp).toLocaleString("en-IN") : "-"}</p>
+                              <p className="text-slate-600">Status: {entry.from_status || "-"} {"->"} {entry.to_status || "-"}</p>
+                              {entry.comment ? <p className="mt-1 text-slate-700">Comment: {entry.comment}</p> : null}
+                            </div>
+                          ))
+                      ) : (
+                        <p className="text-xs text-slate-500">No workflow audit events for this row yet.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </PageCard>
+        </SectionWrap>
+      ) : (
+        <button className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700" onClick={() => setShowDrilldown(true)}>
+          Open drill-down
+        </button>
+      )}
+
+      <SectionWrap>
+        <PageCard title="Accessibility & Onboarding" subtitle="Tooltips, guidance, and keyboard productivity">
+          <div className="grid gap-3 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <p className="mb-2 font-semibold">Shortcuts</p>
+              <ul className="space-y-1">
+                <li><Keyboard className="mr-1 inline h-3.5 w-3.5" /> Ctrl/Cmd + F: focus global search</li>
+                <li><ArrowLeftRight className="mr-1 inline h-3.5 w-3.5" /> Arrow keys: row navigation (Transaction tab)</li>
+                <li><Target className="mr-1 inline h-3.5 w-3.5" /> Enter: open drill-down</li>
+                <li><X className="mr-1 inline h-3.5 w-3.5" /> Esc: close drill-down</li>
+              </ul>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+              <p className="mb-2 font-semibold">Onboarding hints</p>
+              <p title="Start by narrowing rows with global search, then open Focus Mode for unresolved variances.">Use global search first, then Focus Mode for action queue.</p>
+              <p title="Workflow status and comments are audit-tracked.">Every workflow update and comment is audit tracked.</p>
+              <p title="Enable high contrast for better readability.">Enable high contrast for accessibility-sensitive reviews.</p>
+            </div>
+          </div>
+        </PageCard>
+      </SectionWrap>
     </div>
   );
 }
 
-function Summary({ label, value, tone, onClick }: { label: string; value: string | number; tone: "slate" | "emerald" | "amber" | "rose"; onClick: () => void }) {
+function SectionWrap({ children }: { children: ReactNode }) {
+  return (
+    <div className="animate-section-in">
+      <div className="rounded-[1.15rem] bg-gradient-to-r from-cyan-200/70 via-emerald-200/55 to-indigo-200/70 p-[1px] shadow-[0_16px_40px_rgba(15,23,42,0.08)]">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function CollapsiblePanel({
+  title,
+  subtitle,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-3">
+      <button onClick={onToggle} className="mb-2 flex w-full items-center justify-between text-left">
+        <div>
+          <p className="text-sm font-semibold text-slate-800">{title}</p>
+          {subtitle ? <p className="text-xs text-slate-500">{subtitle}</p> : null}
+        </div>
+        {open ? <ChevronUp className="h-4 w-4 text-slate-500" /> : <ChevronDown className="h-4 w-4 text-slate-500" />}
+      </button>
+      {open ? <div>{children}</div> : null}
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
+  return (
+    <button
+      aria-label={label}
+      onClick={onClick}
+      className={`rounded-xl px-3 py-2 text-xs font-semibold transition ${active ? "bg-slate-900 text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
+    >
+      {label}
+    </button>
+  );
+}
+
+function ProgressStrip({ label, value, tone }: { label: string; value: number; tone: Tone }) {
   const map = {
-    slate: "border-slate-200 bg-slate-50 text-slate-900",
-    emerald: "border-emerald-200 bg-emerald-50 text-emerald-900",
-    amber: "border-amber-200 bg-amber-50 text-amber-900",
-    rose: "border-rose-200 bg-rose-50 text-rose-900",
+    slate: "bg-slate-500",
+    emerald: "bg-emerald-500",
+    amber: "bg-amber-500",
+    rose: "bg-rose-500",
   };
-  return <button onClick={onClick} className={`rounded-xl border p-3 text-left transition hover:-translate-y-0.5 ${map[tone]}`}><p className="text-[11px] uppercase tracking-wide opacity-80">{label}</p><p className="mt-1 text-lg font-semibold">{value}</p></button>;
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px] text-slate-600">
+        <span>{label}</span>
+        <span className="font-semibold text-slate-700">{value}%</span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-slate-200">
+        <div className={`h-2 rounded-full transition-all duration-700 ${map[tone]}`} style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function Summary({ label, value, tone }: { label: string; value: string | number; tone: Tone }) {
+  const map = {
+    slate: "border-slate-200 bg-gradient-to-br from-white to-slate-50 text-slate-900",
+    emerald: "border-emerald-200 bg-gradient-to-br from-white to-emerald-50 text-emerald-900",
+    amber: "border-amber-200 bg-gradient-to-br from-white to-amber-50 text-amber-900",
+    rose: "border-rose-200 bg-gradient-to-br from-white to-rose-50 text-rose-900",
+  };
+  return (
+    <div className={`rounded-xl border p-3 text-left ${map[tone]}`}>
+      <p className="text-[11px] uppercase tracking-wide opacity-80">{label}</p>
+      <p className="mt-1 text-lg font-semibold">{value}</p>
+    </div>
+  );
 }
 
 function Detail({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p><p className="mt-1 text-sm font-semibold text-slate-900">{value}</p></div>;
+  return (
+    <div className="rounded-xl border border-sky-100 bg-gradient-to-br from-white to-sky-50/70 p-3 shadow-sm">
+      <p className="text-[11px] uppercase tracking-wide text-slate-500">{label}</p>
+      <p className="mt-1 text-sm font-semibold text-slate-900">{value}</p>
+    </div>
+  );
 }
 
+function ChecklistStep({ label, done }: { label: string; done: boolean }) {
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs ${done ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-white text-slate-700"}`}>
+      <p className="inline-flex items-center gap-1.5 font-semibold">
+        {done ? <CheckCircle2 className="h-3.5 w-3.5 animate-pulse" /> : <Clock3 className="h-3.5 w-3.5" />} {label}
+      </p>
+    </div>
+  );
+}
 
+function FilterChip({ label, onClear }: { label: string; onClear: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-[11px] text-sky-700">
+      {label}
+      <button aria-label={`Remove ${label}`} onClick={onClear} className="rounded-full p-0.5 hover:bg-sky-100">
+        <X className="h-3 w-3" />
+      </button>
+    </span>
+  );
+}
+
+function PaginationControls({
+  pager,
+  pageCount,
+  total,
+  onChange,
+}: {
+  pager: PagerState;
+  pageCount: number;
+  total: number;
+  onChange: (patch: Partial<PagerState>) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs">
+      <span>
+        Showing {(pager.page - 1) * pager.pageSize + (total ? 1 : 0)}-{Math.min(total, pager.page * pager.pageSize)} of {total}
+      </span>
+      <button disabled={pager.page <= 1} className="rounded border border-slate-200 px-2 py-1 disabled:opacity-50" onClick={() => onChange({ page: Math.max(1, pager.page - 1) })}>
+        Prev
+      </button>
+      <span>
+        Page {pager.page} / {pageCount}
+      </span>
+      <button disabled={pager.page >= pageCount} className="rounded border border-slate-200 px-2 py-1 disabled:opacity-50" onClick={() => onChange({ page: Math.min(pageCount, pager.page + 1) })}>
+        Next
+      </button>
+      <select value={pager.pageSize} onChange={(e) => onChange({ pageSize: Number(e.target.value), page: 1 })} className="rounded border border-slate-200 px-2 py-1">
+        <option value={25}>25</option>
+        <option value={50}>50</option>
+        <option value={100}>100</option>
+      </select>
+      <input
+        value={pager.jumpTo}
+        onChange={(e) => onChange({ jumpTo: e.target.value })}
+        className="w-14 rounded border border-slate-200 px-2 py-1"
+        placeholder="Page"
+      />
+      <button
+        className="rounded border border-slate-200 px-2 py-1"
+        onClick={() => {
+          const numeric = Number(pager.jumpTo || "1");
+          if (!Number.isFinite(numeric)) return;
+          onChange({ page: Math.max(1, Math.min(pageCount, Math.floor(numeric))), jumpTo: "" });
+        }}
+      >
+        Go
+      </button>
+    </div>
+  );
+}
+
+function SyncPill({ status }: { status: SyncStatus }) {
+  if (status === "Live") return <StatusPill label="Live" tone="emerald" />;
+  if (status === "Syncing") return <StatusPill label="Syncing" tone="amber" />;
+  if (status === "Failed") return <StatusPill label="Failed" tone="rose" />;
+  return <StatusPill label="Stale" tone="amber" />;
+}
+
+function StatusWithIcon({ status }: { status: string }) {
+  const normalized = status === "partially_matched" ? "partially matched" : status;
+  if (status === "matched") return <span className="inline-flex items-center gap-1 text-emerald-700"><CheckCircle2 className="h-3.5 w-3.5" />Matched</span>;
+  if (status === "partially_matched") return <span className="inline-flex items-center gap-1 text-amber-700"><AlertCircle className="h-3.5 w-3.5" />Partially matched</span>;
+  return <span className="inline-flex items-center gap-1 text-rose-700"><TriangleAlert className="h-3.5 w-3.5" />{normalized}</span>;
+}
+
+function SeverityBadge({ severity, recurring = false }: { severity: Severity; recurring?: boolean }) {
+  const map = {
+    low: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    medium: "border-amber-200 bg-amber-50 text-amber-700",
+    high: "border-rose-200 bg-rose-50 text-rose-700",
+  };
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${map[severity]}`}>
+      {severity.toUpperCase()}
+      {recurring ? <span className="rounded-full bg-slate-100 px-1 text-[10px] text-slate-600">Recurring</span> : null}
+    </span>
+  );
+}
+
+function ActionableErrorCard({ error, onRetry }: { error: UiError; onRetry: () => void }) {
+  return (
+    <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
+      <p className="font-semibold">What went wrong</p>
+      <p className="mt-1">{error.what}</p>
+      <p className="mt-2 font-semibold">Why it may have happened</p>
+      <p className="mt-1">{error.why}</p>
+      <p className="mt-2 font-semibold">Suggested fix</p>
+      <p className="mt-1">{error.fix}</p>
+      <p className="mt-2">Error code: <span className="font-mono">{error.code}</span> | Timestamp: {new Date(error.timestamp).toLocaleString("en-IN")}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button className="rounded border border-rose-300 bg-white px-2 py-1" onClick={onRetry}>Retry</button>
+        <button
+          className="inline-flex items-center gap-1 rounded border border-rose-300 bg-white px-2 py-1"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(error.raw);
+            } catch {
+              // ignore
+            }
+          }}
+        >
+          <Clipboard className="h-3.5 w-3.5" /> Copy Support Info
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function LoadingSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="space-y-2">
+      {Array.from({ length: rows }).map((_, idx) => (
+        <div key={idx} className="h-8 animate-pulse rounded-lg bg-slate-100" />
+      ))}
+    </div>
+  );
+}
+
+function VirtualizedTxList({
+  rows,
+  selectedKey,
+  onSelect,
+}: {
+  rows: EnrichedTxRow[];
+  selectedKey: string;
+  onSelect: (row: EnrichedTxRow) => void;
+}) {
+  const rowHeight = 54;
+  const viewportHeight = 420;
+  const [scrollTop, setScrollTop] = useState(0);
+  const totalHeight = rows.length * rowHeight;
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 4);
+  const visibleCount = Math.ceil(viewportHeight / rowHeight) + 8;
+  const end = Math.min(rows.length, start + visibleCount);
+  const offsetY = start * rowHeight;
+  const visibleRows = rows.slice(start, end);
+
+  return (
+    <div className="rounded-2xl border border-sky-100 bg-white shadow-inner">
+      <div className="grid grid-cols-[1.4fr_1fr_1fr_1fr_1fr] gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
+        <span>Transaction</span>
+        <span>PAN</span>
+        <span>Variance</span>
+        <span>Severity</span>
+        <span>Workflow</span>
+      </div>
+      <div className="overflow-auto" style={{ height: `${viewportHeight}px` }} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+        <div style={{ height: `${totalHeight}px`, position: "relative" }}>
+          <div style={{ transform: `translateY(${offsetY}px)` }}>
+            {visibleRows.map((row) => {
+              const selected = row.transaction === selectedKey;
+              return (
+                <button
+                  key={row.transaction}
+                  className={`grid w-full grid-cols-[1.4fr_1fr_1fr_1fr_1fr] gap-2 border-b border-slate-100 px-3 py-2 text-left text-xs ${selected ? "bg-sky-50" : "hover:bg-slate-50"}`}
+                  onClick={() => onSelect(row)}
+                  style={{ height: `${rowHeight}px` }}
+                >
+                  <span className="font-semibold text-slate-800">{row.transaction}</span>
+                  <span>{row.pan}</span>
+                  <span>{formatCurrency(row.variance_amount)}</span>
+                  <span><SeverityBadge severity={row.severity} recurring={row.recurring_count > 1} /></span>
+                  <span><StatusPill label={row.workflow_status} tone={getWorkflowTone(row.workflow_status)} /></span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

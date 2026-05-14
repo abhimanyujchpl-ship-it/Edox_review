@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Card, GridTable } from '../components/Ui';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
+import { get26asApiBase, get26asApiBases, set26asApiBase } from '../lib/apiBase';
+import { formatInr } from '../lib/currency';
 
 type Dashboard = {
   totalClients: number;
@@ -15,7 +17,16 @@ type Dashboard = {
 };
 
 type Client = { id: string; pan: string; name: string; entityType: string; status: string; archived: boolean };
-type ClientYear = { id: string; clientId: string; financialYear: string; assessmentYear: string; status: string; locked?: boolean };
+type ClientYear = {
+  id: string;
+  clientId: string;
+  financialYear: string;
+  assessmentYear: string;
+  status: string;
+  locked?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+};
 type Mismatch = { id: string; type: string; riskLevel: string; status: string; reviewed: boolean; ignored: boolean };
 type UploadedDocument = {
   id: string;
@@ -28,9 +39,46 @@ type UploadedDocument = {
   createdAt: string;
 };
 
-const MODULE_API_BASE = (globalThis as any).__TAXLENS_26AS_API__ || 'http://127.0.0.1:3210/api/compliance_26as';
+type SaveSummarySortDir = 'asc' | 'desc';
+type Save26asSummarySortBy = 'part' | 'name' | 'tan' | 'section' | 'transaction_date' | 'amount' | 'tax' | 'deposited';
+type SaveBooksSummarySortBy = 'row' | 'status' | 'accounting_date' | 'voucher_type' | 'invoice_no' | 'party_name' | 'pan' | 'invoice_total' | 'tds_payable' | 'tds_receivable';
+
+type Save26asSummaryRow = {
+  row_no: number;
+  part: string;
+  name: string;
+  tan: string;
+  section_code: string;
+  transaction_date: string;
+  booking_date: string;
+  booking_status: string;
+  amount: number;
+  tax_value: number;
+  deposited: number;
+  remarks: string;
+};
+
+type SaveBooksSummaryRow = {
+  row_no: number;
+  status: 'Valid' | 'Invalid';
+  accounting_date: string;
+  voucher_type: string;
+  invoice_no: string;
+  party_name: string;
+  party_pan: string;
+  total_invoice_amount: number;
+  tds_payable_amount: number;
+  tds_receivable_amount: number;
+  error_text: string;
+};
+
 const SELECTED_COMPANY_KEY = 'selected_company_id';
 const SELECTED_COMPANY_NAME_KEY = 'selected_company_name';
+const SELECTED_COMPANY_EVENT = 'selected-company-id-change';
+
+function moduleApiUrl(path: string) {
+  return `${get26asApiBase()}${path}`;
+}
 
 function getEntityContext() {
   const fromGlobal = (globalThis as any).__TAXLENS_26AS_ENTITY__;
@@ -38,8 +86,8 @@ function getEntityContext() {
   const cachedName = localStorage.getItem(SELECTED_COMPANY_NAME_KEY);
   const parsedId = rawId ? Number(rawId) : null;
   const localId = parsedId && Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
-  const id = fromGlobal?.id ?? localId;
-  const name = fromGlobal?.name || cachedName || null;
+  const id = localId ?? fromGlobal?.id ?? null;
+  const name = (fromGlobal?.id === id ? fromGlobal?.name : null) || cachedName || null;
   return { id, name };
 }
 
@@ -73,7 +121,7 @@ function buildFinancialYearOptions(count = 8) {
   }
   return options;
 }
-function buildFinancialYearOptionsFrom(startYear = 2024, futureYears = 2) {
+function buildFinancialYearOptionsFrom(startYear = 2020, futureYears = 2) {
   const now = new Date();
   const year = now.getFullYear();
   const month = now.getMonth() + 1;
@@ -86,7 +134,38 @@ function buildFinancialYearOptionsFrom(startYear = 2024, futureYears = 2) {
   return options;
 }
 
+function normalizeFinancialYear(value: string) {
+  const text = String(value || '').trim();
+  const fullMatch = text.match(/^(\d{4})-(\d{4})$/);
+  if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
+  const shortMatch = text.match(/^(\d{4})-(\d{2})$/);
+  if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
+  return text;
+}
+
+function dedupeClientYears(rows: ClientYear[]) {
+  const byScope = new Map<string, ClientYear>();
+  rows.forEach((row) => {
+    const financialYear = normalizeFinancialYear(row.financialYear);
+    const key = `${row.clientId}::${financialYear}`;
+    const existing = byScope.get(key);
+    if (!existing) {
+      byScope.set(key, { ...row, financialYear });
+      return;
+    }
+    const existingTs = String(existing.updatedAt || existing.createdAt || '');
+    const rowTs = String((row as any).updatedAt || (row as any).createdAt || '');
+    if (rowTs > existingTs) {
+      byScope.set(key, { ...row, financialYear });
+    }
+  });
+  return Array.from(byScope.values());
+}
+
 function fmt(n: number) {
+  return formatInr(n);
+}
+function fmtNumber(n: number) {
   return new Intl.NumberFormat('en-IN').format(Math.round(n || 0));
 }
 function compactYearRange(value: string) {
@@ -106,67 +185,124 @@ function toErrorMessage(error: unknown) {
   if (error instanceof Error) return error.message;
   return 'Unexpected error';
 }
+function isNotFoundHttpError(error: unknown) {
+  const message = toErrorMessage(error);
+  return message.includes('(404)') || /not found/i.test(message);
+}
+
+function csvCell(value: unknown) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`;
+}
+
+function triggerDownload(fileName: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportRowsAsExcelCsv(fileName: string, headers: string[], rows: Array<Array<unknown>>) {
+  const csv = [
+    headers.map(csvCell).join(','),
+    ...rows.map((row) => row.map(csvCell).join(','))
+  ].join('\n');
+  triggerDownload(fileName, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+}
 
 function useClientsYears() {
   const [clients, setClients] = useState<Client[]>([]);
   const [years, setYears] = useState<ClientYear[]>([]);
   const [entityRefreshTick, setEntityRefreshTick] = useState(0);
   async function load() {
-    const [allClients, allYears] = await Promise.all([apiGet<Client[]>('/clients'), apiGet<ClientYear[]>('/years')]);
-    const entity = getEntityContext();
+    try {
+      const entity = getEntityContext();
+      let allClients: Client[] = [];
+      let allYearsRaw: ClientYear[] = [];
+      try { allClients = await apiGet<Client[]>('/clients'); } catch { allClients = []; }
+      try { allYearsRaw = await apiGet<ClientYear[]>('/years'); } catch { allYearsRaw = []; }
+      const allYears = dedupeClientYears(allYearsRaw);
 
-    if (!entity.id) {
-      setClients(allClients);
-      setYears(allYears);
-      return;
-    }
+      if (!entity.id) {
+        setClients(allClients);
+        setYears(allYears);
+        return;
+      }
 
-    let selectedClient = allClients.find((c: any) => String((c as any).externalEntityId || '') === String(entity.id));
-    if (!selectedClient) {
-      selectedClient = await apiPost<Client>('/clients', {
-        name: entity.name || `Selected Entity ${entity.id}`,
-        pan: 'ABCDE1234F',
-        entityType: 'Company',
-        contactEmail: '',
-        contactPhone: '',
-        status: 'Not Started',
-        externalEntityId: entity.id
-      });
-    }
+      let selectedClient = allClients.find((client: any) => String((client as any).externalEntityId || '') === String(entity.id));
 
-    const entityYears = allYears.filter((y) => y.clientId === selectedClient!.id);
-    if (entity.name) {
-      localStorage.setItem(SELECTED_COMPANY_NAME_KEY, entity.name);
-      (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: entity.name };
-    } else if (selectedClient?.name) {
-      localStorage.setItem(SELECTED_COMPANY_NAME_KEY, selectedClient.name);
-      (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: selectedClient.name };
-    }
-    if (entityYears.length === 0) {
-      const fy = currentFinancialYear();
-      const createdYear = await apiPost<ClientYear>('/years', {
-        clientId: selectedClient.id,
-        financialYear: fy,
-        assessmentYear: assessmentYearFromFinancialYear(fy),
-        status: 'Not Started'
-      });
+      if (!selectedClient && entity.name) {
+        const byName = allClients.find((client) => String(client.name || '').trim().toLowerCase() === String(entity.name || '').trim().toLowerCase());
+        if (byName) {
+          selectedClient = byName;
+          if (String((byName as any).externalEntityId || '') !== String(entity.id)) {
+            try {
+              const patched = await apiPatch<Client>(`/clients/${byName.id}`, { externalEntityId: entity.id });
+              selectedClient = patched;
+            } catch {
+              selectedClient = { ...(byName as any), externalEntityId: entity.id } as Client;
+            }
+          }
+        }
+      }
+
+      if (!selectedClient) {
+        selectedClient = await apiPost<Client>('/clients', {
+          name: entity.name || `Selected Entity ${entity.id}`,
+          pan: 'ABCDE1234F',
+          entityType: 'Company',
+          contactEmail: '',
+          contactPhone: '',
+          status: 'Not Started',
+          externalEntityId: entity.id
+        });
+      }
+
+      if (entity.name) {
+        localStorage.setItem(SELECTED_COMPANY_NAME_KEY, entity.name);
+        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: entity.name };
+      } else if (selectedClient?.name) {
+        localStorage.setItem(SELECTED_COMPANY_NAME_KEY, selectedClient.name);
+        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: selectedClient.name };
+      }
+
+      const entityYears = allYears.filter((year) => year.clientId === selectedClient!.id);
       setClients([selectedClient]);
-      setYears([createdYear]);
-      return;
-    }
+      if (entityYears.length === 0) {
+        const fy = currentFinancialYear();
+        try {
+          const createdYear = await apiPost<ClientYear>('/years', {
+            clientId: selectedClient.id,
+            financialYear: fy,
+            assessmentYear: assessmentYearFromFinancialYear(fy),
+            status: 'Not Started'
+          });
+          setYears([createdYear]);
+        } catch {
+          setYears([]);
+        }
+        return;
+      }
 
-    setClients([selectedClient]);
-    setYears(entityYears);
+      setYears(entityYears);
+    } catch {
+      // Keep previous state to avoid blanking selected entity on transient failures.
+    }
   }
   useEffect(() => { load(); }, [entityRefreshTick]);
   useEffect(() => {
     function onStorage(event: StorageEvent) {
       if (event.key === SELECTED_COMPANY_KEY) setEntityRefreshTick((x) => x + 1);
     }
+    function onSelectedCompanyChanged() {
+      setEntityRefreshTick((x) => x + 1);
+    }
     function onEntityChanged() {
       setEntityRefreshTick((x) => x + 1);
     }
     window.addEventListener('storage', onStorage);
+    window.addEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChanged as EventListener);
     window.addEventListener('taxlens-entity-changed', onEntityChanged as EventListener);
     const interval = window.setInterval(() => {
       const current = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -178,6 +314,7 @@ function useClientsYears() {
     }, 1000);
     return () => {
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChanged as EventListener);
       window.removeEventListener('taxlens-entity-changed', onEntityChanged as EventListener);
       window.clearInterval(interval);
     };
@@ -266,7 +403,11 @@ export function PortalSync() {
   ]));
 
   useEffect(() => {
-    if (clients[0]) setClientId((v) => v || clients[0].id);
+    if (!clients.length) {
+      setClientId('');
+      return;
+    }
+    setClientId((current) => (clients.some((client) => client.id === current) ? current : clients[0].id));
   }, [clients]);
   useEffect(() => {
     const y = years.find((x) => x.clientId === clientId && x.financialYear === financialYear) || years.find((x) => x.clientId === clientId);
@@ -395,7 +536,7 @@ export function PortalSync() {
       const form = new FormData();
       form.append('file', file);
       form.append('source_type', 'Manual Upload');
-      const response = await fetch(`${MODULE_API_BASE}/portal/form26as/upload/${session.id}`, { method: 'POST', body: form });
+      const response = await fetch(moduleApiUrl(`/portal/form26as/upload/${session.id}`), { method: 'POST', body: form });
       const parsed = await response.json();
       if (!response.ok) throw new Error(parsed?.error || 'Manual upload failed');
       setStateMsg(`Parsed ${parsed.parsedRows.length} rows from manual upload.`);
@@ -423,7 +564,7 @@ export function PortalSync() {
 
   async function download(format: 'pdf' | 'xlsx') {
     if (!session?.sync_batch_id) return;
-    const resp = await fetch(`${MODULE_API_BASE}/portal/form26as/download/${session.sync_batch_id}/${format}`);
+    const resp = await fetch(moduleApiUrl(`/portal/form26as/download/${session.sync_batch_id}/${format}`));
     if (!resp.ok) {
       const msg = await resp.text();
       setStateMsg(msg || 'Download failed.');
@@ -618,9 +759,12 @@ export function DataDockUpload() {
   const [statusMsg, setStatusMsg] = useState('');
   const [duplicateAction, setDuplicateAction] = useState('skip');
   const [busy, setBusy] = useState(false);
+  const [loading26asPreview, setLoading26asPreview] = useState(false);
   const [booksBusy, setBooksBusy] = useState(false);
+  const [loadingBooksPreview, setLoadingBooksPreview] = useState(false);
   const [booksPreviewRows, setBooksPreviewRows] = useState<any[]>([]);
   const [booksDraftIds, setBooksDraftIds] = useState<string[]>([]);
+  const [booksPreviewSessionId, setBooksPreviewSessionId] = useState('');
   const [booksSavedRows, setBooksSavedRows] = useState<any[]>([]);
   const [booksSavedTotals, setBooksSavedTotals] = useState<any>({});
   const [booksEditId, setBooksEditId] = useState('');
@@ -644,10 +788,26 @@ export function DataDockUpload() {
   const [activeDockSection, setActiveDockSection] = useState<'overview' | '26as' | 'books'>('overview');
   const [save26asPopupOpen, setSave26asPopupOpen] = useState(false);
   const [saveBooksPopupOpen, setSaveBooksPopupOpen] = useState(false);
+  const [save26asSummarySearch, setSave26asSummarySearch] = useState('');
+  const [save26asSummaryPartFilter, setSave26asSummaryPartFilter] = useState<string>('all');
+  const [save26asSummarySortBy, setSave26asSummarySortBy] = useState<Save26asSummarySortBy>('part');
+  const [save26asSummarySortDir, setSave26asSummarySortDir] = useState<SaveSummarySortDir>('asc');
+  const [save26asSummaryPage, setSave26asSummaryPage] = useState(1);
+  const [save26asSummaryPageSize, setSave26asSummaryPageSize] = useState(10);
+  const [saveBooksSummarySearch, setSaveBooksSummarySearch] = useState('');
+  const [saveBooksSummaryStatusFilter, setSaveBooksSummaryStatusFilter] = useState<'all' | 'valid' | 'invalid'>('all');
+  const [saveBooksSummarySortBy, setSaveBooksSummarySortBy] = useState<SaveBooksSummarySortBy>('row');
+  const [saveBooksSummarySortDir, setSaveBooksSummarySortDir] = useState<SaveSummarySortDir>('asc');
+  const [saveBooksSummaryPage, setSaveBooksSummaryPage] = useState(1);
+  const [saveBooksSummaryPageSize, setSaveBooksSummaryPageSize] = useState(10);
   const pageSize = 12;
 
   useEffect(() => {
-    if (clients[0]) setClientId((x) => x || clients[0].id);
+    if (!clients.length) {
+      setClientId('');
+      return;
+    }
+    setClientId((current) => (clients.some((client) => client.id === current) ? current : clients[0].id));
   }, [clients]);
 
   useEffect(() => {
@@ -671,23 +831,24 @@ export function DataDockUpload() {
 
   const clientYearRows = years.filter((year) => year.clientId === clientId);
   const fyOptions = Array.from(new Set([
-    ...buildFinancialYearOptionsFrom(2024, 3),
+    ...buildFinancialYearOptionsFrom(2020, 3),
     ...clientYearRows.map((year) => year.financialYear)
   ])).sort((left, right) => Number(String(left || '0').slice(0, 4)) - Number(String(right || '0').slice(0, 4)));
 
+  const currentEntityContext = getEntityContext();
   const selectedClient = clients.find((client) => client.id === clientId);
-  const selectedEntityName = selectedClient?.name || getEntityContext().name || 'Not Selected';
+  const selectedEntityName = selectedClient?.name || currentEntityContext.name || 'Not Selected';
   const assessmentYear = assessmentYearFromFinancialYear(financialYear);
 
-  async function ensureClientYearForSelectedFY() {
-    if (!clientId) throw new Error('Select entity first.');
-    const existing = years.find((year) => year.clientId === clientId && year.financialYear === financialYear);
+  async function ensureClientYearForSelectedFY(scopeClientId = clientId) {
+    if (!scopeClientId) throw new Error('Select entity first.');
+    const existing = years.find((year) => year.clientId === scopeClientId && year.financialYear === financialYear);
     if (existing) {
       setClientYearId(existing.id);
       return existing.id;
     }
     const created = await apiPost<ClientYear>('/years', {
-      clientId,
+      clientId: scopeClientId,
       financialYear,
       assessmentYear: assessmentYearFromFinancialYear(financialYear),
       status: 'Not Started'
@@ -696,8 +857,107 @@ export function DataDockUpload() {
     return created.id;
   }
 
+  async function resolveClientIdFromSelectedEntity() {
+    const inMemoryClientId = clientId || selectedClient?.id || clients[0]?.id || '';
+    if (inMemoryClientId) return inMemoryClientId;
+
+    const entity = getEntityContext();
+    if (!entity.id) return '';
+
+    try {
+      const allClients = await apiGet<Client[]>('/clients');
+      let mappedClient = allClients.find((client: any) => String((client as any).externalEntityId || '') === String(entity.id));
+
+      if (!mappedClient && entity.name) {
+        mappedClient = allClients.find((client) => String(client.name || '').trim().toLowerCase() === String(entity.name || '').trim().toLowerCase());
+      }
+
+      if (!mappedClient) {
+        mappedClient = await apiPost<Client>('/clients', {
+          name: entity.name || `Selected Entity ${entity.id}`,
+          pan: 'ABCDE1234F',
+          entityType: 'Company',
+          contactEmail: '',
+          contactPhone: '',
+          status: 'Not Started',
+          externalEntityId: entity.id
+        });
+      } else if (String((mappedClient as any).externalEntityId || '') !== String(entity.id)) {
+        try {
+          mappedClient = await apiPatch<Client>(`/clients/${mappedClient.id}`, { externalEntityId: entity.id });
+        } catch {
+          mappedClient = { ...(mappedClient as any), externalEntityId: entity.id } as Client;
+        }
+      }
+
+      if (mappedClient?.id) {
+        setClientId(mappedClient.id);
+        return mappedClient.id;
+      }
+    } catch {
+      // Fall through and let caller show a scoped selection error.
+    }
+
+    return '';
+  }
+
+  function normalize26asPreviewRows(parsed: any) {
+    const tdsRows = (parsed?.normalized?.tds || []).map((row: any) => ({
+      ...row,
+      part: 'PART-I',
+      amount: Number(row.amount_paid_or_credited || 0),
+      tax_value: Number(row.tds_deducted || 0),
+      deposited: Number(row.tds_deposited || 0)
+    }));
+    const tcsRows = (parsed?.normalized?.tcs || []).map((row: any) => ({
+      ...row,
+      part: 'PART-VI',
+      amount: Number(row.amount_paid_or_debited || 0),
+      tax_value: Number(row.tax_collected || 0),
+      deposited: Number(row.tcs_deposited || 0)
+    }));
+    const defaultRows = (parsed?.normalized?.defaults || []).map((row: any) => ({
+      ...row,
+      part: 'PART-X',
+      amount: Number(row.short_payment || 0),
+      tax_value: Number(row.short_deduction_or_collection || 0),
+      deposited: Number(row.total_default || 0)
+    }));
+    return [...tdsRows, ...tcsRows, ...defaultRows];
+  }
+
+  function clear26asPreviewState() {
+    setImportBatchId('');
+    setPreviewRows([]);
+    setPartsData([]);
+    setPartsSummary([]);
+    setHeader({});
+    setHeaderReady(false);
+    setUploadedReady(false);
+  }
+
+  function open26asSaveSummary() {
+    setSave26asSummarySearch('');
+    setSave26asSummaryPartFilter('all');
+    setSave26asSummarySortBy('part');
+    setSave26asSummarySortDir('asc');
+    setSave26asSummaryPage(1);
+    setSave26asSummaryPageSize(10);
+    setSave26asPopupOpen(true);
+  }
+
+  function openBooksSaveSummary() {
+    setSaveBooksSummarySearch('');
+    setSaveBooksSummaryStatusFilter('all');
+    setSaveBooksSummarySortBy('row');
+    setSaveBooksSummarySortDir('asc');
+    setSaveBooksSummaryPage(1);
+    setSaveBooksSummaryPageSize(10);
+    setSaveBooksPopupOpen(true);
+  }
+
   async function downloadBooksTemplate(format: 'csv' | 'xlsx') {
-    const response = await fetch(`${MODULE_API_BASE}/data-dock/books/template?format=${format}`);
+    const response = await fetch(moduleApiUrl(`/data-dock/books/template?format=${format}`));
     if (!response.ok) {
       setStatusMsg('Unable to download Books template.');
       return;
@@ -720,17 +980,26 @@ export function DataDockUpload() {
     setBooksBusy(true);
     try {
       const ensuredClientYearId = await ensureClientYearForSelectedFY();
+      const entityId = String(getEntityContext().id || clientId || '');
+      const previewSessionId = `BOOKS-PREVIEW-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       const previewPayloads = await Promise.all(booksFiles.map(async (file) => {
         const formPreview = new FormData();
         formPreview.append('file', file);
         formPreview.append('clientId', clientId);
         formPreview.append('clientYearId', ensuredClientYearId);
-        const previewResponse = await fetch(`${MODULE_API_BASE}/data-dock/books/upload-preview`, { method: 'POST', body: formPreview });
+        formPreview.append('entity_id', entityId);
+        formPreview.append('entity_name', selectedEntityName);
+        formPreview.append('financial_year', financialYear);
+        formPreview.append('assessment_year', assessmentYear);
+        formPreview.append('preview_session_id', previewSessionId);
+        const previewResponse = await fetch(moduleApiUrl('/data-dock/books/upload-preview'), { method: 'POST', body: formPreview });
         const preview = await previewResponse.json();
         if (!previewResponse.ok) throw new Error(preview?.error || `Books preview upload failed for ${file.name}`);
         return preview;
       }));
 
+      const resolvedSessionId = String(previewPayloads.find((item: any) => item?.preview_session_id)?.preview_session_id || previewSessionId);
+      setBooksPreviewSessionId(resolvedSessionId);
       setBooksDraftIds(previewPayloads.map((item: any) => item.draft_id).filter(Boolean));
       setBooksPreviewRows(previewPayloads.flatMap((item: any) => item.rows || []));
       setBooksPage(1);
@@ -741,7 +1010,7 @@ export function DataDockUpload() {
       form.append('type', 'Books');
       form.append('sourceTag', 'Client Upload');
       for (const file of booksFiles) form.append('files', file);
-      const uploadResponse = await fetch(`${MODULE_API_BASE}/data/upload`, { method: 'POST', body: form });
+      const uploadResponse = await fetch(moduleApiUrl('/data/upload'), { method: 'POST', body: form });
       if (!uploadResponse.ok) throw new Error('Books upload failed');
 
       const uploadedRows = previewPayloads.flatMap((item: any) => item.rows || []);
@@ -752,6 +1021,45 @@ export function DataDockUpload() {
       setStatusMsg(toErrorMessage(error));
     } finally {
       setBooksBusy(false);
+    }
+  }
+
+  async function loadLatestBooksPreview(options: { manual?: boolean } = {}) {
+    if (!clientId) {
+      setBooksDraftIds([]);
+      setBooksPreviewRows([]);
+      setBooksPreviewSessionId('');
+      return;
+    }
+    setLoadingBooksPreview(true);
+    try {
+      const entityId = String(getEntityContext().id || clientId || '');
+      const params = new URLSearchParams();
+      params.set('client_id', clientId);
+      if (clientYearId) params.set('client_year_id', clientYearId);
+      if (entityId) params.set('entity_id', entityId);
+      if (financialYear) params.set('financial_year', financialYear);
+
+      const payload = await apiGet<any>(`/data-dock/books/preview?${params.toString()}`);
+      setBooksDraftIds(payload.draft_ids || []);
+      setBooksPreviewRows(payload.rows || []);
+      setBooksPreviewSessionId(String(payload.preview_session_id || ''));
+      setBooksPage(1);
+      if (options.manual) {
+        const sourceLabel = payload.preview_source === 'saved_db' ? 'database' : 'draft preview';
+        setStatusMsg(`Loaded Books preview from ${sourceLabel} (${payload.total_rows || 0} rows).`);
+      }
+    } catch (error) {
+      if (isNotFoundHttpError(error)) {
+        setBooksDraftIds([]);
+        setBooksPreviewRows([]);
+        setBooksPreviewSessionId('');
+        if (options.manual) setStatusMsg('No saved Books preview found for selected entity and FY.');
+        return;
+      }
+      if (options.manual) setStatusMsg(toErrorMessage(error));
+    } finally {
+      setLoadingBooksPreview(false);
     }
   }
 
@@ -798,6 +1106,7 @@ export function DataDockUpload() {
     const params = new URLSearchParams();
     params.set('client_id', scopedClientId);
     if (scopedClientYearId) params.set('client_year_id', scopedClientYearId);
+    if (financialYear) params.set('financial_year', financialYear);
     if (booksFilterFromDate) params.set('from_date', booksFilterFromDate);
     if (booksFilterToDate) params.set('to_date', booksFilterToDate);
     if (booksFilterPartyName) params.set('party_name', booksFilterPartyName);
@@ -831,7 +1140,8 @@ export function DataDockUpload() {
     const params = new URLSearchParams();
     if (clientId) params.set('client_id', clientId);
     if (clientYearId) params.set('client_year_id', clientYearId);
-    const response = await fetch(`${MODULE_API_BASE}/data-dock/books/export/${format}${params.toString() ? `?${params.toString()}` : ''}`);
+    if (financialYear) params.set('financial_year', financialYear);
+    const response = await fetch(moduleApiUrl(`/data-dock/books/export/${format}${params.toString() ? `?${params.toString()}` : ''}`));
     if (!response.ok) {
       setStatusMsg('Unable to export saved Books data.');
       return;
@@ -852,10 +1162,64 @@ export function DataDockUpload() {
       return;
     }
     loadSavedBooksData().catch(() => undefined);
-  }, [clientId, clientYearId]);
+  }, [clientId, clientYearId, financialYear]);
+
+  async function loadLatest26asPreview(options: { manual?: boolean } = {}) {
+    if (!clientId) {
+      clear26asPreviewState();
+      return;
+    }
+    setLoading26asPreview(true);
+    try {
+      const entityId = String(getEntityContext().id || clientId || '');
+      const params = new URLSearchParams();
+      params.set('client_id', clientId);
+      if (clientYearId) params.set('client_year_id', clientYearId);
+      if (entityId) params.set('entity_id', entityId);
+      if (financialYear) params.set('financial_year', financialYear);
+
+      const data = await apiGet<any>(`/data-dock/26as/preview?${params.toString()}`);
+      const nextImportBatchId = String(data.import_batch_id || '');
+      setImportBatchId(nextImportBatchId);
+      setPreviewRows(normalize26asPreviewRows(data));
+      setPartsData(data.parts || []);
+      setPartsSummary(data.summary || []);
+      setHeader(data.header || {});
+      setHeaderReady(Boolean((data.parts || []).length || Object.keys(data.header || {}).length));
+      setUploadedReady(Boolean(nextImportBatchId));
+      if (options.manual) {
+        const totalRows = (data.summary || []).reduce((count: number, part: any) => count + Number(part.record_count || 0), 0);
+        const sourceLabel = data.preview_source === 'saved_db' ? 'database' : 'saved upload batch';
+        setStatusMsg(`Loaded 26AS preview from ${sourceLabel} (${totalRows} rows).`);
+      }
+    } catch (error) {
+      if (isNotFoundHttpError(error)) {
+        clear26asPreviewState();
+        if (options.manual) setStatusMsg('No saved 26AS preview found for selected entity and FY.');
+        return;
+      }
+      if (options.manual) setStatusMsg(toErrorMessage(error));
+    } finally {
+      setLoading26asPreview(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!clientId) {
+      clear26asPreviewState();
+      setBooksDraftIds([]);
+      setBooksPreviewRows([]);
+      setBooksPreviewSessionId('');
+      return;
+    }
+    loadLatest26asPreview().catch(() => undefined);
+    loadLatestBooksPreview().catch(() => undefined);
+  }, [clientId, clientYearId, financialYear]);
 
   async function uploadZip() {
-    if (!clientId) {
+    const scopeClientId = await resolveClientIdFromSelectedEntity();
+    const scopeEntityId = String(getEntityContext().id || '');
+    if (!scopeClientId && !scopeEntityId) {
       setStatusMsg('Select entity first.');
       return;
     }
@@ -870,55 +1234,93 @@ export function DataDockUpload() {
     setPartsSummary([]);
     setHeader({});
     try {
-      const ensuredClientYearId = await ensureClientYearForSelectedFY();
-      const entityId = String(getEntityContext().id || clientId || '');
+      const ensuredClientYearId = scopeClientId ? await ensureClientYearForSelectedFY(scopeClientId) : '';
+      const entityId = String(scopeEntityId || scopeClientId || '');
+      const scopeClient = clients.find((client) => client.id === scopeClientId) || selectedClient;
+      const scopeEntityName = scopeClient?.name || selectedEntityName || currentEntityContext.name || '';
       const form = new FormData();
       form.append('file', zipFile);
-      form.append('client_id', clientId);
-      form.append('client_year_id', ensuredClientYearId);
-      form.append('entity_name', selectedEntityName || '');
+      if (scopeClientId) form.append('client_id', scopeClientId);
+      if (ensuredClientYearId) form.append('client_year_id', ensuredClientYearId);
+      form.append('entity_name', scopeEntityName);
       form.append('entity_id', entityId);
-      form.append('pan', selectedClient?.pan || '');
+      form.append('pan', scopeClient?.pan || '');
       form.append('financial_year', financialYear);
       form.append('assessment_year', assessmentYear);
       if (password) form.append('password', password);
       if (importBatchId) form.append('import_batch_id', importBatchId);
       if (selectedFile) form.append('selected_file', selectedFile);
 
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', `${MODULE_API_BASE}/data-dock/26as/upload-zip`);
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) setUploadProgress(Math.round((event.loaded / event.total) * 100));
+      const currentBase = get26asApiBase();
+      const uploadBases = [currentBase, ...get26asApiBases().filter((candidate) => candidate !== currentBase)];
+      const shouldRetryBase = (status: number, errorMessage: string, attemptIndex: number) => (
+        attemptIndex < uploadBases.length - 1
+        && (
+          status === 502
+          || status === 503
+          || status === 504
+          || String(errorMessage || '').toLowerCase().includes('26as backend unavailable')
+          || String(errorMessage || '').toLowerCase().includes('all connection attempts failed')
+        )
+      );
+
+      setUploadProgress(0);
+
+      const sendUpload = (attemptIndex: number) => {
+        const base = uploadBases[attemptIndex];
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${base}/data-dock/26as/upload-zip`);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) setUploadProgress(Math.round((event.loaded / event.total) * 100));
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 400) {
+              const errorText = String(data?.error || 'Upload failed');
+              if (shouldRetryBase(xhr.status, errorText, attemptIndex)) {
+                sendUpload(attemptIndex + 1);
+                return;
+              }
+              setStatusMsg(errorText);
+              return;
+            }
+            set26asApiBase(base);
+            setImportBatchId(data.import_batch_id || importBatchId);
+            setRequirePassword(!!data.password_required);
+            setCandidates(data.candidates || []);
+            if (data.password_required) {
+              setUploadedReady(false);
+              setStatusMsg('Password required. Enter password and click Upload ZIP again.');
+              return;
+            }
+            if (data.file_selection_required) {
+              setUploadedReady(false);
+              setStatusMsg('Multiple files found. Select extracted file and click Upload ZIP again.');
+              return;
+            }
+            setStatusMsg(`Uploaded ${zipFile.name}. Click Convert to parse and preview.`);
+            setRequirePassword(false);
+            setUploadedReady(true);
+          } catch {
+            if (attemptIndex < uploadBases.length - 1) {
+              sendUpload(attemptIndex + 1);
+              return;
+            }
+            setStatusMsg('Invalid server response');
+          }
+        };
+        xhr.onerror = () => {
+          if (attemptIndex < uploadBases.length - 1) {
+            sendUpload(attemptIndex + 1);
+            return;
+          }
+          setStatusMsg('Network error during upload');
+        };
+        xhr.send(form);
       };
-      xhr.onload = () => {
-        try {
-          const data = JSON.parse(xhr.responseText || '{}');
-          if (xhr.status >= 400) {
-            setStatusMsg(data.error || 'Upload failed');
-            return;
-          }
-          setImportBatchId(data.import_batch_id || importBatchId);
-          setRequirePassword(!!data.password_required);
-          setCandidates(data.candidates || []);
-          if (data.password_required) {
-            setUploadedReady(false);
-            setStatusMsg('Password required. Enter password and click Upload ZIP again.');
-            return;
-          }
-          if (data.file_selection_required) {
-            setUploadedReady(false);
-            setStatusMsg('Multiple files found. Select extracted file and click Upload ZIP again.');
-            return;
-          }
-          setStatusMsg(`Uploaded ${zipFile.name}. Click Convert to parse and preview.`);
-          setRequirePassword(false);
-          setUploadedReady(true);
-        } catch {
-          setStatusMsg('Invalid server response');
-        }
-      };
-      xhr.onerror = () => setStatusMsg('Network error during upload');
-      xhr.send(form);
+
+      sendUpload(0);
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
     }
@@ -932,7 +1334,7 @@ export function DataDockUpload() {
     setConvertBusy(true);
     try {
       const data = await apiGet<any>(`/data-dock/26as/preview/${importBatchId}`);
-      setPreviewRows([...(data.normalized?.tds || []), ...(data.normalized?.tcs || []), ...(data.normalized?.defaults || [])]);
+      setPreviewRows(normalize26asPreviewRows(data));
       setPartsData(data.parts || []);
       setPartsSummary(data.summary || []);
       setHeader(data.header || {});
@@ -972,7 +1374,7 @@ export function DataDockUpload() {
       });
       if (result.duplicate_warning) {
         setStatusMsg(`Detected ${result.duplicate_count} duplicate rows. Duplicate handling is currently set to "${duplicateAction}". Confirm save again to continue.`);
-        setSave26asPopupOpen(true);
+        open26asSaveSummary();
         return;
       }
       setStatusMsg(`Saved batch ${importBatchId} for ${selectedEntityName} (${financialYear}). Duplicates: ${result.duplicate_count || 0}`);
@@ -986,7 +1388,7 @@ export function DataDockUpload() {
 
   async function downloadExcel() {
     if (!importBatchId) return;
-    const response = await fetch(`${MODULE_API_BASE}/data-dock/26as/download/${importBatchId}/excel`);
+    const response = await fetch(moduleApiUrl(`/data-dock/26as/download/${importBatchId}/excel`));
     if (!response.ok) {
       setStatusMsg('Unable to download Excel');
       return;
@@ -1048,6 +1450,279 @@ export function DataDockUpload() {
   const booksValidCount = booksPreviewRows.filter((row) => row._is_valid).length;
   const booksInvalidCount = booksPreviewRows.filter((row) => !row._is_valid).length;
 
+  const save26asSummaryRows = useMemo<Save26asSummaryRow[]>(() => {
+    const pickField = (source: any, keys: string[]) => {
+      for (const key of keys) {
+        const value = source?.[key];
+        if (value !== undefined && value !== null && String(value).trim()) return String(value);
+      }
+      return '';
+    };
+    const pickNumber = (source: any, keys: string[]) => {
+      for (const key of keys) {
+        const value = source?.[key];
+        if (value === undefined || value === null || value === '') continue;
+        const parsed = Number(String(value).replace(/,/g, '').trim());
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return 0;
+    };
+
+    let nextRowNo = 1;
+    const rowsFromParts = (partsData || []).flatMap((part: any) => {
+      const partName = String(part?.part_name || '');
+      const tables = Array.isArray(part?.tables) ? part.tables : [];
+      return tables.flatMap((table: any) => {
+        const tableRows = Array.isArray(table?.rows) ? table.rows : [];
+        return tableRows.map((row: any) => ({
+          row_no: nextRowNo++,
+          part: partName || String(row?.part || ''),
+          name: pickField(row, [
+            'deductor_name',
+            'collector_name',
+            'name_of_deductor_collector',
+            'name_of_deductor',
+            'name_of_collector',
+            'deductor',
+            'collector',
+            'name'
+          ]),
+          tan: pickField(row, [
+            'tan',
+            'tan_of_deductor_collector',
+            'tan_of_deductor',
+            'tan_of_collector',
+            'parent_tan_of_deductor_collector',
+            'child_tan_of_deductor_collector'
+          ]),
+          section_code: pickField(row, ['section_code', 'section', 'tds_section']),
+          transaction_date: pickField(row, ['transaction_date', 'date_of_payment_credited', 'date_of_payment_credit']),
+          booking_date: pickField(row, ['booking_date', 'date_of_booking']),
+          booking_status: pickField(row, ['booking_status', 'status_of_booking']),
+          amount: pickNumber(row, ['amount_paid_or_credited', 'amount_paid_or_debited', 'amount', 'short_payment']),
+          tax_value: pickNumber(row, ['tds_deducted', 'tax_collected', 'tax_value', 'short_deduction_or_collection']),
+          deposited: pickNumber(row, ['tds_deposited', 'tcs_deposited', 'deposited', 'total_default']),
+          remarks: pickField(row, ['remarks', 'remark'])
+        }));
+      });
+    });
+
+    if (rowsFromParts.length) return rowsFromParts;
+
+    return previewRows.map((row, index) => ({
+      row_no: index + 1,
+      part: String(row.part || ''),
+      name: String(row.deductor_name || row.collector_name || row.name || ''),
+      tan: String(row.tan || ''),
+      section_code: String(row.section_code || ''),
+      transaction_date: String(row.transaction_date || ''),
+      booking_date: String(row.booking_date || ''),
+      booking_status: String(row.booking_status || row.status_of_booking || ''),
+      amount: Number(row.amount || 0),
+      tax_value: Number(row.tax_value || 0),
+      deposited: Number(row.deposited || 0),
+      remarks: String(row.remarks || '')
+    }));
+  }, [partsData, previewRows]);
+
+  const save26asSummaryPartOptions = useMemo(() => {
+    const fromSummary = (partsSummary || [])
+      .map((part: any) => String(part?.part_name || '').trim())
+      .filter(Boolean);
+    const fromRows = save26asSummaryRows
+      .map((row) => String(row.part || '').trim())
+      .filter(Boolean);
+    const ordered: string[] = [];
+    for (const part of fromSummary) {
+      if (!ordered.includes(part)) ordered.push(part);
+    }
+    for (const part of fromRows) {
+      if (!ordered.includes(part)) ordered.push(part);
+    }
+    return ordered;
+  }, [partsSummary, save26asSummaryRows]);
+
+  const save26asSummaryCounts = useMemo(() => {
+    const perPart: Record<string, number> = {};
+    for (const partName of save26asSummaryPartOptions) {
+      const partSummary = (partsSummary || []).find((part: any) => String(part?.part_name || '') === partName);
+      const partSummaryCount = Number(partSummary?.record_count || 0);
+      const rowCount = save26asSummaryRows.filter((row) => row.part === partName).length;
+      perPart[partName] = partSummaryCount || rowCount;
+    }
+    return {
+      total: Object.values(perPart).reduce((sum, value) => sum + Number(value || 0), 0),
+      perPart
+    };
+  }, [partsSummary, save26asSummaryRows, save26asSummaryPartOptions]);
+
+  const save26asFilteredRows = useMemo(() => {
+    const q = save26asSummarySearch.trim().toLowerCase();
+    let rows = [...save26asSummaryRows];
+    if (save26asSummaryPartFilter !== 'all') {
+      rows = rows.filter((row) => row.part === save26asSummaryPartFilter);
+    }
+    if (q) {
+      rows = rows.filter((row) => (
+        row.part.toLowerCase().includes(q)
+        || row.name.toLowerCase().includes(q)
+        || row.tan.toLowerCase().includes(q)
+        || row.section_code.toLowerCase().includes(q)
+        || row.transaction_date.toLowerCase().includes(q)
+        || row.booking_date.toLowerCase().includes(q)
+        || row.booking_status.toLowerCase().includes(q)
+        || row.remarks.toLowerCase().includes(q)
+        || String(row.row_no).includes(q)
+      ));
+    }
+    const direction = save26asSummarySortDir === 'asc' ? 1 : -1;
+    rows.sort((left, right) => {
+      if (save26asSummarySortBy === 'amount') return (left.amount - right.amount) * direction;
+      if (save26asSummarySortBy === 'tax') return (left.tax_value - right.tax_value) * direction;
+      if (save26asSummarySortBy === 'deposited') return (left.deposited - right.deposited) * direction;
+      if (save26asSummarySortBy === 'part') return left.part.localeCompare(right.part) * direction;
+      if (save26asSummarySortBy === 'name') return left.name.localeCompare(right.name) * direction;
+      if (save26asSummarySortBy === 'tan') return left.tan.localeCompare(right.tan) * direction;
+      if (save26asSummarySortBy === 'section') return left.section_code.localeCompare(right.section_code) * direction;
+      return left.transaction_date.localeCompare(right.transaction_date) * direction;
+    });
+    return rows;
+  }, [
+    save26asSummaryRows,
+    save26asSummarySearch,
+    save26asSummaryPartFilter,
+    save26asSummarySortBy,
+    save26asSummarySortDir
+  ]);
+
+  const save26asSummaryTotalPages = Math.max(1, Math.ceil(save26asFilteredRows.length / save26asSummaryPageSize));
+  const save26asSummarySafePage = Math.min(save26asSummaryPage, save26asSummaryTotalPages);
+  const save26asSummaryPageRows = save26asFilteredRows.slice(
+    (save26asSummarySafePage - 1) * save26asSummaryPageSize,
+    save26asSummarySafePage * save26asSummaryPageSize
+  );
+
+  const saveBooksSummaryRows = useMemo<SaveBooksSummaryRow[]>(() => (
+    booksPreviewRows.map((row, index) => ({
+      row_no: Number(row._row_no || index + 1),
+      status: row._is_valid ? 'Valid' : 'Invalid',
+      accounting_date: String(row.accounting_date || ''),
+      voucher_type: String(row.voucher_type || ''),
+      invoice_no: String(row.invoice_no || ''),
+      party_name: String(row.party_name || ''),
+      party_pan: String(row.party_pan || ''),
+      total_invoice_amount: Number(row.total_invoice_amount || 0),
+      tds_payable_amount: Number(row.tds_payable_amount || 0),
+      tds_receivable_amount: Number(row.tds_receivable_amount || 0),
+      error_text: Array.isArray(row._errors) ? row._errors.join(' | ') : ''
+    }))
+  ), [booksPreviewRows]);
+
+  const saveBooksSummaryCounts = useMemo(() => {
+    const valid = saveBooksSummaryRows.filter((row) => row.status === 'Valid').length;
+    const invalid = saveBooksSummaryRows.filter((row) => row.status === 'Invalid').length;
+    return { total: saveBooksSummaryRows.length, valid, invalid };
+  }, [saveBooksSummaryRows]);
+
+  const saveBooksFilteredRows = useMemo(() => {
+    const q = saveBooksSummarySearch.trim().toLowerCase();
+    let rows = [...saveBooksSummaryRows];
+    if (saveBooksSummaryStatusFilter !== 'all') {
+      const requiredStatus = saveBooksSummaryStatusFilter === 'valid' ? 'Valid' : 'Invalid';
+      rows = rows.filter((row) => row.status === requiredStatus);
+    }
+    if (q) {
+      rows = rows.filter((row) => (
+        String(row.row_no).includes(q)
+        || row.status.toLowerCase().includes(q)
+        || row.accounting_date.toLowerCase().includes(q)
+        || row.voucher_type.toLowerCase().includes(q)
+        || row.invoice_no.toLowerCase().includes(q)
+        || row.party_name.toLowerCase().includes(q)
+        || row.party_pan.toLowerCase().includes(q)
+        || row.error_text.toLowerCase().includes(q)
+      ));
+    }
+    const direction = saveBooksSummarySortDir === 'asc' ? 1 : -1;
+    rows.sort((left, right) => {
+      if (saveBooksSummarySortBy === 'row') return (left.row_no - right.row_no) * direction;
+      if (saveBooksSummarySortBy === 'status') return left.status.localeCompare(right.status) * direction;
+      if (saveBooksSummarySortBy === 'accounting_date') return left.accounting_date.localeCompare(right.accounting_date) * direction;
+      if (saveBooksSummarySortBy === 'voucher_type') return left.voucher_type.localeCompare(right.voucher_type) * direction;
+      if (saveBooksSummarySortBy === 'invoice_no') return left.invoice_no.localeCompare(right.invoice_no) * direction;
+      if (saveBooksSummarySortBy === 'party_name') return left.party_name.localeCompare(right.party_name) * direction;
+      if (saveBooksSummarySortBy === 'pan') return left.party_pan.localeCompare(right.party_pan) * direction;
+      if (saveBooksSummarySortBy === 'invoice_total') return (left.total_invoice_amount - right.total_invoice_amount) * direction;
+      if (saveBooksSummarySortBy === 'tds_payable') return (left.tds_payable_amount - right.tds_payable_amount) * direction;
+      return (left.tds_receivable_amount - right.tds_receivable_amount) * direction;
+    });
+    return rows;
+  }, [
+    saveBooksSummaryRows,
+    saveBooksSummarySearch,
+    saveBooksSummaryStatusFilter,
+    saveBooksSummarySortBy,
+    saveBooksSummarySortDir
+  ]);
+
+  const saveBooksSummaryTotalPages = Math.max(1, Math.ceil(saveBooksFilteredRows.length / saveBooksSummaryPageSize));
+  const saveBooksSummarySafePage = Math.min(saveBooksSummaryPage, saveBooksSummaryTotalPages);
+  const saveBooksSummaryPageRows = saveBooksFilteredRows.slice(
+    (saveBooksSummarySafePage - 1) * saveBooksSummaryPageSize,
+    saveBooksSummarySafePage * saveBooksSummaryPageSize
+  );
+
+  function export26asSaveSummaryExcel() {
+    if (!save26asFilteredRows.length) {
+      setStatusMsg('No 26AS summary rows available for export.');
+      return;
+    }
+    exportRowsAsExcelCsv(
+      `26AS_Save_Summary_${financialYear}_${String(selectedEntityName || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`,
+      ['Row', 'Part', 'Deductor/Collector', 'TAN', 'Section', 'Transaction Date', 'Booking Date', 'Booking Status', 'Amount', 'Tax', 'Deposited', 'Remarks'],
+      save26asFilteredRows.map((row) => ([
+        row.row_no,
+        row.part,
+        row.name,
+        row.tan,
+        row.section_code,
+        row.transaction_date,
+        row.booking_date,
+        row.booking_status,
+        row.amount,
+        row.tax_value,
+        row.deposited,
+        row.remarks
+      ]))
+    );
+    setStatusMsg(`Exported ${save26asFilteredRows.length} 26AS summary row(s) to Excel.`);
+  }
+
+  function exportBooksSaveSummaryExcel() {
+    if (!saveBooksFilteredRows.length) {
+      setStatusMsg('No Books summary rows available for export.');
+      return;
+    }
+    exportRowsAsExcelCsv(
+      `Books_Save_Summary_${financialYear}_${String(selectedEntityName || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`,
+      ['Row', 'Status', 'Accounting Date', 'Voucher Type', 'Invoice No', 'Party Name', 'PAN', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Errors'],
+      saveBooksFilteredRows.map((row) => ([
+        row.row_no,
+        row.status,
+        row.accounting_date,
+        row.voucher_type,
+        row.invoice_no,
+        row.party_name,
+        row.party_pan,
+        row.total_invoice_amount,
+        row.tds_payable_amount,
+        row.tds_receivable_amount,
+        row.error_text
+      ]))
+    );
+    setStatusMsg(`Exported ${saveBooksFilteredRows.length} Books summary row(s) to Excel.`);
+  }
+
   const activePart = partsData.find((part) => part.part_name === selectedPart) || partsData[0];
   const activePartHasParentChild = !!activePart?.tables?.some((table: any) =>
     (table.columns || []).some((column: string) => String(column).includes('deductor_') || String(column).includes('collector_') || String(column).includes('total_'))
@@ -1075,6 +1750,11 @@ export function DataDockUpload() {
             <label>Entity</label>
             <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
               {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+              {!clients.length && currentEntityContext.id ? (
+                <option value="">
+                  {currentEntityContext.name || `Entity #${currentEntityContext.id}`}
+                </option>
+              ) : null}
             </select>
           </div>
           <div className="portal-field">
@@ -1084,10 +1764,6 @@ export function DataDockUpload() {
             </select>
           </div>
           <div className="portal-field">
-            <label>Assessment Year</label>
-            <input value={assessmentYear} readOnly />
-          </div>
-          <div className="portal-field">
             <label>Entity PAN</label>
             <input value={selectedClient?.pan || '-'} readOnly />
           </div>
@@ -1095,7 +1771,6 @@ export function DataDockUpload() {
         <div className="portal-badge-row">
           <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
           <Badge label={`FY: ${financialYear}`} kind="ok" />
-          <Badge label={`AY: ${assessmentYear}`} kind="ok" />
           <Badge label={`Scope ID: ${clientYearId || 'Will create on save'}`} kind={clientYearId ? 'ok' : 'warn'} />
         </div>
       </Card>
@@ -1125,6 +1800,14 @@ export function DataDockUpload() {
             </div>
           </button>
         </div>
+        <div className="quick-row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+          <button className="btn-secondary dd-btn" onClick={() => { setActiveDockSection('26as'); void loadLatest26asPreview({ manual: true }); }} disabled={loading26asPreview}>
+            {loading26asPreview ? 'Loading 26AS...' : 'Load 26AS From Database'}
+          </button>
+          <button className="btn-secondary dd-btn" onClick={() => { setActiveDockSection('books'); void loadLatestBooksPreview({ manual: true }); }} disabled={loadingBooksPreview}>
+            {loadingBooksPreview ? 'Loading Books...' : 'Load Books From Database'}
+          </button>
+        </div>
         {activeDockSection !== 'overview' ? (
           <div className="quick-row" style={{ marginTop: 8 }}>
             <button className="btn-secondary dd-btn" onClick={() => setActiveDockSection('overview')}>Back To Module Cards</button>
@@ -1150,6 +1833,7 @@ export function DataDockUpload() {
           </div>
           <button className="btn-upload dd-btn dd-upload-btn" onClick={uploadZip}>{requirePassword ? 'Retry with Password' : 'Upload ZIP'}</button>
           <button className="btn-primary dd-btn dd-convert-btn" onClick={convertUploadedData} disabled={!uploadedReady || convertBusy}>{convertBusy ? 'Converting...' : 'Convert'}</button>
+          <button className="btn-secondary dd-btn" onClick={() => loadLatest26asPreview({ manual: true })} disabled={loading26asPreview || convertBusy}>{loading26asPreview ? 'Loading Preview...' : 'Load From Database'}</button>
         </div>
         <div className="quick-row dd-upload-meta-row" style={{ flexWrap: 'wrap' }}>
           <input
@@ -1250,7 +1934,7 @@ export function DataDockUpload() {
                 <button className="btn-secondary dd-btn" onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button>
                 <button className="btn-secondary dd-btn" onClick={() => setPage((p) => p + 1)}>Next</button>
                 <button className="btn-secondary dd-btn" onClick={downloadExcel} disabled={!importBatchId}>Download Excel</button>
-                <button className="btn-primary dd-btn" onClick={() => setSave26asPopupOpen(true)} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Save 26AS Data'}</button>
+                <button className="btn-primary dd-btn" onClick={open26asSaveSummary} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Save 26AS Data'}</button>
               </div>
             </>
           ) : null}
@@ -1266,6 +1950,7 @@ export function DataDockUpload() {
             <div className="portal-badge-row">
               <Badge label={`Books files: ${booksFiles.length}`} kind="info" />
               <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
+              <Badge label={`Session: ${booksPreviewSessionId ? booksPreviewSessionId.slice(-12) : '-'}`} kind="info" />
               <Badge label={`Valid: ${booksValidCount}`} kind="ok" />
               <Badge label={`Invalid: ${booksInvalidCount}`} kind={booksInvalidCount ? 'risk' : 'ok'} />
             </div>
@@ -1282,7 +1967,8 @@ export function DataDockUpload() {
                 <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
                 <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
                 <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
-                <button className="btn-primary dd-btn" onClick={() => setSaveBooksPopupOpen(true)} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Save Books Data'}</button>
+                <button className="btn-secondary dd-btn" onClick={() => loadLatestBooksPreview({ manual: true })} disabled={loadingBooksPreview || booksBusy}>{loadingBooksPreview ? 'Loading Preview...' : 'Load From Database'}</button>
+                <button className="btn-primary dd-btn" onClick={openBooksSaveSummary} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Save Books Data'}</button>
               </div>
 
               <h4 className="dd-subtitle">Books Preview</h4>
@@ -1401,7 +2087,7 @@ export function DataDockUpload() {
 
       {save26asPopupOpen ? (
         <div className="dd-modal-backdrop">
-          <div className="dd-modal-card">
+          <div className="dd-modal-card dd-modal-card-wide">
             <div className="dd-modal-header">
               <h4>26AS Save Summary</h4>
               <p>Confirm save for selected entity and FY scope.</p>
@@ -1411,19 +2097,122 @@ export function DataDockUpload() {
                 <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
                 <Badge label={`FY: ${financialYear}`} kind="ok" />
                 <Badge label={`AY: ${assessmentYear}`} kind="ok" />
-                <Badge label={`Rows: ${previewRows.length}`} kind="warn" />
+                <Badge label={`Rows: ${save26asSummaryCounts.total}`} kind="warn" />
                 <Badge label={`Batch: ${importBatchId || '-'}`} kind="warn" />
               </div>
-              <div className="quick-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+
+              <div className="dd-summary-stat-grid">
+                <div className="dd-summary-stat-card">
+                  <p>Total Rows</p>
+                  <strong>{fmtNumber(save26asSummaryCounts.total)}</strong>
+                </div>
+                {save26asSummaryPartOptions.map((partName) => (
+                  <div key={`summary-part-${partName}`} className="dd-summary-stat-card">
+                    <p>{partName}</p>
+                    <strong>{fmtNumber(save26asSummaryCounts.perPart[partName] || 0)}</strong>
+                  </div>
+                ))}
+              </div>
+
+              <div className="dd-summary-toolbar">
+                <input
+                  value={save26asSummarySearch}
+                  onChange={(e) => { setSave26asSummarySearch(e.target.value); setSave26asSummaryPage(1); }}
+                  placeholder="Search in save summary"
+                />
+                <select value={save26asSummaryPartFilter} onChange={(e) => { setSave26asSummaryPartFilter(e.target.value); setSave26asSummaryPage(1); }}>
+                  <option value="all">All Parts</option>
+                  {save26asSummaryPartOptions.map((partName) => (
+                    <option key={`summary-filter-${partName}`} value={partName}>{partName}</option>
+                  ))}
+                </select>
+                <select value={save26asSummarySortBy} onChange={(e) => setSave26asSummarySortBy(e.target.value as Save26asSummarySortBy)}>
+                  <option value="part">Sort: Part</option>
+                  <option value="name">Sort: Name</option>
+                  <option value="tan">Sort: TAN</option>
+                  <option value="section">Sort: Section</option>
+                  <option value="transaction_date">Sort: Transaction Date</option>
+                  <option value="amount">Sort: Amount</option>
+                  <option value="tax">Sort: Tax</option>
+                  <option value="deposited">Sort: Deposited</option>
+                </select>
+                <select value={save26asSummarySortDir} onChange={(e) => setSave26asSummarySortDir(e.target.value as SaveSummarySortDir)}>
+                  <option value="asc">Asc</option>
+                  <option value="desc">Desc</option>
+                </select>
+                <span className="dd-summary-chip">Filtered Rows: {save26asFilteredRows.length}</span>
+              </div>
+
+              <div className="dd-summary-table-wrap">
+                <table className="dd-summary-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Part</th>
+                      <th>Deductor/Collector</th>
+                      <th>TAN</th>
+                      <th>Section</th>
+                      <th>Transaction Date</th>
+                      <th>Booking Date</th>
+                      <th>Booking Status</th>
+                      <th>Amount</th>
+                      <th>Tax</th>
+                      <th>Deposited</th>
+                      <th>Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {save26asSummaryPageRows.map((row) => (
+                      <tr key={`26as-summary-${row.row_no}-${row.part}-${row.tan}`}>
+                        <td>{row.row_no}</td>
+                        <td>{row.part || '-'}</td>
+                        <td>{row.name || '-'}</td>
+                        <td>{row.tan || '-'}</td>
+                        <td>{row.section_code || '-'}</td>
+                        <td>{row.transaction_date || '-'}</td>
+                        <td>{row.booking_date || '-'}</td>
+                        <td>{row.booking_status || '-'}</td>
+                        <td>{fmt(row.amount)}</td>
+                        <td>{fmt(row.tax_value)}</td>
+                        <td>{fmt(row.deposited)}</td>
+                        <td>{row.remarks || '-'}</td>
+                      </tr>
+                    ))}
+                    {!save26asSummaryPageRows.length ? (
+                      <tr>
+                        <td colSpan={12} className="dd-summary-empty">No rows match current filters.</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="dd-summary-pagination">
+                <div>Page {save26asSummarySafePage}/{save26asSummaryTotalPages}</div>
+                <div className="dd-summary-pagination-actions">
+                  <button className="btn-secondary" onClick={() => setSave26asSummaryPage((p) => Math.max(1, p - 1))}>Prev</button>
+                  <button className="btn-secondary" onClick={() => setSave26asSummaryPage((p) => Math.min(save26asSummaryTotalPages, p + 1))}>Next</button>
+                  <select value={save26asSummaryPageSize} onChange={(e) => { setSave26asSummaryPageSize(Number(e.target.value)); setSave26asSummaryPage(1); }}>
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="quick-row dd-summary-duplicate-row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
                 <label className="dd-modal-label">Duplicate Handling</label>
                 <select value={duplicateAction} onChange={(e) => setDuplicateAction(e.target.value)}>
                   <option value="skip">Skip duplicates</option>
-                  <option value="replace">Replace existing batch</option>
-                  <option value="new_version">Save as new version</option>
+                  <option value="overwrite_all">Overwrite all existing data</option>
+                  <option value="append">Append to existing data</option>
+                  <option value="replace">Replace existing batch (Legacy)</option>
+                  <option value="new_version">Save as new version (Legacy)</option>
                 </select>
               </div>
             </div>
             <div className="dd-modal-actions">
+              <button className="btn-secondary" onClick={export26asSaveSummaryExcel} disabled={!save26asFilteredRows.length}>Export Excel</button>
               <button className="btn-secondary" onClick={() => setSave26asPopupOpen(false)} disabled={busy}>Cancel</button>
               <button className="btn-primary" onClick={performSaveRecords} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Confirm Save'}</button>
             </div>
@@ -1433,7 +2222,7 @@ export function DataDockUpload() {
 
       {saveBooksPopupOpen ? (
         <div className="dd-modal-backdrop">
-          <div className="dd-modal-card">
+          <div className="dd-modal-card dd-modal-card-wide">
             <div className="dd-modal-header">
               <h4>Books Save Summary</h4>
               <p>Confirm save for selected entity and FY scope.</p>
@@ -1444,14 +2233,122 @@ export function DataDockUpload() {
                 <Badge label={`FY: ${financialYear}`} kind="ok" />
                 <Badge label={`AY: ${assessmentYear}`} kind="ok" />
                 <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
-                <Badge label={`Rows: ${booksPreviewRows.length}`} kind="warn" />
-                <Badge label={`Valid: ${booksValidCount}`} kind="ok" />
-                <Badge label={`Invalid: ${booksInvalidCount}`} kind={booksInvalidCount ? 'risk' : 'ok'} />
+                <Badge label={`Rows: ${saveBooksSummaryCounts.total}`} kind="warn" />
+                <Badge label={`Valid: ${saveBooksSummaryCounts.valid}`} kind="ok" />
+                <Badge label={`Invalid: ${saveBooksSummaryCounts.invalid}`} kind={saveBooksSummaryCounts.invalid ? 'risk' : 'ok'} />
+              </div>
+
+              <div className="dd-summary-stat-grid">
+                <div className="dd-summary-stat-card">
+                  <p>Total Rows</p>
+                  <strong>{fmtNumber(saveBooksSummaryCounts.total)}</strong>
+                </div>
+                <div className="dd-summary-stat-card">
+                  <p>Valid Rows</p>
+                  <strong>{fmtNumber(saveBooksSummaryCounts.valid)}</strong>
+                </div>
+                <div className="dd-summary-stat-card">
+                  <p>Invalid Rows</p>
+                  <strong>{fmtNumber(saveBooksSummaryCounts.invalid)}</strong>
+                </div>
+                <div className="dd-summary-stat-card">
+                  <p>Draft IDs</p>
+                  <strong>{fmtNumber(booksDraftIds.length)}</strong>
+                </div>
+              </div>
+              {saveBooksSummaryCounts.invalid > 0 ? (
+                <p className="dd-summary-note">Resolve invalid rows before confirming save.</p>
+              ) : null}
+
+              <div className="dd-summary-toolbar">
+                <input
+                  value={saveBooksSummarySearch}
+                  onChange={(e) => { setSaveBooksSummarySearch(e.target.value); setSaveBooksSummaryPage(1); }}
+                  placeholder="Search in save summary"
+                />
+                <select value={saveBooksSummaryStatusFilter} onChange={(e) => { setSaveBooksSummaryStatusFilter(e.target.value as 'all' | 'valid' | 'invalid'); setSaveBooksSummaryPage(1); }}>
+                  <option value="all">All Status</option>
+                  <option value="valid">Valid</option>
+                  <option value="invalid">Invalid</option>
+                </select>
+                <select value={saveBooksSummarySortBy} onChange={(e) => setSaveBooksSummarySortBy(e.target.value as SaveBooksSummarySortBy)}>
+                  <option value="row">Sort: Row</option>
+                  <option value="status">Sort: Status</option>
+                  <option value="accounting_date">Sort: Accounting Date</option>
+                  <option value="voucher_type">Sort: Voucher Type</option>
+                  <option value="invoice_no">Sort: Invoice No</option>
+                  <option value="party_name">Sort: Party Name</option>
+                  <option value="pan">Sort: PAN</option>
+                  <option value="invoice_total">Sort: Invoice Total</option>
+                  <option value="tds_payable">Sort: TDS Payable</option>
+                  <option value="tds_receivable">Sort: TDS Receivable</option>
+                </select>
+                <select value={saveBooksSummarySortDir} onChange={(e) => setSaveBooksSummarySortDir(e.target.value as SaveSummarySortDir)}>
+                  <option value="asc">Asc</option>
+                  <option value="desc">Desc</option>
+                </select>
+                <span className="dd-summary-chip">Filtered Rows: {saveBooksFilteredRows.length}</span>
+              </div>
+
+              <div className="dd-summary-table-wrap">
+                <table className="dd-summary-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Status</th>
+                      <th>Accounting Date</th>
+                      <th>Voucher Type</th>
+                      <th>Invoice No</th>
+                      <th>Party Name</th>
+                      <th>PAN</th>
+                      <th>Invoice Total</th>
+                      <th>TDS Payable</th>
+                      <th>TDS Receivable</th>
+                      <th>Errors</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {saveBooksSummaryPageRows.map((row) => (
+                      <tr key={`books-summary-${row.row_no}-${row.invoice_no}-${row.party_pan}`} className={row.status === 'Invalid' ? 'dd-summary-row-invalid' : ''}>
+                        <td>{row.row_no}</td>
+                        <td>{row.status}</td>
+                        <td>{row.accounting_date || '-'}</td>
+                        <td>{row.voucher_type || '-'}</td>
+                        <td>{row.invoice_no || '-'}</td>
+                        <td>{row.party_name || '-'}</td>
+                        <td>{row.party_pan || '-'}</td>
+                        <td>{fmt(row.total_invoice_amount)}</td>
+                        <td>{fmt(row.tds_payable_amount)}</td>
+                        <td>{fmt(row.tds_receivable_amount)}</td>
+                        <td>{row.error_text || 'OK'}</td>
+                      </tr>
+                    ))}
+                    {!saveBooksSummaryPageRows.length ? (
+                      <tr>
+                        <td colSpan={11} className="dd-summary-empty">No rows match current filters.</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="dd-summary-pagination">
+                <div>Page {saveBooksSummarySafePage}/{saveBooksSummaryTotalPages}</div>
+                <div className="dd-summary-pagination-actions">
+                  <button className="btn-secondary" onClick={() => setSaveBooksSummaryPage((p) => Math.max(1, p - 1))}>Prev</button>
+                  <button className="btn-secondary" onClick={() => setSaveBooksSummaryPage((p) => Math.min(saveBooksSummaryTotalPages, p + 1))}>Next</button>
+                  <select value={saveBooksSummaryPageSize} onChange={(e) => { setSaveBooksSummaryPageSize(Number(e.target.value)); setSaveBooksSummaryPage(1); }}>
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </div>
               </div>
             </div>
             <div className="dd-modal-actions">
+              <button className="btn-secondary" onClick={exportBooksSaveSummaryExcel} disabled={!saveBooksFilteredRows.length}>Export Excel</button>
               <button className="btn-secondary" onClick={() => setSaveBooksPopupOpen(false)} disabled={booksBusy}>Cancel</button>
-              <button className="btn-primary" onClick={performSaveBooksData} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Confirm Save'}</button>
+              <button className="btn-primary" onClick={performSaveBooksData} disabled={booksBusy || !booksDraftIds.length || saveBooksSummaryCounts.invalid > 0}>{booksBusy ? 'Saving...' : 'Confirm Save'}</button>
             </div>
           </div>
         </div>
@@ -1554,10 +2451,32 @@ export function MatchEngine() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedMatchId, setSelectedMatchId] = useState('');
+  const yearOptions = useMemo(() => {
+    const byScope = new Map<string, ClientYear>();
+    years.forEach((year) => {
+      const key = `${year.clientId}::${normalizeFinancialYear(year.financialYear)}`;
+      const existing = byScope.get(key);
+      if (!existing) {
+        byScope.set(key, year);
+        return;
+      }
+      const existingTs = String(existing.updatedAt || existing.createdAt || '');
+      const yearTs = String(year.updatedAt || year.createdAt || '');
+      if (yearTs > existingTs) byScope.set(key, year);
+    });
+    return Array.from(byScope.values())
+      .sort((a, b) => Number(String(b.financialYear || '0').slice(0, 4)) - Number(String(a.financialYear || '0').slice(0, 4)));
+  }, [years]);
 
   useEffect(() => {
-    if (years[0] && !clientYearId) setClientYearId(years[0].id);
-  }, [years, clientYearId]);
+    if (!yearOptions.length) {
+      if (clientYearId) setClientYearId('');
+      return;
+    }
+    if (!yearOptions.some((year) => year.id === clientYearId)) {
+      setClientYearId(yearOptions[0].id);
+    }
+  }, [yearOptions, clientYearId]);
 
   async function loadRuns() {
     if (!clientYearId) return;
@@ -1638,7 +2557,7 @@ export function MatchEngine() {
       <Card title="Match Engine Controls">
         <div className="quick-row" style={{ flexWrap: 'wrap' }}>
           <select value={clientYearId} onChange={(e) => setClientYearId(e.target.value)}>
-            {years.map((y) => <option key={y.id} value={y.id}>{`${y.financialYear} / ${y.assessmentYear}`}</option>)}
+            {yearOptions.map((y) => <option key={y.id} value={y.id}>{`${y.financialYear} / ${y.assessmentYear}`}</option>)}
           </select>
           <select value={preset} onChange={(e) => setPreset(e.target.value as any)}>
             <option value="Strict">Strict</option>
@@ -1784,7 +2703,7 @@ export function GapFinderList() {
     await load();
   }
   async function exportSelected() {
-    const response = await fetch(`${MODULE_API_BASE}/gaps/export`, {
+    const response = await fetch(moduleApiUrl('/gaps/export'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: selectedIds })
@@ -2326,7 +3245,7 @@ export function ReportStudio() {
   }
 
   async function downloadReport(reportId: string, fallbackName = 'report') {
-    const response = await fetch(`${MODULE_API_BASE}/reports/${reportId}/download`);
+    const response = await fetch(moduleApiUrl(`/reports/${reportId}/download`));
     if (!response.ok) {
       setStateMsg('Download failed.');
       return;
@@ -2395,7 +3314,7 @@ export function ReportStudio() {
             Format: r.format,
             Status: r.status,
             Sections: (r.generatedSections || []).join(', '),
-            Size: fmt(Number(r.fileSize || 0)),
+            Size: fmtNumber(Number(r.fileSize || 0)),
             'Generated By': r.generatedBy,
             Run: r.sourceReconciliationRunId ? String(r.sourceReconciliationRunId).slice(0, 8) : '-',
             At: new Date(r.createdAt).toLocaleString(),

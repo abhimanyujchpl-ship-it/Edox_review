@@ -43,7 +43,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/compliance/tds/reports", label: "Reports & Dashboards", icon: LayoutGrid },
       { to: "/module/compliance/tds/adjustments", label: "Adjustments & Corrections", icon: Calculator },
       { to: "/module/compliance/tds/system-controls", label: "Validation & Controls", icon: Settings2 },
-      { to: "/module/compliance/tds/builder", label: "Builder", icon: Settings2 },
+      { to: "/module/compliance/tds/filing", label: "TDS Filing", icon: FileText },
     ],
   },
   {

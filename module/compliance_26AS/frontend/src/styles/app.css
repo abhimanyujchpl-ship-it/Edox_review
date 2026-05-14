@@ -65,6 +65,13 @@ body {
   overflow-x: hidden;
 }
 .hero { display: grid; gap: 10px; margin-bottom: 14px; }
+.hero-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .card {
   border-radius: 18px;
   background: linear-gradient(140deg, rgba(255,255,255,.92), rgba(255,255,255,.78));
@@ -115,6 +122,18 @@ body {
   border: 1px solid #dce8f8;
   background: #fff;
   scrollbar-gutter: stable;
+}
+.table-tools {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px 0;
+}
+.table-amount-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #52607a;
 }
 table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 11px; }
 th, td { padding: 7px 8px; border-bottom: 1px solid #eef4fc; text-align: left; white-space: nowrap; }
@@ -519,6 +538,9 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
   background: #fff;
   box-shadow: 0 22px 48px rgba(15, 23, 42, .28);
 }
+.dd-modal-card-wide {
+  width: min(1280px, 100%);
+}
 .dd-modal-header {
   padding: 14px 16px;
   border-bottom: 1px solid #e2ebf8;
@@ -548,6 +570,120 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
   border-top: 1px solid #e2ebf8;
   background: #fbfdff;
 }
+.dd-summary-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.dd-summary-stat-card {
+  border: 1px solid #d7e5fb;
+  border-radius: 12px;
+  background: linear-gradient(140deg, #ffffff, #f3f8ff);
+  padding: 8px 10px;
+}
+.dd-summary-stat-card p {
+  margin: 0;
+  color: #4a5f85;
+  font-size: 11px;
+}
+.dd-summary-stat-card strong {
+  display: block;
+  margin-top: 3px;
+  color: #1d3f75;
+  font-size: 14px;
+}
+.dd-summary-note {
+  margin: 10px 0 0;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-weight: 600;
+  padding: 8px 10px;
+}
+.dd-summary-toolbar {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.dd-summary-toolbar input,
+.dd-summary-toolbar select {
+  border: 1px solid #c9dbf3;
+  border-radius: 11px;
+  background: #fff;
+  padding: 7px 9px;
+  min-width: 140px;
+  font-size: 11.5px;
+}
+.dd-summary-chip {
+  border: 1px solid #d7e5fb;
+  border-radius: 999px;
+  background: #f4f9ff;
+  color: #36527f;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.dd-summary-table-wrap {
+  margin-top: 10px;
+  border: 1px solid #dce8f8;
+  border-radius: 12px;
+  overflow: auto;
+  max-height: 44vh;
+  background: #fff;
+}
+.dd-summary-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.dd-summary-table th,
+.dd-summary-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid #eef4fc;
+  white-space: nowrap;
+}
+.dd-summary-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, #f9fcff, #f4f9ff);
+}
+.dd-summary-row-invalid td {
+  background: #fff1f2;
+  color: #881337;
+}
+.dd-summary-empty {
+  text-align: center;
+  color: #64748b;
+  padding: 14px 8px;
+}
+.dd-summary-pagination {
+  margin-top: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  color: #475569;
+  font-size: 11px;
+}
+.dd-summary-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dd-summary-pagination-actions select {
+  border: 1px solid #c9dbf3;
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+.dd-summary-duplicate-row select {
+  min-width: 240px;
+}
 @keyframes cardGlow {
   0%,100% { box-shadow: 0 14px 30px rgba(43, 70, 121, .11); }
   50% { box-shadow: 0 20px 38px rgba(79, 70, 229, .16); }
@@ -565,6 +701,7 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
   .data-dock-two-cards { grid-template-columns: 1fr; }
   .kanban-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dd-module-grid { grid-template-columns: 1fr; }
+  .dd-summary-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   .main { padding: 6px; }
@@ -584,4 +721,12 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
     justify-self: start;
   }
   .kanban-grid { grid-template-columns: 1fr; }
+  .dd-summary-stat-grid { grid-template-columns: 1fr; }
+  .dd-summary-pagination {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .dd-modal-actions {
+    flex-wrap: wrap;
+  }
 }
