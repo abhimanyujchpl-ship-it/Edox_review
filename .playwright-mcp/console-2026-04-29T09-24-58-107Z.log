@@ -1,0 +1,70 @@
+[     997ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[    1239ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[    1256ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5013/favicon.ico:0
+[   22411ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[   22481ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "current-password"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:5013/login:0
+[   44771ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[   45167ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[   45176ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[   45180ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[   45184ms] [ERROR] Failed to load resource: the server responded with a status of 400 (Bad Request) @ http://127.0.0.1:5013/api/compliance/gst/platform/context:0
+[   92184ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[  150285ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/platform/context?company_id=4:0
+[  150295ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/gstr2b/client/4?company_id=4&financialYearId=3&returnPeriod=042025:0
+[  150303ms] [ERROR] Failed to load resource: the server responded with a status of 401 (Unauthorized) @ http://127.0.0.1:5013/api/compliance/gst/gstr2b/client/4/supplier-summary?company_id=4&financialYearId=3&returnPeriod=042025:0
+[  695797ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 2674073ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 2726829ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 3231735ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 3240862ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 3278220ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 3305325ms] Error: useAuth must be used inside AuthProvider
+    at useAuth (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:217:11)
+    at AppRoutes (http://127.0.0.1:5013/src/App.tsx?t=1777453031650:148:29)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3680:22)
+    at Object.invokeGuardedCallbackDev (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3705:24)
+    at invokeGuardedCallback (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3739:39)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19818:15)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+[ 3305329ms] Error: useAuth must be used inside AuthProvider
+    at useAuth (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:217:11)
+    at AppRoutes (http://127.0.0.1:5013/src/App.tsx?t=1777453031650:148:29)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at HTMLUnknownElement.callCallback2 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3680:22)
+    at Object.invokeGuardedCallbackDev (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3705:24)
+    at invokeGuardedCallback (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:3739:39)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19818:15)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+[ 3305330ms] [ERROR] The above error occurred in the <AppRoutes> component:
+
+    at AppRoutes (http://127.0.0.1:5013/src/App.tsx?t=1777453031650:148:29)
+    at ToastProvider (http://127.0.0.1:5013/src/contexts/ToastContext.tsx:31:33)
+    at AuthProvider (http://127.0.0.1:5013/src/contexts/AuthContext.tsx?t=1777458001506:90:32)
+    at Router (http://127.0.0.1:5013/node_modules/.vite/deps/react-router-dom.js?v=443a9cb3:7229:13)
+    at BrowserRouter (http://127.0.0.1:5013/node_modules/.vite/deps/react-router-dom.js?v=443a9cb3:10524:3)
+    at App
+
+Consider adding an error boundary to your tree to customize error handling behavior.
+Visit https://reactjs.org/link/error-boundaries to learn more about error boundaries. @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14079
+[ 3305333ms] Error: useAuth must be used inside AuthProvider
+    at useAuth (http://127.0.0.1:5013/src/contexts/AuthContext.tsx:217:11)
+    at AppRoutes (http://127.0.0.1:5013/src/App.tsx?t=1777453031650:148:29)
+    at renderWithHooks (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:11596:26)
+    at mountIndeterminateComponent (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:14974:21)
+    at beginWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:15962:22)
+    at beginWork$1 (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19806:22)
+    at performUnitOfWork (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19251:20)
+    at workLoopSync (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19190:13)
+    at renderRootSync (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:19169:15)
+    at recoverFromConcurrentError (http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:18786:28)
+[ 4001097ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 4171053ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963
+[ 4173066ms] [ERROR] WebSocket connection to 'ws://127.0.0.1:5013/' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED @ http://127.0.0.1:5013/@vite/client:1034
+[ 4176260ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5013/node_modules/.vite/deps/chunk-KDCVS43I.js?v=443a9cb3:21608
+[ 4189390ms] [ERROR] Failed to load resource: the server responded with a status of 500 (Internal Server Error) @ http://127.0.0.1:5013/api/compliance/gst/gstr2b/client/4?financialYearId=3&returnPeriod=042025&_ts=1777458887261&company_id=4:0
+[27306354ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5013/@vite/client:963

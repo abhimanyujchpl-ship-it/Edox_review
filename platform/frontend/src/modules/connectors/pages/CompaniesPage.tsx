@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Building2, Edit2, GitBranch, Layers, Plus, Save, Trash2, X } from "lucide-react";
+import { Building2, Edit2, GitBranch, Layers, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useToast } from "../../../contexts/ToastContext";
 
-type TabKey = "groups" | "entities" | "branches";
+type TabKey = "groups" | "entities" | "branches" | "gstins" | "books" | "mappings";
 
 type License = {
   id: number;
@@ -41,6 +41,7 @@ type Entity = {
   enable_ewaybill: boolean;
   enable_stock: boolean;
   enable_cost_centre_extraction: boolean;
+  pan: string | null;
   gstin: string | null;
   branch_name: string | null;
   notes: string | null;
@@ -60,6 +61,51 @@ type GroupForm = {
   series_code: string;
 };
 
+type Gstin = {
+  id: number;
+  entity_id: number;
+  gstin: string;
+  pan: string;
+  state_code: string | null;
+  state_name: string | null;
+  registration_type: string | null;
+  is_active: boolean;
+};
+
+type Book = {
+  id: number;
+  entity_id: number;
+  book_name: string;
+  tally_company_name: string | null;
+  tally_host: string;
+  tally_port: number;
+  is_primary: boolean;
+  is_active: boolean;
+  notes: string | null;
+};
+
+type BranchGstinMap = {
+  branch_id: number;
+  branch_name: string;
+  gstin_id: number | null;
+  gstin: string | null;
+  state_name: string | null;
+  effective_from: string | null;
+  effective_to: string | null;
+  is_active: boolean;
+};
+
+type BranchBookMap = {
+  branch_id: number;
+  branch_name: string;
+  book_id: number | null;
+  book_name: string | null;
+  tally_company_name: string | null;
+  effective_from: string | null;
+  effective_to: string | null;
+  is_active: boolean;
+};
+
 type EntityForm = {
   group_id: number;
   entity_code: string;
@@ -75,6 +121,7 @@ type EntityForm = {
   enable_ewaybill: boolean;
   enable_stock: boolean;
   enable_cost_centre_extraction: boolean;
+  pan: string;
   gstin: string;
   branch_name: string;
   notes: string;
@@ -87,10 +134,27 @@ type BranchForm = {
   is_active: boolean;
 };
 
+type GstinForm = {
+  gstin: string;
+  state_name: string;
+  registration_type: string;
+};
+
+type BookForm = {
+  book_name: string;
+  tally_company_name: string;
+  tally_host: string;
+  tally_port: number;
+  is_primary: boolean;
+};
+
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: "groups", label: "Groups" },
   { key: "entities", label: "Entities" },
-  { key: "branches", label: "Branches" }
+  { key: "branches", label: "Branches" },
+  { key: "gstins", label: "GSTINs" },
+  { key: "books", label: "Books" },
+  { key: "mappings", label: "Mappings" }
 ];
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 
@@ -115,6 +179,7 @@ function makeEmptyEntityForm(groupId: number): EntityForm {
     enable_ewaybill: true,
     enable_stock: true,
     enable_cost_centre_extraction: false,
+    pan: "",
     gstin: "",
     branch_name: "",
     notes: ""
@@ -128,6 +193,20 @@ const EMPTY_BRANCH_FORM: BranchForm = {
   is_active: true
 };
 
+const EMPTY_GSTIN_FORM: GstinForm = {
+  gstin: "",
+  state_name: "",
+  registration_type: ""
+};
+
+const EMPTY_BOOK_FORM: BookForm = {
+  book_name: "",
+  tally_company_name: "",
+  tally_host: "localhost",
+  tally_port: 9000,
+  is_primary: false
+};
+
 export default function CompaniesPage() {
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<TabKey>("groups");
@@ -136,6 +215,13 @@ export default function CompaniesPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [gstins, setGstins] = useState<Gstin[]>([]);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [branchGstinMaps, setBranchGstinMaps] = useState<BranchGstinMap[]>([]);
+  const [branchBookMaps, setBranchBookMaps] = useState<BranchBookMap[]>([]);
+  const [mappingEffectiveFrom, setMappingEffectiveFrom] = useState<string>(
+    new Date().toISOString().slice(0, 10)
+  );
 
   const [loading, setLoading] = useState(true);
   const [globalError, setGlobalError] = useState("");
@@ -157,6 +243,23 @@ export default function CompaniesPage() {
   const [branchSaving, setBranchSaving] = useState(false);
   const [branchError, setBranchError] = useState("");
   const [branchLoading, setBranchLoading] = useState(false);
+
+  const [showGstinModal, setShowGstinModal] = useState(false);
+  const [gstinForm, setGstinForm] = useState<GstinForm>(EMPTY_GSTIN_FORM);
+  const [gstinSaving, setGstinSaving] = useState(false);
+  const [gstinError, setGstinError] = useState("");
+  const [gstinLoading, setGstinLoading] = useState(false);
+
+  const [showBookModal, setShowBookModal] = useState(false);
+  const [bookForm, setBookForm] = useState<BookForm>(EMPTY_BOOK_FORM);
+  const [bookSaving, setBookSaving] = useState(false);
+  const [bookError, setBookError] = useState("");
+  const [bookLoading, setBookLoading] = useState(false);
+
+  const [mappingLoading, setMappingLoading] = useState(false);
+  const [mappingSavingBranchId, setMappingSavingBranchId] = useState<number | null>(null);
+  const [mappingDraftGstin, setMappingDraftGstin] = useState<Record<number, string>>({});
+  const [mappingDraftBook, setMappingDraftBook] = useState<Record<number, string>>({});
 
   const selectedEntity = useMemo(
     () => entities.find((entity) => entity.id === selectedEntityId) || null,
@@ -229,6 +332,10 @@ export default function CompaniesPage() {
       if (selectedEntityId && !nextEntities.some((entity) => entity.id === selectedEntityId)) {
         setSelectedEntityId(null);
         setBranches([]);
+        setGstins([]);
+        setBooks([]);
+        setBranchGstinMaps([]);
+        setBranchBookMaps([]);
       }
     }
 
@@ -265,6 +372,76 @@ export default function CompaniesPage() {
     }
   }
 
+  async function loadGstins(entityId: number) {
+    setGstinLoading(true);
+    setGstinError("");
+    try {
+      const response = await api.get<Gstin[]>(`/companies/${entityId}/gstins`);
+      setGstins(response.data || []);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to load GSTINs.";
+      setGstinError(detail);
+      setGstins([]);
+    } finally {
+      setGstinLoading(false);
+    }
+  }
+
+  async function loadBooks(entityId: number) {
+    setBookLoading(true);
+    setBookError("");
+    try {
+      const response = await api.get<Book[]>(`/companies/${entityId}/books`);
+      setBooks(response.data || []);
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to load books.";
+      setBookError(detail);
+      setBooks([]);
+    } finally {
+      setBookLoading(false);
+    }
+  }
+
+  async function loadMappings(entityId: number) {
+    setMappingLoading(true);
+    try {
+      const [gstinResp, bookResp] = await Promise.all([
+        api.get<BranchGstinMap[]>(`/companies/${entityId}/branch-gstin-maps`),
+        api.get<BranchBookMap[]>(`/companies/${entityId}/branch-book-maps`)
+      ]);
+      const gstinMaps = gstinResp.data || [];
+      const bookMaps = bookResp.data || [];
+      setBranchGstinMaps(gstinMaps);
+      setBranchBookMaps(bookMaps);
+
+      const gstinDraft: Record<number, string> = {};
+      for (const row of gstinMaps) {
+        gstinDraft[row.branch_id] = row.gstin_id ? String(row.gstin_id) : "";
+      }
+      const bookDraft: Record<number, string> = {};
+      for (const row of bookMaps) {
+        bookDraft[row.branch_id] = row.book_id ? String(row.book_id) : "";
+      }
+      setMappingDraftGstin(gstinDraft);
+      setMappingDraftBook(bookDraft);
+    } catch {
+      setBranchGstinMaps([]);
+      setBranchBookMaps([]);
+      setMappingDraftGstin({});
+      setMappingDraftBook({});
+    } finally {
+      setMappingLoading(false);
+    }
+  }
+
+  async function refreshSelectedEntityData(entityId: number) {
+    await Promise.all([loadBranches(entityId), loadGstins(entityId), loadBooks(entityId), loadMappings(entityId)]);
+  }
+
   useEffect(() => {
     loadBaseData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,9 +450,13 @@ export default function CompaniesPage() {
   useEffect(() => {
     if (!selectedEntityId) {
       setBranches([]);
+      setGstins([]);
+      setBooks([]);
+      setBranchGstinMaps([]);
+      setBranchBookMaps([]);
       return;
     }
-    loadBranches(selectedEntityId);
+    refreshSelectedEntityData(selectedEntityId);
   }, [selectedEntityId]);
 
   function openCreateGroupModal() {
@@ -364,6 +545,7 @@ export default function CompaniesPage() {
       enable_ewaybill: entity.enable_ewaybill ?? true,
       enable_stock: entity.enable_stock ?? true,
       enable_cost_centre_extraction: entity.enable_cost_centre_extraction ?? false,
+      pan: entity.pan || "",
       gstin: entity.gstin || "",
       branch_name: entity.branch_name || "",
       notes: entity.notes || ""
@@ -391,6 +573,7 @@ export default function CompaniesPage() {
         ...entityForm,
         entity_code: entityForm.entity_code.trim() || null,
         sync_from_date: entityForm.sync_from_date || null,
+        pan: entityForm.pan.trim().toUpperCase() || null,
         gstin: entityForm.gstin.trim() || null,
         branch_name: entityForm.branch_name.trim() || null,
         notes: entityForm.notes.trim() || null
@@ -470,7 +653,7 @@ export default function CompaniesPage() {
       }
       await api.post(`/companies/${selectedEntityId}/branches`, payload);
       closeBranchModal();
-      await Promise.all([loadBranches(selectedEntityId), loadBaseData()]);
+      await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
       notifyEntitiesUpdated();
       toast.success("Branch created.");
     } catch (err: unknown) {
@@ -488,7 +671,7 @@ export default function CompaniesPage() {
     if (!selectedEntityId) return;
     try {
       await api.put(`/companies/${selectedEntityId}/branches/${branchId}`, { is_primary: true });
-      await Promise.all([loadBranches(selectedEntityId), loadBaseData()]);
+      await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
       notifyEntitiesUpdated();
       toast.success("Primary branch updated.");
     } catch (err: unknown) {
@@ -505,7 +688,7 @@ export default function CompaniesPage() {
     if (!confirmed) return;
     try {
       await api.delete(`/companies/${selectedEntityId}/branches/${branchId}`);
-      await Promise.all([loadBranches(selectedEntityId), loadBaseData()]);
+      await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
       notifyEntitiesUpdated();
       toast.success("Branch deleted.");
     } catch (err: unknown) {
@@ -521,11 +704,182 @@ export default function CompaniesPage() {
     setActiveTab("branches");
   }
 
+  async function refreshAllData() {
+    await loadBaseData();
+    if (selectedEntityId) {
+      await refreshSelectedEntityData(selectedEntityId);
+    }
+  }
+
+  function openCreateGstinModal() {
+    if (!selectedEntityId) {
+      window.alert("Select an entity first.");
+      return;
+    }
+    setGstinError("");
+    setGstinForm(EMPTY_GSTIN_FORM);
+    setShowGstinModal(true);
+  }
+
+  function closeGstinModal() {
+    setShowGstinModal(false);
+    setGstinSaving(false);
+    setGstinError("");
+    setGstinForm(EMPTY_GSTIN_FORM);
+  }
+
+  async function createGstin() {
+    if (!selectedEntityId) return;
+    setGstinSaving(true);
+    setGstinError("");
+    try {
+      const payload = {
+        gstin: gstinForm.gstin.trim().toUpperCase(),
+        state_name: gstinForm.state_name.trim() || null,
+        registration_type: gstinForm.registration_type.trim() || null,
+      };
+      if (!payload.gstin) {
+        setGstinError("GSTIN is required.");
+        return;
+      }
+      await api.post(`/companies/${selectedEntityId}/gstins`, payload);
+      closeGstinModal();
+      await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId), loadBaseData()]);
+      toast.success("GSTIN created.");
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to create GSTIN.";
+      setGstinError(detail);
+      toast.error(detail);
+    } finally {
+      setGstinSaving(false);
+    }
+  }
+
+  async function deleteGstin(gstinId: number) {
+    if (!selectedEntityId) return;
+    const confirmed = window.confirm("Delete this GSTIN?");
+    if (!confirmed) return;
+    try {
+      await api.delete(`/companies/${selectedEntityId}/gstins/${gstinId}`);
+      await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId)]);
+      toast.success("GSTIN deleted.");
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to delete GSTIN.";
+      toast.error(detail);
+    }
+  }
+
+  function openCreateBookModal() {
+    if (!selectedEntityId) {
+      window.alert("Select an entity first.");
+      return;
+    }
+    setBookError("");
+    setBookForm(EMPTY_BOOK_FORM);
+    setShowBookModal(true);
+  }
+
+  function closeBookModal() {
+    setShowBookModal(false);
+    setBookSaving(false);
+    setBookError("");
+    setBookForm(EMPTY_BOOK_FORM);
+  }
+
+  async function createBook() {
+    if (!selectedEntityId) return;
+    setBookSaving(true);
+    setBookError("");
+    try {
+      const payload = {
+        book_name: bookForm.book_name.trim(),
+        tally_company_name: bookForm.tally_company_name.trim() || null,
+        tally_host: bookForm.tally_host.trim() || "localhost",
+        tally_port: bookForm.tally_port || 9000,
+        is_primary: bookForm.is_primary,
+        is_active: true
+      };
+      if (!payload.book_name) {
+        setBookError("Book name is required.");
+        return;
+      }
+      await api.post(`/companies/${selectedEntityId}/books`, payload);
+      closeBookModal();
+      await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
+      toast.success("Book created.");
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to create book.";
+      setBookError(detail);
+      toast.error(detail);
+    } finally {
+      setBookSaving(false);
+    }
+  }
+
+  async function deleteBook(bookId: number) {
+    if (!selectedEntityId) return;
+    const confirmed = window.confirm("Delete this book?");
+    if (!confirmed) return;
+    try {
+      await api.delete(`/companies/${selectedEntityId}/books/${bookId}`);
+      await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
+      toast.success("Book deleted.");
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to delete book.";
+      toast.error(detail);
+    }
+  }
+
+  async function assignBranchMappings(branchId: number) {
+    if (!selectedEntityId) return;
+    const gstinValue = mappingDraftGstin[branchId];
+    const bookValue = mappingDraftBook[branchId];
+    if (!gstinValue || !bookValue) {
+      toast.error("Select both GSTIN and Book before saving mapping.");
+      return;
+    }
+    setMappingSavingBranchId(branchId);
+    try {
+      await api.post(`/companies/${selectedEntityId}/branch-maps/assign`, {
+        branch_id: branchId,
+        gstin_id: Number(gstinValue),
+        book_id: Number(bookValue),
+        effective_from: mappingEffectiveFrom || null
+      });
+      await loadMappings(selectedEntityId);
+      toast.success("Branch mappings updated.");
+    } catch (err: unknown) {
+      const detail =
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+        "Failed to save mappings.";
+      toast.error(detail);
+    } finally {
+      setMappingSavingBranchId(null);
+    }
+  }
+
   return (
     <div className="space-y-4 max-w-7xl">
-      <div className="flex items-center gap-2">
-        <Layers className="w-5 h-5 text-slate-700" />
-        <h1 className="text-xl font-bold text-slate-900">License, Groups, Entities & Branches</h1>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Layers className="w-5 h-5 text-slate-700" />
+          <h1 className="text-xl font-bold text-slate-900">License, Groups, Entities, Branches, GSTINs & Books</h1>
+        </div>
+        <button
+          onClick={refreshAllData}
+          className="h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 transition flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Refresh
+        </button>
       </div>
 
       {globalError && (
@@ -638,6 +992,7 @@ export default function CompaniesPage() {
                     <tr className="bg-slate-50 text-slate-500">
                       <th className="text-left py-2 px-3 font-semibold">Entity</th>
                       <th className="text-left py-2 px-3 font-semibold">Group</th>
+                      <th className="text-left py-2 px-3 font-semibold">PAN</th>
                       <th className="text-left py-2 px-3 font-semibold">Code</th>
                       <th className="text-left py-2 px-3 font-semibold">Primary Branch</th>
                       <th className="text-left py-2 px-3 font-semibold">Mode</th>
@@ -660,6 +1015,7 @@ export default function CompaniesPage() {
                         <td className="py-2 px-3 text-slate-600">
                           {entity.group_name || "-"} ({entity.group_series_code || "-"})
                         </td>
+                        <td className="py-2 px-3 text-slate-600">{entity.pan || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{entity.entity_code || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{entity.branch_name || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">
@@ -786,6 +1142,251 @@ export default function CompaniesPage() {
               </TableWrapper>
             </div>
           )}
+
+          {activeTab === "gstins" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <select
+                  value={selectedEntityId ?? ""}
+                  onChange={(event) => setSelectedEntityId(event.target.value ? Number(event.target.value) : null)}
+                  className="h-9 min-w-[300px] px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  <option value="">Select Entity</option>
+                  {entities.map((entity) => (
+                    <option key={entity.id} value={entity.id}>
+                      {entity.display_name} ({entity.group_name || "No Group"})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={openCreateGstinModal}
+                  className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add GSTIN
+                </button>
+              </div>
+
+              {gstinError && <ErrorStrip message={gstinError} />}
+
+              <TableWrapper
+                loading={gstinLoading}
+                rowCount={gstins.length}
+                emptyText={selectedEntityId ? "No GSTINs found for this entity." : "Select an entity to view GSTINs."}
+              >
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500">
+                      <th className="text-left py-2 px-3 font-semibold">GSTIN</th>
+                      <th className="text-left py-2 px-3 font-semibold">PAN</th>
+                      <th className="text-left py-2 px-3 font-semibold">State</th>
+                      <th className="text-left py-2 px-3 font-semibold">Registration Type</th>
+                      <th className="text-left py-2 px-3 font-semibold">Status</th>
+                      <th className="text-right py-2 px-3 font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {gstins.map((row) => (
+                      <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                        <td className="py-2 px-3 font-medium text-slate-800">{row.gstin}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.pan}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            onClick={() => deleteGstin(row.id)}
+                            className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
+                            title="Delete GSTIN"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableWrapper>
+            </div>
+          )}
+
+          {activeTab === "books" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <select
+                  value={selectedEntityId ?? ""}
+                  onChange={(event) => setSelectedEntityId(event.target.value ? Number(event.target.value) : null)}
+                  className="h-9 min-w-[300px] px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  <option value="">Select Entity</option>
+                  {entities.map((entity) => (
+                    <option key={entity.id} value={entity.id}>
+                      {entity.display_name} ({entity.group_name || "No Group"})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={openCreateBookModal}
+                  className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Book
+                </button>
+              </div>
+
+              {bookError && <ErrorStrip message={bookError} />}
+
+              <TableWrapper
+                loading={bookLoading}
+                rowCount={books.length}
+                emptyText={selectedEntityId ? "No books found for this entity." : "Select an entity to view books."}
+              >
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500">
+                      <th className="text-left py-2 px-3 font-semibold">Book Name</th>
+                      <th className="text-left py-2 px-3 font-semibold">Tally Company</th>
+                      <th className="text-left py-2 px-3 font-semibold">Endpoint</th>
+                      <th className="text-left py-2 px-3 font-semibold">Primary</th>
+                      <th className="text-left py-2 px-3 font-semibold">Status</th>
+                      <th className="text-right py-2 px-3 font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {books.map((row) => (
+                      <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                        <td className="py-2 px-3 font-medium text-slate-800">{row.book_name}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.tally_company_name || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">
+                          {row.tally_host}:{row.tally_port}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">{row.is_primary ? "Yes" : "No"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            onClick={() => deleteBook(row.id)}
+                            className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
+                            title="Delete Book"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableWrapper>
+            </div>
+          )}
+
+          {activeTab === "mappings" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-1">Entity</label>
+                    <select
+                      value={selectedEntityId ?? ""}
+                      onChange={(event) => setSelectedEntityId(event.target.value ? Number(event.target.value) : null)}
+                      className="h-9 min-w-[320px] px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                    >
+                      <option value="">Select Entity</option>
+                      {entities.map((entity) => (
+                        <option key={entity.id} value={entity.id}>
+                          {entity.display_name} ({entity.group_name || "No Group"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-medium text-slate-500 mb-1">Effective From</label>
+                    <input
+                      type="date"
+                      value={mappingEffectiveFrom}
+                      onChange={(event) => setMappingEffectiveFrom(event.target.value)}
+                      className="h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Rule: only one active GSTIN mapping and one active Books mapping per branch.
+                </p>
+              </div>
+
+              <TableWrapper
+                loading={mappingLoading}
+                rowCount={branches.length}
+                emptyText={selectedEntityId ? "No branches found for mapping." : "Select an entity to configure mappings."}
+              >
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500">
+                      <th className="text-left py-2 px-3 font-semibold">Branch</th>
+                      <th className="text-left py-2 px-3 font-semibold">GSTIN</th>
+                      <th className="text-left py-2 px-3 font-semibold">Book</th>
+                      <th className="text-left py-2 px-3 font-semibold">Current Effective From</th>
+                      <th className="text-right py-2 px-3 font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {branches.map((branch) => {
+                      const gstinMap = branchGstinMaps.find((row) => row.branch_id === branch.id);
+                      const bookMap = branchBookMaps.find((row) => row.branch_id === branch.id);
+                      return (
+                        <tr key={branch.id} className="border-b border-slate-50 hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-medium text-slate-800">{branch.branch_name}</td>
+                          <td className="py-2 px-3">
+                            <select
+                              value={mappingDraftGstin[branch.id] ?? ""}
+                              onChange={(event) =>
+                                setMappingDraftGstin((prev) => ({ ...prev, [branch.id]: event.target.value }))
+                              }
+                              className="h-8 min-w-[250px] px-2 rounded border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                            >
+                              <option value="">Select GSTIN</option>
+                              {gstins.filter((row) => row.is_active).map((row) => (
+                                <option key={row.id} value={row.id}>
+                                  {row.gstin} {row.state_name ? `(${row.state_name})` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-2 px-3">
+                            <select
+                              value={mappingDraftBook[branch.id] ?? ""}
+                              onChange={(event) =>
+                                setMappingDraftBook((prev) => ({ ...prev, [branch.id]: event.target.value }))
+                              }
+                              className="h-8 min-w-[240px] px-2 rounded border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
+                            >
+                              <option value="">Select Book</option>
+                              {books.filter((row) => row.is_active).map((row) => (
+                                <option key={row.id} value={row.id}>
+                                  {row.book_name}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {gstinMap?.effective_from || bookMap?.effective_from || "-"}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              onClick={() => assignBranchMappings(branch.id)}
+                              disabled={mappingSavingBranchId === branch.id}
+                              className="h-8 px-3 rounded border border-slate-200 text-[11px] text-slate-700 hover:bg-slate-50"
+                            >
+                              {mappingSavingBranchId === branch.id ? "Saving..." : "Save Mapping"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </TableWrapper>
+            </div>
+          )}
         </div>
       </div>
 
@@ -880,6 +1481,13 @@ export default function CompaniesPage() {
                 className={inputClass}
               />
             </Field>
+            <Field label="PAN">
+              <input
+                value={entityForm.pan}
+                onChange={(event) => setEntityForm((prev) => ({ ...prev, pan: event.target.value.toUpperCase() }))}
+                className={inputClass}
+              />
+            </Field>
             <Field label="GSTIN">
               <input
                 value={entityForm.gstin}
@@ -960,6 +1568,93 @@ export default function CompaniesPage() {
             saveLabel="Create"
             onSave={createBranch}
             onCancel={closeBranchModal}
+          />
+        </Modal>
+      )}
+
+      {showGstinModal && (
+        <Modal title="Add GSTIN" onClose={closeGstinModal}>
+          {gstinError && <ErrorStrip message={gstinError} />}
+          <div className="space-y-3">
+            <Field label="GSTIN">
+              <input
+                value={gstinForm.gstin}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, gstin: event.target.value.toUpperCase() }))}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="State Name">
+              <input
+                value={gstinForm.state_name}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, state_name: event.target.value }))}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Registration Type">
+              <input
+                value={gstinForm.registration_type}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, registration_type: event.target.value }))}
+                className={inputClass}
+                placeholder="Regular / Composition"
+              />
+            </Field>
+          </div>
+          <ModalFooter
+            saving={gstinSaving}
+            saveLabel="Create"
+            onSave={createGstin}
+            onCancel={closeGstinModal}
+          />
+        </Modal>
+      )}
+
+      {showBookModal && (
+        <Modal title="Add Book / Tally" onClose={closeBookModal}>
+          {bookError && <ErrorStrip message={bookError} />}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Field label="Book Name">
+              <input
+                value={bookForm.book_name}
+                onChange={(event) => setBookForm((prev) => ({ ...prev, book_name: event.target.value }))}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Tally Company Name">
+              <input
+                value={bookForm.tally_company_name}
+                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_company_name: event.target.value }))}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Tally Host">
+              <input
+                value={bookForm.tally_host}
+                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_host: event.target.value }))}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Tally Port">
+              <input
+                type="number"
+                value={bookForm.tally_port}
+                onChange={(event) => setBookForm((prev) => ({ ...prev, tally_port: Number(event.target.value || 0) }))}
+                className={inputClass}
+              />
+            </Field>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={bookForm.is_primary}
+                onChange={(event) => setBookForm((prev) => ({ ...prev, is_primary: event.target.checked }))}
+              />
+              Set as Primary Book
+            </label>
+          </div>
+          <ModalFooter
+            saving={bookSaving}
+            saveLabel="Create"
+            onSave={createBook}
+            onCancel={closeBookModal}
           />
         </Modal>
       )}

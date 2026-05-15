@@ -1,0 +1,216 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Masters" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e98]: Masters
+      - button "TDS" [ref=e99]:
+        - img [ref=e100]
+        - generic [ref=e103]: TDS
+      - button "GST" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: GST
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Compliance
+      - paragraph [ref=e118]: GST
+    - navigation [ref=e119]:
+      - link "Dashboard" [ref=e197] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e198]:
+          - img [ref=e199]
+          - generic [ref=e204]: Dashboard
+      - link "Clients" [ref=e205] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e206]:
+          - img [ref=e207]
+          - generic [ref=e212]: Clients
+      - link "GSTR-1" [ref=e213] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e214]:
+          - img [ref=e215]
+          - generic [ref=e218]: GSTR-1
+      - link "GSTR-2B" [ref=e219] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e220]:
+          - img [ref=e221]
+          - generic [ref=e224]: GSTR-2B
+      - link "GSTR-3B" [ref=e225] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e226]:
+          - img [ref=e227]
+          - generic [ref=e230]: GSTR-3B
+      - link "E-Invoice" [ref=e231] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e232]:
+          - img [ref=e233]
+          - generic [ref=e236]: E-Invoice
+      - link "Books Sales" [ref=e237] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e238]:
+          - img [ref=e239]
+          - generic [ref=e241]: Books Sales
+      - link "Books Purchases" [ref=e242] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e243]:
+          - img [ref=e244]
+          - generic [ref=e246]: Books Purchases
+      - link "Reconciliation" [ref=e247] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e248]:
+          - img [ref=e249]
+          - generic [ref=e252]: Reconciliation
+      - link "Reports" [ref=e253] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e254]:
+          - img [ref=e255]
+          - generic [ref=e257]: Reports
+      - link "Tagging" [active] [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e266]: Tagging
+      - link "Uploads" [ref=e267] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e268]:
+          - img [ref=e269]
+          - generic [ref=e272]: Uploads
+      - link "Ledgers" [ref=e273] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e274]:
+          - img [ref=e275]
+          - generic [ref=e277]: Ledgers
+      - link "Settings" [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: Settings
+  - generic [ref=e134]:
+    - banner [ref=e135]:
+      - generic [ref=e136]: Edox
+      - generic [ref=e137]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e138]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e140]:
+          - img [ref=e141]
+        - button "Profile" [ref=e145]:
+          - img [ref=e146]
+    - main [ref=e150]:
+      - generic [ref=e1719]:
+        - generic [ref=e1720]:
+          - generic [ref=e1721]:
+            - generic [ref=e1722]:
+              - heading "GST Tagging" [level=1] [ref=e1723]
+              - paragraph [ref=e1724]: Deep tagging workflow with pending reviews, manual mapping, all-transactions view, and B2C reconciliation.
+            - button "Refresh Context" [ref=e1725]
+          - generic [ref=e1726]:
+            - generic [ref=e1727]:
+              - paragraph [ref=e1728]: Workspace
+              - paragraph [ref=e1729]: Default License
+            - generic [ref=e1730]:
+              - paragraph [ref=e1731]: Client
+              - paragraph [ref=e1732]: Metalco Extrusions Global LLP - (2025-27)
+            - generic [ref=e1733]:
+              - paragraph [ref=e1734]: Workspace ID
+              - paragraph [ref=e1735]: "1"
+            - generic [ref=e1736]:
+              - paragraph [ref=e1737]: Client ID
+              - paragraph [ref=e1738]: "4"
+          - generic [ref=e1739]:
+            - generic [ref=e1740]:
+              - generic [ref=e1741]: Financial Year
+              - combobox [ref=e1742]:
+                - option "Select FY"
+                - option "FY 2024-25 (Active)" [selected]
+            - generic [ref=e1743]:
+              - generic [ref=e1744]: Return Period (MMYYYY)
+              - textbox "042026" [ref=e1745]
+            - button "Refresh Data" [ref=e1746]
+        - generic [ref=e1747]:
+          - generic [ref=e1749]:
+            - heading "Views" [level=2] [ref=e1750]
+            - paragraph [ref=e1751]: Switch between module-level tagging and consolidated views
+          - generic [ref=e1753]:
+            - button "GSTR-1 to Books (0)" [ref=e1754]
+            - button "GSTR-2B to Purchases (0)" [ref=e1755]
+            - button "E-Invoice to Books (0)" [ref=e1756]
+            - button "Tagged GSTR-1 (0)" [ref=e1757]
+            - button "Tagged GSTR-2B (0)" [ref=e1758]
+            - button "B2C Sales (0)" [ref=e1759]
+            - button "All Sales (GSTR1) (0)" [ref=e1760]
+            - button "All Purchases (2B) (0)" [ref=e1761]
+        - generic [ref=e1762]:
+          - generic [ref=e1763]:
+            - generic [ref=e1764]:
+              - generic [ref=e1765]:
+                - heading "GSTR-1 vs Books Sales" [level=2] [ref=e1766]
+                - paragraph [ref=e1767]: Summary, pending confirmations, and manual tagging.
+              - generic [ref=e1769]:
+                - button "Auto Tag" [ref=e1770]
+                - button "Restore Tags" [ref=e1771]
+            - generic [ref=e1773]:
+              - generic [ref=e1774]:
+                - paragraph [ref=e1775]: Gstr1Total
+                - paragraph [ref=e1776]: "0"
+              - generic [ref=e1777]:
+                - paragraph [ref=e1778]: Books Total
+                - paragraph [ref=e1779]: "0"
+              - generic [ref=e1780]:
+                - paragraph [ref=e1781]: Exact Confirmed
+                - paragraph [ref=e1782]: "0"
+              - generic [ref=e1783]:
+                - paragraph [ref=e1784]: Partial Confirmed
+                - paragraph [ref=e1785]: "0"
+              - generic [ref=e1786]:
+                - paragraph [ref=e1787]: Pending Confirmation
+                - paragraph [ref=e1788]: "0"
+              - generic [ref=e1789]:
+                - paragraph [ref=e1790]: Manual Tagged
+                - paragraph [ref=e1791]: "0"
+              - generic [ref=e1792]:
+                - paragraph [ref=e1793]: Total Tagged
+                - paragraph [ref=e1794]: "0"
+              - generic [ref=e1795]:
+                - paragraph [ref=e1796]: Unmatched Gstr1
+                - paragraph [ref=e1797]: "0"
+              - generic [ref=e1798]:
+                - paragraph [ref=e1799]: Unmatched Books
+                - paragraph [ref=e1800]: "0"
+          - generic [ref=e1801]:
+            - generic [ref=e1803]:
+              - heading "Pending Confirmations" [level=2] [ref=e1804]
+              - paragraph [ref=e1805]: Partial matches needing review
+            - paragraph [ref=e1807]: No pending confirmations.
+          - generic [ref=e1808]:
+            - generic [ref=e1810]:
+              - heading "Manual Tagging" [level=2] [ref=e1811]
+              - paragraph [ref=e1812]: Pick one source record and one books record to tag
+            - generic [ref=e1813]:
+              - generic [ref=e1814]:
+                - generic [ref=e1815]:
+                  - generic [ref=e1816]: GSTR-1 Untagged
+                  - combobox "GSTR-1 Untagged" [ref=e1817]:
+                    - option "Select source" [selected]
+                - generic [ref=e1818]:
+                  - generic [ref=e1819]: Books Sales Untagged
+                  - combobox "Books Sales Untagged" [ref=e1820]:
+                    - option "Select books record" [selected]
+              - button "Create Manual Tag" [ref=e1822]
+          - generic [ref=e1823]:
+            - generic [ref=e1825]:
+              - heading "GSTR-1 Untagged Records" [level=2] [ref=e1826]
+              - paragraph [ref=e1827]: Unmatched source-side rows
+            - paragraph [ref=e1829]: No untagged source records.
+          - generic [ref=e1830]:
+            - generic [ref=e1832]:
+              - heading "Books Sales Untagged Records" [level=2] [ref=e1833]
+              - paragraph [ref=e1834]: Unmatched books-side rows
+            - paragraph [ref=e1836]: No untagged books records.

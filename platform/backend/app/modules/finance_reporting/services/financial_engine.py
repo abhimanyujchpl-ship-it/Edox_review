@@ -568,6 +568,9 @@ def _query_ledger_movement_map(
     start_date=None,
     end_date=None,
     before_date=None,
+    branch_id: int | None = None,
+    entity_gstin_id: int | None = None,
+    entity_book_id: int | None = None,
 ) -> dict[tuple[int, str], dict[str, Decimal]]:
     """Aggregate ledger debit/credit/net movement for one or many companies."""
     if isinstance(company_scope, int):
@@ -587,6 +590,12 @@ def _query_ledger_movement_map(
         filters.append(VoucherHeader.voucher_date <= end_date)
     if before_date is not None:
         filters.append(VoucherHeader.voucher_date < before_date)
+    if branch_id is not None:
+        filters.append(VoucherHeader.branch_id == branch_id)
+    if entity_gstin_id is not None:
+        filters.append(VoucherHeader.entity_gstin_id == entity_gstin_id)
+    if entity_book_id is not None:
+        filters.append(VoucherHeader.entity_book_id == entity_book_id)
 
     rows = (
         db.query(
@@ -631,9 +640,13 @@ def _query_ledger_movement_map(
 def _ledger_period_opening(
     ledger: LedgerMaster,
     pre_period_movement_map: dict[tuple[int, str], dict[str, Decimal]],
+    *,
+    scoped_view: bool = False,
 ) -> Decimal:
     """Opening at period start in debit-positive convention."""
-    base_opening = -Decimal(str(ledger.opening_balance or 0))
+    # For scoped views (branch/book/gstin), ledger master opening balances are
+    # entity-level and cannot be split reliably. Use pre-period movements only.
+    base_opening = Decimal(0) if scoped_view else -Decimal(str(ledger.opening_balance or 0))
     pre_period_net = pre_period_movement_map.get(
         (int(ledger.company_id), str(ledger.name or "").strip()),
         {},
@@ -641,7 +654,15 @@ def _ledger_period_opening(
     return base_opening + pre_period_net
 
 
-def compute_financials(db: Session, period_id: int, standard: str = DEFAULT_STANDARD) -> dict:
+def compute_financials(
+    db: Session,
+    period_id: int,
+    standard: str = DEFAULT_STANDARD,
+    *,
+    branch_id: int | None = None,
+    entity_gstin_id: int | None = None,
+    entity_book_id: int | None = None,
+) -> dict:
     """Compute financial statements for a period from Tally data.
 
     Returns a summary dict with computation stats.
@@ -653,6 +674,7 @@ def compute_financials(db: Session, period_id: int, standard: str = DEFAULT_STAN
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
     note_config = _get_note_config(standard_key)
+    scoped_view = any(v is not None for v in (branch_id, entity_gstin_id, entity_book_id))
     reserves_note_ref = str(note_config["reserves_note_ref"])
     company_id = int(period.company_id)
     company_ids = get_company_scope_ids(db, company_id, active_only=False)
@@ -684,11 +706,17 @@ def compute_financials(db: Session, period_id: int, standard: str = DEFAULT_STAN
         company_ids,
         start_date=period.start_date,
         end_date=period.end_date,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     pre_period_movement_map = _query_ledger_movement_map(
         db,
         company_ids,
         before_date=period.start_date,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
 
     # â”€â”€ 4. Compute per-ledger closing balance & map to Schedule III â”€â”€â”€â”€â”€â”€
@@ -714,7 +742,7 @@ def compute_financials(db: Session, period_id: int, standard: str = DEFAULT_STAN
         # Tally stores OB as credit-positive (negative = debit balance).
         # Negate to convert to debit-positive convention so it aligns with
         # net_movement (= total_dr âˆ’ total_cr, also debit-positive).
-        opening = _ledger_period_opening(ledger, pre_period_movement_map)
+        opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
         net_movement = mv["net"]
 
         mapping = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
@@ -922,13 +950,26 @@ def compute_financials(db: Session, period_id: int, standard: str = DEFAULT_STAN
         "unmapped_ledgers": unmapped_ledgers[:20],
         "items_updated": items_updated,
         "notes_updated": notes_updated,
+        "scope": {
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
+        },
         "note_amounts": {
             k: float(v["amount"]) for k, v in note_aggregates.items()
         },
     }
 
 
-def get_computation_preview(db: Session, period_id: int, standard: str = DEFAULT_STANDARD) -> dict:
+def get_computation_preview(
+    db: Session,
+    period_id: int,
+    standard: str = DEFAULT_STANDARD,
+    *,
+    branch_id: int | None = None,
+    entity_gstin_id: int | None = None,
+    entity_book_id: int | None = None,
+) -> dict:
     """Return a preview of what the computation would produce â€” without saving."""
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
@@ -937,6 +978,7 @@ def get_computation_preview(db: Session, period_id: int, standard: str = DEFAULT
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
     note_config = _get_note_config(standard_key)
+    scoped_view = any(v is not None for v in (branch_id, entity_gstin_id, entity_book_id))
     company_id = int(period.company_id)
     company_ids = get_company_scope_ids(db, company_id, active_only=False)
     company_name_map = {
@@ -961,11 +1003,17 @@ def get_computation_preview(db: Session, period_id: int, standard: str = DEFAULT
         company_ids,
         start_date=period.start_date,
         end_date=period.end_date,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
     pre_period_movement_map = _query_ledger_movement_map(
         db,
         company_ids,
         before_date=period.start_date,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
 
     mapped = []
@@ -976,7 +1024,7 @@ def get_computation_preview(db: Session, period_id: int, standard: str = DEFAULT
             {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0)},
         )
         # Negate: Tally credit-positive â†’ debit-positive convention
-        opening = _ledger_period_opening(ledger, pre_period_movement_map)
+        opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
         net_movement = mv["net"]
 
         mapping = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
@@ -1018,6 +1066,11 @@ def get_computation_preview(db: Session, period_id: int, standard: str = DEFAULT
         "total_ledgers": len(ledgers),
         "total_voucher_lines": len(movement_map),
         "standard": standard_key,
+        "scope": {
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
+        },
         "mapped": mapped,
         "unmapped": unmapped,
     }
@@ -1813,6 +1866,9 @@ def compute_monthly(
     range_start: date | None = None,
     range_end: date | None = None,
     period_name: str | None = None,
+    branch_id: int | None = None,
+    entity_gstin_id: int | None = None,
+    entity_book_id: int | None = None,
 ) -> dict:
     """Compute month-by-month breakdown of P&L, BS movements, and Cash Flow
     for the given financial period.
@@ -1834,6 +1890,7 @@ def compute_monthly(
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
     note_config = _get_note_config(standard_key)
+    scoped_view = any(v is not None for v in (branch_id, entity_gstin_id, entity_book_id))
     reserves_note_ref = str(note_config["reserves_note_ref"])
     company_id = int(period.company_id)
     company_ids = get_company_scope_ids(db, company_id, active_only=False)
@@ -1883,6 +1940,9 @@ def compute_monthly(
             VoucherHeader.voucher_date >= effective_start,
             VoucherHeader.voucher_date <= effective_end,
             VoucherHeader.is_cancelled == False,
+            VoucherHeader.branch_id == branch_id if branch_id is not None else True,
+            VoucherHeader.entity_gstin_id == entity_gstin_id if entity_gstin_id is not None else True,
+            VoucherHeader.entity_book_id == entity_book_id if entity_book_id is not None else True,
         )
         .group_by(VoucherHeader.company_id, VoucherLedgerLine.ledger_name, month_trunc)
         .order_by(month_trunc)
@@ -1892,6 +1952,9 @@ def compute_monthly(
         db,
         company_ids,
         before_date=effective_start,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
     )
 
     # Month axis: include every month in selected range (even if no vouchers).
@@ -1918,7 +1981,7 @@ def compute_monthly(
         if not l_map or l_map["statement"] != "balance_sheet":
             continue
         # Negate: Tally credit-positive â†’ debit-positive convention
-        opening = _ledger_period_opening(ledger, pre_period_movement_map)
+        opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
         note_opening[l_map["note_ref"]] += opening * l_map["sign"]
         if standard_key == STANDARD_IND_AS:
             split_line_id = _resolve_ind_as_split_line_id(str(l_map["note_ref"]), l_map, ledger)
@@ -1964,7 +2027,11 @@ def compute_monthly(
             # Track per-ledger breakdown for notes monthly view
             ledger_label = _ledger_display_label(ledger)
             if ledger_label not in note_ledger_monthly[note_ref]:
-                opening_val = float(_ledger_period_opening(ledger, pre_period_movement_map) * sign) if stmt == "balance_sheet" else 0.0
+                opening_val = (
+                    float(_ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view) * sign)
+                    if stmt == "balance_sheet"
+                    else 0.0
+                )
                 note_ledger_monthly[note_ref][ledger_label] = {
                     "monthly": [Decimal(0)] * len(month_labels),
                     "opening": opening_val,
@@ -2342,6 +2409,11 @@ def compute_monthly(
             "name": period_name or period.name,
             "start": str(effective_start),
             "end": str(effective_end),
+        },
+        "scope": {
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
         },
     }
 

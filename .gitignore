@@ -45,3 +45,9 @@ modules/compliance_tds/.npm-cache/
 **/.tmp-uv.*
 **/.vite-dev*.log
 **/.vite-dev*.err
+
+# GST sidecar runtime/cache
+modules/compliance_gst/**/.git/
+modules/compliance_gst/**/node_modules/
+modules/compliance_gst/**/uploads/
+modules/compliance_gst/**/.npm-cache/

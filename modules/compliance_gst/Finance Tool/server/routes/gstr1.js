@@ -1,0 +1,910 @@
+const express = require('express');
+const multer = require('multer');
+const xlsx = require('xlsx');
+const path = require('path');
+const fs = require('fs');
+const pool = require('../config/database');
+const authMiddleware = require('../middleware/auth');
+const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+// Ensure filing metadata columns exist (lazy - only runs once)
+let gstr1ColumnsEnsured = false;
+const ensureGstr1Columns = async () => {
+  if (gstr1ColumnsEnsured) return;
+  gstr1ColumnsEnsured = true;
+  await pool.query(`
+    DO $$ 
+    BEGIN 
+        IF to_regclass('public.gstr1_data') IS NOT NULL THEN
+          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'filing_date') THEN
+            ALTER TABLE gstr1_data ADD COLUMN filing_date DATE;
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'arn') THEN
+            ALTER TABLE gstr1_data ADD COLUMN arn VARCHAR(50);
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'gstin_id') THEN
+            ALTER TABLE gstr1_data ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'party_gstin') THEN
+            ALTER TABLE gstr1_data ADD COLUMN party_gstin VARCHAR(15);
+          END IF;
+          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'fingerprint') THEN
+            ALTER TABLE gstr1_data ADD COLUMN fingerprint VARCHAR(255);
+          END IF;
+        END IF;
+      END $$;
+    `);
+  };
+
+// Run lazily - don't block startup
+setTimeout(() => ensureGstr1Columns().catch(e => console.error('ensureGstr1Columns:', e.message)), 5000);
+
+const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
+  if (gstin) {
+    const lookup = await pool.query(
+      `SELECT id FROM client_gstins WHERE client_id = $1 AND gstin = $2`,
+      [clientId, gstin.toUpperCase()]
+    );
+    if (lookup.rows.length > 0) return lookup.rows[0].id;
+  }
+  if (requestedGstinId) return Number(requestedGstinId) || null;
+  const primary = await pool.query(
+    `SELECT id FROM client_gstins WHERE client_id = $1 ORDER BY is_primary DESC, created_at LIMIT 1`,
+    [clientId]
+  );
+  return primary.rows[0]?.id || null;
+};
+
+// Configure multer for file uploads
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const uploadDir = path.join(__dirname, '../uploads');
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    cb(null, `${Date.now()}-${file.originalname}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['.xlsx', '.xls', '.csv', '.json'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowedTypes.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Only Excel, CSV and JSON files are allowed'));
+    }
+  },
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+});
+
+// Helper function to parse Excel/CSV
+// Do NOT use cellDates: true - it creates incorrect Date objects
+const parseExcelFile = (filePath) => {
+  const workbook = xlsx.readFile(filePath);
+  const sheets = {};
+  
+  workbook.SheetNames.forEach((sheetName) => {
+    sheets[sheetName] = xlsx.utils.sheet_to_json(workbook.Sheets[sheetName], { raw: true, defval: '' });
+  });
+  
+  return sheets;
+};
+
+// Helper to parse GST portal JSON format date (DD-MM-YYYY) to ISO date
+// Also handles JS Date objects from Excel imports
+const parseGSTDate = (dateStr) => {
+  if (!dateStr) return null;
+  
+  // Handle JS Date objects from xlsx with cellDates: true
+  if (dateStr instanceof Date && !Number.isNaN(dateStr.getTime())) {
+    const y = dateStr.getFullYear();
+    const m = String(dateStr.getMonth() + 1).padStart(2, '0');
+    const d = String(dateStr.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  
+  // Handle Excel serial numbers - use xlsx library's correct conversion
+  if (typeof dateStr === 'number' && Number.isFinite(dateStr)) {
+    const parsed = xlsx.SSF.parse_date_code(dateStr);
+    if (parsed && parsed.y && parsed.m && parsed.d) {
+      return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  
+  // String format: DD-MM-YYYY
+  const parts = String(dateStr).split('-');
+  if (parts.length === 3) {
+    // Check if it's DD-MM-YYYY or YYYY-MM-DD
+    if (parts[0].length === 4) {
+      return dateStr; // Already YYYY-MM-DD
+    }
+    return `${parts[2]}-${parts[1]}-${parts[0]}`; // Convert DD-MM-YYYY to YYYY-MM-DD
+  }
+  return dateStr;
+};
+
+// Helper to get state name from state code
+const stateCodeToName = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
+  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
+  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh',
+  '24': 'Gujarat', '26': 'Dadra and Nagar Haveli and Daman and Diu', '27': 'Maharashtra',
+  '28': 'Andhra Pradesh (Old)', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep',
+  '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman and Nicobar Islands',
+  '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory',
+};
+
+// Parse GSTR-1 JSON from GST Portal
+const parseGSTR1Json = (jsonData) => {
+  const records = [];
+  
+  // Extract return period from fp (MMYYYY format)
+  const fp = jsonData.fp || '';
+  const returnPeriod = fp; // Keep as MMYYYY format
+  const filerGstin = jsonData.gstin || '';
+  const filingDate = parseGSTDate(jsonData.fil_dt);
+  
+  // Process B2B transactions
+  if (jsonData.b2b && Array.isArray(jsonData.b2b)) {
+    jsonData.b2b.forEach((party) => {
+      const receiverGstin = party.ctin || '';
+      
+      if (party.inv && Array.isArray(party.inv)) {
+        party.inv.forEach((inv) => {
+          // Calculate totals from items
+          let totalTaxable = 0, totalIgst = 0, totalCgst = 0, totalSgst = 0, totalCess = 0, rate = 0;
+          
+          if (inv.itms && Array.isArray(inv.itms)) {
+            inv.itms.forEach((item) => {
+              const det = item.itm_det || {};
+              totalTaxable += parseFloat(det.txval || 0);
+              totalIgst += parseFloat(det.iamt || 0);
+              totalCgst += parseFloat(det.camt || 0);
+              totalSgst += parseFloat(det.samt || 0);
+              totalCess += parseFloat(det.csamt || 0);
+              rate = parseFloat(det.rt || 0); // Take last rate
+            });
+          }
+          
+          records.push({
+            invoice_type: 'B2B',
+            supplier_gstin: filerGstin,
+            receiver_gstin: receiverGstin,
+            receiver_name: receiverGstin || '',
+            invoice_number: inv.inum || '',
+            invoice_date: parseGSTDate(inv.idt),
+            invoice_value: parseFloat(inv.val || 0),
+            place_of_supply: stateCodeToName[inv.pos] || inv.pos || '',
+            reverse_charge: inv.rchrg || 'N',
+            taxable_value: totalTaxable,
+            igst: totalIgst,
+            cgst: totalCgst,
+            sgst: totalSgst,
+            cess: totalCess,
+            rate: rate,
+            raw_data: inv,
+          });
+        });
+      }
+    });
+  }
+  
+  // Process B2CS (B2C Small) transactions
+  if (jsonData.b2cs && Array.isArray(jsonData.b2cs)) {
+    jsonData.b2cs.forEach((item) => {
+      records.push({
+        invoice_type: 'B2CS',
+        supplier_gstin: filerGstin,
+        receiver_gstin: '',
+        receiver_name: 'B2C Consumers',
+        invoice_number: '',
+        invoice_date: null,
+        invoice_value: 0,
+        place_of_supply: stateCodeToName[item.pos] || item.pos || '',
+        reverse_charge: 'N',
+        taxable_value: parseFloat(item.txval || 0),
+        igst: parseFloat(item.iamt || 0),
+        cgst: parseFloat(item.camt || 0),
+        sgst: parseFloat(item.samt || 0),
+        cess: parseFloat(item.csamt || 0),
+        rate: parseFloat(item.rt || 0),
+        raw_data: item,
+      });
+    });
+  }
+  
+  // Process B2CL (B2C Large) transactions
+  if (jsonData.b2cl && Array.isArray(jsonData.b2cl)) {
+    jsonData.b2cl.forEach((state) => {
+      if (state.inv && Array.isArray(state.inv)) {
+        state.inv.forEach((inv) => {
+          let totalTaxable = 0, totalIgst = 0, totalCess = 0, rate = 0;
+          
+          if (inv.itms && Array.isArray(inv.itms)) {
+            inv.itms.forEach((item) => {
+              const det = item.itm_det || {};
+              totalTaxable += parseFloat(det.txval || 0);
+              totalIgst += parseFloat(det.iamt || 0);
+              totalCess += parseFloat(det.csamt || 0);
+              rate = parseFloat(det.rt || 0);
+            });
+          }
+          
+          records.push({
+            invoice_type: 'B2CL',
+            supplier_gstin: filerGstin,
+            receiver_gstin: '',
+            receiver_name: 'B2C Large Consumer',
+            invoice_number: inv.inum || '',
+            invoice_date: parseGSTDate(inv.idt),
+            invoice_value: parseFloat(inv.val || 0),
+            place_of_supply: stateCodeToName[state.pos] || state.pos || '',
+            reverse_charge: 'N',
+            taxable_value: totalTaxable,
+            igst: totalIgst,
+            cgst: 0,
+            sgst: 0,
+            cess: totalCess,
+            rate: rate,
+            raw_data: inv,
+          });
+        });
+      }
+    });
+  }
+  
+  // Process CDNR (Credit/Debit Notes - Registered)
+  if (jsonData.cdnr && Array.isArray(jsonData.cdnr)) {
+    jsonData.cdnr.forEach((party) => {
+      const receiverGstin = party.ctin || '';
+      
+      if (party.nt && Array.isArray(party.nt)) {
+        party.nt.forEach((note) => {
+          let totalTaxable = 0, totalIgst = 0, totalCgst = 0, totalSgst = 0, totalCess = 0, rate = 0;
+          
+          if (note.itms && Array.isArray(note.itms)) {
+            note.itms.forEach((item) => {
+              const det = item.itm_det || {};
+              totalTaxable += parseFloat(det.txval || 0);
+              totalIgst += parseFloat(det.iamt || 0);
+              totalCgst += parseFloat(det.camt || 0);
+              totalSgst += parseFloat(det.samt || 0);
+              totalCess += parseFloat(det.csamt || 0);
+              rate = parseFloat(det.rt || 0);
+            });
+          }
+          
+          records.push({
+            invoice_type: note.ntty === 'C' ? 'CDNR-C' : 'CDNR-D',
+            supplier_gstin: filerGstin,
+            receiver_gstin: receiverGstin,
+            receiver_name: receiverGstin || '',
+            invoice_number: note.nt_num || '',
+            invoice_date: parseGSTDate(note.nt_dt),
+            invoice_value: parseFloat(note.val || 0),
+            place_of_supply: stateCodeToName[note.pos] || note.pos || '',
+            reverse_charge: note.rchrg || 'N',
+            taxable_value: totalTaxable,
+            igst: totalIgst,
+            cgst: totalCgst,
+            sgst: totalSgst,
+            cess: totalCess,
+            rate: rate,
+            raw_data: note,
+          });
+        });
+      }
+    });
+  }
+  
+  // Process CDNUR (Credit/Debit Notes - Unregistered)
+  if (jsonData.cdnur && Array.isArray(jsonData.cdnur)) {
+    jsonData.cdnur.forEach((note) => {
+      let totalTaxable = 0, totalIgst = 0, totalCess = 0, rate = 0;
+      
+      if (note.itms && Array.isArray(note.itms)) {
+        note.itms.forEach((item) => {
+          const det = item.itm_det || {};
+          totalTaxable += parseFloat(det.txval || 0);
+          totalIgst += parseFloat(det.iamt || 0);
+          totalCess += parseFloat(det.csamt || 0);
+          rate = parseFloat(det.rt || 0);
+        });
+      }
+      
+      records.push({
+        invoice_type: note.ntty === 'C' ? 'CDNUR-C' : 'CDNUR-D',
+        supplier_gstin: filerGstin,
+        receiver_gstin: '',
+        receiver_name: 'Unregistered',
+        invoice_number: note.nt_num || '',
+        invoice_date: parseGSTDate(note.nt_dt),
+        invoice_value: parseFloat(note.val || 0),
+        place_of_supply: stateCodeToName[note.pos] || note.pos || '',
+        reverse_charge: 'N',
+        taxable_value: totalTaxable,
+        igst: totalIgst,
+        cgst: 0,
+        sgst: 0,
+        cess: totalCess,
+        rate: rate,
+        raw_data: note,
+      });
+    });
+  }
+  
+  // Process EXP (Exports)
+  if (jsonData.exp && Array.isArray(jsonData.exp)) {
+    jsonData.exp.forEach((expType) => {
+      if (expType.inv && Array.isArray(expType.inv)) {
+        expType.inv.forEach((inv) => {
+          let totalTaxable = 0, totalIgst = 0, totalCess = 0, rate = 0;
+          
+          if (inv.itms && Array.isArray(inv.itms)) {
+            inv.itms.forEach((item) => {
+              totalTaxable += parseFloat(item.txval || 0);
+              totalIgst += parseFloat(item.iamt || 0);
+              totalCess += parseFloat(item.csamt || 0);
+              rate = parseFloat(item.rt || 0);
+            });
+          }
+          
+          records.push({
+            invoice_type: 'EXP',
+            supplier_gstin: filerGstin,
+            receiver_gstin: '',
+            receiver_name: 'Export',
+            invoice_number: inv.inum || '',
+            invoice_date: parseGSTDate(inv.idt),
+            invoice_value: parseFloat(inv.val || 0),
+            place_of_supply: '96-Foreign Country',
+            reverse_charge: 'N',
+            taxable_value: totalTaxable,
+            igst: totalIgst,
+            cgst: 0,
+            sgst: 0,
+            cess: totalCess,
+            rate: rate,
+            raw_data: inv,
+          });
+        });
+      }
+    });
+  }
+  
+  return { records, returnPeriod, filerGstin, filingDate };
+};
+
+// Helper to normalize GSTR-1 B2B data
+const normalizeGSTR1B2B = (data) => {
+  return data.map((row) => ({
+    receiver_gstin: row['GSTIN/UIN of Recipient'] || row['GSTIN'] || row['gstin'] || '',
+    receiver_name:
+      row['Receiver Name'] ||
+      row['Trade/Legal Name'] ||
+      row['Party Name'] ||
+      row['GSTIN/UIN of Recipient'] ||
+      row['GSTIN'] ||
+      row['gstin'] ||
+      '',
+    invoice_number: row['Invoice Number'] || row['Invoice No'] || row['Inv No'] || '',
+    invoice_date: row['Invoice Date'] || row['Inv Date'] || '',
+    invoice_value: parseFloat(row['Invoice Value'] || row['Total Value'] || 0),
+    place_of_supply: row['Place Of Supply'] || row['POS'] || '',
+    reverse_charge: row['Reverse Charge'] || row['RC'] || 'N',
+    taxable_value: parseFloat(row['Taxable Value'] || 0),
+    igst: parseFloat(row['Integrated Tax'] || row['IGST'] || 0),
+    cgst: parseFloat(row['Central Tax'] || row['CGST'] || 0),
+    sgst: parseFloat(row['State/UT Tax'] || row['SGST'] || 0),
+    cess: parseFloat(row['Cess'] || 0),
+    rate: parseFloat(row['Rate'] || row['Tax Rate'] || 0),
+    invoice_type: 'B2B',
+  }));
+};
+
+// Helper to normalize GSTR-1 B2C data
+const normalizeGSTR1B2C = (data) => {
+  return data.map((row) => ({
+    place_of_supply: row['Place Of Supply'] || row['POS'] || '',
+    taxable_value: parseFloat(row['Taxable Value'] || 0),
+    igst: parseFloat(row['Integrated Tax'] || row['IGST'] || 0),
+    cgst: parseFloat(row['Central Tax'] || row['CGST'] || 0),
+    sgst: parseFloat(row['State/UT Tax'] || row['SGST'] || 0),
+    cess: parseFloat(row['Cess'] || 0),
+    rate: parseFloat(row['Rate'] || row['Tax Rate'] || 0),
+    invoice_type: 'B2C',
+  }));
+};
+
+// Helper to normalize GSTR-1 CDNR data
+const normalizeGSTR1CDNR = (data) => {
+  return data.map((row) => ({
+    receiver_gstin: row['GSTIN/UIN of Recipient'] || row['GSTIN'] || '',
+    receiver_name: row['Receiver Name'] || row['GSTIN/UIN of Recipient'] || row['GSTIN'] || '',
+    invoice_number: row['Note Number'] || row['Credit/Debit Note No'] || '',
+    invoice_date: row['Note Date'] || '',
+    invoice_value: parseFloat(row['Note Value'] || 0),
+    place_of_supply: row['Place Of Supply'] || '',
+    taxable_value: parseFloat(row['Taxable Value'] || 0),
+    igst: parseFloat(row['Integrated Tax'] || row['IGST'] || 0),
+    cgst: parseFloat(row['Central Tax'] || row['CGST'] || 0),
+    sgst: parseFloat(row['State/UT Tax'] || row['SGST'] || 0),
+    cess: parseFloat(row['Cess'] || 0),
+    invoice_type: row['Note Type'] === 'C' ? 'CDNR-C' : 'CDNR-D',
+  }));
+};
+
+// Get GSTR-1 data for a client
+router.get('/client/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+
+    const periodDateExpr = `COALESCE(to_date(g.return_period, 'MMYYYY'), g.invoice_date)`;
+    let query = `SELECT
+        g.*,
+        COALESCE(NULLIF(g.supplier_gstin, ''), NULLIF(cg.gstin, ''), NULLIF(c.gstin, '')) AS supplier_gstin_fallback,
+        COALESCE(
+          NULLIF(g.receiver_name, ''),
+          NULLIF(g.raw_data->>'receiver_name', ''),
+          NULLIF(g.raw_data->>'cname', ''),
+          NULLIF(g.raw_data->>'party_name', ''),
+          NULLIF(g.receiver_gstin, ''),
+          NULLIF(g.party_gstin, ''),
+          'Unregistered'
+        ) AS receiver_name_fallback
+      FROM gstr1_data g
+      LEFT JOIN client_gstins cg ON cg.id = g.gstin_id
+      LEFT JOIN clients c ON c.id = g.client_id
+      WHERE g.client_id = $1`;
+    const params = [clientId];
+
+    if (returnPeriod) {
+      params.push(returnPeriod);
+      query += ` AND g.return_period = $${params.length}`;
+    }
+
+    if (start_date) {
+      params.push(start_date);
+      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
+    }
+
+    if (end_date) {
+      params.push(end_date);
+      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
+    }
+
+    if (financialYearId) {
+      params.push(financialYearId);
+      query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
+    }
+
+    query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST, invoice_date DESC`;
+
+    // Build summary query with same filters
+    let summaryQuery = `SELECT
+        invoice_type,
+        COUNT(*) as count,
+        SUM(taxable_value) as total_taxable,
+        SUM(igst) as total_igst,
+        SUM(cgst) as total_cgst,
+        SUM(sgst) as total_sgst,
+        SUM(cess) as total_cess
+       FROM gstr1_data g
+       WHERE g.client_id = $1`;
+    const summaryParams = [clientId];
+
+    if (returnPeriod) {
+      summaryParams.push(returnPeriod);
+      summaryQuery += ` AND g.return_period = $${summaryParams.length}`;
+    }
+
+    if (start_date) {
+      summaryParams.push(start_date);
+      summaryQuery += ` AND ${periodDateExpr} >= $${summaryParams.length}::date`;
+    }
+
+    if (end_date) {
+      summaryParams.push(end_date);
+      summaryQuery += ` AND ${periodDateExpr} <= $${summaryParams.length}::date`;
+    }
+
+    if (financialYearId) {
+      summaryParams.push(financialYearId);
+      summaryQuery += ` AND (g.financial_year_id = $${summaryParams.length} OR g.financial_year_id IS NULL)`;
+    }
+
+    summaryQuery += ` GROUP BY invoice_type`;
+
+    // Run data and summary queries in parallel
+    const [data, summary] = await Promise.all([
+      pool.query(query, params),
+      pool.query(summaryQuery, summaryParams)
+    ]);
+
+    const records = data.rows.map((row) => {
+      const supplierGstin =
+        (typeof row.supplier_gstin === 'string' && row.supplier_gstin.trim()) ? row.supplier_gstin :
+        (typeof row.supplier_gstin_fallback === 'string' && row.supplier_gstin_fallback.trim()) ? row.supplier_gstin_fallback :
+        null;
+      const receiverName =
+        (typeof row.receiver_name === 'string' && row.receiver_name.trim()) ? row.receiver_name :
+        (typeof row.receiver_name_fallback === 'string' && row.receiver_name_fallback.trim()) ? row.receiver_name_fallback :
+        null;
+      const { supplier_gstin_fallback, receiver_name_fallback, ...rest } = row;
+      return {
+        ...rest,
+        supplier_gstin: supplierGstin,
+        receiver_name: receiverName,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        records,
+        summary: summary.rows,
+        total: records.length,
+      },
+    });
+  } catch (error) {
+    console.error('Get GSTR-1 error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Import GSTR-1 (Excel or JSON)
+  router.post('/import', upload.single('file'), async (req, res) => {
+    let uploadRecord;
+    try {
+      const { clientId, returnPeriod, financialYearId, gstinId: requestedGstinId } = req.body;
+    
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'No file uploaded.' });
+    }
+
+    if (!clientId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Client ID is required.',
+      });
+    }
+
+    uploadRecord = await createUploadRecord({
+      clientId,
+      financialYearId,
+      userId: req.user?.id,
+      uploadType: 'gstr1',
+      returnPeriod: returnPeriod || null,
+      file: req.file,
+    });
+
+    const filePath = req.file.path;
+    const fileExt = path.extname(req.file.originalname).toLowerCase();
+    
+    let importedCount = 0;
+    const errors = [];
+    let finalReturnPeriod = returnPeriod;
+
+    // Check if it's a JSON file (GST Portal format)
+      if (fileExt === '.json') {
+        // Parse JSON file
+        const jsonContent = fs.readFileSync(filePath, 'utf8');
+        const jsonData = JSON.parse(jsonContent);
+        
+        const { records, returnPeriod: jsonReturnPeriod, filerGstin, filingDate } = parseGSTR1Json(jsonData);
+        const resolvedGstinId = await resolveGstinId(clientId, filerGstin, requestedGstinId);
+      
+      // Use return period from JSON if not provided
+      if (!finalReturnPeriod && jsonReturnPeriod) {
+        finalReturnPeriod = jsonReturnPeriod;
+      }
+      
+      if (!finalReturnPeriod) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: 'Return period could not be determined from JSON.',
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: 'Return period could not be determined from the JSON file.',
+        });
+      }
+      
+      // Import each record
+      for (const record of records) {
+        try {
+          await pool.query(
+            `INSERT INTO gstr1_data (
+              client_id, financial_year_id, return_period, invoice_type,
+              receiver_gstin, receiver_name, invoice_number, invoice_date,
+              invoice_value, place_of_supply, reverse_charge, taxable_value,
+              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+            [
+              clientId, financialYearId, finalReturnPeriod, record.invoice_type,
+              record.receiver_gstin, record.receiver_name, record.invoice_number,
+              record.invoice_date || null, record.invoice_value, record.place_of_supply,
+              record.reverse_charge, record.taxable_value, record.igst, record.cgst,
+              record.sgst, record.cess, record.rate, filingDate || null, null, JSON.stringify(record.raw_data),
+              resolvedGstinId,
+            ]
+          );
+          importedCount++;
+        } catch (err) {
+          errors.push({ row: record.invoice_number || record.invoice_type, error: err.message });
+        }
+      }
+      
+      if (uploadRecord?.id) {
+        await recordValidationErrors(uploadRecord.id, errors);
+        await finalizeUpload(uploadRecord.id, {
+          processed: importedCount + errors.length,
+          success: importedCount,
+          failed: errors.length,
+          errorMessage: errors[0]?.error || null,
+          returnPeriod: finalReturnPeriod,
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `Imported ${importedCount} records from JSON.`,
+        data: {
+          imported: importedCount,
+          errors: errors.length,
+          errorDetails: errors.slice(0, 10),
+          returnPeriod: finalReturnPeriod,
+          filerGstin,
+          filingDate,
+          source: 'json',
+        },
+      });
+    }
+    
+      // Handle Excel/CSV files (original logic)
+      if (!returnPeriod) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: 'Return period is required for Excel imports.',
+        });
+      }
+        return res.status(400).json({
+          success: false,
+          message: 'Return period is required for Excel imports.',
+        });
+      }
+
+      const resolvedGstinId = await resolveGstinId(clientId, null, requestedGstinId);
+
+    const sheets = parseExcelFile(filePath);
+
+    // Process B2B sheet
+    const b2bSheet = sheets['B2B'] || sheets['b2b'] || sheets['B2B Invoices'] || [];
+    if (b2bSheet.length > 0) {
+      const b2bData = normalizeGSTR1B2B(b2bSheet);
+      for (const record of b2bData) {
+        try {
+          await pool.query(
+            `INSERT INTO gstr1_data (
+              client_id, financial_year_id, return_period, invoice_type,
+              receiver_gstin, receiver_name, invoice_number, invoice_date,
+              invoice_value, place_of_supply, reverse_charge, taxable_value,
+              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+            [
+              clientId, financialYearId, returnPeriod, record.invoice_type,
+              record.receiver_gstin, record.receiver_name, record.invoice_number,
+              record.invoice_date || null, record.invoice_value, record.place_of_supply,
+              record.reverse_charge, record.taxable_value, record.igst, record.cgst,
+              record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
+              resolvedGstinId,
+            ]
+          );
+          importedCount++;
+        } catch (err) {
+          errors.push({ row: record.invoice_number, error: err.message });
+        }
+      }
+    }
+
+    // Process B2C sheet
+    const b2cSheet = sheets['B2C'] || sheets['b2c'] || sheets['B2CL'] || sheets['B2CS'] || [];
+    if (b2cSheet.length > 0) {
+      const b2cData = normalizeGSTR1B2C(b2cSheet);
+      for (const record of b2cData) {
+        try {
+          await pool.query(
+            `INSERT INTO gstr1_data (
+              client_id, financial_year_id, return_period, invoice_type,
+              place_of_supply, taxable_value, igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+            [
+              clientId, financialYearId, returnPeriod, record.invoice_type,
+              record.place_of_supply, record.taxable_value, record.igst, record.cgst,
+              record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
+              resolvedGstinId,
+            ]
+          );
+          importedCount++;
+        } catch (err) {
+          errors.push({ row: 'B2C', error: err.message });
+        }
+      }
+    }
+
+    // Process CDNR sheet
+    const cdnrSheet = sheets['CDNR'] || sheets['cdnr'] || sheets['Credit/Debit Notes'] || [];
+    if (cdnrSheet.length > 0) {
+      const cdnrData = normalizeGSTR1CDNR(cdnrSheet);
+      for (const record of cdnrData) {
+        try {
+          await pool.query(
+            `INSERT INTO gstr1_data (
+              client_id, financial_year_id, return_period, invoice_type,
+              receiver_gstin, receiver_name, invoice_number, invoice_date,
+              invoice_value, place_of_supply, taxable_value, igst, cgst, sgst, cess, filing_date, arn, raw_data, gstin_id
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+            [
+              clientId, financialYearId, returnPeriod, record.invoice_type,
+              record.receiver_gstin, record.receiver_name, record.invoice_number,
+              record.invoice_date || null, record.invoice_value, record.place_of_supply,
+              record.taxable_value, record.igst, record.cgst, record.sgst, record.cess,
+              null, null, JSON.stringify(record),
+              resolvedGstinId,
+            ]
+          );
+          importedCount++;
+        } catch (err) {
+          errors.push({ row: record.invoice_number, error: err.message });
+        }
+      }
+    }
+
+    if (uploadRecord?.id) {
+      await recordValidationErrors(uploadRecord.id, errors);
+      await finalizeUpload(uploadRecord.id, {
+        processed: importedCount + errors.length,
+        success: importedCount,
+        failed: errors.length,
+        errorMessage: errors[0]?.error || null,
+        returnPeriod,
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Imported ${importedCount} records.`,
+      data: {
+        imported: importedCount,
+        errors: errors.length,
+        errorDetails: errors.slice(0, 10), // Return first 10 errors
+      },
+    });
+  } catch (error) {
+    if (uploadRecord?.id) {
+      try {
+        await finalizeUpload(uploadRecord.id, {
+          status: 'error',
+          processed: 0,
+          success: 0,
+          failed: 1,
+          errorMessage: error.message,
+        });
+      } catch (finalizeErr) {
+        console.error('Finalize upload error:', finalizeErr);
+      }
+    }
+    console.error('Import GSTR-1 error:', error);
+    res.status(500).json({ success: false, message: 'Server error during import.' });
+  }
+});
+
+// Update GSTR-1 filing info (ARN / filing date) for a period
+router.put('/filing/:clientId/:returnPeriod', async (req, res) => {
+  try {
+    const { clientId, returnPeriod } = req.params;
+    const { financialYearId } = req.body;
+    const updates = [];
+    const values = [];
+
+    const hasArn = Object.prototype.hasOwnProperty.call(req.body, 'arn');
+    const hasFilingDate = Object.prototype.hasOwnProperty.call(req.body, 'filingDate');
+
+    if (hasArn) {
+      const arn = (req.body.arn || '').toString().trim();
+      updates.push(`arn = $${updates.length + 1}`);
+      values.push(arn || null);
+    }
+
+    if (hasFilingDate) {
+      const raw = (req.body.filingDate || '').toString().trim();
+      let normalized = null;
+      if (raw) {
+        if (/^\d{2}-\d{2}-\d{4}$/.test(raw)) {
+          normalized = parseGSTDate(raw);
+        } else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+          normalized = raw;
+        }
+      }
+      updates.push(`filing_date = $${updates.length + 1}`);
+      values.push(normalized);
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ success: false, message: 'No fields to update.' });
+    }
+
+    values.push(clientId, returnPeriod);
+    let query = `UPDATE gstr1_data SET ${updates.join(', ')} WHERE client_id = $${values.length - 1} AND return_period = $${values.length}`;
+
+    if (financialYearId) {
+      values.push(financialYearId);
+      query += ` AND financial_year_id = $${values.length}`;
+    }
+
+    const result = await pool.query(query, values);
+
+    res.json({
+      success: true,
+      updated: result.rowCount,
+      message: result.rowCount > 0 ? 'GSTR-1 filing info updated.' : 'No GSTR-1 records found for the period.',
+    });
+  } catch (error) {
+    console.error('Update GSTR-1 filing error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Delete GSTR-1 data for a period
+router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
+  try {
+    const { clientId, returnPeriod } = req.params;
+    const { financialYearId } = req.query;
+
+    if (!returnPeriod) {
+      return res.status(400).json({
+        success: false,
+        message: 'Return period is required.',
+      });
+    }
+
+    let query = 'DELETE FROM gstr1_data WHERE client_id = $1 AND return_period = $2';
+    const params = [clientId, returnPeriod];
+
+    if (financialYearId) {
+      params.push(financialYearId);
+      query += ` AND financial_year_id = $${params.length}`;
+    }
+
+    await pool.query(query, params);
+
+    res.json({ success: true, message: 'GSTR-1 data deleted.' });
+  } catch (error) {
+    console.error('Delete GSTR-1 error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+module.exports = router;

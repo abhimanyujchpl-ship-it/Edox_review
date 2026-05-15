@@ -1,12 +1,22 @@
 param(
     [int]$PlatformPort = 8016,
-    [int]$TdsPort = 3001
+    [int]$TdsPort = 3001,
+    [int]$GstPort = 5002,
+    [int]$TrackerPort = 5101
 )
 
 $ErrorActionPreference = "Stop"
 
 function Get-PidsByPort {
     param([int]$Port)
+    $connections = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPort -eq $Port }
+
+    if ($connections) {
+        return ($connections | Select-Object -ExpandProperty OwningProcess -Unique)
+    }
+
+    # Fallback for older environments where Get-NetTCPConnection is unavailable.
     $pids = @()
     $lines = netstat -ano -p tcp | Select-String "LISTENING"
     foreach ($line in $lines) {
@@ -81,16 +91,45 @@ function Stop-ByPort {
     }
 }
 
+function Wait-ForPortFree {
+    param(
+        [int]$Port,
+        [int]$TimeoutSeconds,
+        [string]$Label
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (@(Get-PidsByPort -Port $Port).Count -eq 0) {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+
+    throw "$Label port $Port is still in use after waiting $TimeoutSeconds seconds."
+}
+
 $repoRoot = $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot ".runtime"
 $platformPidFile = Join-Path $runtimeDir "platform_backend.pid"
 $tdsPidFile = Join-Path $runtimeDir "tds_backend.pid"
+$trackerPidFile = Join-Path $runtimeDir "tracker_backend.pid"
+$gstPidFile = Join-Path $runtimeDir "gst_backend.pid"
 
 Stop-ByPidFile -PidFile $tdsPidFile -Label "TDS backend"
+Stop-ByPidFile -PidFile $trackerPidFile -Label "Tracker backend"
+Stop-ByPidFile -PidFile $gstPidFile -Label "GST backend"
 Stop-ByPidFile -PidFile $platformPidFile -Label "Platform backend"
 
 # Safety fallback in case PID files were missing/stale.
 Stop-ByPort -Port $TdsPort -Label "TDS backend"
+Stop-ByPort -Port $GstPort -Label "GST backend"
+Stop-ByPort -Port $TrackerPort -Label "Tracker backend"
 Stop-ByPort -Port $PlatformPort -Label "Platform backend"
+
+Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Label "TDS backend"
+Wait-ForPortFree -Port $GstPort -TimeoutSeconds 10 -Label "GST backend"
+Wait-ForPortFree -Port $TrackerPort -TimeoutSeconds 10 -Label "Tracker backend"
+Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Label "Platform backend"
 
 Write-Host "Stop complete."

@@ -1,7 +1,8 @@
 from fastapi import APIRouter
 
 from app.api import auth, companies, external_connectors, master_admin, reports, sync_api
-from app.modules.compliance.api import tds_proxy
+from app.modules.compliance.api import tds_bridge, tds_proxy
+from app.modules.gst_portal.api import gst_proxy
 from app.modules.finance_reporting.api import (
     adjustments,
     analytics_api,
@@ -40,3 +41,5 @@ api_router.include_router(search_api.router)
 api_router.include_router(export_api.router)
 api_router.include_router(cost_centres.router)
 api_router.include_router(tds_proxy.router)
+api_router.include_router(tds_bridge.router)
+api_router.include_router(gst_proxy.router)

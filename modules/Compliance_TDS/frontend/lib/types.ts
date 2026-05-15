@@ -1,0 +1,197 @@
+export type TdsLanding = {
+  kpis: {
+    books_total: number;
+    calculated_total: number;
+    approved_total: number;
+    challan_remaining: number;
+    transactions: number;
+    flagged: number;
+    adjustments: number;
+  };
+  submodule_status: Record<string, string>;
+};
+
+export type TdsBootstrap = {
+  vendors: any[];
+  deductees: any[];
+  applicability: any[];
+  lower_deductions: any[];
+  exclusions: any[];
+  no_deductions: any[];
+  special_cases: any[];
+  transactions: any[];
+  challans: any[];
+  ledger_entries: any[];
+  adjustments: any[];
+};
+
+export type TdsApprovalRow = {
+  transaction_key: string;
+  pan: string;
+  section: string;
+  vendor: string;
+  books_tds: number;
+  applicable_tds: number;
+  default_reportable_value: number;
+  selected_reportable_value: number;
+  approval_level: string;
+  approval_status: string;
+  override_reason: string;
+  is_override: boolean;
+  approved: boolean;
+  locked: boolean;
+  approved_by: string;
+  approved_at: string;
+};
+
+export type TdsApprovalResponse = {
+  count: number;
+  rows: TdsApprovalRow[];
+  summary: {
+    pending_approvals: number;
+    approved_values: number;
+    manual_overrides: number;
+    locked_records: number;
+    total_reportable_tds: number;
+  };
+};
+
+export type TdsAdjustmentRecord = {
+  record_key: string;
+  quarter: string;
+  pan: string;
+  vendor: string;
+  section: string;
+  adjustment_amount: number;
+  reason: string;
+  remarks: string;
+  status: string;
+  adjustment_type: string;
+  created_by: string;
+  updated_by: string;
+  approved_by: string;
+  approved_at: string;
+  finalized_by: string;
+  finalized_at: string;
+  updated_at: string | null;
+  audit: Array<Record<string, unknown>>;
+};
+
+export type TdsAdjustmentSummary = {
+  total_debit_adjustment: number;
+  total_credit_adjustment: number;
+  net_adjustment: number;
+  balanced: boolean;
+  pending_adjustments: number;
+  quarter_summaries: Array<{
+    quarter: string;
+    net_adjustment: number;
+    balanced: boolean;
+  }>;
+};
+
+export type TdsAdjustmentRecordsResponse = {
+  count: number;
+  rows: TdsAdjustmentRecord[];
+  summary: TdsAdjustmentSummary;
+};
+
+export type TdsLedgerRecord = {
+  record_key: string;
+  sequence: number;
+  voucher_no: string;
+  voucher_date: string;
+  narration: string;
+  amount: number;
+  auto_classification: string;
+  classification: string;
+  manual_override: boolean;
+  override_reason: string;
+  override_by: string;
+  override_at: string;
+  pan: string;
+  vendor: string;
+  section: string;
+  matching_status: "matched" | "unmatched";
+  adjustment_status: "adjusted" | "none";
+  reconciliation_status: "reconciled" | "unreconciled";
+  balance_effect: number;
+};
+
+export type TdsLedgerSummary = {
+  count: number;
+  classification: Record<string, number>;
+  summary_cards: {
+    opening_balance: number;
+    total_deductions: number;
+    total_payments: number;
+    total_transfers: number;
+    total_adjustments: number;
+    closing_balance: number;
+    unreconciled_amount: number;
+  };
+  balance_summary: {
+    opening_balance: number;
+    deductions: number;
+    payments: number;
+    transfers: number;
+    adjustments: number;
+    closing_balance: number;
+    balance_mismatch: number;
+  };
+  unreconciled_entries: Array<{
+    record_key: string;
+    voucher_no: string;
+    difference: number;
+    amount: number;
+    expected_match_amount: number;
+  }>;
+  records: TdsLedgerRecord[];
+  adjustment_details: TdsLedgerRecord[];
+  validation_errors: Array<{ code: string; message: string; difference?: number }>;
+};
+
+export type TdsSystemValidationIssue = {
+  id: number;
+  validation_run_id: string;
+  module: string;
+  stage: string;
+  issue_type: string;
+  record_key: string;
+  pan: string;
+  vendor: string;
+  section: string;
+  status: string;
+  message: string;
+  details: Record<string, unknown>;
+  created_at: string | null;
+};
+
+export type TdsAuditLog = {
+  id: number;
+  event_type: string;
+  module: string;
+  actor: string;
+  entity_type: string;
+  entity_key: string;
+  status: string;
+  details: Record<string, unknown>;
+  before_values: Record<string, unknown>;
+  after_values: Record<string, unknown>;
+  created_at: string | null;
+};
+
+export type TdsSystemAlert = {
+  id: number;
+  alert_type: string;
+  source_module: string;
+  severity: string;
+  pan: string;
+  vendor: string;
+  section: string;
+  record_key: string;
+  status: string;
+  message: string;
+  metadata: Record<string, unknown>;
+  created_at: string | null;
+};

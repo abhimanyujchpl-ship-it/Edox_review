@@ -1,0 +1,20 @@
+{
+  "name": "gst-reconciliation-tool",
+  "version": "1.0.0",
+  "description": "GST Reconciliation Tool for Chartered Accountants",
+  "scripts": {
+    "install:all": "npm install && cd client && npm install && cd ../server && npm install",
+    "dev:client": "cd client && npm run dev",
+    "dev:server": "cd server && npm run dev",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "db:init": "cd server && npm run db:init",
+    "build": "cd client && npm run build",
+    "start": "cd server && npm start"
+  },
+  "dependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "keywords": ["gst", "reconciliation", "accounting", "finance", "india"],
+  "author": "",
+  "license": "MIT"
+}

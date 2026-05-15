@@ -3,6 +3,21 @@ import { useState, useEffect, useCallback } from 'react';
 import api from '../lib/api';
 import { useCompany } from '../contexts/CompanyContext';
 
+const FINANCIAL_SCOPE_BRANCH_KEY_PREFIX = 'financials_scope_branch';
+const FINANCIAL_SCOPE_GSTIN_KEY_PREFIX = 'financials_scope_gstin';
+const FINANCIAL_SCOPE_BOOK_KEY_PREFIX = 'financials_scope_book';
+export const FINANCIAL_SCOPE_CHANGED_EVENT = 'financial-scope-changed';
+
+function scopeStorageKey(prefix: string, companyId: number): string {
+  return `${prefix}:${companyId}`;
+}
+
+function parsePositiveInt(raw: string | null): number | null {
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 /* â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
 export interface FinancialPeriod {
@@ -20,6 +35,44 @@ export interface FinancialPeriod {
 }
 
 export type FinancialStandard = 'schedule_iii' | 'ind_as';
+export interface FinancialScopeFilters {
+  branch_id?: number | null;
+  entity_gstin_id?: number | null;
+  entity_book_id?: number | null;
+}
+
+export function readFinancialScope(companyId: number | null): FinancialScopeFilters {
+  if (!companyId) return {};
+  return {
+    branch_id: parsePositiveInt(localStorage.getItem(scopeStorageKey(FINANCIAL_SCOPE_BRANCH_KEY_PREFIX, companyId))),
+    entity_gstin_id: parsePositiveInt(localStorage.getItem(scopeStorageKey(FINANCIAL_SCOPE_GSTIN_KEY_PREFIX, companyId))),
+    entity_book_id: parsePositiveInt(localStorage.getItem(scopeStorageKey(FINANCIAL_SCOPE_BOOK_KEY_PREFIX, companyId))),
+  };
+}
+
+export function saveFinancialScope(companyId: number | null, scope: FinancialScopeFilters): void {
+  if (!companyId) return;
+  const mappings: Array<[string, number | null | undefined]> = [
+    [FINANCIAL_SCOPE_BRANCH_KEY_PREFIX, scope.branch_id],
+    [FINANCIAL_SCOPE_GSTIN_KEY_PREFIX, scope.entity_gstin_id],
+    [FINANCIAL_SCOPE_BOOK_KEY_PREFIX, scope.entity_book_id],
+  ];
+  for (const [prefix, value] of mappings) {
+    const key = scopeStorageKey(prefix, companyId);
+    if (value && value > 0) localStorage.setItem(key, String(value));
+    else localStorage.removeItem(key);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(FINANCIAL_SCOPE_CHANGED_EVENT, {
+        detail: {
+          companyId,
+          scope: readFinancialScope(companyId),
+        },
+      })
+    );
+  }
+}
 
 export interface LineItem {
   id: number;
@@ -394,13 +447,31 @@ export function usePeriods() {
     await fetchPeriods();
   };
 
-  const computePeriod = async (periodId: number, standard: FinancialStandard = 'schedule_iii') => {
-    const r = await api.post(`/financials/periods/${periodId}/compute`, null, { params: { standard } });
+  const computePeriod = async (
+    periodId: number,
+    standard: FinancialStandard = 'schedule_iii',
+    scope?: FinancialScopeFilters
+  ) => {
+    const effectiveScope = scope ?? readFinancialScope(selectedCompanyId);
+    const params: Record<string, unknown> = { standard };
+    if (effectiveScope?.branch_id) params.branch_id = effectiveScope.branch_id;
+    if (effectiveScope?.entity_gstin_id) params.entity_gstin_id = effectiveScope.entity_gstin_id;
+    if (effectiveScope?.entity_book_id) params.entity_book_id = effectiveScope.entity_book_id;
+    const r = await api.post(`/financials/periods/${periodId}/compute`, null, { params });
     return r.data as ComputeResult;
   };
 
-  const previewComputation = async (periodId: number, standard: FinancialStandard = 'schedule_iii') => {
-    const r = await api.get(`/financials/periods/${periodId}/preview`, { params: { standard } });
+  const previewComputation = async (
+    periodId: number,
+    standard: FinancialStandard = 'schedule_iii',
+    scope?: FinancialScopeFilters
+  ) => {
+    const effectiveScope = scope ?? readFinancialScope(selectedCompanyId);
+    const params: Record<string, unknown> = { standard };
+    if (effectiveScope?.branch_id) params.branch_id = effectiveScope.branch_id;
+    if (effectiveScope?.entity_gstin_id) params.entity_gstin_id = effectiveScope.entity_gstin_id;
+    if (effectiveScope?.entity_book_id) params.entity_book_id = effectiveScope.entity_book_id;
+    const r = await api.get(`/financials/periods/${periodId}/preview`, { params });
     return r.data as ComputePreview;
   };
 
@@ -664,19 +735,43 @@ export function useLedgerMapping(
 
 /* â”€â”€ Monthly Data hook â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-export function useMonthlyData(periodId: number | null, standard: FinancialStandard = 'schedule_iii') {
+export function useMonthlyData(
+  periodId: number | null,
+  standard: FinancialStandard = 'schedule_iii',
+  scope?: FinancialScopeFilters
+) {
+  const { selectedCompanyId } = useCompany();
   const [data, setData] = useState<MonthlyData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [scopeVersion, setScopeVersion] = useState(0);
+
+  useEffect(() => {
+    const onScopeChanged = (event: Event) => {
+      const customEvent = event as CustomEvent<{ companyId?: number }>;
+      const changedCompanyId = Number(customEvent.detail?.companyId || 0);
+      if (!selectedCompanyId || changedCompanyId !== selectedCompanyId) return;
+      setScopeVersion((prev) => prev + 1);
+    };
+    window.addEventListener(FINANCIAL_SCOPE_CHANGED_EVENT, onScopeChanged as EventListener);
+    return () => {
+      window.removeEventListener(FINANCIAL_SCOPE_CHANGED_EVENT, onScopeChanged as EventListener);
+    };
+  }, [selectedCompanyId]);
 
   const fetch = useCallback(async () => {
     if (!periodId) { setData(null); return; }
     setLoading(true);
     try {
-      const r = await api.get(`/financials/periods/${periodId}/monthly`, { params: { standard } });
+      const effectiveScope = scope ?? readFinancialScope(selectedCompanyId);
+      const params: Record<string, unknown> = { standard };
+      if (effectiveScope?.branch_id) params.branch_id = effectiveScope.branch_id;
+      if (effectiveScope?.entity_gstin_id) params.entity_gstin_id = effectiveScope.entity_gstin_id;
+      if (effectiveScope?.entity_book_id) params.entity_book_id = effectiveScope.entity_book_id;
+      const r = await api.get(`/financials/periods/${periodId}/monthly`, { params });
       setData(r.data);
     } catch { setData(null); }
     finally { setLoading(false); }
-  }, [periodId, standard]);
+  }, [periodId, standard, selectedCompanyId, scopeVersion, scope?.branch_id, scope?.entity_gstin_id, scope?.entity_book_id]);
 
   useEffect(() => { fetch(); }, [fetch]);
 

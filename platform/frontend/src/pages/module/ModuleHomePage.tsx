@@ -17,7 +17,7 @@ export default function ModuleHomePage() {
               <Grid3X3 className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900">EDOX SaaS</h1>
+              <h1 className="text-lg font-bold text-slate-900">Edox</h1>
               <p className="text-xs text-slate-500">Top-Level Modules</p>
             </div>
           </div>

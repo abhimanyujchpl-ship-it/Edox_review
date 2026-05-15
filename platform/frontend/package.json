@@ -1,5 +1,5 @@
 {
-  "name": "tally-stock-frontend",
+  "name": "edox-frontend",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -18,7 +18,8 @@
     "react-is": "^19.2.5",
     "react-router-dom": "^7.13.1",
     "recharts": "^3.8.1",
-    "tailwind-merge": "^3.5.0"
+    "tailwind-merge": "^3.5.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@rollup/rollup-win32-x64-msvc": "^4.60.2",

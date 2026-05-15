@@ -111,9 +111,21 @@ function AppRoutes() {
 
   return (
     <Routes>
-      <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
-      <Route path="/signup" element={user ? <Navigate to="/" replace /> : <SignupPage />} />
-      <Route path="/forgot-password" element={user ? <Navigate to="/" replace /> : <ForgotPasswordPage />} />
+      <Route path="/login" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <LoginPage />} />
+      <Route path="/signup" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <SignupPage />} />
+      <Route path="/forgot-password" element={user ? <Navigate to={user.has_license_access === false ? "/no-license" : "/"} replace /> : <ForgotPasswordPage />} />
+      <Route
+        path="/no-license"
+        element={
+          user?.has_license_access === false ? (
+            <ProtectedRoute allowWithoutLicense>
+              <NoLicenseAccessPage />
+            </ProtectedRoute>
+          ) : (
+            <Navigate to="/" replace />
+          )
+        }
+      />
       <Route
         path="/master-admin/login"
         element={
@@ -151,6 +163,19 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       />
+
+      <Route
+        path="/module/admin"
+        element={
+          <ProtectedRoute>
+            <AdminModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters/financial-years" replace />} />
+        <Route path="masters/financial-years" element={<AdminFinancialYearsPage />} />
+        <Route path="masters/license-access" element={<AdminLicenseAccessPage />} />
+      </Route>
 
       <Route
         path="/module/external-connectors"

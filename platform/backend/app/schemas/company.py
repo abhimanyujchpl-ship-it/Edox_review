@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Dict, List, Optional
 
 from pydantic import BaseModel
@@ -90,6 +90,7 @@ class CompanyCreate(BaseModel):
     enable_ewaybill: bool = True
     enable_stock: bool = True
     enable_cost_centre_extraction: bool = False
+    pan: Optional[str] = None
     gstin: Optional[str] = None
     branch_name: Optional[str] = None
     notes: Optional[str] = None
@@ -116,6 +117,7 @@ class CompanyUpdate(BaseModel):
     enable_ewaybill: Optional[bool] = None
     enable_stock: Optional[bool] = None
     enable_cost_centre_extraction: Optional[bool] = None
+    pan: Optional[str] = None
     gstin: Optional[str] = None
     branch_name: Optional[str] = None
     notes: Optional[str] = None
@@ -147,6 +149,7 @@ class CompanyOut(BaseModel):
     enable_ewaybill: bool
     enable_stock: bool
     enable_cost_centre_extraction: bool
+    pan: Optional[str] = None
     gstin: Optional[str] = None
     branch_name: Optional[str] = None
     notes: Optional[str] = None
@@ -211,3 +214,127 @@ class LedgerTaxMappingOut(BaseModel):
 
 class LedgerTaxMappingUpdate(BaseModel):
     mapping: Dict[str, str]
+
+
+class GstinCreate(BaseModel):
+    gstin: str
+    state_name: Optional[str] = None
+    registration_type: Optional[str] = None
+    is_active: bool = True
+
+
+class GstinUpdate(BaseModel):
+    state_name: Optional[str] = None
+    registration_type: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class GstinOut(BaseModel):
+    id: int
+    entity_id: int
+    gstin: str
+    pan: str
+    state_code: Optional[str] = None
+    state_name: Optional[str] = None
+    registration_type: Optional[str] = None
+    is_active: bool
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class BookCreate(BaseModel):
+    book_name: str
+    tally_company_name: Optional[str] = None
+    tally_host: str = "localhost"
+    tally_port: int = 9000
+    is_primary: bool = False
+    is_active: bool = True
+    notes: Optional[str] = None
+
+
+class BookUpdate(BaseModel):
+    book_name: Optional[str] = None
+    tally_company_name: Optional[str] = None
+    tally_host: Optional[str] = None
+    tally_port: Optional[int] = None
+    is_primary: Optional[bool] = None
+    is_active: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class BookOut(BaseModel):
+    id: int
+    entity_id: int
+    book_name: str
+    tally_company_name: Optional[str] = None
+    tally_host: str
+    tally_port: int
+    is_primary: bool
+    is_active: bool
+    notes: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class BranchGstinAssignIn(BaseModel):
+    branch_id: int
+    gstin_id: int
+    effective_from: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class BranchBookAssignIn(BaseModel):
+    branch_id: int
+    book_id: int
+    effective_from: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class BranchMappingsAssignIn(BaseModel):
+    branch_id: int
+    gstin_id: int
+    book_id: int
+    effective_from: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class BranchMappingOut(BaseModel):
+    id: int
+    entity_id: int
+    branch_id: int
+    branch_name: str
+    mapping_id: int
+    mapping_name: str
+    mapping_code: Optional[str] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    is_active: bool
+    notes: Optional[str] = None
+
+
+class BranchGstinViewOut(BaseModel):
+    branch_id: int
+    branch_name: str
+    gstin_id: Optional[int] = None
+    gstin: Optional[str] = None
+    state_name: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    is_active: bool = False
+
+
+class BranchBookViewOut(BaseModel):
+    branch_id: int
+    branch_name: str
+    book_id: Optional[int] = None
+    book_name: Optional[str] = None
+    tally_company_name: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    is_active: bool = False

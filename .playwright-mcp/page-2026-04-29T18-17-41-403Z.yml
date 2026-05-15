@@ -1,0 +1,100 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Masters" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e98]: Masters
+      - button "TDS" [ref=e99]:
+        - img [ref=e100]
+        - generic [ref=e103]: TDS
+      - button "GST" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: GST
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Compliance
+      - paragraph [ref=e118]: Masters
+    - navigation [ref=e119]:
+      - link "Master Data" [ref=e120] [cursor=pointer]:
+        - /url: /module/compliance/masters/overview
+        - generic "Master Data" [ref=e121]:
+          - img [ref=e122]
+          - generic [ref=e127]: Master Data
+      - link "Deductees" [ref=e128] [cursor=pointer]:
+        - /url: /module/compliance/masters/deductees
+        - generic "Deductees" [ref=e129]:
+          - img [ref=e130]
+          - generic [ref=e133]: Deductees
+  - generic [ref=e134]:
+    - banner [ref=e135]:
+      - generic [ref=e136]: Edox
+      - generic [ref=e137]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e138]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e140]:
+          - img [ref=e141]
+        - button "Profile" [ref=e145]:
+          - img [ref=e146]
+    - main [ref=e150]:
+      - generic [ref=e152]:
+        - generic [ref=e153]:
+          - heading "Master Data" [level=1] [ref=e154]
+          - paragraph [ref=e155]: Deductor profile and base master details for TDS processing.
+        - generic [ref=e156]:
+          - generic [ref=e157]:
+            - generic [ref=e158]:
+              - generic [ref=e159]: Deductor Type
+              - combobox [ref=e160]:
+                - option "Artificial Juridical person" [selected]
+                - option "Association of Person(AOP)"
+                - option "Body of Individuals"
+                - option "Central Govt"
+                - option "Company"
+                - option "Firm"
+                - option "Individual/HUF"
+                - option "State Govt"
+                - option "Trust"
+            - generic [ref=e161]:
+              - generic [ref=e162]: TAN
+              - textbox "ABCDE12345" [ref=e163]
+            - generic [ref=e164]:
+              - generic [ref=e165]: PAN
+              - textbox "ABCDE1234F" [ref=e166]
+            - generic [ref=e167]:
+              - generic [ref=e168]: GSTIN
+              - textbox "29ABCDE1234F1Z5" [ref=e169]
+            - generic [ref=e170]:
+              - generic [ref=e171]: Deductor Name
+              - textbox "Entity legal name" [ref=e172]
+            - generic [ref=e173]:
+              - generic [ref=e174]: Name As Per Department
+              - textbox [ref=e175]
+            - generic [ref=e176]:
+              - generic [ref=e177]: City
+              - textbox [ref=e178]
+            - generic [ref=e179]:
+              - generic [ref=e180]: State
+              - textbox [ref=e181]
+            - generic [ref=e182]:
+              - generic [ref=e183]: Pin Code
+              - textbox [ref=e184]
+            - generic [ref=e185]:
+              - generic [ref=e186]: Phone Number
+              - textbox [ref=e187]
+            - generic [ref=e188]:
+              - generic [ref=e189]: Email
+              - textbox [ref=e190]
+          - generic [ref=e191]:
+            - generic [ref=e192]: Address
+            - textbox "Registered address" [ref=e193]
+          - generic [ref=e194]:
+            - button "Save Master" [disabled] [ref=e195]
+            - button "Reset" [ref=e196]

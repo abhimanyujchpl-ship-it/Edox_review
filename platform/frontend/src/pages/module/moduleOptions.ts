@@ -1,4 +1,4 @@
-import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2 } from "lucide-react";
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog, ReceiptText } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -10,6 +10,13 @@ export type ModuleOption = {
 };
 
 export const MODULE_OPTIONS: ModuleOption[] = [
+  {
+    key: "admin",
+    label: "Admin",
+    to: "/module/admin",
+    icon: UserCog,
+    description: "User, masters, and license administration"
+  },
   {
     key: "external-connectors",
     label: "External Connectors",
@@ -29,7 +36,14 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     label: "Compliance",
     to: "/module/compliance",
     icon: ShieldCheck,
-    description: "GST and TDS workflows"
+    description: "Compliance and GST workflows"
+  },
+  {
+    key: "gst-portal",
+    label: "GST Portal",
+    to: "/module/gst-portal/workspace/companies-branches",
+    icon: ReceiptText,
+    description: "Direct access to GST portal workflows"
   },
   {
     key: "finance-reporting",
@@ -44,6 +58,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/books-closure",
     icon: FileCheck2,
     description: "Period close controls"
+  },
+  {
+    key: "tracker",
+    label: "Tracker",
+    to: "/module/tracker",
+    icon: ClipboardList,
+    description: "Masters and tracking workflows"
   },
   {
     key: "books",

@@ -1,0 +1,44 @@
+{
+  "name": "gst-reconciliation-server",
+  "version": "1.0.0",
+  "description": "GST Reconciliation Tool - Backend Server",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "db:init": "node scripts/initDb.js",
+    "db:optimize": "node scripts/advancedOptimization.js",
+    "db:indexes": "node scripts/createCriticalIndexes.js",
+    "worker": "node jobs/startWorker.js"
+  },
+  "dependencies": {
+    "axios": "^1.13.4",
+    "bcryptjs": "^2.4.3",
+    "bullmq": "^5.21.2",
+    "compression": "^1.7.4",
+    "cookie-parser": "^1.4.6",
+    "cors": "^2.8.5",
+    "csv-parser": "^3.2.0",
+    "dotenv": "^16.3.1",
+    "exceljs": "^4.4.0",
+    "express": "^4.18.2",
+    "express-session": "^1.17.3",
+    "express-validator": "^7.0.1",
+    "form-data": "^4.0.5",
+    "ioredis": "^5.4.1",
+    "jsonwebtoken": "^9.0.2",
+    "lru-cache": "^10.4.3",
+    "multer": "^2.0.2",
+    "nodemailer": "^6.9.7",
+    "passport": "^0.7.0",
+    "passport-google-oauth20": "^2.0.0",
+    "pdf2json": "^4.0.2",
+    "pg": "^8.11.3",
+    "react-window": "^2.2.6",
+    "react-window-infinite-loader": "^2.0.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
+  }
+}

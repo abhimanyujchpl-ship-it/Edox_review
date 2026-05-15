@@ -45,8 +45,9 @@ def _normalize(value: str | None) -> str:
     return re.sub(r"\s+", " ", (value or "").strip().lower())
 
 
-def _as_float(value: Decimal) -> float:
-    return float(value.quantize(Decimal("0.01")))
+def _as_float(value: Decimal, places: int = 2) -> float:
+    quant = Decimal("1").scaleb(-places) if places > 0 else Decimal("1")
+    return float(value.quantize(quant))
 
 
 def _parse_date(value: str | date | None) -> date:
@@ -114,13 +115,136 @@ def _is_stock_affecting_voucher(voucher_type: str | None) -> bool:
 def _line_direction_from_extra(extra: Any) -> str | None:
     if not isinstance(extra, dict):
         return None
+    source = _normalize(str(extra.get("source") or ""))
+    deemed = str(extra.get("is_deemed_positive") or extra.get("is_last_deemed_positive") or "").strip().lower()
+    # Backward-compatible: for ALL/standard inventory lists, trust deemed-positive
+    # over persisted direction so older misclassified sync rows are corrected.
+    if source in {
+        "allinventoryentries.list",
+        "inventoryentries.list",
+        "inventoryallocations.list",
+        "stockitemallocations.list",
+        "",
+    }:
+        if deemed in {"yes", "true", "1"}:
+            return "in"
+        if deemed in {"no", "false", "0"}:
+            return "out"
+
     raw = extra.get("direction")
     if not isinstance(raw, str):
-        return None
+        raw = ""
     direction = raw.strip().lower()
-    if direction in {"in", "out"}:
-        return direction
+    if direction in {"in", "dr", "debit"}:
+        return "in"
+    if direction == "out":
+        return "out"
+    if direction in {"cr", "credit"}:
+        return "out"
+    if direction in {"all", "standard", ""}:
+        if deemed in {"yes", "true", "1"}:
+            return "in"
+        if deemed in {"no", "false", "0"}:
+            return "out"
     return None
+
+
+def _value_only_direction(voucher_type: str | None, default_direction: str) -> str:
+    vt = _normalize(voucher_type)
+    # In Tally movement views, zero-qty debit-note lines act as inward-value
+    # adjustments (rate/value corrections), not outward stock movement.
+    if "debit note" in vt or "debitnote" in vt:
+        return "in"
+    return default_direction
+
+
+def _include_value_only_movement(voucher_type: str | None) -> bool:
+    vt = _normalize(voucher_type)
+    # Restrict value-only movement to correction vouchers; operational voucher
+    # types like journal/payment can carry non-stock monetary lines that must
+    # not affect stock movement totals.
+    is_debit_note = "debit note" in vt or "debitnote" in vt
+    is_discount_debit = "discount debitnote" in vt or "discount debit note" in vt
+
+    # For this reconciliation model, value-only adjustments align to the
+    # debit-note correction streams used in U-1/U-2/U-3, with discount
+    # debit-notes used in U-1/U-3.
+    if is_debit_note and not is_discount_debit:
+        return vt.startswith(("u-1", "u-2", "u-3"))
+    if is_discount_debit:
+        return vt.startswith(("u-1", "u-3"))
+    return False
+
+
+def _is_stock_journal_voucher(voucher_type: str | None) -> bool:
+    return "stock journal" in _normalize(voucher_type)
+
+
+def _is_ambiguous_inventory_source(source_tag: str | None) -> bool:
+    src = _normalize(source_tag)
+    return src in {"allinventoryentries.list", "inventoryentries.list", ""}
+
+
+def _net_same_voucher_item_godown_stock_journal_moves(movements: list["MovementRow"]) -> list["MovementRow"]:
+    """Net same-voucher stock-journal in/out for identical item+godown.
+
+    Some stock-journal vouchers contain both inward and outward rows for the
+    same stock item and same godown (reclassification/split adjustments). Tally
+    effectively treats the overlapping portion as non-movement for summary
+    totals. Netting that overlap here avoids inflating both inwards and
+    outwards.
+    """
+    if not movements:
+        return movements
+
+    by_key: dict[tuple[int, str, str], list[int]] = defaultdict(list)
+    for idx, movement in enumerate(movements):
+        if movement.voucher_id is None:
+            continue
+        if not _is_stock_journal_voucher(movement.voucher_type):
+            continue
+        by_key[(movement.voucher_id, _normalize(movement.item_name), _normalize(movement.godown))].append(idx)
+
+    if not by_key:
+        return movements
+
+    adjusted = list(movements)
+
+    for key_indices in by_key.values():
+        if not any(_is_ambiguous_inventory_source(adjusted[idx].source_tag) for idx in key_indices):
+            continue
+
+        in_indices = [idx for idx in key_indices if adjusted[idx].direction == "in" and adjusted[idx].qty > ZERO]
+        out_indices = [idx for idx in key_indices if adjusted[idx].direction == "out" and adjusted[idx].qty > ZERO]
+        if not in_indices or not out_indices:
+            continue
+
+        total_in = sum((adjusted[idx].qty for idx in in_indices), ZERO)
+        total_out = sum((adjusted[idx].qty for idx in out_indices), ZERO)
+        overlap = min(total_in, total_out)
+        if overlap <= ZERO:
+            continue
+
+        target_in = total_in - overlap
+        target_out = total_out - overlap
+
+        def _scale_side(indices: list[int], side_total: Decimal, side_target: Decimal) -> None:
+            if side_total <= ZERO:
+                return
+            if side_target <= ZERO:
+                for idx in indices:
+                    adjusted[idx].qty = ZERO
+                    adjusted[idx].value = ZERO
+                return
+            factor = side_target / side_total
+            for idx in indices:
+                adjusted[idx].qty *= factor
+                adjusted[idx].value *= factor
+
+        _scale_side(in_indices, total_in, target_in)
+        _scale_side(out_indices, total_out, target_out)
+
+    return [movement for movement in adjusted if movement.qty > ZERO]
 
 
 def _reversal_pair_role(voucher_type: str | None, direction: str) -> str | None:
@@ -187,23 +311,119 @@ def _reversal_pair_skip_indices(movements: list["MovementRow"]) -> set[int]:
             skip.add(in_q.popleft())
             skip.add(out_q.popleft())
 
-    # Remaining credit/debit note quantities are typically value/rate corrections
-    # that should not alter stock movement totals once strict reversals are netted.
-    for q in credit_in.values():
-        while q:
-            skip.add(q.popleft())
-    for q in debit_out.values():
-        while q:
-            skip.add(q.popleft())
-
     return skip
 
 
-def _net_reversal_pairs(movements: list["MovementRow"]) -> list["MovementRow"]:
-    skip = _reversal_pair_skip_indices(movements)
-    if not skip:
+def _reduce_movement_qty(movement: "MovementRow", reduction_qty: Decimal) -> Decimal:
+    if reduction_qty <= ZERO or movement.qty <= ZERO:
+        return ZERO
+    if reduction_qty >= movement.qty:
+        taken = movement.qty
+        movement.qty = ZERO
+        movement.value = ZERO
+        return taken
+    old_qty = movement.qty
+    new_qty = old_qty - reduction_qty
+    factor = new_qty / old_qty
+    movement.qty = new_qty
+    movement.value *= factor
+    return reduction_qty
+
+
+def _sort_out_targets_by_rate_desc(
+    movements: list["MovementRow"],
+    indices: list[int],
+) -> list[int]:
+    # Prefer consuming higher-value outward lots first while applying credit-note
+    # residual corrections. This better matches Tally movement-value netting.
+    return sorted(
+        indices,
+        key=lambda idx: _safe_rate(movements[idx].value, movements[idx].qty),
+        reverse=True,
+    )
+
+
+def _sort_out_targets_by_rate_desc_with_meta(
+    rows: list[tuple[int, "MovementRow", str | None, str]],
+    indices: list[int],
+) -> list[int]:
+    return sorted(
+        indices,
+        key=lambda idx: _safe_rate(rows[idx][1].value, rows[idx][1].qty),
+        reverse=True,
+    )
+
+
+def _net_residual_reversal_corrections(movements: list["MovementRow"]) -> list["MovementRow"]:
+    if not movements:
         return movements
-    return [movement for idx, movement in enumerate(movements) if idx not in skip]
+
+    adjusted = list(movements)
+    out_target_indices = [
+        idx
+        for idx, movement in enumerate(adjusted)
+        if movement.direction == "out"
+        and movement.qty > ZERO
+        and _reversal_pair_role(movement.voucher_type, movement.direction) != "debit_out"
+    ]
+    in_target_indices = [
+        idx
+        for idx, movement in enumerate(adjusted)
+        if movement.direction == "in"
+        and movement.qty > ZERO
+        and _reversal_pair_role(movement.voucher_type, movement.direction) != "credit_in"
+    ]
+    credit_indices = [
+        idx
+        for idx, movement in enumerate(adjusted)
+        if _reversal_pair_role(movement.voucher_type, movement.direction) == "credit_in" and movement.qty > ZERO
+    ]
+    debit_indices = [
+        idx
+        for idx, movement in enumerate(adjusted)
+        if _reversal_pair_role(movement.voucher_type, movement.direction) == "debit_out" and movement.qty > ZERO
+    ]
+
+    # Credit-note stock lines are treated as sales corrections first; consume the
+    # same quantity from residual outward lines of the same item key scope.
+    out_targets_by_rate = _sort_out_targets_by_rate_desc(adjusted, out_target_indices)
+    for corr_idx in credit_indices:
+        correction = adjusted[corr_idx]
+        remaining = correction.qty
+        for target_idx in out_targets_by_rate:
+            if remaining <= ZERO:
+                break
+            target = adjusted[target_idx]
+            if target.qty <= ZERO:
+                continue
+            remaining -= _reduce_movement_qty(target, min(remaining, target.qty))
+        correction.qty = ZERO
+        correction.value = ZERO
+
+    # Debit-note stock lines are treated as purchase corrections first; consume
+    # the same quantity from residual inward lines of the same item key scope.
+    for corr_idx in debit_indices:
+        correction = adjusted[corr_idx]
+        remaining = correction.qty
+        for target_idx in in_target_indices:
+            if remaining <= ZERO:
+                break
+            target = adjusted[target_idx]
+            if target.qty <= ZERO:
+                continue
+            remaining -= _reduce_movement_qty(target, min(remaining, target.qty))
+        correction.qty = ZERO
+        correction.value = ZERO
+
+    return [movement for movement in adjusted if movement.qty > ZERO]
+
+
+def _net_reversal_pairs(movements: list["MovementRow"]) -> list["MovementRow"]:
+    if not movements:
+        return movements
+    skip = _reversal_pair_skip_indices(movements)
+    filtered = [movement for idx, movement in enumerate(movements) if idx not in skip] if skip else list(movements)
+    return _net_residual_reversal_corrections(filtered)
 
 
 def _net_reversal_pairs_with_meta(
@@ -212,9 +432,123 @@ def _net_reversal_pairs_with_meta(
     if not rows:
         return rows
     skip = _reversal_pair_skip_indices([row[1] for row in rows])
-    if not skip:
+    filtered = [row for idx, row in enumerate(rows) if idx not in skip] if skip else list(rows)
+    return _net_residual_reversal_corrections_with_meta(filtered)
+
+
+def _net_residual_reversal_corrections_with_meta(
+    rows: list[tuple[int, "MovementRow", str | None, str]],
+) -> list[tuple[int, "MovementRow", str | None, str]]:
+    if not rows:
         return rows
-    return [row for idx, row in enumerate(rows) if idx not in skip]
+
+    adjusted = list(rows)
+    out_target_indices = [
+        idx
+        for idx, row in enumerate(adjusted)
+        if row[1].direction == "out"
+        and row[1].qty > ZERO
+        and _reversal_pair_role(row[1].voucher_type, row[1].direction) != "debit_out"
+    ]
+    in_target_indices = [
+        idx
+        for idx, row in enumerate(adjusted)
+        if row[1].direction == "in"
+        and row[1].qty > ZERO
+        and _reversal_pair_role(row[1].voucher_type, row[1].direction) != "credit_in"
+    ]
+    credit_indices = [
+        idx
+        for idx, row in enumerate(adjusted)
+        if _reversal_pair_role(row[1].voucher_type, row[1].direction) == "credit_in" and row[1].qty > ZERO
+    ]
+    debit_indices = [
+        idx
+        for idx, row in enumerate(adjusted)
+        if _reversal_pair_role(row[1].voucher_type, row[1].direction) == "debit_out" and row[1].qty > ZERO
+    ]
+
+    out_targets_by_rate = _sort_out_targets_by_rate_desc_with_meta(adjusted, out_target_indices)
+    for corr_idx in credit_indices:
+        correction = adjusted[corr_idx][1]
+        remaining = correction.qty
+        for target_idx in out_targets_by_rate:
+            if remaining <= ZERO:
+                break
+            target = adjusted[target_idx][1]
+            if target.qty <= ZERO:
+                continue
+            remaining -= _reduce_movement_qty(target, min(remaining, target.qty))
+        correction.qty = ZERO
+        correction.value = ZERO
+
+    for corr_idx in debit_indices:
+        correction = adjusted[corr_idx][1]
+        remaining = correction.qty
+        for target_idx in in_target_indices:
+            if remaining <= ZERO:
+                break
+            target = adjusted[target_idx][1]
+            if target.qty <= ZERO:
+                continue
+            remaining -= _reduce_movement_qty(target, min(remaining, target.qty))
+        correction.qty = ZERO
+        correction.value = ZERO
+
+    return [row for row in adjusted if row[1].qty > ZERO]
+
+
+def _net_same_voucher_item_godown_stock_journal_rows_with_meta(
+    rows: list[tuple[int, "MovementRow", str | None, str]],
+) -> list[tuple[int, "MovementRow", str | None, str]]:
+    if not rows:
+        return rows
+
+    adjusted = list(rows)
+    by_key: dict[tuple[int, str, str], list[int]] = defaultdict(list)
+    for idx, row in enumerate(adjusted):
+        movement = row[1]
+        if movement.voucher_id is None:
+            continue
+        if not _is_stock_journal_voucher(movement.voucher_type):
+            continue
+        by_key[(movement.voucher_id, _normalize(movement.item_name), _normalize(movement.godown))].append(idx)
+
+    for key_indices in by_key.values():
+        if not any(_is_ambiguous_inventory_source(adjusted[idx][1].source_tag) for idx in key_indices):
+            continue
+
+        in_indices = [idx for idx in key_indices if adjusted[idx][1].direction == "in" and adjusted[idx][1].qty > ZERO]
+        out_indices = [idx for idx in key_indices if adjusted[idx][1].direction == "out" and adjusted[idx][1].qty > ZERO]
+        if not in_indices or not out_indices:
+            continue
+
+        total_in = sum((adjusted[idx][1].qty for idx in in_indices), ZERO)
+        total_out = sum((adjusted[idx][1].qty for idx in out_indices), ZERO)
+        overlap = min(total_in, total_out)
+        if overlap <= ZERO:
+            continue
+
+        target_in = total_in - overlap
+        target_out = total_out - overlap
+
+        def _scale_side(indices: list[int], side_total: Decimal, side_target: Decimal) -> None:
+            if side_total <= ZERO:
+                return
+            if side_target <= ZERO:
+                for idx in indices:
+                    adjusted[idx][1].qty = ZERO
+                    adjusted[idx][1].value = ZERO
+                return
+            factor = side_target / side_total
+            for idx in indices:
+                adjusted[idx][1].qty *= factor
+                adjusted[idx][1].value *= factor
+
+        _scale_side(in_indices, total_in, target_in)
+        _scale_side(out_indices, total_out, target_out)
+
+    return [row for row in adjusted if row[1].qty > ZERO]
 
 
 def _items_with_nonzero_amount_movement(
@@ -291,10 +625,12 @@ def _godown_opening_map_from_extra(extra: Any) -> dict[str, tuple[str, Decimal, 
 
 @dataclass
 class MovementRow:
+    voucher_id: int | None
     voucher_date: date
     item_name: str
     godown: str
     voucher_type: str
+    source_tag: str | None
     qty: Decimal
     value: Decimal
     direction: str
@@ -428,9 +764,9 @@ def _apply_movement(
 
     state.qty -= qty
     state.value -= cogs
-    if abs(state.qty) <= Decimal("0.0010"):
-        # When quantity is fully exhausted, avoid carrying tiny valuation residue
-        # from cumulative rounding; Tally presents nil stock as zero value.
+    if abs(state.qty) <= Decimal("0.0000001"):
+        # Only collapse microscopic floating residue; using a larger tolerance
+        # distorts aggregate quantity reconciliation over many items.
         state.qty = ZERO
         state.value = ZERO
         state.layers.clear()
@@ -583,6 +919,7 @@ def compute_stock_reconciliation(
 
     inv_rows = (
         db.query(
+            VoucherHeader.id,
             VoucherHeader.voucher_date,
             VoucherHeader.voucher_type,
             VoucherInventoryLine.item_name,
@@ -602,8 +939,9 @@ def compute_stock_reconciliation(
     )
 
     grouped_all: dict[tuple[str, str], list[MovementRow]] = defaultdict(list)
+    grouped_value_only: dict[tuple[str, str], list[MovementRow]] = defaultdict(list)
 
-    for voucher_date, voucher_type, item_name, row_godown, unit, quantity, amount, line_extra in inv_rows:
+    for voucher_id, voucher_date, voucher_type, item_name, row_godown, unit, quantity, amount, line_extra in inv_rows:
         if not _is_stock_affecting_voucher(voucher_type):
             continue
         if not item_name:
@@ -617,11 +955,16 @@ def compute_stock_reconciliation(
             continue
 
         qty = _to_decimal(quantity)
-        if qty == ZERO:
+        amt = _to_decimal(amount)
+        if qty == ZERO and amt == ZERO:
+            continue
+        if qty == ZERO and not _include_value_only_movement(voucher_type):
             continue
 
-        amt = _to_decimal(amount)
-        direction = _line_direction_from_extra(line_extra) or _classify_direction(voucher_type, qty, amt)
+        extra_direction = _line_direction_from_extra(line_extra)
+        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        if qty == ZERO:
+            direction = _value_only_direction(voucher_type, direction)
         key = (_normalize(item_name), godown_norm if godown_filter_norm else "all")
         key_display.setdefault(
             key,
@@ -633,19 +976,24 @@ def compute_stock_reconciliation(
         )
 
         movement = MovementRow(
+            voucher_id=voucher_id,
             voucher_date=voucher_date,
             item_name=item_name,
             godown=godown_name,
             voucher_type=voucher_type or "",
+            source_tag=(line_extra.get("source") if isinstance(line_extra, dict) else None),
             qty=abs(qty),
-            value=abs(amt),
+            value=(amt if qty == ZERO else abs(amt)),
             direction=direction,
         )
-        grouped_all[key].append(movement)
+        if qty == ZERO:
+            grouped_value_only[key].append(movement)
+        else:
+            grouped_all[key].append(movement)
 
     rows: list[RecoRow] = []
 
-    all_keys = set(key_display.keys()) | set(grouped_all.keys())
+    all_keys = set(key_display.keys()) | set(grouped_all.keys()) | set(grouped_value_only.keys())
 
     for key in sorted(all_keys, key=lambda k: (key_display.get(k, {}).get("item_name") or "", key_display.get(k, {}).get("godown") or "")):
         display = key_display.get(key, {"item_name": key[0], "godown": key[1], "unit": None})
@@ -654,8 +1002,12 @@ def compute_stock_reconciliation(
         state = _init_state(opening_qty, opening_value, start_date - timedelta(days=1))
 
         all_movements = _net_reversal_pairs(grouped_all.get(key, []))
+        all_movements = _net_same_voucher_item_godown_stock_journal_moves(all_movements)
+        value_only_movements = grouped_value_only.get(key, [])
         pre_movements = [movement for movement in all_movements if movement.voucher_date < start_date]
         period_movements = [movement for movement in all_movements if movement.voucher_date >= start_date]
+        pre_value_only = [movement for movement in value_only_movements if movement.voucher_date < start_date]
+        period_value_only = [movement for movement in value_only_movements if movement.voucher_date >= start_date]
 
         if apply_pre_period_rollforward:
             for movement in pre_movements:
@@ -677,10 +1029,15 @@ def compute_stock_reconciliation(
                 period_inwards_for_fifo.append((movement.qty, movement.value))
             else:
                 row.outward_qty += movement.qty
+                row.outward_value += movement.value
 
-            cogs = _apply_movement(state, movement, method)
-            if movement.direction == "out" and method != "fifo":
-                row.outward_value += cogs
+            _apply_movement(state, movement, method)
+
+        for movement in period_value_only:
+            if movement.direction == "in":
+                row.inward_value += movement.value
+            else:
+                row.outward_value += movement.value
 
         if method == "fifo":
             row.closing_qty = row.opening_qty + row.inward_qty - row.outward_qty
@@ -690,7 +1047,6 @@ def compute_stock_reconciliation(
                 period_inwards_for_fifo,
                 row.outward_qty,
             )
-            row.outward_value = row.opening_value + row.inward_value - row.closing_value
         else:
             row.closing_qty = state.qty
             row.closing_value = state.value
@@ -709,13 +1065,13 @@ def compute_stock_reconciliation(
             rows.append(row)
 
     total = {
-        "opening_qty": _as_float(sum((r.opening_qty for r in rows), ZERO)),
+        "opening_qty": _as_float(sum((r.opening_qty for r in rows), ZERO), 3),
         "opening_value": _as_float(sum((r.opening_value for r in rows), ZERO)),
-        "inward_qty": _as_float(sum((r.inward_qty for r in rows), ZERO)),
+        "inward_qty": _as_float(sum((r.inward_qty for r in rows), ZERO), 3),
         "inward_value": _as_float(sum((r.inward_value for r in rows), ZERO)),
-        "outward_qty": _as_float(sum((r.outward_qty for r in rows), ZERO)),
+        "outward_qty": _as_float(sum((r.outward_qty for r in rows), ZERO), 3),
         "outward_value": _as_float(sum((r.outward_value for r in rows), ZERO)),
-        "closing_qty": _as_float(sum((r.closing_qty for r in rows), ZERO)),
+        "closing_qty": _as_float(sum((r.closing_qty for r in rows), ZERO), 3),
         "closing_value": _as_float(sum((r.closing_value for r in rows), ZERO)),
     }
 
@@ -745,16 +1101,16 @@ def compute_stock_reconciliation(
                 "item_name": r.item_name,
                 "godown": r.godown,
                 "unit": r.unit,
-                "opening_qty": _as_float(r.opening_qty),
+                "opening_qty": _as_float(r.opening_qty, 3),
                 "opening_rate": _as_float(r.opening_rate),
                 "opening_value": _as_float(r.opening_value),
-                "inward_qty": _as_float(r.inward_qty),
+                "inward_qty": _as_float(r.inward_qty, 3),
                 "inward_rate": _as_float(r.inward_rate),
                 "inward_value": _as_float(r.inward_value),
-                "outward_qty": _as_float(r.outward_qty),
+                "outward_qty": _as_float(r.outward_qty, 3),
                 "outward_rate": _as_float(r.outward_rate),
                 "outward_value": _as_float(r.outward_value),
-                "closing_qty": _as_float(r.closing_qty),
+                "closing_qty": _as_float(r.closing_qty, 3),
                 "closing_rate": _as_float(r.closing_rate),
                 "closing_value": _as_float(r.closing_value),
             }
@@ -850,6 +1206,7 @@ def stock_reconciliation_drilldown(
     )
 
     all_rows: list[tuple[int, MovementRow, str | None, str]] = []
+    value_only_rows: list[tuple[int, MovementRow, str | None, str]] = []
 
     for voucher_id, voucher_date, voucher_type, voucher_number, party_name, narration, row_item_name, row_godown, quantity, amount, line_extra in inv_rows:
         if not _is_stock_affecting_voucher(voucher_type):
@@ -862,25 +1219,39 @@ def stock_reconciliation_drilldown(
             continue
 
         qty = _to_decimal(quantity)
-        if qty == ZERO:
-            continue
         amt = _to_decimal(amount)
-        direction = _line_direction_from_extra(line_extra) or _classify_direction(voucher_type, qty, amt)
+        if qty == ZERO and amt == ZERO:
+            continue
+        if qty == ZERO and not _include_value_only_movement(voucher_type):
+            continue
+        extra_direction = _line_direction_from_extra(line_extra)
+        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        if qty == ZERO:
+            direction = _value_only_direction(voucher_type, direction)
         movement = MovementRow(
+            voucher_id=voucher_id,
             voucher_date=voucher_date,
             item_name=row_item_name,
             godown=godown_name,
             voucher_type=voucher_type or "",
+            source_tag=(line_extra.get("source") if isinstance(line_extra, dict) else None),
             qty=abs(qty),
-            value=abs(amt),
+            value=(amt if qty == ZERO else abs(amt)),
             direction=direction,
         )
         particulars = (str(party_name or "").strip() or str(narration or "").strip() or row_item_name)
-        all_rows.append((voucher_id, movement, voucher_number, particulars))
+        row_tuple = (voucher_id, movement, voucher_number, particulars)
+        if qty == ZERO:
+            value_only_rows.append(row_tuple)
+        else:
+            all_rows.append(row_tuple)
 
     all_rows = _net_reversal_pairs_with_meta(all_rows)
+    all_rows = _net_same_voucher_item_godown_stock_journal_rows_with_meta(all_rows)
     pre_rows = [row for row in all_rows if row[1].voucher_date < start_date]
     period_rows = [row for row in all_rows if row[1].voucher_date >= start_date]
+    pre_value_rows = [row for row in value_only_rows if row[1].voucher_date < start_date]
+    period_value_rows = [row for row in value_only_rows if row[1].voucher_date >= start_date]
 
     state = _init_state(opening_qty, opening_value, start_date - timedelta(days=1))
     if apply_pre_period_rollforward:
@@ -890,12 +1261,17 @@ def stock_reconciliation_drilldown(
     opening_value_at_from = state.value
 
     lines: list[dict[str, Any]] = []
-    for voucher_id, movement, voucher_number, particulars in period_rows:
+    period_rows_all = period_rows + period_value_rows
+    period_rows_all.sort(key=lambda row: (row[1].voucher_date, row[0] or 0))
+    for voucher_id, movement, voucher_number, particulars in period_rows_all:
         qty = movement.qty
         input_value = movement.value
         input_rate = _safe_rate(input_value, qty)
         cogs = _apply_movement(state, movement, method)
-        eff_value = input_value if movement.direction == "in" else cogs
+        if qty <= ZERO:
+            eff_value = input_value
+        else:
+            eff_value = input_value if movement.direction == "in" else cogs
         eff_rate = _safe_rate(eff_value, qty)
         lines.append(
             {
@@ -906,12 +1282,12 @@ def stock_reconciliation_drilldown(
                 "particulars": particulars,
                 "godown": movement.godown if godown_filter_norm else "All Godowns",
                 "direction": movement.direction,
-                "qty": _as_float(qty),
+                "qty": _as_float(qty, 3),
                 "input_rate": _as_float(input_rate),
                 "input_value": _as_float(input_value),
                 "effective_rate": _as_float(eff_rate),
                 "effective_value": _as_float(eff_value),
-                "running_qty": _as_float(state.qty),
+                "running_qty": _as_float(state.qty, 3),
                 "running_value": _as_float(state.value),
                 "running_rate": _as_float(_safe_rate(state.value, state.qty)),
             }
@@ -924,9 +1300,9 @@ def stock_reconciliation_drilldown(
             "godown": godown or "All Godowns",
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
-            "opening_qty": _as_float(opening_qty_at_from),
+            "opening_qty": _as_float(opening_qty_at_from, 3),
             "opening_value": _as_float(opening_value_at_from),
-            "closing_qty": _as_float(state.qty),
+            "closing_qty": _as_float(state.qty, 3),
             "closing_value": _as_float(state.value),
             "closing_rate": _as_float(_safe_rate(state.value, state.qty)),
             "note": "effective_* is valuation-method amount/rate (for outward lines this can differ from input amount).",

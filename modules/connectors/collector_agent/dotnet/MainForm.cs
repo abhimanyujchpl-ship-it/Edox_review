@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Text;
 
 namespace TallyCollector;
 
@@ -14,6 +15,7 @@ internal sealed class MainForm : Form
     private readonly Label _heartbeatValue = new();
     private readonly RichTextBox _logs = new();
     private readonly NotifyIcon _trayIcon = new();
+    private int _renderedLogCount;
 
     public MainForm(CollectorService service)
     {
@@ -28,6 +30,7 @@ internal sealed class MainForm : Form
 
         FormClosing += OnFormClosing;
         Resize += OnResize;
+        Shown += OnShown;
 
         var root = new TableLayoutPanel
         {
@@ -52,6 +55,13 @@ internal sealed class MainForm : Form
         _trayIcon.Icon = SystemIcons.Application;
         _trayIcon.Visible = true;
         _trayIcon.DoubleClick += (_, _) => ShowFromTray();
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                ShowFromTray();
+            }
+        };
         _trayIcon.ContextMenuStrip = BuildTrayMenu();
 
         RefreshView();
@@ -271,9 +281,37 @@ internal sealed class MainForm : Form
         _heartbeatValue.Text = state.LastHeartbeat ?? "-";
 
         var lines = _service.GetLogs();
-        _logs.Lines = lines.ToArray();
-        _logs.SelectionStart = _logs.TextLength;
-        _logs.ScrollToCaret();
+        if (lines.Count < _renderedLogCount)
+        {
+            _logs.Clear();
+            _renderedLogCount = 0;
+        }
+
+        if (lines.Count > _renderedLogCount)
+        {
+            var builder = new StringBuilder();
+            for (var i = _renderedLogCount; i < lines.Count; i++)
+            {
+                if (builder.Length > 0)
+                {
+                    builder.AppendLine();
+                }
+                builder.Append(lines[i]);
+            }
+
+            if (builder.Length > 0)
+            {
+                if (_logs.TextLength > 0)
+                {
+                    _logs.AppendText(Environment.NewLine);
+                }
+                _logs.AppendText(builder.ToString());
+                _logs.SelectionStart = _logs.TextLength;
+                _logs.ScrollToCaret();
+            }
+
+            _renderedLogCount = lines.Count;
+        }
     }
 
     private void OnResize(object? sender, EventArgs e)
@@ -282,6 +320,14 @@ internal sealed class MainForm : Form
         {
             HideToTray();
         }
+    }
+
+    private void OnShown(object? sender, EventArgs e)
+    {
+        // Ensure first launch opens foreground window instead of appearing only in tray.
+        WindowState = FormWindowState.Normal;
+        ShowInTaskbar = true;
+        Activate();
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)

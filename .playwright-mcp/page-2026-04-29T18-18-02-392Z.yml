@@ -1,0 +1,190 @@
+- generic [ref=e86]:
+  - complementary [ref=e87]:
+    - button "Switch to Hover Expand" [ref=e89]:
+      - img [ref=e90]
+    - navigation [ref=e91]:
+      - button "Masters" [ref=e92]:
+        - img [ref=e93]
+        - generic [ref=e98]: Masters
+      - button "TDS" [ref=e99]:
+        - img [ref=e100]
+        - generic [ref=e103]: TDS
+      - button "GST" [ref=e104]:
+        - img [ref=e105]
+        - generic [ref=e107]: GST
+    - button "Sign Out" [ref=e109]:
+      - img [ref=e110]
+      - generic [ref=e113]: Sign Out
+  - complementary [ref=e114]:
+    - generic [ref=e116]:
+      - paragraph [ref=e117]: Compliance
+      - paragraph [ref=e118]: GST
+    - navigation [ref=e119]:
+      - link "Dashboard" [ref=e197] [cursor=pointer]:
+        - /url: /module/compliance/gst/dashboard
+        - generic "Dashboard" [ref=e198]:
+          - img [ref=e199]
+          - generic [ref=e204]: Dashboard
+      - link "Clients" [ref=e205] [cursor=pointer]:
+        - /url: /module/compliance/gst/clients
+        - generic "Clients" [ref=e206]:
+          - img [ref=e207]
+          - generic [ref=e212]: Clients
+      - link "GSTR-1" [ref=e213] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr1
+        - generic "GSTR-1" [ref=e214]:
+          - img [ref=e215]
+          - generic [ref=e218]: GSTR-1
+      - link "GSTR-2B" [ref=e219] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr2b
+        - generic "GSTR-2B" [ref=e220]:
+          - img [ref=e221]
+          - generic [ref=e224]: GSTR-2B
+      - link "GSTR-3B" [ref=e225] [cursor=pointer]:
+        - /url: /module/compliance/gst/gstr3b
+        - generic "GSTR-3B" [ref=e226]:
+          - img [ref=e227]
+          - generic [ref=e230]: GSTR-3B
+      - link "E-Invoice" [ref=e231] [cursor=pointer]:
+        - /url: /module/compliance/gst/einvoice
+        - generic "E-Invoice" [ref=e232]:
+          - img [ref=e233]
+          - generic [ref=e236]: E-Invoice
+      - link "Books Sales" [ref=e237] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-sales
+        - generic "Books Sales" [ref=e238]:
+          - img [ref=e239]
+          - generic [ref=e241]: Books Sales
+      - link "Books Purchases" [ref=e242] [cursor=pointer]:
+        - /url: /module/compliance/gst/books-purchases
+        - generic "Books Purchases" [ref=e243]:
+          - img [ref=e244]
+          - generic [ref=e246]: Books Purchases
+      - link "Reconciliation" [active] [ref=e247] [cursor=pointer]:
+        - /url: /module/compliance/gst/reconciliation
+        - generic "Reconciliation" [ref=e248]:
+          - img [ref=e249]
+          - generic [ref=e252]: Reconciliation
+      - link "Reports" [ref=e253] [cursor=pointer]:
+        - /url: /module/compliance/gst/reports
+        - generic "Reports" [ref=e254]:
+          - img [ref=e255]
+          - generic [ref=e257]: Reports
+      - link "Tagging" [ref=e258] [cursor=pointer]:
+        - /url: /module/compliance/gst/tagging
+        - generic "Tagging" [ref=e259]:
+          - img [ref=e260]
+          - generic [ref=e266]: Tagging
+      - link "Uploads" [ref=e267] [cursor=pointer]:
+        - /url: /module/compliance/gst/uploads
+        - generic "Uploads" [ref=e268]:
+          - img [ref=e269]
+          - generic [ref=e272]: Uploads
+      - link "Ledgers" [ref=e273] [cursor=pointer]:
+        - /url: /module/compliance/gst/ledgers
+        - generic "Ledgers" [ref=e274]:
+          - img [ref=e275]
+          - generic [ref=e277]: Ledgers
+      - link "Settings" [ref=e278] [cursor=pointer]:
+        - /url: /module/compliance/gst/settings
+        - generic "Settings" [ref=e279]:
+          - img [ref=e280]
+          - generic [ref=e283]: Settings
+  - generic [ref=e134]:
+    - banner [ref=e135]:
+      - generic [ref=e136]: Edox
+      - generic [ref=e137]:
+        - combobox "Metalco Extrusions Global LLP - (2025-27)" [ref=e138]:
+          - option "testing"
+          - option "Metalco Extrusions Global LLP - (2025-27)" [selected]
+          - option "Testing M Branches"
+          - option "Allozen Pharma Private Limited"
+        - button "Top-Level Modules" [ref=e140]:
+          - img [ref=e141]
+        - button "Profile" [ref=e145]:
+          - img [ref=e146]
+    - main [ref=e150]:
+      - generic [ref=e1032]:
+        - generic [ref=e1033]:
+          - generic [ref=e1034]:
+            - generic [ref=e1035]:
+              - heading "GST Reconciliation" [level=1] [ref=e1036]
+              - paragraph [ref=e1037]: Compare returns and books with live sidecar APIs.
+            - button "Refresh Context" [ref=e1038]
+          - generic [ref=e1039]:
+            - generic [ref=e1040]:
+              - paragraph [ref=e1041]: Workspace
+              - paragraph [ref=e1042]: Default License
+            - generic [ref=e1043]:
+              - paragraph [ref=e1044]: Client
+              - paragraph [ref=e1045]: Metalco Extrusions Global LLP - (2025-27)
+            - generic [ref=e1046]:
+              - paragraph [ref=e1047]: Workspace ID
+              - paragraph [ref=e1048]: "1"
+            - generic [ref=e1049]:
+              - paragraph [ref=e1050]: Client ID
+              - paragraph [ref=e1051]: "4"
+          - generic [ref=e1052]:
+            - generic [ref=e1053]:
+              - button "Sales vs GSTR-1 (0)" [ref=e1054]
+              - button "E-Invoice vs Sales (0)" [ref=e1055]
+              - button "ITC vs GSTR-2B (0)" [ref=e1056]
+              - button "GSTR-3B Control (0)" [ref=e1057]
+            - generic [ref=e1058]:
+              - generic [ref=e1059]:
+                - generic [ref=e1060]: Financial Year
+                - combobox [ref=e1061]:
+                  - option "Select FY"
+                  - option "FY 2024-25 (Active)" [selected]
+              - generic [ref=e1062]:
+                - generic [ref=e1063]: Return Period (MMYYYY)
+                - textbox "042026" [ref=e1064]
+              - generic [ref=e1065]:
+                - generic [ref=e1066]: Start Date
+                - textbox [ref=e1067]
+              - generic [ref=e1068]:
+                - generic [ref=e1069]: End Date
+                - textbox [ref=e1070]
+              - button "Refresh Data" [ref=e1071]
+        - generic [ref=e1072]:
+          - generic [ref=e1074]:
+            - heading "Summary" [level=2] [ref=e1075]
+            - paragraph [ref=e1076]: Computed reconciliation status
+          - generic [ref=e1078]:
+            - generic [ref=e1079]:
+              - paragraph [ref=e1080]: Total Gstr1
+              - paragraph [ref=e1081]: "0"
+            - generic [ref=e1082]:
+              - paragraph [ref=e1083]: Total Books
+              - paragraph [ref=e1084]: "0"
+            - generic [ref=e1085]:
+              - paragraph [ref=e1086]: Matched
+              - paragraph [ref=e1087]: "0"
+            - generic [ref=e1088]:
+              - paragraph [ref=e1089]: Mismatched
+              - paragraph [ref=e1090]: "0"
+            - generic [ref=e1091]:
+              - paragraph [ref=e1092]: Missing In Gstr1
+              - paragraph [ref=e1093]: "0"
+            - generic [ref=e1094]:
+              - paragraph [ref=e1095]: Missing In Books
+              - paragraph [ref=e1096]: "0"
+            - generic [ref=e1097]:
+              - paragraph [ref=e1098]: Gstr1Taxable Value
+              - paragraph [ref=e1099]: "0"
+            - generic [ref=e1100]:
+              - paragraph [ref=e1101]: Books Taxable Value
+              - paragraph [ref=e1102]: "0"
+            - generic [ref=e1103]:
+              - paragraph [ref=e1104]: Gstr1Total Tax
+              - paragraph [ref=e1105]: "0"
+            - generic [ref=e1106]:
+              - paragraph [ref=e1107]: Books Total Tax
+              - paragraph [ref=e1108]: "0"
+        - generic [ref=e1109]:
+          - generic [ref=e1111]:
+            - heading "Reconciliation Details" [level=2] [ref=e1112]
+            - paragraph [ref=e1113]: Matched/mismatched and exception buckets
+          - generic [ref=e1115]:
+            - button "Matched (0)" [ref=e1117]
+            - paragraph [ref=e1118]: No reconciliation rows found for selected filters.

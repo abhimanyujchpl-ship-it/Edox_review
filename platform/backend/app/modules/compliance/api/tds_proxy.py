@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
 from app.models.tenancy import WorkspaceLicense
@@ -46,7 +47,8 @@ def _parse_positive_int(raw: str | None) -> int | None:
     return value if value > 0 else None
 
 
-def _resolve_scope(db: Session, request: Request) -> Tuple[Company, WorkspaceLicense]:
+def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> Tuple[Company, WorkspaceLicense]:
+    workspace = resolve_user_workspace(db=db, user_id=user.id, request=request)
     company_id = (
         _parse_positive_int(request.query_params.get("company_id"))
         or _parse_positive_int(request.headers.get("x-company-id"))
@@ -58,19 +60,16 @@ def _resolve_scope(db: Session, request: Request) -> Tuple[Company, WorkspaceLic
             detail="Select an entity first. Missing company_id.",
         )
 
-    company = db.query(Company).filter(Company.id == company_id).first()
+    company = (
+        db.query(Company)
+        .filter(Company.id == company_id)
+        .filter(Company.workspace_id == workspace.id)
+        .first()
+    )
     if not company:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found")
-
-    workspace = None
-    if company.workspace_id:
-        workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == company.workspace_id).first()
-    if workspace is None:
-        workspace = db.query(WorkspaceLicense).order_by(WorkspaceLicense.id.asc()).first()
-    if workspace is None:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="No license configured in platform database.",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Entity not found in selected license",
         )
 
     return company, workspace
@@ -138,7 +137,7 @@ async def _forward_request(
     user: LocalAuthUser,
 ) -> Response:
     settings = get_settings()
-    company, workspace = _resolve_scope(db, request)
+    company, workspace = _resolve_scope(db, request, user)
     headers = _build_forward_headers(request, user, company, workspace)
     params = _filter_query_params(request)
     body = await request.body()

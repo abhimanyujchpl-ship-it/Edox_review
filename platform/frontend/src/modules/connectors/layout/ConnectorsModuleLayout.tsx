@@ -39,12 +39,15 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
 ];
 
 export default function ConnectorsModuleLayout() {
+  const connectorsIcon =
+    MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
+
   return (
     <ModuleShell
-      appTitle="EDOX SaaS"
+      appTitle="Edox"
       appSubtitle="Connectors"
       moduleLabel="Connectors"
-      appIcon={MODULE_OPTIONS[0].icon}
+      appIcon={connectorsIcon}
       primaryItems={PRIMARY_ITEMS}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
