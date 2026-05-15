@@ -30,7 +30,20 @@ foreach ($listenerPid in $listeningPids) {
 
 $vite = Join-Path $PSScriptRoot "node_modules\.bin\vite.cmd"
 if (-not (Test-Path $vite)) {
-  throw "Vite executable not found at $vite"
+  Write-Host "Vite executable missing. Installing frontend dependencies with npm.cmd install..."
+  Push-Location $PSScriptRoot
+  try {
+    & npm.cmd install
+    if ($LASTEXITCODE -ne 0) {
+      throw "npm.cmd install failed with exit code $LASTEXITCODE"
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
+if (-not (Test-Path $vite)) {
+  throw "Vite executable not found at $vite after dependency install."
 }
 
 Write-Host "Starting frontend on http://127.0.0.1:$port ..."

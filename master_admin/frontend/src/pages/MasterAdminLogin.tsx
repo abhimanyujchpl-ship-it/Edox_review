@@ -18,7 +18,13 @@ export function MasterAdminLogin() {
     setLoading(true);
     setError("");
     try {
-      const { data } = await api.post("/master-admin/auth/login", { identifier, password });
+      const normalizedIdentifier = identifier.trim();
+      if (!normalizedIdentifier) {
+        setError("Email or username is required");
+        setLoading(false);
+        return;
+      }
+      const { data } = await api.post("/master-admin/auth/login", { identifier: normalizedIdentifier, password });
       setToken(data.access_token);
       navigate("/master-admin/dashboard");
     } catch (err: any) {

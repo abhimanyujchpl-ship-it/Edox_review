@@ -1,6 +1,9 @@
 import axios from "axios";
 
-const API_BASE = import.meta.env.VITE_MASTER_ADMIN_API_BASE || "http://127.0.0.1:8017";
+const API_BASE =
+  import.meta.env.VITE_MASTER_ADMIN_API_URL ||
+  import.meta.env.VITE_MASTER_ADMIN_API_BASE ||
+  "http://127.0.0.1:8017";
 
 export const api = axios.create({
   baseURL: API_BASE,

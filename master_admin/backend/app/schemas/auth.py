@@ -1,10 +1,18 @@
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class LoginRequest(BaseModel):
-    identifier: str = Field(min_length=2, max_length=255)
+    identifier: str | None = Field(default=None, min_length=2, max_length=255)
+    username: str | None = Field(default=None, min_length=2, max_length=255)
+    email: str | None = Field(default=None, min_length=3, max_length=255)
     password: str = Field(min_length=8, max_length=128)
+
+    @model_validator(mode="after")
+    def ensure_identifier_present(self):
+        if not (self.identifier or self.username or self.email):
+            raise ValueError("identifier, username, or email is required")
+        return self
 
 
 class TokenResponse(BaseModel):

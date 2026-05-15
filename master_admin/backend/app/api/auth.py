@@ -18,6 +18,11 @@ from app.services.mailer import send_otp_email
 router = APIRouter(prefix="/master-admin/auth", tags=["Master Admin Auth"])
 
 
+def _resolve_identifier(payload: LoginRequest) -> str:
+    raw = (payload.identifier or payload.username or payload.email or "").strip()
+    return raw
+
+
 def _find_master_admin(db: Session, identifier: str) -> GlobalUser | None:
     normalized = identifier.strip().lower()
     return (
@@ -34,13 +39,17 @@ def _find_master_admin(db: Session, identifier: str) -> GlobalUser | None:
 @limiter.limit("10/minute")
 def login(request: Request, payload: LoginRequest, db: Session = Depends(get_db)):
     settings = get_settings()
-    user = _find_master_admin(db, payload.identifier)
+    identifier = _resolve_identifier(payload)
+    if not identifier:
+        raise HTTPException(status_code=400, detail="identifier is required")
+
+    user = _find_master_admin(db, identifier)
     if not user or (user.role or "").upper() != "MASTER_ADMIN":
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     allowed_identifiers = {settings.MASTER_ADMIN_EMAIL.strip().lower(), settings.MASTER_ADMIN_USERNAME.strip().lower()}
     allowed_identifiers = {i for i in allowed_identifiers if i}
-    if allowed_identifiers and payload.identifier.strip().lower() not in allowed_identifiers:
+    if allowed_identifiers and identifier.lower() not in allowed_identifiers:
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     if not verify_password(payload.password, user.password_hash):

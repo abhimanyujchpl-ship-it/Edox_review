@@ -19,6 +19,11 @@ settings = get_settings()
 logging.basicConfig(level=logging.INFO)
 
 Base.metadata.create_all(bind=engine)
+logging.info("MASTER_ADMIN_USERNAME loaded: %s", "yes" if settings.MASTER_ADMIN_USERNAME.strip() else "no")
+logging.info("MASTER_ADMIN_EMAIL loaded: %s", "yes" if settings.MASTER_ADMIN_EMAIL.strip() else "no")
+logging.info("MASTER_ADMIN_PASSWORD loaded: %s", "yes" if settings.MASTER_ADMIN_PASSWORD.strip() else "no")
+logging.info("MASTER_ADMIN_PASSWORD_HASH loaded: %s", "yes" if settings.MASTER_ADMIN_PASSWORD_HASH.strip() else "no")
+logging.info("MASTER_ADMIN_JWT_SECRET loaded: %s", "yes" if settings.MASTER_ADMIN_JWT_SECRET.strip() else "no")
 
 app = FastAPI(title="Edox Master Admin Backend", version="1.0.0")
 app.state.limiter = limiter
@@ -31,6 +36,7 @@ app.add_middleware(
         f"http://127.0.0.1:{settings.MASTER_ADMIN_FRONTEND_PORT}",
         f"http://localhost:{settings.MASTER_ADMIN_FRONTEND_PORT}",
     ],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
