@@ -1,5 +1,6 @@
 import logging
 import importlib.util
+import re
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -110,6 +111,73 @@ if external_connectors_router_file.exists():
         router = getattr(ext_router_module, "router", None)
         if router is not None:
             app.include_router(router)
+
+
+ADD_COLUMN_IF_NOT_EXISTS_PATTERN = re.compile(
+    r"""^\s*ALTER\s+TABLE\s+
+        (?:IF\s+EXISTS\s+)?
+        (?P<table_name>[a-zA-Z_][a-zA-Z0-9_\."]*)\s+
+        ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+
+        (?P<column_name>[a-zA-Z_][a-zA-Z0-9_"]*)
+    """,
+    re.IGNORECASE | re.VERBOSE | re.DOTALL,
+)
+
+
+def _normalize_identifier(name: str) -> str:
+    return str(name or "").strip().strip('"')
+
+
+def _parse_add_column_if_not_exists(statement: str) -> tuple[str, str] | None:
+    match = ADD_COLUMN_IF_NOT_EXISTS_PATTERN.match(statement or "")
+    if not match:
+        return None
+    table_name = _normalize_identifier(match.group("table_name"))
+    column_name = _normalize_identifier(match.group("column_name"))
+    if not table_name or not column_name:
+        return None
+    return table_name, column_name
+
+
+def _column_exists(connection, table_name: str, column_name: str) -> bool:
+    normalized_table = _normalize_identifier(table_name)
+    normalized_column = _normalize_identifier(column_name)
+    schema_name = "public"
+    relation_name = normalized_table
+    if "." in normalized_table:
+        schema_name, relation_name = normalized_table.split(".", 1)
+        schema_name = _normalize_identifier(schema_name) or "public"
+        relation_name = _normalize_identifier(relation_name)
+
+    result = connection.execute(
+        text(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = :schema_name
+              AND table_name = :table_name
+              AND column_name = :column_name
+            LIMIT 1
+            """
+        ),
+        {
+            "schema_name": schema_name,
+            "table_name": relation_name,
+            "column_name": normalized_column,
+        },
+    ).first()
+    return result is not None
+
+
+def _migration_timeouts_ms(statement: str) -> tuple[int, int]:
+    normalized = " ".join((statement or "").split()).upper()
+    if normalized.startswith("ALTER TABLE"):
+        return 3000, 15000
+    if normalized.startswith("CREATE INDEX"):
+        return 3000, 45000
+    if normalized.startswith("UPDATE"):
+        return 3000, 60000
+    return 3000, 30000
 
 
 @app.on_event("startup")
@@ -623,12 +691,34 @@ def apply_schema_migrations() -> None:
     migration_logger = logging.getLogger(__name__)
     with engine.connect() as conn:
         for stmt in migrations:
+            lock_timeout_ms, statement_timeout_ms = _migration_timeouts_ms(stmt)
             try:
+                parsed_add_column = _parse_add_column_if_not_exists(stmt)
+                if parsed_add_column:
+                    table_name, column_name = parsed_add_column
+                    if _column_exists(conn, table_name, column_name):
+                        migration_logger.info(
+                            "Schema migration skipped (already exists): %s.%s",
+                            table_name,
+                            column_name,
+                        )
+                        conn.rollback()
+                        continue
+
+                conn.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+                conn.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
                 conn.execute(text(stmt))
                 conn.commit()
             except Exception as exc:
                 conn.rollback()
-                migration_logger.warning("Schema migration statement skipped: %s", exc)
+                compact_stmt = " ".join((stmt or "").split())
+                migration_logger.warning(
+                    "Schema migration statement skipped (lock_timeout=%sms, statement_timeout=%sms): %s | SQL: %s",
+                    lock_timeout_ms,
+                    statement_timeout_ms,
+                    exc,
+                    compact_stmt[:220],
+                )
 
 
 @app.on_event("startup")
