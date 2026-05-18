@@ -21,6 +21,8 @@ export type AuthUser = {
   primary_license_name: string | null;
   active_license_id: number | null;
   accessible_licenses: AccessibleLicense[];
+  permissions: string[];
+  modules: string[];
   created_at?: string | null;
 };
 
@@ -98,6 +100,12 @@ function parseStoredUser(raw: string | null): AuthUser | null {
       primary_license_name: parsed.primary_license_name ?? null,
       active_license_id: typeof parsed.active_license_id === "number" ? parsed.active_license_id : null,
       accessible_licenses: accessibleLicenses,
+      permissions: Array.isArray((parsed as { permissions?: unknown[] }).permissions)
+        ? ((parsed as { permissions?: unknown[] }).permissions || []).filter((item): item is string => typeof item === "string")
+        : [],
+      modules: Array.isArray((parsed as { modules?: unknown[] }).modules)
+        ? ((parsed as { modules?: unknown[] }).modules || []).filter((item): item is string => typeof item === "string")
+        : [],
       created_at: parsed.created_at ?? null,
     };
   } catch {

@@ -1,0 +1,1 @@
+export { MaCard as MasterAdminCard, MaModal as MasterAdminModal, MaEmpty as MasterAdminEmptyState, MaConfirm as MasterAdminConfirmDialog, MaSkeletonTable as MasterAdminTableSkeleton } from "../../components/master-admin/MaUi";

@@ -1,4 +1,4 @@
-import { Outlet, Route, Routes } from "../../../platform/frontend/node_modules/react-router-dom";
+import { Outlet, Route, Routes } from "react-router-dom";
 import TdsLandingPage from "./pages/TdsLandingPage";
 import DataIngestionPage from "./pages/DataIngestionPage";
 import TdsAccountedPage from "./pages/TdsAccountedPage";

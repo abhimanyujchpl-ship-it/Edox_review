@@ -17,13 +17,15 @@ from app.core.auth_utils import (
 )
 from app.core.database import get_db
 from app.core.license_access import list_user_workspaces, resolve_requested_workspace_id
+from app.core.permissions import get_user_permissions
 from app.core.security import LocalAuthUser, get_current_user
-from app.models.user import GlobalUser, UserSession
+from app.models.user import GlobalUser, ROLE_MASTER_ADMIN, ROLE_USER, UserSession
 from app.schemas.auth import (
     AccessibleLicenseOut,
     AuthUserOut,
     LoginRequest,
     LoginResponse,
+    MasterAdminLoginRequest,
     MessageResponse,
     RegisterRequest,
     ResetPasswordRequest,
@@ -73,6 +75,8 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
             )
         )
 
+    permission_codes = sorted(get_user_permissions(db, user.id))
+    modules = sorted({code.split(".", 1)[0] for code in permission_codes if "." in code})
     primary_license_name = accessible_licenses[0].license_name if accessible_licenses else None
     return AuthUserOut(
         id=user.id,
@@ -87,6 +91,8 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
         primary_license_name=primary_license_name,
         active_license_id=active_license_id,
         accessible_licenses=accessible_licenses,
+        permissions=permission_codes,
+        modules=modules,
         created_at=user.created_at,
     )
 
@@ -160,6 +166,48 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
     )
 
 
+@router.post("/master-admin/login", response_model=LoginResponse)
+def master_admin_login(
+    request: Request,
+    payload: MasterAdminLoginRequest,
+    db: Session = Depends(get_db),
+) -> LoginResponse:
+    email = _normalize_identifier(payload.email)
+    password = payload.password or ""
+
+    if not email or "@" not in email:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email is required.")
+    if not password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password is required.")
+
+    # Placeholder application-level rate limit. Back with Redis or gateway rules in production.
+    user = _find_user_for_login(db, email)
+    if not user or not verify_password(password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive.",
+        )
+    if (user.role or "").strip().upper() != ROLE_MASTER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have Master Admin access.",
+        )
+
+    token, expires_at = _create_session(db, user)
+    db.refresh(user)
+    return LoginResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_at=expires_at,
+        user=_serialize_user(db, user),
+    )
+
+
 @router.get("/me", response_model=AuthUserOut)
 def me(
     request: Request,
@@ -212,7 +260,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
         email=email,
         phone=phone,
         full_name=full_name,
-        role="admin",
+        role=ROLE_USER,
         is_active=True,
         password_hash=hash_password(password),
     )

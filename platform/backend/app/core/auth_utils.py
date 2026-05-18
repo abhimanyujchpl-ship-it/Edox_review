@@ -7,6 +7,8 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
+import bcrypt
+
 from app.core.config import get_settings
 
 
@@ -22,12 +24,17 @@ def _b64decode(value: str) -> bytes:
 def hash_password(password: str, *, iterations: int = 260_000) -> str:
     if not password:
         raise ValueError("Password cannot be empty")
-    salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
-    return f"pbkdf2_sha256${iterations}${_b64encode(salt)}${_b64encode(digest)}"
+    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12))
+    return hashed.decode("utf-8")
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
+    if hashed_password.startswith("$2a$") or hashed_password.startswith("$2b$") or hashed_password.startswith("$2y$"):
+        try:
+            return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
+        except ValueError:
+            return False
+
     try:
         scheme, iterations_raw, salt_b64, digest_b64 = hashed_password.split("$", 3)
         if scheme != "pbkdf2_sha256":

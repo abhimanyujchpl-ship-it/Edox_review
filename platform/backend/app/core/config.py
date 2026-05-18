@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     COMPLIANCE_TDS_BASE_URL: str = "http://127.0.0.1:3001/api"
     COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 300.0
     COMPLIANCE_TDS_GATEWAY_TOKEN: str = "change-me-tds-gateway-token"
+    MASTER_ADMIN_EMAIL: str = ""
+    MASTER_ADMIN_PASSWORD: str = ""
+    CONNECTOR_SECRET_KEY: str = ""
     COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5002/api"
     COMPLIANCE_GST_TIMEOUT_SECONDS: float = 120.0
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"

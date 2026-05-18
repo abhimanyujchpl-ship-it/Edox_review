@@ -1,5 +1,4 @@
 import logging
-import importlib.util
 import re
 from pathlib import Path
 
@@ -12,22 +11,25 @@ from sqlalchemy.exc import OperationalError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from app.api import admin, auth, companies, reports, sync_api
+from app.api.router import api_router
+from app.connectors.security import connector_secret_is_configured
 from app.core.auth_utils import hash_password
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import SessionLocal, engine
 from app.core.limiter import limiter
+from app.core.permissions import build_default_permissions
 from app.models import (  # noqa: F401
     adjustment,
-    admin as admin_models,
     audit,
     company,
     disclosure,
     document,
+    external_connectors as external_connectors_models,
     financial,
     mapping,
     masters,
     raw_xml,
+    permissions,
     stock_cache,
     sync,
     system_setting,
@@ -36,26 +38,8 @@ from app.models import (  # noqa: F401
     user,
     voucher,
 )
-from app.models.user import GlobalUser
-from app.modules.finance_reporting.api import (
-    adjustments,
-    analytics_api,
-    books_review,
-    cost_centres,
-    disclosures,
-    documents,
-    export_api,
-    financials,
-    mapping_api,
-    schedules,
-    search_api,
-    trial_balance as trial_balance_api,
-    validation_api,
-)
-from app.modules.compliance.api import form26as_proxy
-from app.modules.compliance.api import gst_proxy
-from app.modules.compliance.api import tds_bridge
-from app.modules.compliance.api import traces_session_proxy
+from app.models.user import GlobalUser, ROLE_ADMIN, ROLE_MASTER_ADMIN
+from app.models.permissions import Permission, Role, RolePermission, UserPermission, UserRole
 
 settings = get_settings()
 
@@ -63,15 +47,6 @@ logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
-
-# Create tables for extraction + extracted data.
-try:
-    Base.metadata.create_all(bind=engine)
-except OperationalError as exc:
-    logging.getLogger(__name__).warning(
-        "Skipping metadata bootstrap because database is currently unavailable: %s",
-        exc,
-    )
 
 app = FastAPI(
     title="Tally Data Extractor",
@@ -110,38 +85,33 @@ app.add_middleware(
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-app.include_router(companies.router)
-app.include_router(admin.router)
-app.include_router(auth.router)
-app.include_router(sync_api.router)
-app.include_router(reports.router)
-app.include_router(financials.router)
-app.include_router(books_review.router)
-app.include_router(trial_balance_api.router)
-app.include_router(adjustments.router)
-app.include_router(mapping_api.router)
-app.include_router(disclosures.router)
-app.include_router(documents.router)
-app.include_router(validation_api.router)
-app.include_router(schedules.router)
-app.include_router(analytics_api.router)
-app.include_router(search_api.router)
-app.include_router(export_api.router)
-app.include_router(cost_centres.router)
-app.include_router(form26as_proxy.router)
-app.include_router(gst_proxy.router)
-app.include_router(tds_bridge.router)
-app.include_router(traces_session_proxy.router)
+app.include_router(api_router)
 
-external_connectors_router_file = Path(__file__).parent / "modules" / "external-connectors" / "api" / "router.py"
-if external_connectors_router_file.exists():
-    spec = importlib.util.spec_from_file_location("app.modules.external_connectors_api_router", external_connectors_router_file)
-    if spec and spec.loader:
-        ext_router_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ext_router_module)
-        router = getattr(ext_router_module, "router", None)
-        if router is not None:
-            app.include_router(router)
+
+@app.get("/")
+async def root() -> dict:
+    return {
+        "message": "Edox Backend Running",
+        "status": "ok",
+        "docs": "/docs",
+    }
+
+
+@app.get("/health")
+async def health_check() -> dict:
+    return {"status": "healthy"}
+
+
+@app.on_event("startup")
+def log_database_connectivity() -> None:
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        logging.getLogger(__name__).info("Database connectivity check passed.")
+    except Exception as exc:
+        logging.getLogger(__name__).error("Database connectivity check failed on startup: %s", exc)
+    finally:
+        db.close()
 
 
 ADD_COLUMN_IF_NOT_EXISTS_PATTERN = re.compile(
@@ -222,7 +192,7 @@ def apply_schema_migrations() -> None:
             email VARCHAR(255) NOT NULL UNIQUE,
             phone VARCHAR(40),
             full_name VARCHAR(255) NOT NULL,
-            role VARCHAR(50) NOT NULL DEFAULT 'admin',
+            role VARCHAR(50) NOT NULL DEFAULT 'USER',
             is_active BOOLEAN NOT NULL DEFAULT TRUE,
             password_hash VARCHAR(255) NOT NULL,
             last_login_at TIMESTAMPTZ,
@@ -234,15 +204,30 @@ def apply_schema_migrations() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_email_ci ON global_users (lower(email))",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS phone VARCHAR(40)",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)",
-        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS role VARCHAR(50) NOT NULL DEFAULT 'admin'",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS role VARCHAR(50) NOT NULL DEFAULT 'ADMIN'",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255)",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
         "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
         "UPDATE global_users SET full_name = username WHERE full_name IS NULL OR btrim(full_name) = ''",
-        "UPDATE global_users SET role = 'admin' WHERE role IS NULL OR btrim(role) = ''",
+        "UPDATE global_users SET role = upper(role) WHERE role IS NOT NULL",
+        "UPDATE global_users SET role = 'ADMIN' WHERE role IS NULL OR btrim(role) = ''",
         "UPDATE global_users SET is_active = TRUE WHERE is_active IS NULL",
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1
+                FROM pg_constraint
+                WHERE conname = 'ck_global_users_role'
+            ) THEN
+                ALTER TABLE global_users
+                ADD CONSTRAINT ck_global_users_role
+                CHECK (upper(role) IN ('USER', 'ADMIN', 'MASTER_ADMIN'));
+            END IF;
+        END $$;
+        """,
         """
         CREATE TABLE IF NOT EXISTS user_sessions (
             id SERIAL PRIMARY KEY,
@@ -262,6 +247,66 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
         "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
         """
+        CREATE TABLE IF NOT EXISTS permissions (
+            id SERIAL PRIMARY KEY,
+            code VARCHAR(120) NOT NULL UNIQUE,
+            module VARCHAR(80) NOT NULL,
+            action VARCHAR(80) NOT NULL,
+            description VARCHAR(255),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_permissions_code ON permissions (code)",
+        "CREATE INDEX IF NOT EXISTS ix_permissions_module ON permissions (module)",
+        "CREATE INDEX IF NOT EXISTS ix_permissions_action ON permissions (action)",
+        """
+        CREATE TABLE IF NOT EXISTS roles (
+            id SERIAL PRIMARY KEY,
+            code VARCHAR(80) NOT NULL UNIQUE,
+            name VARCHAR(120) NOT NULL,
+            description VARCHAR(255),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_roles_code ON roles (code)",
+        """
+        CREATE TABLE IF NOT EXISTS user_roles (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_roles_user_role UNIQUE (user_id, role_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_user_roles_user_id ON user_roles (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_user_roles_role_id ON user_roles (role_id)",
+        """
+        CREATE TABLE IF NOT EXISTS role_permissions (
+            id SERIAL PRIMARY KEY,
+            role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_role_permissions_role_permission UNIQUE (role_id, permission_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_role_permissions_role_id ON role_permissions (role_id)",
+        "CREATE INDEX IF NOT EXISTS ix_role_permissions_permission_id ON role_permissions (permission_id)",
+        """
+        CREATE TABLE IF NOT EXISTS user_permissions (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_permissions_user_permission UNIQUE (user_id, permission_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_user_permissions_user_id ON user_permissions (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_user_permissions_permission_id ON user_permissions (permission_id)",
+        """
         CREATE TABLE IF NOT EXISTS sync_offline_sources (
             id SERIAL PRIMARY KEY,
             company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
@@ -277,7 +322,6 @@ def apply_schema_migrations() -> None:
             id SERIAL PRIMARY KEY,
             sync_run_id INTEGER NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE,
             company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            entity_book_id INTEGER,
             status VARCHAR(30) NOT NULL DEFAULT 'queued',
             agent_id VARCHAR(120),
             date_from VARCHAR(10),
@@ -290,45 +334,6 @@ def apply_schema_migrations() -> None:
             created_at TIMESTAMPTZ DEFAULT NOW()
         )
         """,
-        """
-        CREATE TABLE IF NOT EXISTS sync_collector_pairings (
-            id SERIAL PRIMARY KEY,
-            pair_code VARCHAR(16) NOT NULL UNIQUE,
-            agent_id VARCHAR(120) NOT NULL,
-            collector_version VARCHAR(40),
-            machine_name VARCHAR(255),
-            requested_api_base_url VARCHAR(500),
-            status VARCHAR(30) NOT NULL DEFAULT 'pending',
-            issued_agent_token VARCHAR(255),
-            company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
-            completed_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
-            issued_at TIMESTAMPTZ DEFAULT NOW(),
-            expires_at TIMESTAMPTZ NOT NULL,
-            completed_at TIMESTAMPTZ,
-            claimed_at TIMESTAMPTZ
-        )
-        """,
-        """
-        CREATE TABLE IF NOT EXISTS sync_agent_registrations (
-            id SERIAL PRIMARY KEY,
-            agent_id VARCHAR(120) NOT NULL UNIQUE,
-            token_hash VARCHAR(128) NOT NULL UNIQUE,
-            status VARCHAR(30) NOT NULL DEFAULT 'active',
-            collector_version VARCHAR(40),
-            machine_name VARCHAR(255),
-            company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL,
-            paired_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
-            paired_at TIMESTAMPTZ,
-            last_seen_at TIMESTAMPTZ,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_agent_id ON sync_collector_pairings (agent_id)",
-        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_status ON sync_collector_pairings (status)",
-        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_expires_at ON sync_collector_pairings (expires_at)",
-        "CREATE INDEX IF NOT EXISTS ix_sync_agent_registrations_status ON sync_agent_registrations (status)",
-        "CREATE INDEX IF NOT EXISTS ix_sync_agent_registrations_company_id ON sync_agent_registrations (company_id)",
         """
         CREATE TABLE IF NOT EXISTS workspace_licenses (
             id SERIAL PRIMARY KEY,
@@ -406,13 +411,8 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tenant_groups(id) ON DELETE SET NULL",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS entity_code VARCHAR(80)",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS has_multiple_branches BOOLEAN DEFAULT FALSE",
-        "ALTER TABLE companies ADD COLUMN IF NOT EXISTS pan VARCHAR(15)",
         "ALTER TABLE companies ALTER COLUMN has_multiple_branches SET DEFAULT FALSE",
         "UPDATE companies SET has_multiple_branches = FALSE WHERE has_multiple_branches IS NULL",
-        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE SET NULL",
-        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS company_id INTEGER REFERENCES companies(id) ON DELETE SET NULL",
-        "CREATE INDEX IF NOT EXISTS ix_audit_log_workspace_id ON audit_log (workspace_id)",
-        "CREATE INDEX IF NOT EXISTS ix_audit_log_company_id ON audit_log (company_id)",
         """
         CREATE TABLE IF NOT EXISTS entity_branches (
             id SERIAL PRIMARY KEY,
@@ -428,89 +428,11 @@ def apply_schema_migrations() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_name_ci ON entity_branches (entity_id, lower(branch_name))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_code_ci ON entity_branches (entity_id, lower(branch_code)) WHERE branch_code IS NOT NULL",
         """
-        CREATE TABLE IF NOT EXISTS entity_gstins (
-            id SERIAL PRIMARY KEY,
-            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            gstin VARCHAR(20) NOT NULL,
-            pan VARCHAR(15) NOT NULL,
-            state_code VARCHAR(2),
-            state_name VARCHAR(100),
-            registration_type VARCHAR(50),
-            is_active BOOLEAN DEFAULT TRUE,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        """,
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
-        """
-        CREATE TABLE IF NOT EXISTS entity_books (
-            id SERIAL PRIMARY KEY,
-            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            book_name VARCHAR(255) NOT NULL,
-            tally_company_name VARCHAR(255),
-            tally_host VARCHAR(255) DEFAULT 'localhost',
-            tally_port INTEGER DEFAULT 9000,
-            is_primary BOOLEAN DEFAULT FALSE,
-            is_active BOOLEAN DEFAULT TRUE,
-            notes TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        """,
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_books_entity_name_ci ON entity_books (entity_id, lower(book_name))",
-        """
-        CREATE TABLE IF NOT EXISTS branch_gstin_mappings (
-            id SERIAL PRIMARY KEY,
-            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
-            gstin_id INTEGER NOT NULL REFERENCES entity_gstins(id) ON DELETE CASCADE,
-            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
-            effective_to DATE,
-            is_active BOOLEAN DEFAULT TRUE,
-            notes TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS ix_branch_gstin_mappings_entity_id ON branch_gstin_mappings (entity_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_gstin_mappings_branch_active ON branch_gstin_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
-        """
-        CREATE TABLE IF NOT EXISTS branch_book_mappings (
-            id SERIAL PRIMARY KEY,
-            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
-            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
-            book_id INTEGER NOT NULL REFERENCES entity_books(id) ON DELETE CASCADE,
-            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
-            effective_to DATE,
-            is_active BOOLEAN DEFAULT TRUE,
-            notes TEXT,
-            created_at TIMESTAMPTZ DEFAULT NOW(),
-            updated_at TIMESTAMPTZ DEFAULT NOW()
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS ix_branch_book_mappings_entity_id ON branch_book_mappings (entity_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_book_mappings_branch_active ON branch_book_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
-        "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES entity_branches(id) ON DELETE SET NULL",
-        "CREATE INDEX IF NOT EXISTS ix_audit_log_branch_id ON audit_log (branch_id)",
-        """
         INSERT INTO workspace_licenses (license_name, owner_username, is_active)
         SELECT 'Default License', 'sai', TRUE
         WHERE NOT EXISTS (
             SELECT 1 FROM workspace_licenses WHERE lower(license_name) = lower('Default License')
         )
-        """,
-        """
-        INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
-        SELECT wl.id, gu.id, TRUE
-        FROM workspace_licenses wl
-        JOIN global_users gu ON lower(gu.username) = lower(wl.owner_username)
-        WHERE COALESCE(wl.owner_username, '') <> ''
-          AND NOT EXISTS (
-              SELECT 1
-              FROM workspace_user_access wua
-              WHERE wua.workspace_id = wl.id
-                AND wua.user_id = gu.id
-          )
         """,
         """
         INSERT INTO tenant_groups (workspace_id, name, series_code, is_active)
@@ -572,101 +494,7 @@ def apply_schema_migrations() -> None:
             WHERE b.entity_id = c.id
         )
         """,
-        """
-        INSERT INTO entity_books (entity_id, book_name, tally_company_name, tally_host, tally_port, is_primary, is_active)
-        SELECT
-            c.id,
-            COALESCE(NULLIF(BTRIM(c.tally_company_name), ''), NULLIF(BTRIM(c.display_name), ''), 'Main Books'),
-            COALESCE(NULLIF(BTRIM(c.tally_company_name), ''), NULLIF(BTRIM(c.display_name), ''), 'Main Books'),
-            COALESCE(NULLIF(BTRIM(c.tally_host), ''), 'localhost'),
-            COALESCE(c.tally_port, 9000),
-            TRUE,
-            TRUE
-        FROM companies c
-        WHERE NOT EXISTS (SELECT 1 FROM entity_books eb WHERE eb.entity_id = c.id)
-        """,
-        """
-        WITH first_book AS (
-            SELECT DISTINCT ON (entity_id) id, entity_id
-            FROM entity_books
-            ORDER BY entity_id, is_primary DESC, id
-        )
-        UPDATE entity_books eb
-        SET is_primary = CASE WHEN eb.id = fb.id THEN TRUE ELSE FALSE END
-        FROM first_book fb
-        WHERE eb.entity_id = fb.entity_id
-        """,
-        """
-        INSERT INTO entity_gstins (entity_id, gstin, pan, state_code, is_active)
-        SELECT
-            c.id,
-            UPPER(BTRIM(c.gstin)),
-            UPPER(SUBSTRING(BTRIM(c.gstin) FROM 3 FOR 10)),
-            SUBSTRING(BTRIM(c.gstin) FROM 1 FOR 2),
-            TRUE
-        FROM companies c
-        WHERE c.gstin IS NOT NULL
-          AND BTRIM(c.gstin) <> ''
-          AND LENGTH(BTRIM(c.gstin)) = 15
-          AND NOT EXISTS (
-              SELECT 1 FROM entity_gstins eg
-              WHERE lower(eg.gstin) = lower(c.gstin)
-          )
-        """,
-        """
-        INSERT INTO branch_book_mappings (entity_id, branch_id, book_id, effective_from, is_active, notes)
-        SELECT
-            b.entity_id,
-            b.id,
-            eb.id,
-            CURRENT_DATE,
-            TRUE,
-            'Backfilled default mapping'
-        FROM entity_branches b
-        JOIN LATERAL (
-            SELECT id
-            FROM entity_books
-            WHERE entity_id = b.entity_id
-            ORDER BY is_primary DESC, id
-            LIMIT 1
-        ) eb ON TRUE
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM branch_book_mappings bbm
-            WHERE bbm.branch_id = b.id
-              AND bbm.is_active = TRUE
-              AND bbm.effective_to IS NULL
-        )
-        """,
-        """
-        INSERT INTO branch_gstin_mappings (entity_id, branch_id, gstin_id, effective_from, is_active, notes)
-        SELECT
-            b.entity_id,
-            b.id,
-            eg.id,
-            CURRENT_DATE,
-            TRUE,
-            'Backfilled default mapping'
-        FROM entity_branches b
-        JOIN LATERAL (
-            SELECT id
-            FROM entity_gstins
-            WHERE entity_id = b.entity_id
-              AND is_active = TRUE
-            ORDER BY id
-            LIMIT 1
-        ) eg ON TRUE
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM branch_gstin_mappings bgm
-            WHERE bgm.branch_id = b.id
-              AND bgm.is_active = TRUE
-              AND bgm.effective_to IS NULL
-        )
-        """,
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_note TEXT",
-        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
-        "ALTER TABLE sync_agent_jobs ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS windows_done INTEGER DEFAULT 0",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS strategy VARCHAR(30) DEFAULT 'hybrid'",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS load_mode VARCHAR(30) DEFAULT 'full'",
@@ -677,22 +505,8 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS fallback_reason TEXT",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS checkpoint_token TEXT",
-        "CREATE INDEX IF NOT EXISTS ix_sync_runs_entity_book_id ON sync_runs (entity_book_id)",
-        "CREATE INDEX IF NOT EXISTS ix_sync_agent_jobs_entity_book_id ON sync_agent_jobs (entity_book_id)",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS voucher_type_category_map JSON",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS ledger_tax_tag_map JSON",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS group_id INTEGER REFERENCES tenant_groups(id) ON DELETE SET NULL",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_id INTEGER REFERENCES companies(id) ON DELETE SET NULL",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES entity_branches(id) ON DELETE SET NULL",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_gstin_id INTEGER REFERENCES entity_gstins(id) ON DELETE SET NULL",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS entity_book_id INTEGER REFERENCES entity_books(id) ON DELETE SET NULL",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_assignment_method VARCHAR(50)",
-        "ALTER TABLE voucher_header ADD COLUMN IF NOT EXISTS branch_assignment_confidence INTEGER",
-        "CREATE INDEX IF NOT EXISTS ix_voucher_header_group_id ON voucher_header (group_id)",
-        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_id ON voucher_header (entity_id)",
-        "CREATE INDEX IF NOT EXISTS ix_voucher_header_branch_id ON voucher_header (branch_id)",
-        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_gstin_id ON voucher_header (entity_gstin_id)",
-        "CREATE INDEX IF NOT EXISTS ix_voucher_header_entity_book_id ON voucher_header (entity_book_id)",
         # Performance indexes for stock and reconciliation APIs
         "CREATE INDEX IF NOT EXISTS ix_voucher_company_date_id ON voucher_header (company_id, voucher_date, id)",
         "CREATE INDEX IF NOT EXISTS ix_vinv_voucher_item_godown ON voucher_inventory_lines (voucher_id, item_name, godown)",
@@ -741,6 +555,88 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_record_key_not_deleted ON compliance_tds_records (company_id, record_type, record_key) WHERE status <> 'deleted'",
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_updated_not_deleted ON compliance_tds_records (company_id, record_type, updated_at DESC, id DESC) WHERE status <> 'deleted'",
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_id_updated ON compliance_tds_records (company_id, record_type, id DESC, updated_at DESC)",
+        """
+        CREATE TABLE IF NOT EXISTS external_connectors (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(120) NOT NULL,
+            slug VARCHAR(60) NOT NULL UNIQUE,
+            status VARCHAR(40) NOT NULL DEFAULT 'ACTIVE',
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS client_connector_credentials (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_id INTEGER NOT NULL REFERENCES external_connectors(id) ON DELETE CASCADE,
+            login_type VARCHAR(10) NOT NULL DEFAULT 'PAN',
+            pan VARCHAR(20),
+            username VARCHAR(255),
+            encrypted_password TEXT NOT NULL,
+            tan VARCHAR(40),
+            status VARCHAR(50) NOT NULL DEFAULT 'NOT_AUTHENTICATED',
+            last_authenticated_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT ux_client_connector_credential UNIQUE (client_id, connector_id)
+        )
+        """,
+        "ALTER TABLE client_connector_credentials ADD COLUMN IF NOT EXISTS login_type VARCHAR(10) NOT NULL DEFAULT 'PAN'",
+        "ALTER TABLE client_connector_credentials ALTER COLUMN pan DROP NOT NULL",
+        """
+        UPDATE client_connector_credentials
+        SET login_type = CASE
+            WHEN tan IS NOT NULL AND (pan IS NULL OR BTRIM(pan) = '') THEN 'TAN'
+            ELSE 'PAN'
+        END
+        WHERE login_type IS NULL OR BTRIM(login_type) = ''
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS external_connector_client_access (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT ux_external_connector_client_access UNIQUE (user_id, client_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS connector_fetch_logs (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_id INTEGER NOT NULL REFERENCES external_connectors(id) ON DELETE CASCADE,
+            status VARCHAR(60) NOT NULL,
+            message TEXT,
+            raw_response_path TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS traces_fetched_data (
+            id SERIAL PRIMARY KEY,
+            client_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            connector_credential_id INTEGER NOT NULL REFERENCES client_connector_credentials(id) ON DELETE CASCADE,
+            login_type VARCHAR(10) NOT NULL DEFAULT 'PAN',
+            data_type VARCHAR(120) NOT NULL,
+            financial_year VARCHAR(20),
+            quarter VARCHAR(20),
+            payload_json TEXT NOT NULL,
+            fetched_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS login_type VARCHAR(10) NOT NULL DEFAULT 'PAN'",
+        "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS fetched_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL",
+        """
+        INSERT INTO external_connectors (name, slug, status)
+        SELECT 'TRACES', 'traces', 'ACTIVE'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM external_connectors WHERE lower(slug) = 'traces'
+        )
+        """,
     ]
     migration_logger = logging.getLogger(__name__)
     with engine.connect() as conn:
@@ -776,6 +672,15 @@ def apply_schema_migrations() -> None:
 
 
 @app.on_event("startup")
+def warn_if_connector_encryption_missing() -> None:
+    if connector_secret_is_configured():
+        return
+    logging.getLogger(__name__).warning(
+        "CONNECTOR_SECRET_KEY is not configured. External connector credentials cannot be encrypted until it is set."
+    )
+
+
+@app.on_event("startup")
 def seed_default_global_users() -> None:
     defaults = [
         {
@@ -784,7 +689,7 @@ def seed_default_global_users() -> None:
             "phone": "+91-9000000001",
             "full_name": "Admin User",
             "password": "admin123",
-            "role": "admin",
+            "role": ROLE_ADMIN,
         },
         {
             "username": "sai",
@@ -792,7 +697,7 @@ def seed_default_global_users() -> None:
             "phone": "+91-9000000002",
             "full_name": "Sai User",
             "password": "Sai2.0",
-            "role": "admin",
+            "role": ROLE_ADMIN,
         },
     ]
 
@@ -830,58 +735,163 @@ def seed_default_global_users() -> None:
 
 
 @app.on_event("startup")
-def seed_workspace_access() -> None:
+def seed_master_admin_user() -> None:
+    email = (settings.MASTER_ADMIN_EMAIL or "").strip().lower()
+    password = settings.MASTER_ADMIN_PASSWORD or ""
+    if not email or not password:
+        logging.getLogger(__name__).info("MASTER_ADMIN seed skipped: credentials not configured in env.")
+        return
+
+    if len(password) < 8:
+        logging.getLogger(__name__).warning("MASTER_ADMIN seed skipped: password must be at least 8 characters.")
+        return
+
+    username = email.split("@", 1)[0] or "masteradmin"
+
     db = SessionLocal()
     try:
-        db.execute(
-            text(
-                """
-                INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
-                SELECT wl.id, gu.id, TRUE
-                FROM workspace_licenses wl
-                JOIN global_users gu ON lower(gu.username) = lower(wl.owner_username)
-                WHERE COALESCE(wl.owner_username, '') <> ''
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM workspace_user_access wua
-                      WHERE wua.workspace_id = wl.id
-                        AND wua.user_id = gu.id
-                  )
-                """
-            )
-        )
-        db.execute(
-            text(
-                """
-                INSERT INTO workspace_user_access (workspace_id, user_id, is_active)
-                SELECT wl.id, gu.id, TRUE
-                FROM workspace_licenses wl
-                JOIN global_users gu ON lower(gu.username) IN ('admin', 'sai')
-                WHERE wl.id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1)
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM workspace_user_access wua
-                      WHERE wua.workspace_id = wl.id
-                        AND wua.user_id = gu.id
-                  )
-                """
+        existing = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+        if not existing:
+            existing = db.query(GlobalUser).filter(func.lower(GlobalUser.username) == username.lower()).first()
+        if existing:
+            existing.role = ROLE_MASTER_ADMIN
+            existing.is_active = True
+            existing.password_hash = hash_password(password)
+            db.add(existing)
+            db.commit()
+            return
+
+        db.add(
+            GlobalUser(
+                username=username,
+                email=email,
+                phone=None,
+                full_name="Master Admin",
+                role=ROLE_MASTER_ADMIN,
+                is_active=True,
+                password_hash=hash_password(password),
             )
         )
         db.commit()
     except Exception as exc:
         db.rollback()
-        logging.getLogger(__name__).warning("Workspace access seeding skipped: %s", exc)
+        logging.getLogger(__name__).warning("Master admin seeding skipped: %s", exc)
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
+def seed_permissions_and_roles() -> None:
+    db = SessionLocal()
+    try:
+        role_specs = {
+            "MASTER_ADMIN": ("Master Admin", "Full platform permissions"),
+            "ADMIN": ("Admin", "Operational access to configured modules"),
+            "USER": ("User", "Basic user access"),
+        }
+        roles_by_code: dict[str, Role] = {}
+        for code, (name, description) in role_specs.items():
+            row = db.query(Role).filter(Role.code == code).first()
+            if not row:
+                row = Role(code=code, name=name, description=description, is_active=True)
+                db.add(row)
+                db.flush()
+            roles_by_code[code] = row
+
+        permissions_by_code: dict[str, Permission] = {}
+        for code, module, action in build_default_permissions():
+            row = db.query(Permission).filter(Permission.code == code).first()
+            if not row:
+                row = Permission(
+                    code=code,
+                    module=module,
+                    action=action,
+                    description=f"{module.replace('_', ' ').title()} - {action.replace('_', ' ').title()}",
+                    is_active=True,
+                )
+                db.add(row)
+                db.flush()
+            permissions_by_code[code] = row
+
+        for user in db.query(GlobalUser).all():
+            role_code = (user.role or "USER").strip().upper()
+            mapped_role = roles_by_code.get(role_code) or roles_by_code["USER"]
+            exists = db.query(UserRole.id).filter(UserRole.user_id == user.id, UserRole.role_id == mapped_role.id).first()
+            if not exists:
+                db.add(UserRole(user_id=user.id, role_id=mapped_role.id))
+
+            if role_code == "MASTER_ADMIN":
+                for permission in permissions_by_code.values():
+                    has_direct = (
+                        db.query(UserPermission.id)
+                        .filter(UserPermission.user_id == user.id, UserPermission.permission_id == permission.id)
+                        .first()
+                    )
+                    if not has_direct:
+                        db.add(UserPermission(user_id=user.id, permission_id=permission.id))
+
+        admin_defaults = [
+            "admin.view",
+            "admin.open",
+            "connectors.view",
+            "connectors.open",
+            "external_connectors.view",
+            "external_connectors.open",
+            "compliance.view",
+            "compliance.open",
+            "gst_portal.view",
+            "gst_portal.open",
+            "finance_reporting.view",
+            "finance_reporting.open",
+            "books_closure.view",
+            "books_closure.open",
+            "tracker.view",
+            "tracker.open",
+            "books.view",
+            "books.open",
+        ]
+        # User access must be explicitly assigned by Master Admin via direct user_permissions.
+        user_defaults: list[str] = []
+
+        for code in admin_defaults:
+            permission = permissions_by_code.get(code)
+            if not permission:
+                continue
+            link = (
+                db.query(RolePermission.id)
+                .filter(RolePermission.role_id == roles_by_code["ADMIN"].id, RolePermission.permission_id == permission.id)
+                .first()
+            )
+            if not link:
+                db.add(RolePermission(role_id=roles_by_code["ADMIN"].id, permission_id=permission.id))
+
+        db.query(RolePermission).filter(
+            RolePermission.role_id == roles_by_code["USER"].id
+        ).delete(synchronize_session=False)
+
+        for code in user_defaults:
+            permission = permissions_by_code.get(code)
+            if not permission:
+                continue
+            link = (
+                db.query(RolePermission.id)
+                .filter(RolePermission.role_id == roles_by_code["USER"].id, RolePermission.permission_id == permission.id)
+                .first()
+            )
+            if not link:
+                db.add(RolePermission(role_id=roles_by_code["USER"].id, permission_id=permission.id))
+
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("Permission seed skipped: %s", exc)
     finally:
         db.close()
 
 
 @app.on_event("startup")
 def cleanup_orphaned_sync_runs() -> None:
-    """Mark non-agent running/queued sync rows as failed after restart.
-
-    Offline collector jobs can continue after API restarts, so we must not
-    force-fail runs that still have an active agent job.
-    """
+    """Mark stale running/queued sync rows as failed after restart."""
     db = SessionLocal()
     try:
         result = db.execute(
@@ -889,25 +899,13 @@ def cleanup_orphaned_sync_runs() -> None:
                 """
                 UPDATE sync_runs
                 SET status = :status,
-                    stage_status = :stage_status,
                     finished_at = NOW(),
                     error_summary = :msg
                 WHERE status IN ('running', 'queued')
-                  AND NOT (
-                    module = 'vouchers'
-                    AND strategy = 'offline_only'
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM sync_agent_jobs saj
-                    WHERE saj.sync_run_id = sync_runs.id
-                      AND saj.status IN ('queued', 'running')
-                  )
                 """
             ),
             {
                 "status": "failed",
-                "stage_status": "failed",
                 "msg": "Sync interrupted: server restarted while sync was in progress. Please re-trigger.",
             },
         )
@@ -926,13 +924,16 @@ def cleanup_orphaned_sync_runs() -> None:
 
 @app.get("/api/health")
 def health() -> dict:
+    db = None
     try:
         db = SessionLocal()
         db.execute(text("SELECT 1"))
-        db.close()
         db_status = "connected"
     except Exception:
         db_status = "disconnected"
+    finally:
+        if db is not None:
+            db.close()
     return {
         "status": "ok",
         "version": "1.0.0",

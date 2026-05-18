@@ -18,6 +18,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     description: "User, masters, and license administration"
   },
   {
+    key: "external-connectors",
+    label: "External Connectors",
+    to: "/module/external-connectors",
+    icon: Link2,
+    description: "TRACES and future external portal connectors"
+  },
+  {
     key: "connectors",
     label: "Connectors",
     to: "/module/connectors",

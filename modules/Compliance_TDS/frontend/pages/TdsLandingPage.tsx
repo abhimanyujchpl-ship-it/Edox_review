@@ -1,8 +1,8 @@
 import { useAsyncData } from "../lib/useAsyncData";
 import { tdsApi } from "../lib/api";
 import { PageCard, StatusPill } from "../components/Ui";
-import { Link } from "../../../../platform/frontend/node_modules/react-router-dom";
 import { formatInr } from "../lib/currency";
+import { Link } from "react-router-dom";
 
 export default function TdsLandingPage() {
   const { loading, error, data } = useAsyncData(() => tdsApi.landing(), []);

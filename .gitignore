@@ -27,6 +27,25 @@ platform/backend/_auth_test.db
 # TDS reference runtime/cache
 modules/compliance_tds/.npm-cache/
 
+# General local caches and logs
+**/.npm-cache/
+**/.pip-tmp/
+**/.playwright-browsers/
+**/.pw-browsers-*/
+**/.tmp/
+**/debug/browser-profiles/
+**/*.err
+**/*.out
+**/*.log
+
+# Local helper scripts/tokens
+**/.cross-*.txt
+**/.ma-*.txt
+**/.ma-*.log
+**/.tmp-uv.*
+**/.vite-dev*.log
+**/.vite-dev*.err
+
 # GST sidecar runtime/cache
 modules/compliance_gst/**/.git/
 modules/compliance_gst/**/node_modules/
