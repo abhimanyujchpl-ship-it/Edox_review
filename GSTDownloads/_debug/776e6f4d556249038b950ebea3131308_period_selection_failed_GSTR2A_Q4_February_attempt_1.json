@@ -1,0 +1,147 @@
+{
+  "label": "period_selection_failed_GSTR2A_Q4_February_attempt_1",
+  "url": "https://return.gst.gov.in/returns/auth/dashboard",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\n\nLast Logged In at\n\n16/05/2026 16:34 IST\n\n My Profile\n Change Password\n Register / Update DSC\n Logout\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns\nEnglish\nFile Returns\nNil return for GSTR-1, GSTR-3B and CMP-08 can now be filed through SMS.\n\nIndicates Mandatory Fields\n\nFinancial Year\n2026-27\n2025-26\n2024-25\n2023-24\n2022-23\n2021-22\n2020-21\nQuarter\nQuarter 1 (Apr - Jun)\nQuarter 2 (Jul - Sep)\nQuarter 3 (Oct - Dec)\nQuarter 4 (Jan - Mar)\nPeriod\nJanuary\nFebruary\nMarch\nSEARCH\n\n\n\n\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [
+    {
+      "type": "radio",
+      "name": "typ",
+      "id": "radionew2",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "typ",
+      "id": "radiotrn2",
+      "placeholder": "",
+      "visible": false
+    }
+  ],
+  "selects": [
+    {
+      "name": "fin",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "ngModel": "dropdownValues.finyr",
+      "ngOptions": "item.year for item in years",
+      "className": "form-control ng-not-empty ng-valid ng-valid-required ng-dirty ng-valid-parse ng-touched",
+      "value": "object:188",
+      "selectedText": "2024-25",
+      "optionCount": 7,
+      "optionsPreview": [
+        {
+          "value": "object:186",
+          "label": "2026-27"
+        },
+        {
+          "value": "object:187",
+          "label": "2025-26"
+        },
+        {
+          "value": "object:188",
+          "label": "2024-25"
+        },
+        {
+          "value": "object:189",
+          "label": "2023-24"
+        },
+        {
+          "value": "object:190",
+          "label": "2022-23"
+        },
+        {
+          "value": "object:191",
+          "label": "2021-22"
+        },
+        {
+          "value": "object:192",
+          "label": "2020-21"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "quarter",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "ngModel": "dropdownValues.quart",
+      "ngOptions": "item.name for item in quarters",
+      "className": "form-control ng-pristine ng-valid ng-not-empty ng-valid-required ng-touched",
+      "value": "object:202",
+      "selectedText": "Quarter 4 (Jan - Mar)",
+      "optionCount": 4,
+      "optionsPreview": [
+        {
+          "value": "object:203",
+          "label": "Quarter 1 (Apr - Jun)"
+        },
+        {
+          "value": "object:204",
+          "label": "Quarter 2 (Jul - Sep)"
+        },
+        {
+          "value": "object:205",
+          "label": "Quarter 3 (Oct - Dec)"
+        },
+        {
+          "value": "object:202",
+          "label": "Quarter 4 (Jan - Mar)"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "mon",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "ngModel": "dropdownValues.reqmonth",
+      "ngOptions": "item.month for item in reqmonths",
+      "className": "form-control ng-not-empty ng-valid ng-valid-required ng-dirty ng-valid-parse ng-touched",
+      "value": "object:200",
+      "selectedText": "January",
+      "optionCount": 3,
+      "optionsPreview": [
+        {
+          "value": "object:200",
+          "label": "January"
+        },
+        {
+          "value": "object:201",
+          "label": "February"
+        },
+        {
+          "value": "object:199",
+          "label": "March"
+        }
+      ],
+      "visible": true
+    }
+  ],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    },
+    {
+      "tag": "BUTTON",
+      "text": "SEARCH",
+      "id": "",
+      "className": "btn btn-primary srchbtn",
+      "name": "",
+      "href": "",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

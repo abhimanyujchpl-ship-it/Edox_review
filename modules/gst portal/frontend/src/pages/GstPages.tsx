@@ -1,4 +1,5 @@
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ScrollText } from "lucide-react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
 import CompaniesPage from "../../../../../platform/frontend/src/modules/connectors/pages/CompaniesPage";
@@ -82,7 +83,7 @@ function extractData(payload: unknown): unknown {
 function toNumber(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
+    const parsed = Number(value.replace(/,/g, ""));
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
@@ -152,6 +153,239 @@ function formatCell(value: Primitive): string {
   if (typeof value === "number") return formatMetricNumber(value);
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return value;
+}
+
+type LedgerColumnSpec = {
+  key: string;
+  label: string;
+  candidates: string[];
+  fallbackIndex: number;
+};
+
+type LedgerTableView = {
+  columns: string[];
+  rows: TableRow[];
+  labels: Record<string, string>;
+  groupedCashHeader: boolean;
+};
+
+const CASH_LEDGER_BASE_SPECS: LedgerColumnSpec[] = [
+  { key: "sr_no", label: "Sr.No", candidates: ["Sr.No", "Sr No", "SrNo"], fallbackIndex: 0 },
+  {
+    key: "date_of_deposit_debit",
+    label: "Date of deposit/Debit",
+    candidates: ["Date of deposit/Debit", "Date  of deposit/Debit", "Date of deposit Debit"],
+    fallbackIndex: 1,
+  },
+  { key: "time_of_deposit", label: "Time of deposit", candidates: ["Time of deposit"], fallbackIndex: 2 },
+  {
+    key: "reporting_date_by_bank",
+    label: "Reporting date (by bank)",
+    candidates: ["Reporting date (by bank)", "Reporting date by bank"],
+    fallbackIndex: 3,
+  },
+  { key: "reference_no", label: "Reference No.", candidates: ["Reference No.", "Reference No"], fallbackIndex: 4 },
+  {
+    key: "tax_period_if_applicable",
+    label: "Tax Period, if applicable",
+    candidates: ["Tax Period if applicable", "Tax Period, if applicable"],
+    fallbackIndex: 5,
+  },
+  { key: "description", label: "Description", candidates: ["Description"], fallbackIndex: 6 },
+  {
+    key: "transaction_type",
+    label: "Transaction Type (Debit/Credit)",
+    candidates: ["Transaction Type (Debit/Credit)", "Transaction Type Debit/Credit", "Transaction Type"],
+    fallbackIndex: 7,
+  },
+];
+
+const CASH_LEDGER_AMOUNT_SPECS: LedgerColumnSpec[] = [
+  {
+    key: "amount_integrated_tax",
+    label: "Integrated Tax",
+    candidates: [
+      "Integrated Tax Amount Debited / Credited - Total",
+      "Integrated Tax Amount Debited / Credited Total",
+      "Integrated Tax Amount Debited / Credited",
+    ],
+    fallbackIndex: 13,
+  },
+  {
+    key: "amount_central_tax",
+    label: "Central Tax",
+    candidates: [
+      "Central Tax Amount Debited / Credited - Total",
+      "Central Tax Amount Debited / Credited Total",
+      "Central Tax Amount Debited / Credited",
+    ],
+    fallbackIndex: 19,
+  },
+  {
+    key: "amount_state_tax",
+    label: "State Tax",
+    candidates: [
+      "State Tax Amount Debited / Credited - Total",
+      "State Tax Amount Debited / Credited Total",
+      "State Tax Amount Debited / Credited",
+    ],
+    fallbackIndex: 25,
+  },
+  {
+    key: "amount_cess",
+    label: "Cess",
+    candidates: [
+      "CESS Amount Debited / Credited - Total",
+      "CESS Amount Debited / Credited Total",
+      "CESS Amount Debited / Credited",
+    ],
+    fallbackIndex: 31,
+  },
+];
+
+const CASH_LEDGER_BALANCE_SPECS: LedgerColumnSpec[] = [
+  {
+    key: "balance_integrated_tax",
+    label: "Integrated Tax",
+    candidates: ["Integrated Tax Balance - Total", "Integrated Tax Balance Total", "Integrated Tax Balance"],
+    fallbackIndex: 37,
+  },
+  {
+    key: "balance_central_tax",
+    label: "Central Tax",
+    candidates: ["Central Tax Balance - Total", "Central Tax Balance Total", "Central Tax Balance"],
+    fallbackIndex: 43,
+  },
+  {
+    key: "balance_state_tax",
+    label: "State Tax",
+    candidates: ["State Tax Balance - Total", "State Tax Balance Total", "State Tax Balance"],
+    fallbackIndex: 49,
+  },
+  {
+    key: "balance_cess",
+    label: "Cess",
+    candidates: ["CESS Balance - Total", "CESS Balance Total", "CESS Balance"],
+    fallbackIndex: 55,
+  },
+];
+
+const CASH_LEDGER_AMOUNT_TOTAL_COLUMN = "amount_total";
+const CASH_LEDGER_BALANCE_TOTAL_COLUMN = "balance_total";
+
+const CASH_LEDGER_BASE_COLUMN_KEYS = CASH_LEDGER_BASE_SPECS.map((item) => item.key);
+const CASH_LEDGER_AMOUNT_COLUMN_KEYS = [...CASH_LEDGER_AMOUNT_SPECS.map((item) => item.key), CASH_LEDGER_AMOUNT_TOTAL_COLUMN];
+const CASH_LEDGER_BALANCE_COLUMN_KEYS = [...CASH_LEDGER_BALANCE_SPECS.map((item) => item.key), CASH_LEDGER_BALANCE_TOTAL_COLUMN];
+
+function normalizeLedgerHeaderKey(value: string): string {
+  return value
+    .replace(/\u00a0/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseLedgerNumeric(value: Primitive): number | null {
+  if (value === null || value === "") return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const text = toText(value, "").trim();
+  if (!text || text === "-" || text === "--") return null;
+  const parsed = Number(text.replace(/,/g, ""));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatLedgerComputedAmount(value: number): string {
+  return new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+
+function readLedgerValueBySpec(row: TableRow, sourceColumns: string[], spec: LedgerColumnSpec): Primitive {
+  const normalizedToActual = new Map<string, string>();
+  sourceColumns.forEach((column) => {
+    const normalized = normalizeLedgerHeaderKey(column);
+    if (normalized && !normalizedToActual.has(normalized)) {
+      normalizedToActual.set(normalized, column);
+    }
+  });
+
+  for (const candidate of spec.candidates) {
+    const normalizedCandidate = normalizeLedgerHeaderKey(candidate);
+    if (!normalizedCandidate) continue;
+
+    const exact = normalizedToActual.get(normalizedCandidate);
+    if (exact && Object.prototype.hasOwnProperty.call(row, exact)) {
+      return row[exact] ?? null;
+    }
+
+    for (const [normalized, actual] of normalizedToActual.entries()) {
+      if (normalized.includes(normalizedCandidate) || normalizedCandidate.includes(normalized)) {
+        if (Object.prototype.hasOwnProperty.call(row, actual)) {
+          return row[actual] ?? null;
+        }
+      }
+    }
+  }
+
+  const rowValues = sourceColumns.length ? sourceColumns.map((column) => row[column] ?? null) : Object.values(row);
+  return spec.fallbackIndex >= 0 && spec.fallbackIndex < rowValues.length ? rowValues[spec.fallbackIndex] : null;
+}
+
+function buildCashLedgerPortalView(sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
+  const labels: Record<string, string> = {};
+  for (const spec of CASH_LEDGER_BASE_SPECS) labels[spec.key] = spec.label;
+  for (const spec of CASH_LEDGER_AMOUNT_SPECS) labels[spec.key] = spec.label;
+  for (const spec of CASH_LEDGER_BALANCE_SPECS) labels[spec.key] = spec.label;
+  labels[CASH_LEDGER_AMOUNT_TOTAL_COLUMN] = "Total";
+  labels[CASH_LEDGER_BALANCE_TOTAL_COLUMN] = "Total";
+
+  const rows = sourceRows.map((row) => {
+    const next: TableRow = {};
+
+    CASH_LEDGER_BASE_SPECS.forEach((spec) => {
+      next[spec.key] = readLedgerValueBySpec(row, sourceColumns, spec);
+    });
+
+    CASH_LEDGER_AMOUNT_SPECS.forEach((spec) => {
+      next[spec.key] = readLedgerValueBySpec(row, sourceColumns, spec);
+    });
+
+    CASH_LEDGER_BALANCE_SPECS.forEach((spec) => {
+      next[spec.key] = readLedgerValueBySpec(row, sourceColumns, spec);
+    });
+
+    const amountParts = CASH_LEDGER_AMOUNT_SPECS.map((spec) => parseLedgerNumeric(next[spec.key] ?? null)).filter(
+      (value): value is number => value !== null
+    );
+    const balanceParts = CASH_LEDGER_BALANCE_SPECS.map((spec) => parseLedgerNumeric(next[spec.key] ?? null)).filter(
+      (value): value is number => value !== null
+    );
+    next[CASH_LEDGER_AMOUNT_TOTAL_COLUMN] = amountParts.length ? formatLedgerComputedAmount(amountParts.reduce((sum, value) => sum + value, 0)) : null;
+    next[CASH_LEDGER_BALANCE_TOTAL_COLUMN] = balanceParts.length
+      ? formatLedgerComputedAmount(balanceParts.reduce((sum, value) => sum + value, 0))
+      : null;
+
+    return next;
+  });
+
+  return {
+    columns: [...CASH_LEDGER_BASE_COLUMN_KEYS, ...CASH_LEDGER_AMOUNT_COLUMN_KEYS, ...CASH_LEDGER_BALANCE_COLUMN_KEYS],
+    rows,
+    labels,
+    groupedCashHeader: true,
+  };
+}
+
+function buildLedgerTableView(ledgerType: "cash" | "credit", sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
+  if (ledgerType === "cash" && sourceRows.length) {
+    return buildCashLedgerPortalView(sourceColumns, sourceRows);
+  }
+  const labels = Object.fromEntries(sourceColumns.map((column) => [column, column]));
+  return {
+    columns: sourceColumns,
+    rows: sourceRows,
+    labels,
+    groupedCashHeader: false,
+  };
 }
 
 function toFiniteNumber(value: unknown): number {
@@ -233,6 +467,37 @@ function parseIsoDate(value: string): Date | null {
   return new Date(year, month - 1, day);
 }
 
+function normalizeFinancialYearLabel(value: string): string {
+  const raw = toText(value, "").trim();
+  if (!raw) return "";
+  const match = /(\d{4})\D+(\d{2,4})/.exec(raw);
+  if (!match) return raw;
+  const startYear = Number(match[1]);
+  if (!Number.isInteger(startYear)) return raw;
+  const endRaw = match[2];
+  const endFull = endRaw.length === 2 ? `${String(startYear).slice(0, 2)}${endRaw}` : endRaw;
+  const endShort = endFull.slice(-2);
+  return `${startYear}-${endShort}`;
+}
+
+function deriveFinancialYearFromDate(date: Date): string {
+  const startYear = date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
+  const endShort = String((startYear + 1) % 100).padStart(2, "0");
+  return `${startYear}-${endShort}`;
+}
+
+function deriveFinancialYearFromRange(fromIso: string, toIso: string): string {
+  const fromDate = parseIsoDate(fromIso);
+  const toDate = parseIsoDate(toIso);
+  if (fromDate && toDate) {
+    const fromFy = deriveFinancialYearFromDate(fromDate);
+    const toFy = deriveFinancialYearFromDate(toDate);
+    return fromFy === toFy ? fromFy : `${fromFy} to ${toFy}`;
+  }
+  const singleDate = fromDate || toDate;
+  return singleDate ? deriveFinancialYearFromDate(singleDate) : "";
+}
+
 function resolveFinancialYearBounds(year: GstFinancialYear): { start: Date; end: Date } | null {
   const startFromDate = year.year_start ? parseIsoDate(year.year_start) : null;
   const endFromDate = year.year_end ? parseIsoDate(year.year_end) : null;
@@ -286,6 +551,20 @@ function formatDateLabel(value: unknown): string {
   return parsed
     .toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
     .replace(/\s+/g, "-");
+}
+
+function formatMonthYearRange(fromIso: string, toIso: string): string {
+  const fromDate = parseIsoDate(fromIso);
+  const toDate = parseIsoDate(toIso);
+  const formatMonthYear = (date: Date) => date.toLocaleDateString("en-US", { month: "short", year: "numeric" }).replace(/\s+/g, "-");
+  if (fromDate && toDate) {
+    const fromLabel = formatMonthYear(fromDate);
+    const toLabel = formatMonthYear(toDate);
+    return fromLabel === toLabel ? fromLabel : `${fromLabel} to ${toLabel}`;
+  }
+  if (fromDate) return formatMonthYear(fromDate);
+  if (toDate) return formatMonthYear(toDate);
+  return "-";
 }
 
 function normalizeComplianceStatus(value: unknown, fallback: string): string {
@@ -603,6 +882,7 @@ function Header({
   contextLoading,
   contextError,
   onRefreshContext,
+  showContextTags = true,
   children,
 }: {
   title: string;
@@ -611,6 +891,7 @@ function Header({
   contextLoading: boolean;
   contextError: string;
   onRefreshContext: () => Promise<void>;
+  showContextTags?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -628,12 +909,14 @@ function Header({
           {contextLoading ? "Refreshing..." : "Refresh Context"}
         </button>
       </div>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-        <ContextTag label="Workspace" value={context?.workspaceName || "-"} />
-        <ContextTag label="Client" value={context?.clientName || "-"} />
-        <ContextTag label="Workspace ID" value={context?.workspaceId ? String(context.workspaceId) : "-"} />
-        <ContextTag label="Client ID" value={context?.clientId ? String(context.clientId) : "-"} />
-      </div>
+      {showContextTags ? (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <ContextTag label="Workspace" value={context?.workspaceName || "-"} />
+          <ContextTag label="Client" value={context?.clientName || "-"} />
+          <ContextTag label="Workspace ID" value={context?.workspaceId ? String(context.workspaceId) : "-"} />
+          <ContextTag label="Client ID" value={context?.clientId ? String(context.clientId) : "-"} />
+        </div>
+      ) : null}
       {contextError ? <ErrorMessage message={contextError} /> : null}
       {children}
     </div>
@@ -1624,53 +1907,6 @@ function collectReportDatasets(value: unknown, path: string[] = [], depth = 0): 
     datasets.push(...collectReportDatasets(child, [...path, key], depth + 1));
   });
   return datasets;
-}
-
-function ledgerDefaultPayload(type: "credit" | "cash" | "liability", row: TableRow | null): JsonRecord {
-  if (!row) return {};
-  if (type === "credit") {
-    return {
-      date: row.date ?? null,
-      reference_no: row.reference_no ?? null,
-      tax_period: row.tax_period ?? null,
-      description: row.description ?? null,
-      transaction_type: row.transaction_type ?? null,
-      credit_igst: row.credit_igst ?? 0,
-      credit_cgst: row.credit_cgst ?? 0,
-      credit_sgst: row.credit_sgst ?? 0,
-      credit_cess: row.credit_cess ?? 0,
-      debit_igst: row.debit_igst ?? 0,
-      debit_cgst: row.debit_cgst ?? 0,
-      debit_sgst: row.debit_sgst ?? 0,
-      debit_cess: row.debit_cess ?? 0,
-    };
-  }
-  if (type === "cash") {
-    return {
-      date_of_deposit: row.date_of_deposit ?? row.date ?? null,
-      reference_no: row.reference_no ?? null,
-      tax_period: row.tax_period ?? null,
-      description: row.description ?? null,
-      transaction_type: row.transaction_type ?? null,
-      igst_total_deposit: row.igst_total_deposit ?? 0,
-      cgst_total_deposit: row.cgst_total_deposit ?? 0,
-      sgst_total_deposit: row.sgst_total_deposit ?? 0,
-      cess_total_deposit: row.cess_total_deposit ?? 0,
-      igst_total_debit: row.igst_total_debit ?? 0,
-      cgst_total_debit: row.cgst_total_debit ?? 0,
-      sgst_total_debit: row.sgst_total_debit ?? 0,
-      cess_total_debit: row.cess_total_debit ?? 0,
-    };
-  }
-  return {
-    tax_period: row.tax_period ?? null,
-    gstr3b_igst: row.gstr3b_igst ?? 0,
-    gstr3b_cgst: row.gstr3b_cgst ?? 0,
-    gstr3b_sgst: row.gstr3b_sgst ?? 0,
-    gstr2b_igst: row.gstr2b_igst ?? 0,
-    gstr2b_cgst: row.gstr2b_cgst ?? 0,
-    gstr2b_sgst: row.gstr2b_sgst ?? 0,
-  };
 }
 
 function MessageBanner({ message, type = "info" }: { message: string; type?: "success" | "error" | "info" }) {
@@ -2892,131 +3128,375 @@ export function GstGstr3bPage() {
   );
 }
 
+type EinvoiceQuarterValue = "Q1" | "Q2" | "Q3" | "Q4";
+
+type EinvoiceDownloadRecord = {
+  quarter: string;
+  month: string;
+  return_type: string;
+  format: string;
+  status: string;
+  file_path: string;
+  file_name: string;
+  download_date: string;
+  message: string;
+};
+
+type EinvoiceRuntimeLogEntry = {
+  at: string;
+  message: string;
+};
+
+type EinvoiceAutomationRun = {
+  id: string;
+  status: string;
+  progress: number;
+  messages: string[];
+  log_entries: EinvoiceRuntimeLogEntry[];
+  downloaded_files: string[];
+  download_records: EinvoiceDownloadRecord[];
+  company_name: string;
+  financial_year: string;
+  return_type: string;
+  error: string;
+  automation_kind: string;
+  created_at: string;
+  updated_at: string;
+  tracker: {
+    current_quarter?: string;
+    current_month?: string;
+    current_return_type?: string;
+    downloaded_files_count?: number;
+    failed_downloads_count?: number;
+  };
+};
+
+type EinvoiceHistoryRow = {
+  run_id: string;
+  financial_year: string;
+  quarter: string;
+  month: string;
+  download_date: string;
+  file_name: string;
+  status: string;
+  file_path: string;
+  message: string;
+};
+
+const EINVOICE_QUARTER_OPTIONS: Array<{ value: EinvoiceQuarterValue; label: string }> = [
+  { value: "Q1", label: "Quarter 1 (Apr - Jun)" },
+  { value: "Q2", label: "Quarter 2 (Jul - Sep)" },
+  { value: "Q3", label: "Quarter 3 (Oct - Dec)" },
+  { value: "Q4", label: "Quarter 4 (Jan - Mar)" },
+];
+
+function normalizeEinvoiceRun(raw: unknown): EinvoiceAutomationRun {
+  const row = isRecord(raw) ? raw : {};
+  const records = Array.isArray(row.download_records) ? row.download_records : [];
+  const messages = Array.isArray(row.messages) ? row.messages.map((item) => toText(item, "")).filter(Boolean) : [];
+  const runtimeLogs = Array.isArray(row.log_entries)
+    ? row.log_entries
+        .map((item) => {
+          const entry = isRecord(item) ? item : {};
+          return {
+            at: toText(entry.at, ""),
+            message: toText(entry.message, ""),
+          };
+        })
+        .filter((item) => item.message)
+    : [];
+  const downloadedFiles = Array.isArray(row.downloaded_files)
+    ? row.downloaded_files.map((item) => toText(item, "")).filter(Boolean)
+    : [];
+  const trackerRow = isRecord(row.tracker) ? row.tracker : {};
+  return {
+    id: toText(row.id, ""),
+    status: toText(row.status, "queued"),
+    progress: Math.max(0, Math.min(100, toInteger(row.progress) ?? 0)),
+    messages,
+    log_entries: runtimeLogs.length
+      ? runtimeLogs
+      : messages.map((message) => ({
+          at: toText(row.updated_at, "") || toText(row.created_at, ""),
+          message,
+        })),
+    downloaded_files: downloadedFiles,
+    download_records: records.map((item) => {
+      const record = isRecord(item) ? item : {};
+      return {
+        quarter: toText(record.quarter, "-"),
+        month: toText(record.month, "-"),
+        return_type: toText(record.return_type, "EINVOICE"),
+        format: toText(record.format, "EXCEL"),
+        status: toText(record.status, "-"),
+        file_path: toText(record.file_path, ""),
+        file_name: toText(record.file_name, ""),
+        download_date: toText(record.download_date, ""),
+        message: toText(record.message, ""),
+      };
+    }),
+    company_name: toText(row.company_name, ""),
+    financial_year: toText(row.financial_year, ""),
+    return_type: toText(row.return_type, "EINVOICE"),
+    error: toText(row.error, ""),
+    automation_kind: toText(row.automation_kind, ""),
+    created_at: toText(row.created_at, ""),
+    updated_at: toText(row.updated_at, ""),
+    tracker: {
+      current_quarter: toText(trackerRow.current_quarter, ""),
+      current_month: toText(trackerRow.current_month, ""),
+      current_return_type: toText(trackerRow.current_return_type, ""),
+      downloaded_files_count: toInteger(trackerRow.downloaded_files_count) ?? 0,
+      failed_downloads_count: toInteger(trackerRow.failed_downloads_count) ?? 0,
+    },
+  };
+}
+
+function formatEinvoiceQuarterLabel(value: string): string {
+  const token = toText(value, "").toUpperCase();
+  const match = EINVOICE_QUARTER_OPTIONS.find((item) => item.value === token);
+  return match ? match.label : value || "-";
+}
+
+function normalizeFinancialYearToken(value: string): string {
+  const raw = toText(value, "").trim();
+  const match = /(\d{4})\D+(\d{2,4})/.exec(raw);
+  if (!match) return raw.toLowerCase();
+  const startYear = match[1];
+  const endRaw = match[2];
+  const endYear = endRaw.length === 2 ? `${startYear.slice(0, 2)}${endRaw}` : endRaw;
+  return `${startYear}-${endYear.slice(-2)}`.toLowerCase();
+}
+
+function fileNameFromPath(filePath: string): string {
+  return toText(filePath, "").split(/[\\/]/).filter(Boolean).pop() || "";
+}
+
+function formatRuntimeLogTime(value: string): string {
+  const raw = toText(value, "").trim();
+  if (!raw) return "-";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw;
+  return date.toLocaleTimeString();
+}
+
 export function GstEinvoicePage() {
   const { context, loading: contextLoading, error: contextError, refresh: refreshContext, filters } = useGstScope();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [rows, setRows] = useState<TableRow[]>([]);
-  const [summary, setSummary] = useState<unknown>(null);
-  const [total, setTotal] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState("all");
-  const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [selectedQuarter, setSelectedQuarter] = useState<EinvoiceQuarterValue>("Q1");
+  const [run, setRun] = useState<EinvoiceAutomationRun | null>(null);
+  const [activeRunId, setActiveRunId] = useState("");
+  const [historyRows, setHistoryRows] = useState<EinvoiceHistoryRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [logsOpen, setLogsOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!context?.clientId) return;
-    setLoading(true);
-    setErrorMessage("");
+  const selectedYear = useMemo(
+    () => context?.financialYears.find((year) => String(year.id) === filters.financialYearId) || null,
+    [context?.financialYears, filters.financialYearId]
+  );
+  const selectedYearLabel = useMemo(() => {
+    if (!selectedYear) return "";
+    return toText(selectedYear.name, "").trim() || toText(selectedYear.id, "");
+  }, [selectedYear]);
+  const selectedYearToken = useMemo(() => normalizeFinancialYearToken(selectedYearLabel), [selectedYearLabel]);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
     try {
-      const response = await api.get(`/compliance/gst/einvoice/client/${context.clientId}`, {
-        params: buildParams(filters, { withPeriod: true, withRange: true }),
-      });
-      const payload = extractData(response.data);
-      const records = toTableRows(getAtPath(payload, ["records"]));
-      setRows(records);
-      setSummary(
-        records.reduce(
-          (acc, row) => ({
-            totalInvoices: Number(acc.totalInvoices || 0) + 1,
-            taxable: Number(acc.taxable || 0) + (toNumber(row.taxable_value ?? null) || 0),
-            igst: Number(acc.igst || 0) + (toNumber(row.igst ?? null) || 0),
-            cgst: Number(acc.cgst || 0) + (toNumber(row.cgst ?? null) || 0),
-            sgst: Number(acc.sgst || 0) + (toNumber(row.sgst ?? null) || 0),
-          }),
-          {} as JsonRecord
-        )
-      );
-      setTotal(toInteger(getAtPath(payload, ["total"])) ?? records.length);
+      const response = await api.get("/compliance/gst/automation/history");
+      const runs = Array.isArray(response.data)
+        ? response.data.map((item) => normalizeEinvoiceRun(item)).filter((item) => {
+            if (toText(item.automation_kind, "").toLowerCase() === "einvoice") return true;
+            if (toText(item.return_type, "").toUpperCase() === "EINVOICE") return true;
+            return item.download_records.some((record) => toText(record.return_type, "").toUpperCase() === "EINVOICE");
+          })
+        : [];
+
+      const rows = runs
+        .flatMap((item) => {
+          const records = item.download_records.length
+            ? item.download_records
+            : item.downloaded_files.map((filePath) => ({
+                quarter: "-",
+                month: "-",
+                return_type: "EINVOICE",
+                format: "EXCEL",
+                status: item.status || "-",
+                file_path: filePath,
+                file_name: fileNameFromPath(filePath),
+                download_date: item.updated_at || item.created_at,
+                message: "",
+              }));
+          return records.map((record) => ({
+            run_id: item.id,
+            financial_year: item.financial_year,
+            quarter: record.quarter || "-",
+            month: record.month || "-",
+            download_date: record.download_date || item.updated_at || item.created_at,
+            file_name: record.file_name || fileNameFromPath(record.file_path || ""),
+            status: record.status || "-",
+            file_path: record.file_path || "",
+            message: record.message || "",
+          }));
+        })
+        .sort((a, b) => new Date(b.download_date).getTime() - new Date(a.download_date).getTime());
+
+      setHistoryRows(rows);
     } catch (error: unknown) {
-      setRows([]);
-      setSummary(null);
-      setTotal(null);
-      setErrorMessage(toErrorMessage(error, "Failed to load e-Invoice data."));
+      setHistoryRows([]);
+      setErrorMessage(toErrorMessage(error, "Failed to load E-Invoice download history."));
     } finally {
-      setLoading(false);
+      setHistoryLoading(false);
     }
-  }, [context?.clientId, filters]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadHistory();
+  }, [loadHistory]);
 
-  const tabs = useMemo(() => getEinvoiceTabRows(rows), [rows]);
-  const currentRows = useMemo(
-    () => tabs.find((tab) => tab.key === activeTab)?.rows ?? rows,
-    [activeTab, rows, tabs]
+  useEffect(() => {
+    if (!activeRunId) return;
+    let cancelled = false;
+    const terminalStatuses = new Set(["completed", "failed"]);
+
+    const poll = async () => {
+      try {
+        const response = await api.get(`/compliance/gst/automation/einvoice/runs/${activeRunId}`);
+        if (cancelled) return;
+        const nextRun = normalizeEinvoiceRun(response.data);
+        setRun(nextRun);
+        const nextStatus = toText(nextRun.status, "").toLowerCase();
+        if (nextStatus === "opening") {
+          const updatedAt = Date.parse(nextRun.updated_at || nextRun.created_at || "");
+          if (Number.isFinite(updatedAt) && Date.now() - updatedAt > 90000) {
+            setActiveRunId("");
+            setErrorMessage("GST Portal did not open within 90 seconds. Click Search to retry.");
+            return;
+          }
+        }
+        if (terminalStatuses.has(nextStatus)) {
+          setActiveRunId("");
+          void loadHistory();
+          if (nextStatus === "completed") {
+            setMessage("E-Invoice automation completed.");
+          } else {
+            setErrorMessage(nextRun.error || "E-Invoice automation failed.");
+          }
+        }
+      } catch (error: unknown) {
+        if (cancelled) return;
+        setActiveRunId("");
+        setErrorMessage(toErrorMessage(error, "Failed to fetch E-Invoice automation status."));
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRunId, loadHistory]);
+
+  const filteredHistoryRows = useMemo(
+    () =>
+      historyRows.filter((row) => {
+        const fyMatch = selectedYearToken
+          ? normalizeFinancialYearToken(row.financial_year) === selectedYearToken
+          : true;
+        const quarterToken = toText(row.quarter, "").toUpperCase();
+        const quarterMatch = quarterToken ? quarterToken === selectedQuarter : true;
+        return fyMatch && quarterMatch;
+      }),
+    [historyRows, selectedQuarter, selectedYearToken]
   );
-  const metrics = useMemo(() => inferMetrics(summary, 10), [summary]);
 
-  const onFileSelected = async (file: File | null) => {
-    if (!file || !context?.clientId || !filters.financialYearId) {
-      setErrorMessage("Select financial year and entity before importing.");
-      return;
-    }
-    const body = new FormData();
-    body.append("file", file);
-    body.append("clientId", String(context.clientId));
-    body.append("financialYearId", filters.financialYearId);
-    if (filters.returnPeriod) body.append("returnPeriod", filters.returnPeriod);
-    setUploading(true);
+  const latestLog = run?.log_entries?.length
+    ? run.log_entries[run.log_entries.length - 1]?.message || ""
+    : run?.messages?.length
+    ? run.messages[run.messages.length - 1]
+    : "";
+
+  const startAutomation = async () => {
     setMessage("");
     setErrorMessage("");
+    setRun(null);
+    setActiveRunId("");
+    setLogsOpen(false);
+    if (!context?.clientId) {
+      setErrorMessage("Select a client in GST workspace before running E-Invoice automation.");
+      return;
+    }
+    if (!filters.financialYearId || !selectedYearLabel) {
+      setErrorMessage("Select Financial Year from workspace configuration.");
+      return;
+    }
+
+    setStarting(true);
     try {
-      const response = await api.post("/compliance/gst/einvoice/import", body, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-      const payload = extractData(response.data);
-      const detectedPeriod = toText(getAtPath(payload, ["returnPeriod"]), "");
-      if (detectedPeriod && !filters.returnPeriod) {
-        filters.setReturnPeriod(detectedPeriod);
-      }
-      setMessage(parseImportMessage(response.data, "E-Invoice file imported successfully."));
-      await load();
+      const response = await api.post(
+        "/compliance/gst/automation/einvoice/fetch",
+        {
+          financial_year_id: toInteger(filters.financialYearId),
+          financial_year: selectedYearLabel,
+          quarter: selectedQuarter,
+        },
+        {
+          params: {
+            company_id: context.clientId,
+          },
+        }
+      );
+      const nextRun = normalizeEinvoiceRun(response.data);
+      setRun(nextRun);
+      setActiveRunId(nextRun.id);
+      setMessage("Automation started. Enter CAPTCHA and click Login in GST portal to continue.");
     } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, "Failed to import e-Invoice file."));
+      const statusCode = Number((error as { response?: { status?: number } })?.response?.status || 0);
+      if (statusCode === 401) {
+        setErrorMessage("Session expired or unauthorized. Please login again and retry E-Invoice Search.");
+        return;
+      }
+      setErrorMessage(toErrorMessage(error, "Failed to start E-Invoice automation."));
     } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      setStarting(false);
     }
   };
 
-  const deletePeriod = async () => {
-    if (!context?.clientId || !filters.returnPeriod) return;
-    if (!window.confirm(`Delete e-Invoice data for period ${filters.returnPeriod}?`)) return;
-    setMessage("");
-    setErrorMessage("");
+  const openDownloadedFile = async (filePath: string) => {
     try {
-      await api.delete(`/compliance/gst/einvoice/client/${context.clientId}/period/${filters.returnPeriod}`, {
-        params: filters.financialYearId ? { financialYearId: filters.financialYearId } : {},
+      const response = await api.get("/compliance/gst/automation/files", {
+        params: { file_path: filePath },
+        responseType: "blob",
       });
-      setMessage(`Deleted e-Invoice period ${filters.returnPeriod}.`);
-      await load();
+      const url = URL.createObjectURL(response.data);
+      window.open(url, "_blank", "noopener,noreferrer");
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, "Delete failed."));
+      setErrorMessage(toErrorMessage(error, "Unable to open downloaded file."));
     }
   };
 
-  const openGstPortal = async () => {
-    if (!context?.clientId) return;
-    const opened = openExternal(GSTN_LOGIN_URL);
-    if (!opened) {
-      setErrorMessage("Popup blocked. Please allow popups to open GST portal.");
-      return;
-    }
-    setMessage("GST portal opened.");
+  const downloadFile = async (filePath: string) => {
     try {
-      const response = await api.get(`/compliance/gst/clients/${context.clientId}/gstins`);
-      const payload = extractData(response.data);
-      const gstins = Array.isArray(getAtPath(payload, ["gstins"])) ? (getAtPath(payload, ["gstins"]) as unknown[]) : [];
-      const primary = gstins.find((item) => isRecord(item) && Boolean(item.is_primary)) || gstins[0];
-      const username = isRecord(primary) ? toText(primary.gstn_username, "") : "";
-      if (username) {
-        const copied = await copyText(username);
-        setMessage(copied ? `GST portal opened. Username copied: ${username}` : `GSTN username: ${username}`);
-      }
-    } catch {
-      // ignore helper failure
+      const response = await api.get("/compliance/gst/automation/files", {
+        params: { file_path: filePath },
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileNameFromPath(filePath) || "einvoice.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Unable to download file."));
     }
   };
 
@@ -3024,66 +3504,200 @@ export function GstEinvoicePage() {
     <div className="space-y-4 max-w-7xl">
       <Header
         title="E-Invoice"
-        subtitle="Import e-Invoice workbook, open GST portal helper, and manage period data."
+        subtitle="Select Financial Year and Quarter, then run GST portal automation."
         context={context}
         contextLoading={contextLoading}
         contextError={contextError}
         onRefreshContext={refreshContext}
+        showContextTags={false}
       >
-        <div className="flex flex-wrap items-end gap-2">
-          <FilterPanel
-            filters={filters}
-            financialYears={context?.financialYears || []}
-            onRefresh={() => void load()}
-            refreshing={loading}
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading || !context?.clientId}
-            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
-          >
-            {uploading ? "Importing..." : "Import Excel"}
-          </button>
-          <button
-            onClick={() => void openGstPortal()}
-            className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
-          >
-            Open GST Portal
-          </button>
-          <button
-            onClick={() => downloadRowsAsCsv(`einvoice_${activeTab}.csv`, currentRows)}
-            disabled={!currentRows.length}
-            className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            Export CSV
-          </button>
-          <PeriodDeleteButton disabled={!filters.returnPeriod || loading} onDelete={() => void deletePeriod()} />
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".xlsx,.xls,.csv"
-            className="hidden"
-            onChange={(event) => void onFileSelected(event.target.files?.[0] || null)}
-          />
+        <div className="rounded-lg border border-slate-200 p-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">Financial Year</label>
+              <select
+                value={filters.financialYearId}
+                onChange={(event) => filters.setFinancialYearId(event.target.value)}
+                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                disabled={!context?.financialYears?.length}
+              >
+                <option value="">{context?.financialYears?.length ? "Select FY" : "No Financial Years"}</option>
+                {(context?.financialYears || []).map((year) => (
+                  <option key={year.id} value={String(year.id)}>
+                    {year.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">Quarter</label>
+              <select
+                value={selectedQuarter}
+                onChange={(event) => setSelectedQuarter(event.target.value as EinvoiceQuarterValue)}
+                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+              >
+                {EINVOICE_QUARTER_OPTIONS.map((quarter) => (
+                  <option key={quarter.value} value={quarter.value}>
+                    {quarter.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                onClick={() => void startAutomation()}
+                disabled={starting || Boolean(activeRunId) || !filters.financialYearId}
+                className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {starting ? "Starting..." : activeRunId ? "Running..." : "Search"}
+              </button>
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-500">Period is handled automatically from selected quarter (no manual period input).</p>
         </div>
       </Header>
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
 
-      <Section title="Summary" subtitle={total !== null ? `Total records: ${formatMetricNumber(total)}` : "IRN summary"}>
-        <MetricGrid metrics={metrics} />
-      </Section>
+      {run ? (
+        <Section
+          title="Automation Progress"
+          subtitle={`Status: ${run.status || "-"} (${run.progress}%)`}
+          actions={
+            <button
+              type="button"
+              onClick={() => setLogsOpen((prev) => !prev)}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              title="View Logs"
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+              Logs
+            </button>
+          }
+        >
+          <div className="space-y-3">
+            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-full bg-primary-600 transition-all" style={{ width: `${run.progress}%` }} />
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div className="rounded-lg border border-slate-200 px-3 py-2">
+                <p className="text-[11px] text-slate-500">Current Quarter</p>
+                <p className="text-xs font-semibold text-slate-800">{formatEinvoiceQuarterLabel(toText(run.tracker.current_quarter, selectedQuarter))}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 px-3 py-2">
+                <p className="text-[11px] text-slate-500">Current Month</p>
+                <p className="text-xs font-semibold text-slate-800">{toText(run.tracker.current_month, "-") || "-"}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 px-3 py-2">
+                <p className="text-[11px] text-slate-500">Downloaded / Failed</p>
+                <p className="text-xs font-semibold text-slate-800">
+                  {(toInteger(run.tracker.downloaded_files_count) ?? 0)} / {(toInteger(run.tracker.failed_downloads_count) ?? 0)}
+                </p>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Run ID: {run.id || "-"} | Started: {run.created_at ? new Date(run.created_at).toLocaleString() : "-"}
+            </p>
+            {latestLog ? <p className="text-xs text-slate-600">{latestLog}</p> : null}
+            {logsOpen ? (
+              <div className="border border-slate-200 rounded-lg overflow-hidden max-w-2xl">
+                <div className="max-h-56 overflow-auto">
+                  <div className="sticky top-0 z-10 px-3 py-2 border-b border-slate-200 bg-slate-50">
+                    <p className="text-xs font-semibold text-slate-800">Automation Logs</p>
+                  </div>
+                  {run.log_entries.length ? (
+                    <div className="divide-y divide-slate-100">
+                      {run.log_entries.map((entry, index) => (
+                        <div key={`${index}-${entry.at}-${entry.message}`} className="px-3 py-2 text-xs text-slate-700">
+                          <span className="font-semibold text-slate-500 mr-1">{index + 1}.</span>
+                          <span className="text-slate-500 mr-2">[{formatRuntimeLogTime(entry.at)}]</span>
+                          {entry.message}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="px-3 py-3 text-xs text-slate-500">No logs available.</p>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </Section>
+      ) : null}
 
-      <Section title="Sections" subtitle="B2B/SEZ/DE, CDNR, CDNUR, EXP">
-        <div className="space-y-3">
-          <TabStrip
-            tabs={tabs.map((tab) => ({ key: tab.key, label: tab.label, count: tab.rows.length }))}
-            activeKey={activeTab}
-            onChange={setActiveTab}
-          />
-          <DataTable rows={currentRows} emptyMessage={loading ? "Loading records..." : "No records found."} />
-        </div>
+      <Section
+        title="Downloaded Files"
+        subtitle="Financial Year, quarter, month-wise E-Invoice download records."
+        actions={
+          <button
+            type="button"
+            onClick={() => void loadHistory()}
+            disabled={historyLoading}
+            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            {historyLoading ? "Refreshing..." : "Refresh"}
+          </button>
+        }
+      >
+        {historyLoading ? <p className="text-xs text-slate-500">Loading history...</p> : null}
+        {!historyLoading && !filteredHistoryRows.length ? (
+          <p className="text-xs text-slate-500">No E-Invoice downloads found for selected Financial Year and Quarter.</p>
+        ) : null}
+        {filteredHistoryRows.length ? (
+          <div className="overflow-auto border border-slate-200 rounded-lg">
+            <table className="min-w-full text-xs">
+              <thead className="bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="text-left px-3 py-2 font-semibold">Financial Year</th>
+                  <th className="text-left px-3 py-2 font-semibold">Quarter</th>
+                  <th className="text-left px-3 py-2 font-semibold">Month</th>
+                  <th className="text-left px-3 py-2 font-semibold">Download Date</th>
+                  <th className="text-left px-3 py-2 font-semibold">File Name</th>
+                  <th className="text-left px-3 py-2 font-semibold">Download Status</th>
+                  <th className="text-right px-3 py-2 font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredHistoryRows.map((row, index) => (
+                  <tr key={`${row.run_id}-${row.file_path}-${index}`} className="border-t border-slate-100">
+                    <td className="px-3 py-2 text-slate-700">{row.financial_year || "-"}</td>
+                    <td className="px-3 py-2 text-slate-700">{formatEinvoiceQuarterLabel(row.quarter)}</td>
+                    <td className="px-3 py-2 text-slate-700">{row.month || "-"}</td>
+                    <td className="px-3 py-2 text-slate-700">{row.download_date ? new Date(row.download_date).toLocaleString() : "-"}</td>
+                    <td className="px-3 py-2 text-slate-700">{row.file_name || "-"}</td>
+                    <td className="px-3 py-2 text-slate-700">{row.status || "-"}</td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        {row.file_path ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void openDownloadedFile(row.file_path)}
+                              className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void downloadFile(row.file_path)}
+                              className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            >
+                              Download
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">{row.message || "-"}</span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </Section>
     </div>
   );
@@ -3365,7 +3979,7 @@ function BooksImportWizardModal({
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Books Import Wizard ({module})</h3>
             <p className="text-xs text-slate-500">
-              Step {activeStep + 1} of 4 {batchSummary?.batch_code ? `• ${batchSummary.batch_code}` : ""}
+              Step {activeStep + 1} of 4 {batchSummary?.batch_code ? `â€¢ ${batchSummary.batch_code}` : ""}
             </p>
           </div>
           <button
@@ -3526,7 +4140,7 @@ function BooksImportWizardModal({
 
               <Section
                 title="Review Records"
-                subtitle={`${activeCategory.replace(/_/g, " ")} • Page ${page}`}
+                subtitle={`${activeCategory.replace(/_/g, " ")} â€¢ Page ${page}`}
                 actions={
                   <div className="flex items-center gap-2">
                     <button
@@ -5861,290 +6475,794 @@ export function GstUploadsPage() {
 }
 
 export function GstLedgersPage() {
-  const { context, loading: contextLoading, error: contextError, refresh: refreshContext, filters } = useGstScope();
-  const list = useListState();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [ledgerType, setLedgerType] = useState<"credit" | "cash" | "liability">("credit");
-  const [ledgerRows, setLedgerRows] = useState<Record<"credit" | "cash" | "liability", TableRow[]>>({
-    credit: [],
-    cash: [],
-    liability: [],
+  type LedgerTabKey = "cash" | "credit";
+  type LedgerRun = {
+    id: string;
+    status: string;
+    progress: number;
+    messages: string[];
+    error: string;
+    ledger_type: LedgerTabKey;
+    from_date: string;
+    to_date: string;
+    financial_year: string;
+    ledger_row_count: number;
+    ledger_excel_file: string;
+  };
+  type LedgerSavedReport = {
+    run: LedgerRun;
+    rows: TableRow[];
+    columns: string[];
+    error?: string;
+  };
+  type GstPortalCredentials = {
+    username: string;
+    password: string;
+    updatedAt: string;
+  };
+  type GstPortalCredentialsResponse = {
+    configured?: boolean;
+    username?: string;
+    password?: string;
+    updated_at?: string;
+    updatedAt?: string;
+  };
+  type SortDirection = "asc" | "desc";
+
+  const LEDGER_TAB_LABELS: Record<LedgerTabKey, string> = {
+    cash: "Electronic Cash Ledger Reports",
+    credit: "Electronic Credit Ledger Reports",
+  };
+  const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [activeTab, setActiveTab] = useState<LedgerTabKey>("cash");
+  const [fromDateByTab, setFromDateByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: todayIso,
+    credit: todayIso,
   });
-  const [ledgerSummary, setLedgerSummary] = useState<Record<"credit" | "cash" | "liability", unknown>>({
-    credit: null,
+  const [toDateByTab, setToDateByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: todayIso,
+    credit: todayIso,
+  });
+  const [runByTab, setRunByTab] = useState<Record<LedgerTabKey, LedgerRun | null>>({
     cash: null,
-    liability: null,
+    credit: null,
   });
-  const [message, setMessage] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
-  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
-  const [ledgerGstin, setLedgerGstin] = useState("");
-  const [editRowId, setEditRowId] = useState("");
-  const [editPayload, setEditPayload] = useState("{}");
+  const [runningByTab, setRunningByTab] = useState<Record<LedgerTabKey, boolean>>({
+    cash: false,
+    credit: false,
+  });
+  const [messageByTab, setMessageByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+  });
+  const [errorByTab, setErrorByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+  });
+  const [rowsByTab, setRowsByTab] = useState<Record<LedgerTabKey, TableRow[]>>({
+    cash: [],
+    credit: [],
+  });
+  const [columnsByTab, setColumnsByTab] = useState<Record<LedgerTabKey, string[]>>({
+    cash: [],
+    credit: [],
+  });
+  const [savedReportsByTab, setSavedReportsByTab] = useState<Record<LedgerTabKey, LedgerSavedReport[]>>({
+    cash: [],
+    credit: [],
+  });
+  const [searchByTab, setSearchByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+  });
+  const [sortKeyByTab, setSortKeyByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+  });
+  const [sortDirectionByTab, setSortDirectionByTab] = useState<Record<LedgerTabKey, SortDirection>>({
+    cash: "asc",
+    credit: "asc",
+  });
+  const [pageByTab, setPageByTab] = useState<Record<LedgerTabKey, number>>({
+    cash: 1,
+    credit: 1,
+  });
+  const [pageSizeByTab, setPageSizeByTab] = useState<Record<LedgerTabKey, number>>({
+    cash: DEFAULT_GST_PAGE_SIZE,
+    credit: DEFAULT_GST_PAGE_SIZE,
+  });
+  const [logsOpenByTab, setLogsOpenByTab] = useState<Record<LedgerTabKey, boolean>>({
+    cash: false,
+    credit: false,
+  });
+  const [sessionLogsByTab, setSessionLogsByTab] = useState<Record<LedgerTabKey, string[]>>({
+    cash: [],
+    credit: [],
+  });
 
-  const load = useCallback(async () => {
-    if (!context?.clientId || !filters.financialYearId) return;
-    list.start();
-    setErrorMessage("");
-    try {
-      const [creditRes, cashRes, liabilityRes] = await Promise.all([
-        api.get(`/compliance/gst/ledgers/credit/${context.clientId}/${filters.financialYearId}`),
-        api.get(`/compliance/gst/ledgers/cash/${context.clientId}/${filters.financialYearId}`),
-        api.get(`/compliance/gst/ledgers/liability/${context.clientId}/${filters.financialYearId}`),
-      ]);
-
-      const creditData = isRecord(creditRes.data) ? creditRes.data : {};
-      const cashData = isRecord(cashRes.data) ? cashRes.data : {};
-      const liabilityData = isRecord(liabilityRes.data) ? liabilityRes.data : {};
-
-      setLedgerRows({
-        credit: toTableRows(getAtPath(creditData, ["data"])),
-        cash: toTableRows(getAtPath(cashData, ["data"])),
-        liability: toTableRows(getAtPath(liabilityData, ["data"])),
-      });
-      setLedgerSummary({
-        credit: getAtPath(creditData, ["summary"]) ?? null,
-        cash: getAtPath(cashData, ["summary"]) ?? null,
-        liability: getAtPath(liabilityData, ["summary"]) ?? null,
-      });
-      list.done();
-    } catch (error: unknown) {
-      setLedgerRows({ credit: [], cash: [], liability: [] });
-      setLedgerSummary({ credit: null, cash: null, liability: null });
-      list.fail(toErrorMessage(error, "Failed to load ledgers."));
-    }
-  }, [context?.clientId, filters.financialYearId, list]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const currentMetrics = useMemo(() => inferMetrics(ledgerSummary[ledgerType], 10), [ledgerSummary, ledgerType]);
-  const currentRows = ledgerRows[ledgerType];
-
-  const importAccept = ledgerType === "liability" ? ".xlsx,.xls" : ".csv,.txt";
-
-  useEffect(() => {
-    const selected = currentRows.find((row) => String(toInteger(row.id) ?? "") === editRowId) || null;
-    setEditPayload(JSON.stringify(ledgerDefaultPayload(ledgerType, selected), null, 2));
-  }, [currentRows, editRowId, ledgerType]);
-
-  const triggerImport = () => {
-    fileInputRef.current?.click();
+  const normalizeLedgerRun = (raw: unknown): LedgerRun => {
+    const row = isRecord(raw) ? raw : {};
+    const rawType = toText(row.ledger_type, "cash").toLowerCase();
+    const ledgerType: LedgerTabKey = rawType === "credit" ? "credit" : "cash";
+    const messages = Array.isArray(row.messages) ? row.messages.map((item) => toText(item, "")).filter(Boolean) : [];
+    return {
+      id: toText(row.id, ""),
+      status: toText(row.status, "queued"),
+      progress: Math.max(0, Math.min(100, toNumber(row.progress) ?? 0)),
+      messages,
+      error: toText(row.error, ""),
+      ledger_type: ledgerType,
+      from_date: toText(row.from_date, ""),
+      to_date: toText(row.to_date, ""),
+      financial_year: toText(row.financial_year, ""),
+      ledger_row_count: Math.max(0, toInteger(row.ledger_row_count) ?? 0),
+      ledger_excel_file: toText(row.ledger_excel_file, ""),
+    };
   };
 
-  const handleImport = async (file: File | null) => {
-    if (!file || !context?.clientId || !filters.financialYearId) return;
-    setMaintenanceBusy(true);
-    setErrorMessage("");
-    setMessage("");
+  const readSavedCredentials = (): GstPortalCredentials | null => {
     try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("clientId", String(context.clientId));
-      form.append("financialYearId", filters.financialYearId);
-      if (ledgerGstin.trim()) form.append("gstin", ledgerGstin.trim());
-      const response = await api.post(`/compliance/gst/ledgers/${ledgerType}/import`, form, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-      setMessage(parseImportMessage(response.data, `${humanize(ledgerType)} ledger import completed.`));
-      await load();
-    } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, `Failed to import ${ledgerType} ledger.`));
-    } finally {
-      setMaintenanceBusy(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
-
-  const freezeLedger = async () => {
-    if (!context?.clientId || !filters.financialYearId) return;
-    if (!window.confirm(`Freeze all ${ledgerType} ledger rows for this financial year?`)) return;
-    setMaintenanceBusy(true);
-    setErrorMessage("");
-    setMessage("");
-    try {
-      const response = await api.put(
-        `/compliance/gst/ledgers/${ledgerType}/freeze/${context.clientId}/${filters.financialYearId}`
-      );
-      setMessage(parseImportMessage(response.data, `${humanize(ledgerType)} ledger frozen.`));
-      await load();
-    } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, `Failed to freeze ${ledgerType} ledger.`));
-    } finally {
-      setMaintenanceBusy(false);
-    }
-  };
-
-  const deleteLedgerRows = async () => {
-    if (!context?.clientId || !filters.financialYearId) return;
-    if (!window.confirm(`Delete all non-frozen ${ledgerType} ledger rows for this financial year?`)) return;
-    setMaintenanceBusy(true);
-    setErrorMessage("");
-    setMessage("");
-    try {
-      const response = await api.delete(`/compliance/gst/ledgers/${ledgerType}/${context.clientId}/${filters.financialYearId}`);
-      setMessage(parseImportMessage(response.data, `${humanize(ledgerType)} ledger rows deleted.`));
-      await load();
-    } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, `Failed to delete ${ledgerType} ledger rows.`));
-    } finally {
-      setMaintenanceBusy(false);
-    }
-  };
-
-  const updateLedgerRow = async () => {
-    const id = Number(editRowId);
-    if (!id) {
-      setErrorMessage("Select a row to update.");
-      return;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(editPayload);
+      const raw = localStorage.getItem(GST_PORTAL_CREDENTIALS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<GstPortalCredentials>;
+      const username = toText(parsed.username, "").trim();
+      const password = toText(parsed.password, "");
+      if (!username || !password) return null;
+      return {
+        username,
+        password,
+        updatedAt: toText(parsed.updatedAt, new Date().toISOString()),
+      };
     } catch {
-      setErrorMessage("Update JSON is invalid.");
+      return null;
+    }
+  };
+
+  const normalizeServerCredentials = (raw: unknown): GstPortalCredentials | null => {
+    const row = raw && typeof raw === "object" ? (raw as GstPortalCredentialsResponse) : null;
+    if (!row) return null;
+    const username = toText(row.username, "").trim();
+    const password = toText(row.password, "");
+    if (!username || !password) return null;
+    return {
+      username,
+      password,
+      updatedAt: toText(row.updated_at ?? row.updatedAt, new Date().toISOString()),
+    };
+  };
+
+  const loadCredentials = async (): Promise<GstPortalCredentials | null> => {
+    try {
+      const response = await api.get<GstPortalCredentialsResponse>("/compliance/gst/automation/credentials");
+      const normalized = normalizeServerCredentials(response.data);
+      if (normalized?.username && normalized.password) {
+        localStorage.setItem(GST_PORTAL_CREDENTIALS_KEY, JSON.stringify(normalized));
+        return normalized;
+      }
+    } catch {
+      // fallback to local cache
+    }
+    return readSavedCredentials();
+  };
+
+  const fetchLedgerRunData = useCallback(async (runId: string): Promise<{ rows: TableRow[]; columns: string[] }> => {
+    const response = await api.get(`/compliance/gst/automation/ledgers/runs/${runId}/data`);
+    const payload = isRecord(response.data) ? response.data : {};
+    const rows = toTableRows(payload.rows);
+    const explicitColumns = Array.isArray(payload.columns) ? payload.columns.map((item) => toText(item, "").trim()).filter(Boolean) : [];
+    const inferredColumns =
+      explicitColumns.length > 0
+        ? explicitColumns
+        : rows.length > 0
+          ? Object.keys(rows[0])
+          : [];
+    return { rows, columns: inferredColumns };
+  }, []);
+
+  const loadLedgerRunData = useCallback(
+    async (tab: LedgerTabKey, runId: string) => {
+      try {
+        const { rows, columns } = await fetchLedgerRunData(runId);
+        setRowsByTab((prev) => ({ ...prev, [tab]: rows }));
+        setColumnsByTab((prev) => ({ ...prev, [tab]: columns }));
+        setPageByTab((prev) => ({ ...prev, [tab]: 1 }));
+        setMessageByTab((prev) => ({
+          ...prev,
+          [tab]: rows.length
+            ? `Loaded ${rows.length} rows for ${LEDGER_TAB_LABELS[tab]}.`
+            : `No rows returned for ${LEDGER_TAB_LABELS[tab]}.`,
+        }));
+        return { rows, columns };
+      } catch (error: unknown) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: toErrorMessage(error, "Failed to load ledger data.") }));
+        return null;
+      }
+    },
+    [fetchLedgerRunData],
+  );
+
+  const loadSavedReportsForTab = useCallback(
+    async (tab: LedgerTabKey): Promise<boolean> => {
+      try {
+        const response = await api.get("/compliance/gst/automation/history");
+        const runs = Array.isArray(response.data) ? response.data : [];
+        const completedRuns = runs
+          .filter((raw): raw is JsonRecord => isRecord(raw))
+          .filter((raw) => toText(raw.automation_kind, "").toLowerCase() === "ledgers")
+          .map((raw) => normalizeLedgerRun(raw))
+          .filter((run) => run.id && run.status === "completed" && run.ledger_type === tab);
+        if (!completedRuns.length) {
+          setSavedReportsByTab((prev) => ({ ...prev, [tab]: [] }));
+          return false;
+        }
+
+        const reports: LedgerSavedReport[] = [];
+        for (const run of completedRuns) {
+          try {
+            const { rows, columns } = await fetchLedgerRunData(run.id);
+            reports.push({ run, rows, columns });
+          } catch (error: unknown) {
+            reports.push({
+              run,
+              rows: [],
+              columns: [],
+              error: toErrorMessage(error, `Saved data not available for run ${run.id}.`),
+            });
+          }
+        }
+
+        setSavedReportsByTab((prev) => ({ ...prev, [tab]: reports }));
+        const latestReport = reports[0];
+        if (latestReport) {
+          setRunByTab((prev) => {
+            const activeRun = prev[tab];
+            if (!activeRun || activeRun.status === "completed" || activeRun.status === "failed") {
+              return { ...prev, [tab]: latestReport.run };
+            }
+            return prev;
+          });
+          if (latestReport.run.from_date) {
+            setFromDateByTab((prev) => ({ ...prev, [tab]: latestReport.run.from_date }));
+          }
+          if (latestReport.run.to_date) {
+            setToDateByTab((prev) => ({ ...prev, [tab]: latestReport.run.to_date }));
+          }
+          setRowsByTab((prev) => ({ ...prev, [tab]: latestReport.rows }));
+          setColumnsByTab((prev) => ({ ...prev, [tab]: latestReport.columns }));
+          setPageByTab((prev) => ({ ...prev, [tab]: 1 }));
+        }
+        setMessageByTab((prev) => ({
+          ...prev,
+          [tab]: `Loaded ${reports.length} saved report${reports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]}.`,
+        }));
+        return reports.length > 0;
+      } catch {
+        return false;
+      }
+    },
+    [fetchLedgerRunData],
+  );
+
+  const startLedgerAutomation = async (tab: LedgerTabKey) => {
+    const fromDate = fromDateByTab[tab];
+    const toDate = toDateByTab[tab];
+    if (!fromDate || !toDate) {
+      setErrorByTab((prev) => ({ ...prev, [tab]: "Select From Date and To Date." }));
       return;
     }
-    setMaintenanceBusy(true);
-    setErrorMessage("");
-    setMessage("");
+    if (fromDate > toDate) {
+      setErrorByTab((prev) => ({ ...prev, [tab]: "From Date cannot be greater than To Date." }));
+      return;
+    }
+
+    const credentials = await loadCredentials();
+    if (!credentials?.username || !credentials.password) {
+      setErrorByTab((prev) => ({
+        ...prev,
+        [tab]: "GST credentials not found. Save username/password in Workspace -> Companies & Branches.",
+      }));
+      return;
+    }
+
+    setRunningByTab((prev) => ({ ...prev, [tab]: true }));
+    setErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+    setMessageByTab((prev) => ({ ...prev, [tab]: "Browser opened. Enter CAPTCHA and click LOGIN manually." }));
+    const requestedFinancialYear = deriveFinancialYearFromRange(fromDate, toDate) || "-";
+    const requestedContextLogs = [
+      `Financial Year: ${requestedFinancialYear}`,
+      `From Date: ${formatDateLabel(fromDate)}`,
+      `To Date: ${formatDateLabel(toDate)}`,
+      "Starting ledger automation...",
+    ];
+    setSessionLogsByTab((prev) => ({ ...prev, [tab]: requestedContextLogs }));
+
     try {
-      const response = await api.put(`/compliance/gst/ledgers/${ledgerType}/update/${id}`, parsed);
-      setMessage(parseImportMessage(response.data, "Ledger row updated."));
-      await load();
+      const response = await api.post(`/compliance/gst/automation/ledgers/fetch`, {
+        ledger_type: tab,
+        from_date: fromDate,
+        to_date: toDate,
+        username: credentials.username,
+        password: credentials.password,
+        gstin: "",
+        company_name: "",
+      });
+      const run = normalizeLedgerRun(response.data);
+      setRunByTab((prev) => ({ ...prev, [tab]: run }));
+      const runFinancialYear = normalizeFinancialYearLabel(run.financial_year) || requestedFinancialYear;
+      const runContextLogs = [
+        `Financial Year: ${runFinancialYear}`,
+        `From Date: ${formatDateLabel(run.from_date || fromDate)}`,
+        `To Date: ${formatDateLabel(run.to_date || toDate)}`,
+      ];
+      setSessionLogsByTab((prev) => ({ ...prev, [tab]: [...runContextLogs, ...run.messages] }));
     } catch (error: unknown) {
-      setErrorMessage(toErrorMessage(error, "Failed to update ledger row."));
-    } finally {
-      setMaintenanceBusy(false);
+      setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+      setErrorByTab((prev) => ({ ...prev, [tab]: toErrorMessage(error, "Failed to start ledger automation.") }));
+      setSessionLogsByTab((prev) => ({ ...prev, [tab]: [] }));
+    }
+  };
+
+  useEffect(() => {
+    const tabsNeedingPoll = (["cash", "credit"] as LedgerTabKey[]).filter((tab) => {
+      const run = runByTab[tab];
+      return Boolean(run?.id && run.status !== "completed" && run.status !== "failed");
+    });
+    if (!tabsNeedingPoll.length) return;
+
+    const timers = tabsNeedingPoll.map((tab) =>
+      window.setInterval(async () => {
+        const run = runByTab[tab];
+        if (!run?.id) return;
+        try {
+          const response = await api.get(`/compliance/gst/automation/ledgers/runs/${run.id}`);
+          const nextRun = normalizeLedgerRun(response.data);
+          setRunByTab((prev) => ({ ...prev, [tab]: nextRun }));
+          const pollFinancialYear = normalizeFinancialYearLabel(nextRun.financial_year) || deriveFinancialYearFromRange(nextRun.from_date, nextRun.to_date) || "-";
+          const pollContextLogs = [
+            `Financial Year: ${pollFinancialYear}`,
+            `From Date: ${formatDateLabel(nextRun.from_date)}`,
+            `To Date: ${formatDateLabel(nextRun.to_date)}`,
+          ];
+          if (nextRun.status === "completed") {
+            setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+            setMessageByTab((prev) => ({ ...prev, [tab]: "Ledger automation completed. Loading table data..." }));
+            setSessionLogsByTab((prev) => ({ ...prev, [tab]: [] }));
+            await loadSavedReportsForTab(tab);
+          } else if (nextRun.status === "failed") {
+            setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+            setErrorByTab((prev) => ({ ...prev, [tab]: nextRun.error || "Ledger automation failed." }));
+            setSessionLogsByTab((prev) => ({ ...prev, [tab]: [...pollContextLogs, ...nextRun.messages] }));
+          } else {
+            setSessionLogsByTab((prev) => ({ ...prev, [tab]: [...pollContextLogs, ...nextRun.messages] }));
+            const latestMessage = nextRun.messages[nextRun.messages.length - 1] || "";
+            if (latestMessage) {
+              setMessageByTab((prev) => ({ ...prev, [tab]: latestMessage }));
+            }
+          }
+        } catch (error: unknown) {
+          const errorMessage = toErrorMessage(error, "Failed to fetch ledger automation status.");
+          setRunByTab((prev) => {
+            const currentRun = prev[tab];
+            if (!currentRun) return prev;
+            return {
+              ...prev,
+              [tab]: {
+                ...currentRun,
+                status: "failed",
+                progress: 100,
+                error: errorMessage,
+              },
+            };
+          });
+          setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+          setErrorByTab((prev) => ({ ...prev, [tab]: errorMessage }));
+        }
+      }, 3000),
+    );
+
+    return () => {
+      timers.forEach((timer) => window.clearInterval(timer));
+    };
+  }, [runByTab.cash?.id, runByTab.cash?.status, runByTab.credit?.id, runByTab.credit?.status, loadSavedReportsForTab]);
+
+  useEffect(() => {
+    const restoreSavedReports = async () => {
+      await loadSavedReportsForTab("cash");
+      await loadSavedReportsForTab("credit");
+    };
+    void restoreSavedReports();
+  }, [loadSavedReportsForTab]);
+
+  const savedReports = savedReportsByTab[activeTab];
+  const latestSavedReport = savedReports[0] ?? null;
+  const rows = latestSavedReport?.rows ?? rowsByTab[activeTab];
+  const columns = latestSavedReport?.columns ?? columnsByTab[activeTab];
+  const ledgerView = useMemo(() => buildLedgerTableView(activeTab, columns, rows), [activeTab, columns, rows]);
+  const tableRows = ledgerView.rows;
+  const tableColumns = ledgerView.columns;
+  const tableLabels = ledgerView.labels;
+  const groupedCashHeader = ledgerView.groupedCashHeader;
+  const rawSearchText = searchByTab[activeTab].trim();
+  const normalizedReportSearchText = rawSearchText.replace(/\s+/g, " ");
+  const reportSearchMatch = /^report\s*#?\s*(\d+)$/i.exec(normalizedReportSearchText) || /^r\s*(\d+)$/i.exec(normalizedReportSearchText);
+  const reportSearchNumber = reportSearchMatch ? Number(reportSearchMatch[1]) : null;
+  const reportSearchIndex =
+    reportSearchNumber !== null && Number.isInteger(reportSearchNumber) && reportSearchNumber > 0 ? reportSearchNumber - 1 : null;
+  const isReportSelectorSearch = reportSearchIndex !== null;
+  const searchText = isReportSelectorSearch ? "" : rawSearchText.toLowerCase();
+  const sortKey = sortKeyByTab[activeTab];
+  const sortDirection = sortDirectionByTab[activeTab];
+  const page = pageByTab[activeTab];
+  const pageSize = pageSizeByTab[activeTab];
+  const run = runByTab[activeTab];
+  const isRunning = runningByTab[activeTab];
+  const isLogsOpen = logsOpenByTab[activeTab];
+  const activeSessionLogs = sessionLogsByTab[activeTab];
+  const visibleSavedReports = useMemo(() => {
+    if (reportSearchIndex === null) {
+      return savedReports.map((report, index) => ({ report, originalIndex: index }));
+    }
+    if (reportSearchIndex < 0 || reportSearchIndex >= savedReports.length) {
+      return [] as Array<{ report: LedgerSavedReport; originalIndex: number }>;
+    }
+    return [{ report: savedReports[reportSearchIndex], originalIndex: reportSearchIndex }];
+  }, [savedReports, reportSearchIndex]);
+  const reportSearchNotFound = isReportSelectorSearch && visibleSavedReports.length === 0;
+  const financialYearByTab = useMemo<Record<LedgerTabKey, string>>(() => {
+    const resolveForTab = (tab: LedgerTabKey): string => {
+      const runFinancialYear = normalizeFinancialYearLabel(toText(runByTab[tab]?.financial_year ?? "", ""));
+      if (runFinancialYear) return runFinancialYear;
+      return deriveFinancialYearFromRange(fromDateByTab[tab], toDateByTab[tab]);
+    };
+    return {
+      cash: resolveForTab("cash"),
+      credit: resolveForTab("credit"),
+    };
+  }, [
+    runByTab.cash?.financial_year,
+    runByTab.credit?.financial_year,
+    fromDateByTab.cash,
+    fromDateByTab.credit,
+    toDateByTab.cash,
+    toDateByTab.credit,
+  ]);
+
+  const filteredRows = useMemo(() => {
+    if (!searchText) return tableRows;
+    return tableRows.filter((row) =>
+      tableColumns.some((column) => toText(row[column] ?? null, "").toLowerCase().includes(searchText)),
+    );
+  }, [tableRows, tableColumns, searchText]);
+
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return filteredRows;
+    const next = [...filteredRows];
+    next.sort((a, b) => {
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      const an = toNumber(av);
+      const bn = toNumber(bv);
+      if (an !== null && bn !== null) {
+        return sortDirection === "asc" ? an - bn : bn - an;
+      }
+      const as = toText(av, "").toLowerCase();
+      const bs = toText(bv, "").toLowerCase();
+      if (as === bs) return 0;
+      return sortDirection === "asc" ? (as > bs ? 1 : -1) : (as > bs ? -1 : 1);
+    });
+    return next;
+  }, [filteredRows, sortKey, sortDirection]);
+
+  const totalPages = totalPagesFor(sortedRows.length, pageSize);
+  const safePage = Math.min(page, totalPages);
+  useEffect(() => {
+    if (safePage !== page) {
+      setPageByTab((prev) => ({ ...prev, [activeTab]: safePage }));
+    }
+  }, [safePage, page, activeTab]);
+
+  const visibleRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return sortedRows.slice(start, start + pageSize);
+  }, [safePage, pageSize, sortedRows]);
+
+  const handleSort = (column: string) => {
+    if (sortKey === column) {
+      setSortDirectionByTab((prev) => ({ ...prev, [activeTab]: prev[activeTab] === "asc" ? "desc" : "asc" }));
+      return;
+    }
+    setSortKeyByTab((prev) => ({ ...prev, [activeTab]: column }));
+    setSortDirectionByTab((prev) => ({ ...prev, [activeTab]: "asc" }));
+  };
+
+  const refreshTable = async () => {
+    setFromDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
+    setToDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
+    const currentRun = runByTab[activeTab];
+    if (currentRun?.id && currentRun.status !== "completed" && currentRun.status !== "failed") {
+      await loadLedgerRunData(activeTab, currentRun.id);
+      return;
+    }
+    const restored = await loadSavedReportsForTab(activeTab);
+    setFromDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
+    setToDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
+    if (!restored) {
+      setMessageByTab((prev) => ({
+        ...prev,
+        [activeTab]: `No saved ${LEDGER_TAB_LABELS[activeTab]} found. Click GO to fetch data.`,
+      }));
     }
   };
 
   return (
     <div className="space-y-4 max-w-7xl">
-      <Header
-        title="GST Ledgers"
-        subtitle="Credit, cash, and liability ledgers for selected FY."
-        context={context}
-        contextLoading={contextLoading}
-        contextError={contextError}
-        onRefreshContext={refreshContext}
-      >
-        <FilterPanel
-          filters={filters}
-          financialYears={context?.financialYears || []}
-          showRange={false}
-          onRefresh={() => void load()}
-          refreshing={list.state.loading}
-        />
-      </Header>
+      <Section title="Ledgers" subtitle="GST portal styled ledger automation and data view.">
+        <div className="space-y-4">
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {(["cash", "credit"] as LedgerTabKey[]).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`shrink-0 min-w-[280px] rounded-lg border px-4 py-3 text-left transition ${
+                  activeTab === tab
+                    ? "bg-primary-50 border-primary-500 text-primary-800"
+                    : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <p className="text-sm font-semibold whitespace-nowrap">{LEDGER_TAB_LABELS[tab]}</p>
+              </button>
+            ))}
+          </div>
 
-      {list.state.error ? <ErrorMessage message={list.state.error} /> : null}
-      <MessageBanner message={errorMessage} type="error" />
-      <MessageBanner message={message} type="success" />
-
-      <Section title="Ledger Type" subtitle="Switch between ledgers">
-        <div className="flex flex-wrap gap-2">
-          {(["credit", "cash", "liability"] as const).map((item) => (
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+              <input
+                type="date"
+                value={fromDateByTab[activeTab]}
+                onChange={(event) => setFromDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
+                className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+              <input
+                type="date"
+                value={toDateByTab[activeTab]}
+                onChange={(event) => setToDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
+                className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+              />
+            </div>
             <button
-              key={item}
-              onClick={() => setLedgerType(item)}
-              className={`h-8 px-3 rounded-lg border text-xs font-medium transition ${
-                ledgerType === item
-                  ? "bg-primary-600 border-primary-600 text-white"
-                  : "border-slate-200 text-slate-700 hover:bg-slate-50"
-              }`}
+              onClick={() => void startLedgerAutomation(activeTab)}
+              disabled={isRunning}
+              className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
             >
-              {humanize(item)} Ledger
+              {isRunning ? "Running..." : "GO"}
             </button>
-          ))}
-        </div>
-      </Section>
-
-      <Section title="Ledger Maintenance" subtitle="Import, freeze, and delete workflows">
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="GSTIN (optional)">
-            <input
-              type="text"
-              value={ledgerGstin}
-              onChange={(event) => setLedgerGstin(event.target.value)}
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[220px]"
-            />
-          </Field>
-          <button
-            onClick={triggerImport}
-            disabled={maintenanceBusy}
-            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
-          >
-            {maintenanceBusy ? "Processing..." : `Import ${humanize(ledgerType)} File`}
-          </button>
-          <button
-            onClick={() => void freezeLedger()}
-            disabled={maintenanceBusy}
-            className="h-9 px-4 rounded-lg border border-amber-200 text-amber-700 text-sm hover:bg-amber-50 disabled:opacity-60"
-          >
-            Freeze All
-          </button>
-          <button
-            onClick={() => void deleteLedgerRows()}
-            disabled={maintenanceBusy}
-            className="h-9 px-4 rounded-lg border border-red-200 text-red-700 text-sm hover:bg-red-50 disabled:opacity-60"
-          >
-            Delete Non-Frozen
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={importAccept}
-            className="hidden"
-            onChange={(event) => void handleImport(event.target.files?.[0] || null)}
-          />
-        </div>
-      </Section>
-
-      <Section title={`${humanize(ledgerType)} Ledger Summary`} subtitle="Summary from sidecar response">
-        <MetricGrid metrics={currentMetrics} />
-      </Section>
-
-      <Section title={`${humanize(ledgerType)} Ledger Records`} subtitle="Live ledger rows">
-        <DataTable
-          rows={currentRows}
-          emptyMessage={list.state.loading ? "Loading ledger rows..." : "No ledger rows available."}
-        />
-      </Section>
-
-      <Section title="Update Ledger Row" subtitle="Select a row and submit update payload">
-        <div className="space-y-3">
-          <Field label="Row ID">
-            <select
-              value={editRowId}
-              onChange={(event) => setEditRowId(event.target.value)}
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[220px]"
+            <button
+              onClick={() => void refreshTable()}
+              disabled={isRunning}
+              className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
-              <option value="">Select row</option>
-              {currentRows.slice(0, 400).map((row, index) => {
-                const id = toInteger(row.id);
-                return (
-                  <option key={`${id || index}`} value={id || ""}>
-                    #{id || index + 1} - {toText(row.tax_period ?? row.reference_no ?? row.date ?? null, "")}
-                  </option>
-                );
-              })}
-            </select>
-          </Field>
-          <textarea
-            value={editPayload}
-            onChange={(event) => setEditPayload(event.target.value)}
-            className="w-full min-h-[220px] rounded-lg border border-slate-200 px-3 py-2 text-xs font-mono text-slate-800"
-          />
-          <button
-            onClick={() => void updateLedgerRow()}
-            disabled={maintenanceBusy || !editRowId}
-            className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            {maintenanceBusy ? "Updating..." : "Update Row"}
-          </button>
+              Refresh
+            </button>
+            <button
+              onClick={() => downloadRowsAsCsv(`${activeTab}_ledger_${fromDateByTab[activeTab]}_${toDateByTab[activeTab]}.csv`, sortedRows)}
+              disabled={!sortedRows.length}
+              className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              Export
+            </button>
+            <div className="ml-auto min-w-[220px]">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">Search</label>
+              <input
+                type="text"
+                value={searchByTab[activeTab]}
+                onChange={(event) => {
+                  setSearchByTab((prev) => ({ ...prev, [activeTab]: event.target.value }));
+                  setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
+                }}
+                placeholder="Search rows or type report1..."
+                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+              />
+            </div>
+          </div>
         </div>
+      </Section>
+
+      <MessageBanner message={errorByTab[activeTab]} type="error" />
+      <MessageBanner message={messageByTab[activeTab]} type="success" />
+
+      {run ? (
+        <Section
+          title="Automation Progress"
+          subtitle={`Status: ${humanize(run.status)} (${run.progress}%)`}
+          actions={
+            <button
+              onClick={() => setLogsOpenByTab((prev) => ({ ...prev, [activeTab]: !prev[activeTab] }))}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              title="View automation logs"
+            >
+              <ScrollText className="h-3.5 w-3.5" />
+              Logs
+            </button>
+          }
+        >
+          <div className="space-y-2">
+            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-full bg-primary-600 transition-all" style={{ width: `${Math.max(0, Math.min(100, run.progress))}%` }} />
+            </div>
+            <p className="text-xs text-slate-600">
+              {activeSessionLogs.length ? activeSessionLogs[activeSessionLogs.length - 1] : run.messages.length ? run.messages[run.messages.length - 1] : "Preparing automation..."}
+            </p>
+            {isLogsOpen ? (
+              <div className="mt-3 border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-900">Automation Logs</h3>
+                  <button
+                    onClick={() => setLogsOpenByTab((prev) => ({ ...prev, [activeTab]: false }))}
+                    className="h-7 px-2 rounded-md border border-slate-200 text-[11px] text-slate-700 hover:bg-white"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="p-3 max-h-64 overflow-auto">
+                  {activeSessionLogs.length ? (
+                    <div className="space-y-2">
+                      {activeSessionLogs.map((entry, index) => (
+                        <div key={`${index}-${entry}`} className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2">
+                          <span className="font-semibold text-slate-500 mr-1">{index + 1}.</span>
+                          {entry}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">No logs available.</p>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </Section>
+      ) : null}
+
+      <Section title={LEDGER_TAB_LABELS[activeTab]}>
+        {!savedReports.length ? (
+          <p className="text-sm text-slate-500">No saved ledger data available. Click Refresh to load saved reports or click GO.</p>
+        ) : reportSearchNotFound ? (
+          <p className="text-sm text-slate-500">
+            Report {reportSearchNumber} not found. Type a valid report number like <span className="font-medium">report1</span>.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {visibleSavedReports.map(({ report, originalIndex }) => {
+              const reportView = buildLedgerTableView(activeTab, report.columns, report.rows);
+              const reportColumns = reportView.columns;
+              const reportLabels = reportView.labels;
+              const reportGroupedCashHeader = reportView.groupedCashHeader;
+              const reportFinancialYear =
+                normalizeFinancialYearLabel(toText(report.run.financial_year, "")) ||
+                deriveFinancialYearFromRange(report.run.from_date, report.run.to_date) ||
+                "-";
+              const reportRowsFiltered = !searchText
+                ? reportView.rows
+                : reportView.rows.filter((row) =>
+                    reportColumns.some((column) => toText(row[column] ?? null, "").toLowerCase().includes(searchText)),
+                  );
+              const reportRowsSorted = !sortKey
+                ? reportRowsFiltered
+                : [...reportRowsFiltered].sort((a, b) => {
+                    const av = a[sortKey];
+                    const bv = b[sortKey];
+                    const an = toNumber(av);
+                    const bn = toNumber(bv);
+                    if (an !== null && bn !== null) {
+                      return sortDirection === "asc" ? an - bn : bn - an;
+                    }
+                    const as = toText(av, "").toLowerCase();
+                    const bs = toText(bv, "").toLowerCase();
+                    if (as === bs) return 0;
+                    return sortDirection === "asc" ? (as > bs ? 1 : -1) : (as > bs ? -1 : 1);
+                  });
+              const monthRangeLabel = formatMonthYearRange(report.run.from_date, report.run.to_date);
+
+              return (
+                <div key={report.run.id || `saved-report-${originalIndex}`} className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-50 border-b border-slate-200">
+                    <p className="text-xs font-semibold text-slate-700">Report {originalIndex + 1}</p>
+                    <p className="text-xs text-slate-600">
+                      Financial Year: {reportFinancialYear} | From Date: {formatDateLabel(report.run.from_date)} | To Date:{" "}
+                      {formatDateLabel(report.run.to_date)} | Month Range: {monthRangeLabel}
+                    </p>
+                  </div>
+                  {report.error ? (
+                    <p className="px-3 py-3 text-xs text-amber-700 bg-amber-50 border-b border-amber-200">{report.error}</p>
+                  ) : null}
+                  {!reportColumns.length || !reportRowsSorted.length ? (
+                    <p className="px-3 py-3 text-sm text-slate-500">No rows available for this saved report.</p>
+                  ) : (
+                    <div className="overflow-auto max-h-[560px]">
+                      <table className="min-w-full text-xs whitespace-nowrap">
+                        <thead className="bg-slate-50 text-slate-600">
+                          {reportGroupedCashHeader ? (
+                            <>
+                              <tr>
+                                {CASH_LEDGER_BASE_COLUMN_KEYS.map((column) => (
+                                  <th
+                                    key={column}
+                                    rowSpan={2}
+                                    onClick={() => handleSort(column)}
+                                    className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                    title="Click to sort"
+                                  >
+                                    {reportLabels[column] || column}
+                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                  </th>
+                                ))}
+                                <th colSpan={CASH_LEDGER_AMOUNT_COLUMN_KEYS.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                  Amount debited / credited (₹)
+                                </th>
+                                <th colSpan={CASH_LEDGER_BALANCE_COLUMN_KEYS.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                  Balance (₹)
+                                </th>
+                              </tr>
+                              <tr>
+                                {[...CASH_LEDGER_AMOUNT_COLUMN_KEYS, ...CASH_LEDGER_BALANCE_COLUMN_KEYS].map((column) => (
+                                  <th
+                                    key={column}
+                                    onClick={() => handleSort(column)}
+                                    className="sticky z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                    style={{ top: "33px" }}
+                                    title="Click to sort"
+                                  >
+                                    {reportLabels[column] || column}
+                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                  </th>
+                                ))}
+                              </tr>
+                            </>
+                          ) : (
+                            <tr>
+                              {reportColumns.map((column) => (
+                                <th
+                                  key={column}
+                                  onClick={() => handleSort(column)}
+                                  className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                  title="Click to sort"
+                                >
+                                  {reportLabels[column] || column}
+                                  {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                </th>
+                              ))}
+                            </tr>
+                          )}
+                        </thead>
+                        <tbody>
+                          {reportRowsSorted.map((row, rowIndex) => (
+                            <tr key={`${report.run.id || originalIndex}-${rowIndex}-${reportColumns[0] || "row"}`} className="border-t border-slate-100">
+                              {reportColumns.map((column) => {
+                                const text = formatCell(row[column] ?? null);
+                                return (
+                                  <td key={column} className="px-3 py-2 text-slate-700 align-top">
+                                    <span className="inline-block" title={text}>
+                                      {text.length > 200 ? `${text.slice(0, 200)}...` : text}
+                                    </span>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </Section>
     </div>
   );
@@ -6259,8 +7377,9 @@ export function GstTab26asPage() {
   return (
     <DatasetPage
       title="26AS"
-      subtitle="Annual Information Statement — TDS/TCS credits and tax deducted at source."
+      subtitle="Annual Information Statement â€” TDS/TCS credits and tax deducted at source."
       endpoint="26as"
     />
   );
 }
+

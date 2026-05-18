@@ -8,6 +8,7 @@ from typing import Callable
 from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import hash_session_token
@@ -76,6 +77,15 @@ def _set_cached_user(token_hash: str, user: LocalAuthUser, session_expires_at: d
         _AUTH_CACHE[token_hash] = (cache_expiry, user)
 
 
+def _raise_db_unavailable(exc: Exception) -> None:
+    message = str(exc).lower()
+    if "max clients reached" in message or "emaxconnsession" in message:
+        detail = "Database session limit reached. Please retry in a few seconds."
+    else:
+        detail = "Database temporarily unavailable. Please retry."
+    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAuthUser:
     token = _extract_bearer_token(request)
     if not token:
@@ -91,26 +101,32 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
     if cached_user:
         return cached_user
 
-    session = (
-        db.query(UserSession)
-        .filter(UserSession.token_hash == token_hash)
-        .filter(UserSession.revoked_at.is_(None))
-        .filter(UserSession.expires_at > now_utc)
-        .first()
-    )
-
-    if not session or not session.user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session",
+    try:
+        session = (
+            db.query(UserSession)
+            .filter(UserSession.token_hash == token_hash)
+            .filter(UserSession.revoked_at.is_(None))
+            .filter(UserSession.expires_at > now_utc)
+            .first()
         )
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
 
-    user = session.user
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="User account is inactive",
-        )
+    try:
+        if not session or not session.user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired session",
+            )
+
+        user = session.user
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account is inactive",
+            )
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
 
     auth_user = LocalAuthUser(
         id=user.id,

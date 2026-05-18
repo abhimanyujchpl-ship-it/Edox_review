@@ -1,0 +1,263 @@
+{
+  "label": "month_selection_failed_June_attempt_2",
+  "url": "https://return.gst.gov.in/returns/auth/efiledReturns",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns\nEnglish\nView Filed Returns\nTo view the filed GST ITC-01/02A/03, TRAN-1/2 forms; please click on 'Search' post selection of 'Financial Year' and 'Return Type'. Please do not select any value in 'Return Filing Period'.\nIndicates Mandatory Fields\nFinancial year\nSelect\n2026-27\n2025-26\n2024-25\n2023-24\n2022-23\n2021-22\n2020-21\n2019-20\n2018-19\n2017-18\nReturn Filing Period\nSelect\nAnnual\nHalf Yearly\nQuarterly\nMonthly\nMonth\nSelect\nReturn Type\nSelect\nGSTR-1/IFF/GSTR-1A\nGSTR3B\nSRM-I\nSRM-II\nTDS/TCS Credit Received\nTRAN1\nTRAN2\nTRAN3\nITC01-18A\nITC01-18(1)(a)\nITC01-18(1)(b)\nITC01-18(1)(d)\nITC02\nITC02A\nITC-03- 18(4)-Comp\nITC03- 18(4)-Exmpt\nSEARCH\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [],
+  "selects": [
+    {
+      "name": "",
+      "id": "finYr",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "string:2026-27",
+      "selectedText": "2026-27",
+      "optionCount": 11,
+      "optionsPreview": [
+        {
+          "value": "string:Select",
+          "label": "Select"
+        },
+        {
+          "value": "string:2026-27",
+          "label": "2026-27"
+        },
+        {
+          "value": "string:2025-26",
+          "label": "2025-26"
+        },
+        {
+          "value": "string:2024-25",
+          "label": "2024-25"
+        },
+        {
+          "value": "string:2023-24",
+          "label": "2023-24"
+        },
+        {
+          "value": "string:2022-23",
+          "label": "2022-23"
+        },
+        {
+          "value": "string:2021-22",
+          "label": "2021-22"
+        },
+        {
+          "value": "string:2020-21",
+          "label": "2020-21"
+        },
+        {
+          "value": "string:2019-20",
+          "label": "2019-20"
+        },
+        {
+          "value": "string:2018-19",
+          "label": "2018-19"
+        },
+        {
+          "value": "string:2017-18",
+          "label": "2017-18"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "",
+      "id": "optValue",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "string:Monthly",
+      "selectedText": "Monthly",
+      "optionCount": 5,
+      "optionsPreview": [
+        {
+          "value": "string:Select",
+          "label": "Select"
+        },
+        {
+          "value": "string:Annual",
+          "label": "Annual"
+        },
+        {
+          "value": "string:Half Yearly",
+          "label": "Half Yearly"
+        },
+        {
+          "value": "string:Quarterly",
+          "label": "Quarterly"
+        },
+        {
+          "value": "string:Monthly",
+          "label": "Monthly"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "string:Select",
+      "selectedText": "Select",
+      "optionCount": 247,
+      "optionsPreview": [
+        {
+          "value": "string:Select",
+          "label": "Select"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        },
+        {
+          "value": "undefined:undefined",
+          "label": "undefined"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "",
+      "id": "retTyp",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "string:GSTR3B",
+      "selectedText": "GSTR3B",
+      "optionCount": 17,
+      "optionsPreview": [
+        {
+          "value": "string:Select",
+          "label": "Select"
+        },
+        {
+          "value": "string:GSTR-1/IFF/GSTR-1A",
+          "label": "GSTR-1/IFF/GSTR-1A"
+        },
+        {
+          "value": "string:GSTR3B",
+          "label": "GSTR3B"
+        },
+        {
+          "value": "string:SRM-I",
+          "label": "SRM-I"
+        },
+        {
+          "value": "string:SRM-II",
+          "label": "SRM-II"
+        },
+        {
+          "value": "string:TDS/TCS Credit Received",
+          "label": "TDS/TCS Credit Received"
+        },
+        {
+          "value": "string:TRAN1",
+          "label": "TRAN1"
+        },
+        {
+          "value": "string:TRAN2",
+          "label": "TRAN2"
+        },
+        {
+          "value": "string:TRAN3",
+          "label": "TRAN3"
+        },
+        {
+          "value": "string:ITC01-18A",
+          "label": "ITC01-18A"
+        },
+        {
+          "value": "string:ITC01-18(1)(a)",
+          "label": "ITC01-18(1)(a)"
+        },
+        {
+          "value": "string:ITC01-18(1)(b)",
+          "label": "ITC01-18(1)(b)"
+        },
+        {
+          "value": "string:ITC01-18(1)(d)",
+          "label": "ITC01-18(1)(d)"
+        },
+        {
+          "value": "string:ITC02",
+          "label": "ITC02"
+        },
+        {
+          "value": "string:ITC02A",
+          "label": "ITC02A"
+        }
+      ],
+      "visible": true
+    }
+  ],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    },
+    {
+      "tag": "BUTTON",
+      "text": "SEARCH",
+      "id": "lotsearch",
+      "className": "btn btn-primary pull-right",
+      "name": "",
+      "href": "",
+      "ngClick": "getEfiledReturns()",
+      "disabled": false
+    }
+  ]
+}

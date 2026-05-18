@@ -1,0 +1,5 @@
+{
+  "label": "returns_dashboard_open_failed_GSTR2B_Q2_August_attempt_2",
+  "url": "https://gstr2b.gst.gov.in/gstr2b/auth/gstr2bdwld",
+  "debug_error": "Page.title: Target page, context or browser has been closed"
+}

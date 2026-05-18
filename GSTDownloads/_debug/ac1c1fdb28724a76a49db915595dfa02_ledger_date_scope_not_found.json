@@ -1,0 +1,20 @@
+{
+  "label": "ledger_date_scope_not_found",
+  "url": "https://return.gst.gov.in/returns/auth/ledger/itcledger",
+  "title": "Goods & Service Tax (GST) |",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Services Ledger Electronic Credit Ledger\nEnglish\nElectronic Credit Ledger\nMAGNETKRAFT CLOTHING PRIVATE LIMITED\u00a029AAJCB6740L1Z6\n\nFinancial Year\n\n2026-2027\n\nMonth\n\nMay\n\nITC Balance As On Date : 15-05-2026\n\n13,21,405.00\n\n\nElectronic Credit Ledger\nProvisional Credit Balance : 0.00\nBlocked Credit Balance : 0.00\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

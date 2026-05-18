@@ -1,0 +1,28 @@
+{
+  "label": "credit_ledger_detailed_page_not_opened",
+  "url": "https://payment.gst.gov.in/payment/auth/ledger/cashledger",
+  "title": "Goods & Services Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Services Ledgers Electronic Cash Ledger\nEnglish\nElectronic Cash Ledger\nMAGNETKRAFT CLOTHING PRIVATE LIMITED\u00a029AAJCB6740L1Z6\n\n\nHelp \u00a0\u00a0\n\nFinancial Year\n\n2026-2027\n\nMonth\n\nMay\n\nCash balance as on date :- 15-05-2026\n\n0.00\nElectronic Cash Ledger\nFile GST PMT-09 for transfer of amount(within same GSTIN).\nFile GST PMT-09 for transfer of amount(to different GSTIN on same PAN).\nView Filed GST PMT-09\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 23-04-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [
+    {
+      "type": "hidden",
+      "name": "stateCd",
+      "id": "stateCd",
+      "placeholder": "",
+      "visible": false
+    }
+  ],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

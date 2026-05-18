@@ -1,0 +1,5 @@
+{
+  "label": "returns_dashboard_menu_not_clickable_attempt_1",
+  "url": "https://services.gst.gov.in/services/auth/dashboard",
+  "debug_error": "Page.title: Target page, context or browser has been closed"
+}

@@ -1,0 +1,20 @@
+{
+  "label": "gstr2_download_not_started_GSTR2A_Excel_October",
+  "url": "https://return.gst.gov.in/returns/auth/gstr/offlinedownload",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns GSTR\nEnglish\nOffline Download for\n\u00d7\nFile generation is in progress and may take upto 20 minutes.\nHelp\n\nInward supplies details in GSTR-2A, auto drafted on the basis of GSTR-1/IFF/1A/5/6/7/8 , can be downloaded as either Json file to view in offline tool or can be downloaded as Excel file\n\nDownload data for GSTR2A\nNote:Please refer help section for more details.\nGENERATE JSON FILE TO DOWNLOAD\nGENERATE EXCEL FILE TO DOWNLOAD\nBACK\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

@@ -44,6 +44,7 @@ import {
   GstUploadsPage,
 } from "./modules/gst-portal/pages/GstPages";
 import GstPortalCompaniesBranchesPage from "./modules/gst-portal/pages/GstPortalCompaniesBranchesPage";
+import GstPortalDownloadHistoryPage from "./modules/gst-portal/pages/GstPortalDownloadHistoryPage";
 import GstPortalFinancialYearsPage from "./modules/gst-portal/pages/GstPortalFinancialYearsPage";
 import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPage";
 import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
@@ -229,6 +230,8 @@ function AppRoutes() {
         <Route path="books-purchases" element={<GstBooksPurchasesPage />} />
         <Route path="reconciliation" element={<GstReconciliationPage />} />
         <Route path="reports" element={<GstReportsPage />} />
+        <Route path="download-history" element={<GstPortalDownloadHistoryPage />} />
+        <Route path="ledger-excel-reports" element={<GstLedgersPage />} />
         <Route path="tagging" element={<GstTaggingPage />} />
         <Route path="uploads" element={<GstUploadsPage />} />
         <Route path="ledgers" element={<GstLedgersPage />} />

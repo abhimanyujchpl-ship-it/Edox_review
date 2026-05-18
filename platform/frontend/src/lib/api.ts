@@ -2,6 +2,7 @@ import axios from "axios";
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -15,6 +16,29 @@ function getSelectedLicenseId(): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getAuthToken(): string | null {
+  const direct = localStorage.getItem(AUTH_TOKEN_KEY);
+  if (direct) return direct;
+  const legacy =
+    localStorage.getItem("auth_token") ||
+    localStorage.getItem("access_token") ||
+    sessionStorage.getItem(AUTH_TOKEN_KEY) ||
+    sessionStorage.getItem("auth_token") ||
+    sessionStorage.getItem("access_token");
+  return legacy || null;
+}
+
+function setRequestHeader(config: { headers?: unknown }, key: string, value: string): void {
+  const headers = (config.headers ??= {}) as Record<string, unknown> & {
+    set?: (name: string, val: string) => void;
+  };
+  if (typeof headers.set === "function") {
+    headers.set(key, value);
+    return;
+  }
+  headers[key] = value;
 }
 
 function shouldAttachCompany(url: string): boolean {
@@ -34,15 +58,12 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const authToken = localStorage.getItem(AUTH_TOKEN_KEY);
+  const authToken = getAuthToken();
   if (authToken) {
-    config.headers = config.headers || {};
-    if (!config.headers.Authorization) {
-      config.headers.Authorization = `Bearer ${authToken}`;
-    }
+    setRequestHeader(config, "Authorization", `Bearer ${authToken}`);
     const selectedLicenseId = getSelectedLicenseId();
-    if (selectedLicenseId && !config.headers["x-license-id"]) {
-      config.headers["x-license-id"] = String(selectedLicenseId);
+    if (selectedLicenseId) {
+      setRequestHeader(config, "x-license-id", String(selectedLicenseId));
     }
   }
 
@@ -50,6 +71,10 @@ api.interceptors.request.use((config) => {
   const url = config.url || "";
   const method = (config.method || "get").toLowerCase();
   const clean = url.replace(/^\//, "");
+
+  if (clean.startsWith("compliance/gst/automation/")) {
+    config.timeout = Math.max(Number(config.timeout || 0), GST_AUTOMATION_TIMEOUT_MS);
+  }
 
   if (method === "get" && clean.startsWith("compliance/gst/")) {
     config.params = {

@@ -1,9 +1,12 @@
 import logging
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, text
+from sqlalchemy.exc import OperationalError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -58,7 +61,13 @@ logging.basicConfig(
 )
 
 # Create tables for extraction + extracted data.
-Base.metadata.create_all(bind=engine)
+try:
+    Base.metadata.create_all(bind=engine)
+except OperationalError as exc:
+    logging.getLogger(__name__).warning(
+        "Skipping metadata bootstrap because database is currently unavailable: %s",
+        exc,
+    )
 
 app = FastAPI(
     title="Tally Data Extractor",
@@ -68,6 +77,25 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(OperationalError)
+async def operational_error_handler(request: Request, exc: OperationalError) -> JSONResponse:
+    message = str(exc).lower()
+    if "max clients reached" in message or "emaxconnsession" in message:
+        detail = "Database session limit reached. Please retry in a few seconds."
+    else:
+        detail = "Database temporarily unavailable. Please retry."
+    logging.getLogger(__name__).warning(
+        "Database operational error on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": detail},
+    )
 
 app.add_middleware(
     CORSMiddleware,
@@ -760,10 +788,16 @@ def health() -> dict:
 if __name__ == "__main__":
     import uvicorn
 
+    repo_root = Path(__file__).resolve().parents[3]
+    reload_dirs = [
+        str((repo_root / "platform" / "backend").resolve()),
+        str((repo_root / "modules" / "gst portal" / "backend").resolve()),
+    ]
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",
         port=8016,
         reload=settings.ENVIRONMENT == "development",
+        reload_dirs=reload_dirs if settings.ENVIRONMENT == "development" else None,
     )
 

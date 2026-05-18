@@ -1,4 +1,4 @@
-import { Bell, Building2, CalendarRange, FileText, Landmark, NotebookPen } from "lucide-react";
+import { Bell, Building2, CalendarRange, FileText, History, Landmark, NotebookPen } from "lucide-react";
 
 import ModuleShell, { PrimaryNavItem } from "../../../../../platform/frontend/src/components/ModuleShell";
 import { MODULE_OPTIONS } from "../../../../../platform/frontend/src/pages/module/moduleOptions";
@@ -21,6 +21,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/gst-portal/gstr3b", label: "Returns", icon: FileText },
       { to: "/module/gst-portal/ledgers", label: "Ledgers", icon: NotebookPen },
       { to: "/module/gst-portal/reports", label: "Notices", icon: Bell },
+      { to: "/module/gst-portal/download-history", label: "Download History", icon: History },
     ],
   },
 ];
