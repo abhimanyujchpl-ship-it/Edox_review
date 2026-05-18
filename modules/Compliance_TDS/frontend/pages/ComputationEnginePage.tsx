@@ -4,6 +4,7 @@ import { tdsApi } from "../lib/api";
 
 type SortDir = "asc" | "desc";
 type ActionType = "edit" | "override" | "recompute" | "approve" | "reject" | "delete";
+type ComputeMode = "transaction" | "ledger";
 
 type ComputationRow = {
   transaction: string;
@@ -14,6 +15,8 @@ type ComputationRow = {
   party_name?: string;
   party_pan?: string;
   party_gstin?: string;
+  party_tan?: string;
+  coa_matched_ledger_name?: string;
   vendor?: string;
   deductee_name?: string;
   pan?: string;
@@ -245,7 +248,15 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[140px]",
     source: true,
-    sourceKeys: ["party_tan", "party tan", "Party TAN"],
+    sourceKeys: ["party_tan", "party tan", "Party TAN", "vendor_tan", "tan", "TAN"],
+  },
+  {
+    key: "coa_matched_ledger_name",
+    label: "COA Ledger Match",
+    sortable: true,
+    minWidth: "min-w-[190px]",
+    source: true,
+    sourceKeys: ["coa_matched_ledger_name", "coa ledger match", "ledger_name"],
   },
   {
     key: "expense_name",
@@ -324,6 +335,7 @@ const defaultVisibleColumns = new Set([
   "party_pan",
   "party_gstin",
   "party_tan",
+  "coa_matched_ledger_name",
   "expense_name",
   "bill_reference",
   "taxable",
@@ -340,6 +352,26 @@ const defaultVisibleColumns = new Set([
   "tds_amount",
   "computation_status",
   "exception_reason",
+  "remarks",
+]);
+
+const ledgerDefaultVisibleColumns = new Set([
+  "transaction_id",
+  "accounting_date",
+  "vch_typ",
+  "voucher_no",
+  "party_name",
+  "coa_matched_ledger_name",
+  "party_pan",
+  "party_gstin",
+  "party_tan",
+  "applicability_check_status",
+  "amount",
+  "applied_rate",
+  "tds_applicable",
+  "computed_amount",
+  "tds_amount",
+  "computation_status",
   "remarks",
 ]);
 
@@ -365,6 +397,15 @@ function fmtMoney(value: unknown): string {
 
 function fmtRate(value: unknown): string {
   return number(value).toFixed(4);
+}
+
+function textValue(value: unknown): string {
+  const normalized = String(value ?? "").trim();
+  return normalized || "-";
+}
+
+function yesNo(value: unknown): string {
+  return value ? "Yes" : "No";
 }
 
 function normalizeColumnKey(value: string): string {
@@ -430,9 +471,12 @@ const SOURCE_COLUMN_CANONICAL_ALIASES: Record<string, string> = {
   party_name: "party_name",
   party_pan: "party_pan",
   party_gstin: "party_gstin",
+  party_tan: "party_tan",
   vendor_pan: "party_pan",
   vendor_gstin: "party_gstin",
+  vendor_tan: "party_tan",
   gstin: "party_gstin",
+  tan: "party_tan",
   pan: "party_pan",
   books_ledger_name: "party_name",
   ledger_name: "party_name",
@@ -450,6 +494,8 @@ const SOURCE_COLUMN_LABEL_OVERRIDES: Record<string, string> = {
   party_name: "Party name",
   party_pan: "Party PAN",
   party_gstin: "Party GSTIN",
+  party_tan: "Party TAN",
+  coa_matched_ledger_name: "COA Ledger Match",
   expense_acs_classification: "Expense",
 };
 
@@ -611,14 +657,17 @@ function buildRemarksPreview(value: string, maxLength = 110): { text: string; tr
 }
 
 export default function ComputationEnginePage() {
+  const [computeMode, setComputeMode] = useState<ComputeMode | null>(null);
+  const loadRowsRequestSeqRef = useRef(0);
   const [entityId, setEntityId] = useState<number | null>(() => getSelectedEntityContext());
   const entityIdRef = useRef<number | null>(entityId);
   const [rows, setRows] = useState<ComputationRow[]>([]);
   const [summary, setSummary] = useState<ComputationSummary>(defaultSummary);
+  const [summaryScope, setSummaryScope] = useState<"full" | "page_fast_path">("full");
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [sortBy, setSortBy] = useState("transaction_date");
+  const [sortBy, setSortBy] = useState("updated_at");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -651,11 +700,10 @@ export default function ComputationEnginePage() {
   });
   const [sourceColumns, setSourceColumns] = useState<ColumnConfig[]>([]);
   const [confirmState, setConfirmState] = useState<ConfirmState>({ open: false, action: "", keys: [], title: "", message: "" });
-  const [detailModal, setDetailModal] = useState<{ open: boolean; loading: boolean; row: ComputationRow | null; payload: Record<string, unknown> | null; error: string }>({
+  const [detailModal, setDetailModal] = useState<{ open: boolean; loading: boolean; row: ComputationRow | null; error: string }>({
     open: false,
     loading: false,
     row: null,
-    payload: null,
     error: "",
   });
   const [auditModal, setAuditModal] = useState<{ open: boolean; loading: boolean; transaction: string; events: Array<Record<string, unknown>>; payloadAudit: Record<string, unknown>; error: string }>({
@@ -690,6 +738,17 @@ export default function ComputationEnginePage() {
     transaction: "",
     remarks: "",
   });
+
+  const isEngineOpen = Boolean(computeMode);
+  const isLedgerMode = computeMode === "ledger";
+  const computeLabel = computeMode === "ledger" ? "Ledger Compute" : "Transaction Compute";
+  const ledgerIdentityCoverage = useMemo(() => {
+    const withPan = rows.filter((row) => String(row.party_pan || row.pan || "").trim()).length;
+    const withGstin = rows.filter((row) => String(row.party_gstin || row.vendor_gstin || "").trim()).length;
+    const withTan = rows.filter((row) => String(row.party_tan || row.vendor_tan || "").trim()).length;
+    const withCoaMatch = rows.filter((row) => String(row.coa_matched_ledger_name || "").trim()).length;
+    return { withPan, withGstin, withTan, withCoaMatch };
+  }, [rows]);
 
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>(() => {
     const next: Record<string, boolean> = {};
@@ -760,23 +819,27 @@ export default function ComputationEnginePage() {
 
     const onStorage = () => syncEntity();
     const onSelectedCompanyChange = () => syncEntity();
-    const timer = window.setInterval(syncEntity, 1000);
+    syncEntity();
 
     window.addEventListener("storage", onStorage);
     window.addEventListener("selected-company-id-change", onSelectedCompanyChange as EventListener);
 
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("selected-company-id-change", onSelectedCompanyChange as EventListener);
     };
   }, []);
 
   async function loadRows() {
+    const mode = computeMode;
+    if (!mode) return;
+    const requestSeq = loadRowsRequestSeqRef.current + 1;
+    loadRowsRequestSeqRef.current = requestSeq;
     setLoading(true);
     setError("");
     try {
       const res = await tdsApi.computedTransactions({
+        source_mode: mode,
         vendor: filters.vendor || undefined,
         pan: filters.pan || undefined,
         threshold_status: filters.threshold_status || undefined,
@@ -800,9 +863,11 @@ export default function ComputationEnginePage() {
         sort_by: sortBy,
         sort_dir: sortDir,
       });
+      if (loadRowsRequestSeqRef.current !== requestSeq) return;
       const nextRows = (res?.rows || []) as ComputationRow[];
       setRows(nextRows);
       setSummary({ ...defaultSummary, ...(res?.summary || {}) });
+      setSummaryScope(res?.meta?.summary_scope === "page_fast_path" ? "page_fast_path" : "full");
       setTotal(Number(res?.total || res?.count || nextRows.length));
       const options = res?.meta?.filter_options || {};
       setFilterOptions({
@@ -851,18 +916,22 @@ export default function ComputationEnginePage() {
         return next;
       });
     } catch (e: any) {
+      if (loadRowsRequestSeqRef.current !== requestSeq) return;
       const message = e?.response?.data?.detail || "Unable to load computation rows";
       setError(typeof message === "string" ? message : JSON.stringify(message));
       addToast("Failed to load computation data", "rose");
     } finally {
-      setLoading(false);
+      if (loadRowsRequestSeqRef.current === requestSeq) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
+    if (!computeMode) return;
     loadRows();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entityId, page, pageSize, sortBy, sortDir, filters]);
+  }, [computeMode, entityId, page, pageSize, sortBy, sortDir, filters]);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -881,6 +950,45 @@ export default function ComputationEnginePage() {
 
   function refreshRows() {
     void loadRows();
+  }
+
+  function toggleComputeMode(nextMode: ComputeMode) {
+    loadRowsRequestSeqRef.current += 1;
+    setLoading(false);
+    setComputeMode((prev) => {
+      const updated = prev === nextMode ? null : nextMode;
+      if (updated) {
+        setVisibleColumns((current) => {
+          const preferred = updated === "ledger" ? ledgerDefaultVisibleColumns : defaultVisibleColumns;
+          const next: Record<string, boolean> = {};
+          Object.keys(current).forEach((key) => {
+            next[key] = preferred.has(key);
+          });
+          return next;
+        });
+      }
+      return updated;
+    });
+    setRows([]);
+    setSummary({ ...defaultSummary });
+    setSummaryScope("full");
+    setTotal(0);
+    setSourceColumns([]);
+    setFilterOptions({
+      residential_statuses: [],
+      statuses: [],
+      deductees: [],
+      natures: [],
+      ingestion_batches: [],
+      ingestion_books: [],
+      source_columns: [],
+    });
+    setFilterDraft(defaultFilters);
+    setFilters(defaultFilters);
+    setSelected({});
+    setPage(1);
+    setPageSize(nextMode === "ledger" ? 50 : 25);
+    setError("");
   }
 
   function toggleSort(column: string) {
@@ -904,11 +1012,12 @@ export default function ComputationEnginePage() {
     setSelected(next);
   }
 
-  function askAction(action: ActionType, keys: string[], contextLabel = "selected transaction(s)") {
+  function askAction(action: ActionType, keys: string[], contextLabel?: string) {
     if (!keys.length) {
       addToast("Select at least one transaction first", "amber");
       return;
     }
+    const defaultContext = computeMode === "ledger" ? "selected ledger row(s)" : "selected transaction(s)";
     const labels: Record<ActionType, string> = {
       edit: "Edit",
       override: "Override",
@@ -922,17 +1031,19 @@ export default function ComputationEnginePage() {
       action,
       keys,
       title: `${labels[action]} Confirmation`,
-      message: `Are you sure you want to ${labels[action].toLowerCase()} ${contextLabel}?`,
+      message: `Are you sure you want to ${labels[action].toLowerCase()} ${contextLabel || defaultContext}?`,
     });
   }
 
   async function executeAction(action: ActionType, keys: string[], override?: Record<string, unknown>, remarks = "") {
+    if (!computeMode) return;
     setBusy(true);
     setError("");
     try {
       const payload: {
         action: ActionType;
         transaction_keys: string[];
+        source_mode?: "transaction" | "ledger";
         remarks?: string;
         override?: Record<string, unknown>;
         tolerance?: number;
@@ -940,6 +1051,7 @@ export default function ComputationEnginePage() {
       } = {
         action,
         transaction_keys: keys,
+        source_mode: computeMode,
         remarks,
       };
       if (override) payload.override = override;
@@ -951,7 +1063,7 @@ export default function ComputationEnginePage() {
       addToast(res?.detail || `Action ${action} completed`, "emerald");
       await loadRows();
     } catch (e: any) {
-      const message = e?.response?.data?.detail || `Unable to ${action} transaction(s)`;
+      const message = e?.response?.data?.detail || `Unable to ${action} ${computeMode === "ledger" ? "ledger row(s)" : "transaction(s)"}`;
       const text = typeof message === "string" ? message : JSON.stringify(message);
       setError(text);
       addToast(text, "rose");
@@ -962,11 +1074,13 @@ export default function ComputationEnginePage() {
   }
 
   async function recomputeAll() {
+    if (!computeMode) return;
     setBusy(true);
     setError("");
     try {
-      const res = await tdsApi.recompute(Number(tolerance || 1), Number(roundOff || 0), []);
-      addToast(`Recomputed ${Number(res?.count || 0)} transaction(s)`, "emerald");
+      const res = await tdsApi.recompute(Number(tolerance || 1), Number(roundOff || 0), [], computeMode);
+      const noun = computeMode === "ledger" ? "ledger row(s)" : "transaction(s)";
+      addToast(`Recomputed ${Number(res?.count || 0)} ${noun}`, "emerald");
       await loadRows();
     } catch (e: any) {
       const message = e?.response?.data?.detail || "Unable to recompute all transactions";
@@ -978,10 +1092,12 @@ export default function ComputationEnginePage() {
   }
 
   async function exportRows(format: "xlsx" | "csv" | "pdf" | "json") {
+    if (!computeMode) return;
     setExporting(format);
     setError("");
     try {
       const blob = await tdsApi.exportComputedTransactions(format, {
+        source_mode: computeMode,
         vendor: filters.vendor || undefined,
         pan: filters.pan || undefined,
         threshold_status: filters.threshold_status || undefined,
@@ -1015,26 +1131,27 @@ export default function ComputationEnginePage() {
   }
 
   async function openDetail(transactionKey: string) {
-    setDetailModal({ open: true, loading: true, row: null, payload: null, error: "" });
+    if (!computeMode) return;
+    setDetailModal({ open: true, loading: true, row: null, error: "" });
     try {
-      const res = await tdsApi.computedTransactionDetail(transactionKey);
+      const res = await tdsApi.computedTransactionDetail(transactionKey, computeMode);
       setDetailModal({
         open: true,
         loading: false,
         row: (res?.row || null) as ComputationRow | null,
-        payload: (res?.payload || null) as Record<string, unknown> | null,
         error: "",
       });
     } catch (e: any) {
       const message = e?.response?.data?.detail || "Unable to fetch row detail";
-      setDetailModal({ open: true, loading: false, row: null, payload: null, error: typeof message === "string" ? message : JSON.stringify(message) });
+      setDetailModal({ open: true, loading: false, row: null, error: typeof message === "string" ? message : JSON.stringify(message) });
     }
   }
 
   async function openAudit(transactionKey: string) {
+    if (!computeMode) return;
     setAuditModal({ open: true, loading: true, transaction: transactionKey, events: [], payloadAudit: {}, error: "" });
     try {
-      const res = await tdsApi.computedTransactionAudit(transactionKey);
+      const res = await tdsApi.computedTransactionAudit(transactionKey, computeMode);
       setAuditModal({
         open: true,
         loading: false,
@@ -1199,19 +1316,58 @@ export default function ComputationEnginePage() {
   return (
     <div className="space-y-4 animate-fade-up">
       <PageCard
-        title="TDS Computation Engine"
-        subtitle="Rule-driven, keyword-mapped TDS computation with enterprise review workflow"
-        actions={<StatusPill label={loading || busy || Boolean(exporting) ? "Processing" : "Ready"} tone={loading || busy || Boolean(exporting) ? "amber" : "emerald"} />}
+        title="Computation Engine"
+        subtitle="Choose a compute card, then use the full workflow with filtering, review, overrides, export, and audit"
+        actions={<StatusPill label={!isEngineOpen ? "Closed" : loading || busy || Boolean(exporting) ? "Processing" : "Ready"} tone={!isEngineOpen ? "slate" : loading || busy || Boolean(exporting) ? "amber" : "emerald"} />}
+        showAmountToggle={isEngineOpen}
       >
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Select Compute Mode</p>
+              <p className="text-xs text-slate-500">Pick one dataset, then compute and review.</p>
+            </div>
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <button
+                type="button"
+                onClick={() => toggleComputeMode("transaction")}
+                className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  computeMode === "transaction" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                Transaction Compute
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleComputeMode("ledger")}
+                className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  computeMode === "ledger" ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                Ledger Compute
+              </button>
+            </div>
+          </div>
+        </div>
 
-        <div className="mb-4 rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4">
+        {isEngineOpen ? (
+          <>
+            {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+            {summaryScope === "page_fast_path" ? (
+              <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+                Fast load mode is active. KPI cards are derived from currently loaded page rows for speed; total record count remains exact.
+              </div>
+            ) : null}
+
+        <div className={`mb-4 rounded-2xl border p-4 ${isLedgerMode ? "border-amber-200 bg-gradient-to-r from-amber-50 via-white to-orange-50" : "border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50"}`}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-slate-900">1. Ingest Transactions 2. Compute 3. Review & Approve</h3>
+            <h3 className="text-sm font-semibold text-slate-900">{computeLabel}</h3>
             <span className="text-xs text-slate-500">Entity: {entityId || "Not selected"}</span>
           </div>
-          <div className="mb-2 rounded-xl border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs text-cyan-900">
-            Transaction upload is managed only in Data Ingestion. Computation reads uploaded books directly with no duplicate upload workflow.
+          <div className={`mb-3 rounded-xl border px-3 py-2 text-xs ${isLedgerMode ? "border-amber-200 bg-amber-50 text-amber-900" : "border-cyan-200 bg-cyan-50 text-cyan-900"}`}>
+            {isLedgerMode
+              ? "Ledger compute uses the saved ledger transaction section from Data Ingestion. Excluded voucher types and ignored rows are skipped automatically."
+              : "Transaction compute uses the saved transaction upload from Data Ingestion."}
           </div>
           <div className="grid gap-2 md:grid-cols-6">
             <input value={tolerance} onChange={(e) => setTolerance(e.target.value)} placeholder="Tolerance" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
@@ -1220,13 +1376,16 @@ export default function ComputationEnginePage() {
               Open Data Ingestion
             </a>
             <button disabled={busy} onClick={recomputeAll} className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60">Recompute All</button>
-            <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 md:col-span-2">
-              Use filters for batch/book, nature, residential status, threshold, and exceptions.
+            <button disabled={loading || busy} onClick={refreshRows} className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
+            <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+              {isLedgerMode ? "Optimized for fast paging + simple review." : "Full review workflow with advanced filters."}
             </div>
           </div>
         </div>
 
-        <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-9">
+        <div className={`mb-4 grid gap-3 ${isLedgerMode ? "sm:grid-cols-2 xl:grid-cols-6" : "sm:grid-cols-2 xl:grid-cols-9"}`}>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
             <p className="text-xs text-slate-500">Total Records</p>
             <p className="text-lg font-semibold text-slate-900">{summary.total_transactions}</p>
@@ -1247,22 +1406,45 @@ export default function ComputationEnginePage() {
             <p className="text-xs text-cyan-700">Total TDS Computed</p>
             <p className="text-lg font-semibold text-cyan-900">{fmtMoney(summary.total_tds_computed)}</p>
           </div>
-          <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
-            <p className="text-xs text-violet-700">Pending Review</p>
-            <p className="text-lg font-semibold text-violet-900">{summary.pending_review}</p>
-          </div>
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-            <p className="text-xs text-emerald-700">Approved</p>
-            <p className="text-lg font-semibold text-emerald-900">{summary.approved_transactions}</p>
-          </div>
-          <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
-            <p className="text-xs text-blue-700">Recomputed</p>
-            <p className="text-lg font-semibold text-blue-900">{summary.recomputed_transactions}</p>
-          </div>
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
-            <p className="text-xs text-rose-700">Exception Transactions</p>
+            <p className="text-xs text-rose-700">Exceptions</p>
             <p className="text-lg font-semibold text-rose-900">{summary.exceptions}</p>
           </div>
+          {isLedgerMode ? (
+            <>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+                <p className="text-xs text-indigo-700">Rows With COA Match</p>
+                <p className="text-lg font-semibold text-indigo-900">{ledgerIdentityCoverage.withCoaMatch}</p>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                <p className="text-xs text-emerald-700">Rows With PAN</p>
+                <p className="text-lg font-semibold text-emerald-900">{ledgerIdentityCoverage.withPan}</p>
+              </div>
+              <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-3">
+                <p className="text-xs text-cyan-700">Rows With GSTIN</p>
+                <p className="text-lg font-semibold text-cyan-900">{ledgerIdentityCoverage.withGstin}</p>
+              </div>
+              <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                <p className="text-xs text-violet-700">Rows With TAN</p>
+                <p className="text-lg font-semibold text-violet-900">{ledgerIdentityCoverage.withTan}</p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                <p className="text-xs text-violet-700">Pending Review</p>
+                <p className="text-lg font-semibold text-violet-900">{summary.pending_review}</p>
+              </div>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                <p className="text-xs text-emerald-700">Approved</p>
+                <p className="text-lg font-semibold text-emerald-900">{summary.approved_transactions}</p>
+              </div>
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <p className="text-xs text-blue-700">Recomputed</p>
+                <p className="text-lg font-semibold text-blue-900">{summary.recomputed_transactions}</p>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="mb-3 rounded-2xl border border-slate-200 bg-white p-3">
@@ -1280,74 +1462,117 @@ export default function ComputationEnginePage() {
             <button disabled={busy} onClick={recomputeAll} className="rounded-xl bg-slate-900 px-3 py-2 text-xs text-white hover:bg-slate-800 disabled:opacity-60">Recompute All</button>
           </div>
 
-          <div className="grid gap-2 md:grid-cols-4 xl:grid-cols-8">
-            <input value={filterDraft.vendor} onChange={(e) => setFilterDraft((prev) => ({ ...prev, vendor: e.target.value }))} placeholder="Vendor" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <input value={filterDraft.pan} onChange={(e) => setFilterDraft((prev) => ({ ...prev, pan: e.target.value }))} placeholder="PAN" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <select value={filterDraft.ingestion_batch} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_batch: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">Data Ingestion Batch</option>
-              {filterOptions.ingestion_batches.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-            <input list="ingestion-book-options" value={filterDraft.ingestion_book} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_book: e.target.value }))} placeholder="Data Ingestion Book/File" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <datalist id="ingestion-book-options">
-              {filterOptions.ingestion_books.map((opt) => (
-                <option key={opt} value={opt} />
-              ))}
-            </datalist>
-            <select value={filterDraft.residential_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, residential_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">Residential</option>
-              {filterOptions.residential_statuses.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-            <select value={filterDraft.tds_applicable} onChange={(e) => setFilterDraft((prev) => ({ ...prev, tds_applicable: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">TDS Applicable</option>
-              <option value="true">Yes</option>
-              <option value="false">No</option>
-            </select>
-            <input type="date" value={filterDraft.date_from} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_from: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <input type="date" value={filterDraft.date_to} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_to: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+          {isLedgerMode ? (
+            <div className="grid gap-2 md:grid-cols-4 xl:grid-cols-6">
+              <input value={filterDraft.vendor} onChange={(e) => setFilterDraft((prev) => ({ ...prev, vendor: e.target.value }))} placeholder="Party / Ledger Name" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input value={filterDraft.pan} onChange={(e) => setFilterDraft((prev) => ({ ...prev, pan: e.target.value }))} placeholder="PAN" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <select value={filterDraft.computation_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, computation_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Computation Status</option>
+                <option value="computed">Computed</option>
+                <option value="skipped">Skipped</option>
+                <option value="error">Error</option>
+              </select>
+              <select value={filterDraft.status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Status</option>
+                {filterOptions.statuses.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+              <select value={filterDraft.tds_applicable} onChange={(e) => setFilterDraft((prev) => ({ ...prev, tds_applicable: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">TDS Applicable</option>
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+              <select value={filterDraft.ingestion_batch} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_batch: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Data Ingestion Batch</option>
+                {filterOptions.ingestion_batches.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+              <input list="ingestion-book-options" value={filterDraft.ingestion_book} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_book: e.target.value }))} placeholder="Book / File" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <datalist id="ingestion-book-options">
+                {filterOptions.ingestion_books.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+              <input type="date" value={filterDraft.date_from} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_from: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input type="date" value={filterDraft.date_to} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_to: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <select value={filterDraft.exceptions_only} onChange={(e) => setFilterDraft((prev) => ({ ...prev, exceptions_only: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">All Rows</option>
+                <option value="true">Exceptions Only</option>
+              </select>
+              <input value={filterDraft.financial_year} onChange={(e) => setFilterDraft((prev) => ({ ...prev, financial_year: e.target.value }))} placeholder="FY e.g. 2025-26" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+            </div>
+          ) : (
+            <div className="grid gap-2 md:grid-cols-4 xl:grid-cols-8">
+              <input value={filterDraft.vendor} onChange={(e) => setFilterDraft((prev) => ({ ...prev, vendor: e.target.value }))} placeholder="Vendor" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input value={filterDraft.pan} onChange={(e) => setFilterDraft((prev) => ({ ...prev, pan: e.target.value }))} placeholder="PAN" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <select value={filterDraft.ingestion_batch} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_batch: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Data Ingestion Batch</option>
+                {filterOptions.ingestion_batches.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+              <input list="ingestion-book-options" value={filterDraft.ingestion_book} onChange={(e) => setFilterDraft((prev) => ({ ...prev, ingestion_book: e.target.value }))} placeholder="Data Ingestion Book/File" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <datalist id="ingestion-book-options">
+                {filterOptions.ingestion_books.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+              <select value={filterDraft.residential_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, residential_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Residential</option>
+                {filterOptions.residential_statuses.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+              <select value={filterDraft.tds_applicable} onChange={(e) => setFilterDraft((prev) => ({ ...prev, tds_applicable: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">TDS Applicable</option>
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+              <input type="date" value={filterDraft.date_from} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_from: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input type="date" value={filterDraft.date_to} onChange={(e) => setFilterDraft((prev) => ({ ...prev, date_to: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
 
-            <select value={filterDraft.status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">Status</option>
-              {filterOptions.statuses.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-            <input list="deductee-options" value={filterDraft.deductee} onChange={(e) => setFilterDraft((prev) => ({ ...prev, deductee: e.target.value }))} placeholder="Deductee" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <datalist id="deductee-options">
-              {filterOptions.deductees.map((opt) => (
-                <option key={opt} value={opt} />
-              ))}
-            </datalist>
-            <input list="nature-options" value={filterDraft.nature_of_transaction} onChange={(e) => setFilterDraft((prev) => ({ ...prev, nature_of_transaction: e.target.value }))} placeholder="Nature of Transaction" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <datalist id="nature-options">
-              {filterOptions.natures.map((opt) => (
-                <option key={opt} value={opt} />
-              ))}
-            </datalist>
-            <select value={filterDraft.threshold_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, threshold_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">Threshold</option>
-              <option value="single_passed">Single Passed</option>
-              <option value="aggregate_passed">Aggregate Passed</option>
-              <option value="passed">Passed</option>
-              <option value="not_passed">Not Passed</option>
-            </select>
-            <select value={filterDraft.computation_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, computation_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">Computation Status</option>
-              <option value="computed">Computed</option>
-              <option value="skipped">Skipped</option>
-              <option value="error">Error</option>
-            </select>
-            <select value={filterDraft.exceptions_only} onChange={(e) => setFilterDraft((prev) => ({ ...prev, exceptions_only: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
-              <option value="">All Rows</option>
-              <option value="true">Exceptions Only</option>
-            </select>
-            <input value={filterDraft.amount_min} onChange={(e) => setFilterDraft((prev) => ({ ...prev, amount_min: e.target.value }))} placeholder="Amount Min" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <input value={filterDraft.amount_max} onChange={(e) => setFilterDraft((prev) => ({ ...prev, amount_max: e.target.value }))} placeholder="Amount Max" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-            <input value={filterDraft.financial_year} onChange={(e) => setFilterDraft((prev) => ({ ...prev, financial_year: e.target.value }))} placeholder="FY e.g. 2025-26" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-          </div>
+              <select value={filterDraft.status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Status</option>
+                {filterOptions.statuses.map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+              <input list="deductee-options" value={filterDraft.deductee} onChange={(e) => setFilterDraft((prev) => ({ ...prev, deductee: e.target.value }))} placeholder="Deductee" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <datalist id="deductee-options">
+                {filterOptions.deductees.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+              <input list="nature-options" value={filterDraft.nature_of_transaction} onChange={(e) => setFilterDraft((prev) => ({ ...prev, nature_of_transaction: e.target.value }))} placeholder="Nature of Transaction" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <datalist id="nature-options">
+                {filterOptions.natures.map((opt) => (
+                  <option key={opt} value={opt} />
+                ))}
+              </datalist>
+              <select value={filterDraft.threshold_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, threshold_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Threshold</option>
+                <option value="single_passed">Single Passed</option>
+                <option value="aggregate_passed">Aggregate Passed</option>
+                <option value="passed">Passed</option>
+                <option value="not_passed">Not Passed</option>
+              </select>
+              <select value={filterDraft.computation_status} onChange={(e) => setFilterDraft((prev) => ({ ...prev, computation_status: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">Computation Status</option>
+                <option value="computed">Computed</option>
+                <option value="skipped">Skipped</option>
+                <option value="error">Error</option>
+              </select>
+              <select value={filterDraft.exceptions_only} onChange={(e) => setFilterDraft((prev) => ({ ...prev, exceptions_only: e.target.value }))} className="rounded-xl border border-slate-300 px-3 py-2 text-xs">
+                <option value="">All Rows</option>
+                <option value="true">Exceptions Only</option>
+              </select>
+              <input value={filterDraft.amount_min} onChange={(e) => setFilterDraft((prev) => ({ ...prev, amount_min: e.target.value }))} placeholder="Amount Min" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input value={filterDraft.amount_max} onChange={(e) => setFilterDraft((prev) => ({ ...prev, amount_max: e.target.value }))} placeholder="Amount Max" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              <input value={filterDraft.financial_year} onChange={(e) => setFilterDraft((prev) => ({ ...prev, financial_year: e.target.value }))} placeholder="FY e.g. 2025-26" className="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+            </div>
+          )}
         </div>
 
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1438,11 +1663,11 @@ export default function ComputationEnginePage() {
                           <div className="flex flex-wrap gap-1">
                             <button onClick={() => openDetail(row.transaction)} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">View</button>
                             <button onClick={() => openEdit(row, "edit")} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
-                            <button onClick={() => askAction("recompute", [row.transaction], `transaction ${row.transaction}`)} className="rounded border border-cyan-300 bg-cyan-50 px-2 py-1 text-[11px] font-semibold text-cyan-700">Recompute</button>
+                            <button onClick={() => askAction("recompute", [row.transaction], `${computeMode === "ledger" ? "ledger row" : "transaction"} ${row.transaction}`)} className="rounded border border-cyan-300 bg-cyan-50 px-2 py-1 text-[11px] font-semibold text-cyan-700">Recompute</button>
                             <button onClick={() => openEdit(row, "override")} className="rounded border border-violet-300 bg-violet-50 px-2 py-1 text-[11px] font-semibold text-violet-700">Override</button>
-                            <button onClick={() => askAction("approve", [row.transaction], `transaction ${row.transaction}`)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">Approve</button>
-                            <button onClick={() => askAction("reject", [row.transaction], `transaction ${row.transaction}`)} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Reject</button>
-                            <button onClick={() => askAction("delete", [row.transaction], `transaction ${row.transaction}`)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">Delete</button>
+                            <button onClick={() => askAction("approve", [row.transaction], `${computeMode === "ledger" ? "ledger row" : "transaction"} ${row.transaction}`)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">Approve</button>
+                            <button onClick={() => askAction("reject", [row.transaction], `${computeMode === "ledger" ? "ledger row" : "transaction"} ${row.transaction}`)} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Reject</button>
+                            <button onClick={() => askAction("delete", [row.transaction], `${computeMode === "ledger" ? "ledger row" : "transaction"} ${row.transaction}`)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">Delete</button>
                             <button onClick={() => openAudit(row.transaction)} className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700">Audit Trail</button>
                           </div>
                         </td>
@@ -1452,7 +1677,9 @@ export default function ComputationEnginePage() {
               {!loading && !rows.length ? (
                 <tr>
                   <td colSpan={visibleColumnList.length + 2} className="px-3 py-8 text-center text-slate-500">
-                    No computation rows found. Ingest books in Data Ingestion, configure masters/rules, and run recompute to populate this table.
+                    {computeMode === "ledger"
+                      ? "No ledger computation rows found. Upload ledger data in Data Ingestion, configure masters/rules, and run recompute."
+                      : "No transaction computation rows found. Upload transaction data in Data Ingestion, configure masters/rules, and run recompute."}
                   </td>
                 </tr>
               ) : null}
@@ -1472,6 +1699,8 @@ export default function ComputationEnginePage() {
             </select>
           </div>
         </div>
+          </>
+        ) : null}
       </PageCard>
 
       {confirmState.open ? (
@@ -1494,28 +1723,178 @@ export default function ComputationEnginePage() {
       ) : null}
 
       {detailModal.open ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="max-h-[90vh] w-full max-w-5xl overflow-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">Computation Detail</h3>
-              <button onClick={() => setDetailModal({ open: false, loading: false, row: null, payload: null, error: "" })} className="rounded border border-slate-300 px-2 py-1 text-xs">Close</button>
-            </div>
-            {detailModal.loading ? <p className="text-sm text-slate-600">Loading...</p> : null}
-            {detailModal.error ? <p className="text-sm text-rose-600">{detailModal.error}</p> : null}
-            {detailModal.row ? (
-              <div className="space-y-3">
-                <div className="grid gap-2 md:grid-cols-4">
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs"><p className="text-slate-500">Transaction</p><p className="font-semibold text-slate-900">{detailModal.row.transaction}</p></div>
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs"><p className="text-slate-500">Deductee</p><p className="font-semibold text-slate-900">{String(detailModal.row.deductee_name || "-")}</p></div>
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs"><p className="text-slate-500">Residential</p><p className="font-semibold text-slate-900">{String(detailModal.row.residential_status || "-")}</p></div>
-                  <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs"><p className="text-slate-500">TDS Amount</p><p className="font-semibold text-slate-900">{fmtMoney(detailModal.row.tds_amount)}</p></div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]">
+          <div className="relative max-h-[90vh] w-full max-w-6xl overflow-auto rounded-[28px] border border-white/70 bg-gradient-to-br from-white/95 via-cyan-50/85 to-emerald-50/80 p-5 shadow-2xl backdrop-blur-xl md:p-6">
+            <div className="pointer-events-none absolute -right-20 -top-16 h-56 w-56 rounded-full bg-cyan-300/25 blur-3xl" />
+            <div className="pointer-events-none absolute -bottom-24 -left-20 h-56 w-56 rounded-full bg-emerald-300/20 blur-3xl" />
+            <div className="relative">
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-white/70 pb-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Computation View</p>
+                  <h3 className="text-lg font-semibold text-slate-900">Transaction Detail</h3>
+                  {detailModal.row ? (
+                    <p className="text-xs text-slate-600">
+                      Transaction key: <span className="font-semibold text-slate-800">{detailModal.row.transaction}</span>
+                    </p>
+                  ) : null}
                 </div>
-                <div className="rounded border border-slate-200 bg-slate-50 p-3">
-                  <p className="mb-2 text-xs font-semibold text-slate-700">Payload Snapshot</p>
-                  <pre className="max-h-[45vh] overflow-auto rounded bg-slate-900 p-3 text-[11px] text-slate-100">{JSON.stringify(detailModal.payload || {}, null, 2)}</pre>
-                </div>
+                <button
+                  onClick={() => setDetailModal({ open: false, loading: false, row: null, error: "" })}
+                  className="rounded-xl border border-slate-300/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-white"
+                >
+                  Close
+                </button>
               </div>
-            ) : null}
+              {detailModal.loading ? <p className="text-sm text-slate-600">Loading computation detail...</p> : null}
+              {detailModal.error ? <p className="text-sm font-medium text-rose-600">{detailModal.error}</p> : null}
+              {detailModal.row ? (
+                (() => {
+                  const row = detailModal.row as ComputationRow;
+                  const computationStatus = String(row.computation_status || "pending").toLowerCase();
+                  const reviewStatus = String(row.review_status || "pending_review").toLowerCase();
+                  const finalStatus = String(row.final_status || "pending").toLowerCase();
+                  const computationTone: "emerald" | "amber" | "rose" | "slate" = computationStatus.includes("computed")
+                    ? "emerald"
+                    : computationStatus.includes("skip")
+                      ? "amber"
+                      : computationStatus.includes("error")
+                        ? "rose"
+                        : "slate";
+                  const reviewTone: "emerald" | "amber" | "rose" | "slate" = reviewStatus === "approved"
+                    ? "emerald"
+                    : reviewStatus === "rejected"
+                      ? "rose"
+                      : reviewStatus.includes("pending")
+                        ? "amber"
+                        : "slate";
+                  const finalTone: "emerald" | "amber" | "rose" | "slate" = finalStatus === "approved" || finalStatus === "completed"
+                    ? "emerald"
+                    : finalStatus === "rejected" || finalStatus === "error"
+                      ? "rose"
+                      : finalStatus.includes("skip")
+                        ? "amber"
+                        : "slate";
+                  const issues = [...arrayText(row.errors), ...arrayText(row.warnings)];
+                  return (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap gap-2">
+                        <StatusPill label={`Computation: ${labelCase(computationStatus)}`} tone={computationTone} />
+                        <StatusPill label={`Review: ${labelCase(reviewStatus)}`} tone={reviewTone} />
+                        <StatusPill label={`Final: ${labelCase(finalStatus)}`} tone={finalTone} />
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <div className="rounded-2xl border border-cyan-200/70 bg-gradient-to-br from-cyan-100/70 to-white/75 p-3 backdrop-blur">
+                          <p className="text-[11px] text-cyan-700">TDS Computed</p>
+                          <p className="text-lg font-semibold text-slate-900">{fmtMoney(row.tds_amount)}</p>
+                        </div>
+                        <div className="rounded-2xl border border-emerald-200/70 bg-gradient-to-br from-emerald-100/70 to-white/75 p-3 backdrop-blur">
+                          <p className="text-[11px] text-emerald-700">Applicable Amount</p>
+                          <p className="text-lg font-semibold text-slate-900">{fmtMoney(row.computed_amount)}</p>
+                        </div>
+                        <div className="rounded-2xl border border-sky-200/70 bg-gradient-to-br from-sky-100/70 to-white/75 p-3 backdrop-blur">
+                          <p className="text-[11px] text-sky-700">Applied Rate %</p>
+                          <p className="text-lg font-semibold text-slate-900">{fmtRate(row.applied_rate)}</p>
+                        </div>
+                        <div className="rounded-2xl border border-amber-200/70 bg-gradient-to-br from-amber-100/70 to-white/75 p-3 backdrop-blur">
+                          <p className="text-[11px] text-amber-700">Threshold Considered</p>
+                          <p className="text-lg font-semibold text-slate-900">{fmtMoney(row.threshold_considered)}</p>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 xl:grid-cols-2">
+                        <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Transaction & Party</p>
+                          <dl className="mt-3 grid gap-2 text-xs md:grid-cols-2">
+                            <div><dt className="text-slate-500">Transaction ID</dt><dd className="font-semibold text-slate-900">{textValue(row.transaction_id || row.transaction)}</dd></div>
+                            <div><dt className="text-slate-500">Accounting Date</dt><dd className="font-semibold text-slate-900">{formatDateDDMMYYYY(row.accounting_date)}</dd></div>
+                            <div><dt className="text-slate-500">Voucher No</dt><dd className="font-semibold text-slate-900">{textValue(row.voucher_no)}</dd></div>
+                            <div><dt className="text-slate-500">Voucher Type</dt><dd className="font-semibold text-slate-900">{textValue(row.vch_typ)}</dd></div>
+                            <div><dt className="text-slate-500">Party Name</dt><dd className="font-semibold text-slate-900">{textValue(row.party_name || row.deductee_name)}</dd></div>
+                            <div><dt className="text-slate-500">Deductee</dt><dd className="font-semibold text-slate-900">{textValue(row.deductee_name)}</dd></div>
+                            <div><dt className="text-slate-500">PAN</dt><dd className="font-semibold text-slate-900">{textValue(row.pan || row.party_pan)}</dd></div>
+                            <div><dt className="text-slate-500">GSTIN</dt><dd className="font-semibold text-slate-900">{textValue(row.party_gstin)}</dd></div>
+                            <div><dt className="text-slate-500">TAN</dt><dd className="font-semibold text-slate-900">{textValue(row.party_tan)}</dd></div>
+                            <div><dt className="text-slate-500">COA Ledger Match</dt><dd className="font-semibold text-slate-900">{textValue(row.coa_matched_ledger_name)}</dd></div>
+                            <div><dt className="text-slate-500">Residential Status</dt><dd className="font-semibold text-slate-900">{textValue(row.residential_status)}</dd></div>
+                            <div><dt className="text-slate-500">Person Type</dt><dd className="font-semibold text-slate-900">{textValue(row.person_type)}</dd></div>
+                            <div><dt className="text-slate-500">Financial Year</dt><dd className="font-semibold text-slate-900">{textValue(row.financial_year)}</dd></div>
+                          </dl>
+                        </div>
+
+                        <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Computation Breakdown</p>
+                          <dl className="mt-3 grid gap-2 text-xs md:grid-cols-2">
+                            <div><dt className="text-slate-500">Section</dt><dd className="font-semibold text-slate-900">{textValue(row.section)}</dd></div>
+                            <div><dt className="text-slate-500">TDS Applicable</dt><dd className="font-semibold text-slate-900">{yesNo(row.tds_applicable)}</dd></div>
+                            <div><dt className="text-slate-500">Transaction Amount</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.amount)}</dd></div>
+                            <div><dt className="text-slate-500">Applicable Amount</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.computed_amount)}</dd></div>
+                            <div><dt className="text-slate-500">Base TDS Amount</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.base_tds_amount)}</dd></div>
+                            <div><dt className="text-slate-500">Books TDS</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.books_tds)}</dd></div>
+                            <div><dt className="text-slate-500">Surcharge (Rate/Amount)</dt><dd className="font-semibold text-slate-900">{fmtRate(row.surcharge_rate)}% / {fmtMoney(row.surcharge_amount)}</dd></div>
+                            <div><dt className="text-slate-500">Cess (Rate/Amount)</dt><dd className="font-semibold text-slate-900">{fmtRate(row.cess_rate)}% / {fmtMoney(row.cess_amount)}</dd></div>
+                            <div><dt className="text-slate-500">TDS Computed</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.tds_amount)}</dd></div>
+                            <div><dt className="text-slate-500">Variance</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.variance)}</dd></div>
+                          </dl>
+                        </div>
+
+                        <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Threshold & Rules</p>
+                          <dl className="mt-3 grid gap-2 text-xs md:grid-cols-2">
+                            <div><dt className="text-slate-500">Threshold Status</dt><dd className="font-semibold text-slate-900">{labelCase(textValue(row.threshold_status))}</dd></div>
+                            <div><dt className="text-slate-500">Threshold Considered</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.threshold_considered)}</dd></div>
+                            <div><dt className="text-slate-500">Single Threshold</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.single_transaction_threshold)}</dd></div>
+                            <div><dt className="text-slate-500">Aggregate Threshold</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.aggregate_threshold)}</dd></div>
+                            <div><dt className="text-slate-500">Single Threshold Result</dt><dd className="font-semibold text-slate-900">{labelCase(textValue(row.single_threshold_status))}</dd></div>
+                            <div><dt className="text-slate-500">Aggregate Threshold Result</dt><dd className="font-semibold text-slate-900">{labelCase(textValue(row.aggregate_threshold_status))}</dd></div>
+                            <div><dt className="text-slate-500">Aggregate Transaction Amount</dt><dd className="font-semibold text-slate-900">{fmtMoney(row.aggregate_transaction_value)}</dd></div>
+                            <div><dt className="text-slate-500">Aggregate Breach Applied</dt><dd className="font-semibold text-slate-900">{yesNo(row.aggregate_breach_applied_on_cumulative)}</dd></div>
+                            <div><dt className="text-slate-500">Rule Section No</dt><dd className="font-semibold text-slate-900">{textValue(row.applicability_rule_section_no)}</dd></div>
+                            <div><dt className="text-slate-500">Rule Financial Year</dt><dd className="font-semibold text-slate-900">{textValue(row.applicability_rule_financial_year)}</dd></div>
+                          </dl>
+                        </div>
+
+                        <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Nature, Ingestion & Review</p>
+                          <dl className="mt-3 grid gap-2 text-xs md:grid-cols-2">
+                            <div><dt className="text-slate-500">Uploaded Nature</dt><dd className="font-semibold text-slate-900">{textValue(row.uploaded_nature_of_transaction)}</dd></div>
+                            <div><dt className="text-slate-500">Resolved Nature</dt><dd className="font-semibold text-slate-900">{textValue(row.nature_of_transaction)}</dd></div>
+                            <div><dt className="text-slate-500">Keyword Matched</dt><dd className="font-semibold text-slate-900">{textValue(row.keyword_matched)}</dd></div>
+                            <div><dt className="text-slate-500">Ingestion Batch</dt><dd className="font-semibold text-slate-900">{textValue(row.data_ingestion_batch)}</dd></div>
+                            <div><dt className="text-slate-500">Ingestion Book/File</dt><dd className="font-semibold text-slate-900">{textValue(row.data_ingestion_book)}</dd></div>
+                            <div><dt className="text-slate-500">Transaction Date</dt><dd className="font-semibold text-slate-900">{formatDateDDMMYYYY(row.transaction_date)}</dd></div>
+                            <div><dt className="text-slate-500">TDS Deducted Date</dt><dd className="font-semibold text-slate-900">{formatDateDDMMYYYY(row.tds_deducted_date)}</dd></div>
+                            <div><dt className="text-slate-500">Computation Runs</dt><dd className="font-semibold text-slate-900">{number(row.computation_run_count)}</dd></div>
+                            <div><dt className="text-slate-500">Recomputed</dt><dd className="font-semibold text-slate-900">{yesNo(row.is_recomputed)}</dd></div>
+                            <div><dt className="text-slate-500">Record Status</dt><dd className="font-semibold text-slate-900">{labelCase(textValue(row.record_status))}</dd></div>
+                          </dl>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Remarks & Exception</p>
+                        <dl className="mt-3 grid gap-3 text-xs md:grid-cols-2">
+                          <div>
+                            <dt className="text-slate-500">Exception Reason</dt>
+                            <dd className="mt-1 rounded-xl border border-rose-100 bg-rose-50/75 p-2 font-semibold text-rose-700">{textValue(row.exception_reason)}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-slate-500">Remarks</dt>
+                            <dd className="mt-1 rounded-xl border border-slate-200 bg-white/80 p-2 font-medium text-slate-700">{textValue(row.remarks)}</dd>
+                          </div>
+                        </dl>
+                        {issues.length ? (
+                          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3">
+                            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-800">Warnings / Validation Notes</p>
+                            <p className="mt-1 text-xs text-amber-900">{issues.join(" | ")}</p>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}

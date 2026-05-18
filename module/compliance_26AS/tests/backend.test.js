@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { form26asZipService } from '../backend/src/services/form26asZipService.js';
+import { service } from '../backend/src/services/coreService.js';
 import { scoreMatch, classifyStatus } from '../backend/src/utils/matching.js';
 import { validateRecord } from '../backend/src/utils/validation.js';
 import { db } from '../backend/src/store/db.js';
@@ -65,6 +66,8 @@ assert.equal(parsed.parts.length >= 10, true);
 assert.equal(parsed.parts.some((row) => row.part_name === 'PART-I'), true);
 assert.equal(parsed.parts.some((row) => row.part_name === 'PART-VI'), true);
 assert.equal(parsed.parts.some((row) => row.part_name === 'PART-X'), true);
+assert.equal((parsed.normalized?.tds || []).length > 0, true);
+assert.equal((parsed.normalized?.tcs || []).length > 0, true);
 
 const saveCheck = form26asZipService.savePreview({ import_batch_id: manualBatchId }, 'test-user');
 if (saveCheck.duplicate_warning) {
@@ -76,5 +79,32 @@ if (saveCheck.duplicate_warning) {
 assert.equal(db.form26ASPart.length > 0, true);
 assert.equal(db.form26ASTable.length > 0, true);
 assert.equal(db.form26ASRow.length > 0, true);
+assert.equal(db.form26ASData.some((row) => row.import_batch_id === manualBatchId), true);
+assert.equal(db.form26ASTCSData.some((row) => row.import_batch_id === manualBatchId), true);
+
+const demoYear = service.addYear({
+  clientId: 'C1',
+  financialYear: '2025-26',
+  assessmentYear: '2026-27',
+  status: 'Not Started'
+}, 'test-user');
+const demoGeneration = service.generateDemoBooksData({
+  clientId: 'C1',
+  clientYearId: demoYear.id,
+  entityId: 'E1',
+  financialYear: '2025-26',
+  assessmentYear: '2026-27',
+  maxRows: 48,
+  overwrite: true,
+  autoRunReconciliation: true,
+  initiatedBy: 'test-user',
+  preset: 'Balanced',
+  demoProfile: 'high_match'
+});
+assert.equal(demoGeneration.createdBooksRows > 0, true);
+assert.equal(Object.keys(demoGeneration.scenarioCounts || {}).length >= 1, true);
+assert.equal(Boolean(demoGeneration.reconciliationRun?.id), true);
+assert.equal(demoGeneration.demoProfile === 'high_match', true);
+assert.equal(db.booksDataEntries.some((row) => row.clientId === 'C1' && row.financial_year === '2025-26'), true);
 
 console.log('TaxLens 26AS tests passed including ZIP parser flow');

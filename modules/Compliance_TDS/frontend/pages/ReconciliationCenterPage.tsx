@@ -31,10 +31,23 @@ import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from "../lib/c
 type Tone = "slate" | "emerald" | "amber" | "rose";
 type WorkflowStatus = "Pending Review" | "In Progress" | "Resolved" | "Approved" | "Closed";
 type SyncStatus = "Live" | "Syncing" | "Failed" | "Stale";
-type TabId = "overview" | "pan" | "transaction" | "challan" | "exceptions" | "history";
+type TabId = "overview" | "pan" | "pan_accounted" | "transaction" | "challan" | "exceptions" | "history";
 type Severity = "low" | "medium" | "high";
 type PagerKey = "tx" | "pan" | "challan" | "panReco" | "exceptions" | "history";
 type CompareMode = "last_quarter" | "last_fy";
+type SortDir = "asc" | "desc";
+type PanRecoColumnKey =
+  | "pan"
+  | "deductee_name"
+  | "books_total_amount"
+  | "books_total_tds"
+  | "traces_total_amount"
+  | "traces_total_tds"
+  | "difference_total_amount"
+  | "difference_total_tds"
+  | "status";
+type PanRecoSortState = { col: PanRecoColumnKey; dir: SortDir } | null;
+type PanRecoFilterPopupState = { open: boolean; col: PanRecoColumnKey | ""; top: number; left: number };
 
 type TxComment = {
   id?: string;
@@ -158,6 +171,28 @@ const DEFAULT_PAGE_SIZE = 25;
 const STORAGE_PREFS = "tds.reconciliation.prefs.v2";
 const STORAGE_VIEWS = "tds.reconciliation.saved_views.v2";
 const STORAGE_RECENT = "tds.reconciliation.recent_searches.v2";
+const PAN_RECO_COLUMN_KEYS: PanRecoColumnKey[] = [
+  "pan",
+  "deductee_name",
+  "books_total_amount",
+  "books_total_tds",
+  "traces_total_amount",
+  "traces_total_tds",
+  "difference_total_amount",
+  "difference_total_tds",
+  "status",
+];
+const PAN_RECO_COLUMN_LABELS: Record<PanRecoColumnKey, string> = {
+  pan: "PAN",
+  deductee_name: "Deductee",
+  books_total_amount: "Books Amount",
+  books_total_tds: "Books TDS",
+  traces_total_amount: "TRACES Amount",
+  traces_total_tds: "TRACES TDS",
+  difference_total_amount: "Diff Amount",
+  difference_total_tds: "Diff TDS",
+  status: "Status",
+};
 
 const defaultVisibleColumns: Record<TxColumnKey, boolean> = {
   transaction: true,
@@ -215,8 +250,26 @@ const calcPct = (value: number, total: number): number => {
   return Math.max(0, Math.min(100, Math.round((value / total) * 100)));
 };
 
+const normalizeFinancialYearLabel = (value: unknown): string => {
+  const raw = String(value || "").trim().toUpperCase();
+  if (!raw) return "";
+  const cleaned = raw.replace(/^FY\s*/i, "").replace(/\s+/g, "").replace(/\//g, "-");
+  const compactMatch = /^(\d{4})(\d{2}|\d{4})$/.exec(cleaned);
+  if (compactMatch) {
+    const start = compactMatch[1];
+    const end = compactMatch[2];
+    return `${start}-${end.slice(-2)}`;
+  }
+  const match = /^(\d{4})-(\d{2}|\d{4})$/.exec(cleaned);
+  if (!match) return cleaned;
+  const start = match[1];
+  const end = match[2];
+  return `${start}-${end.slice(-2)}`;
+};
+
 const deriveAyFromFy = (fy: string): string => {
-  const match = /^(\d{4})-(\d{2})$/.exec(String(fy || "").trim());
+  const normalized = normalizeFinancialYearLabel(fy);
+  const match = /^(\d{4})-(\d{2})$/.exec(normalized);
   if (!match) return "";
   const start = Number(match[1]) + 1;
   const end = String((Number(match[2]) + 1) % 100).padStart(2, "0");
@@ -323,6 +376,38 @@ function normalizeWorkflowStatus(value: string): WorkflowStatus {
   return "Pending Review";
 }
 
+function normalizeFilterValue(value: unknown): string {
+  return String(value ?? "").trim();
+}
+
+function getPanRecoColumnDisplayValue(row: PanRecoRow, column: PanRecoColumnKey): string {
+  if (column === "pan") return normalizeFilterValue(row.pan || "UNKNOWN");
+  if (column === "deductee_name") return normalizeFilterValue(row.deductee_name || "UNKNOWN");
+  if (column === "books_total_amount") return normalizeFilterValue(formatCurrency(row.books_total_amount));
+  if (column === "books_total_tds") return normalizeFilterValue(formatCurrency(row.books_total_tds));
+  if (column === "traces_total_amount") return normalizeFilterValue(formatCurrency(row.traces_total_amount));
+  if (column === "traces_total_tds") return normalizeFilterValue(formatCurrency(row.traces_total_tds));
+  if (column === "difference_total_amount") return normalizeFilterValue(formatCurrency(row.difference_total_amount));
+  if (column === "difference_total_tds") return normalizeFilterValue(formatCurrency(row.difference_total_tds));
+  return row.status === "partially_matched" ? "partially matched" : normalizeFilterValue(row.status || "");
+}
+
+function getPanRecoColumnSortValue(row: PanRecoRow, column: PanRecoColumnKey): string | number {
+  if (column === "books_total_amount") return Number(row.books_total_amount || 0);
+  if (column === "books_total_tds") return Number(row.books_total_tds || 0);
+  if (column === "traces_total_amount") return Number(row.traces_total_amount || 0);
+  if (column === "traces_total_tds") return Number(row.traces_total_tds || 0);
+  if (column === "difference_total_amount") return Number(row.difference_total_amount || 0);
+  if (column === "difference_total_tds") return Number(row.difference_total_tds || 0);
+  return getPanRecoColumnDisplayValue(row, column).toLowerCase();
+}
+
+function panRecoColumnLabel(column: PanRecoColumnKey, accountedMode: boolean): string {
+  if (accountedMode && column === "books_total_amount") return "TDS Accounted Amount";
+  if (accountedMode && column === "books_total_tds") return "TDS Accounted TDS";
+  return PAN_RECO_COLUMN_LABELS[column];
+}
+
 function buildReportHtml(params: {
   summary: {
     total: number;
@@ -392,10 +477,13 @@ export default function ReconciliationCenterPage() {
   const [busy, setBusy] = useState(false);
   const [panRecoLoading, setPanRecoLoading] = useState(false);
   const [panRecoBusy, setPanRecoBusy] = useState(false);
+  const [panAccountedRecoLoading, setPanAccountedRecoLoading] = useState(false);
+  const [panAccountedRecoBusy, setPanAccountedRecoBusy] = useState(false);
   const [workflowBusy, setWorkflowBusy] = useState(false);
 
   const [data, setData] = useState<any>({});
   const [panRecoData, setPanRecoData] = useState<any>({});
+  const [panAccountedRecoData, setPanAccountedRecoData] = useState<any>({});
   const [performance, setPerformance] = useState<any>({});
   const [historyRows, setHistoryRows] = useState<any[]>([]);
   const [trendRows, setTrendRows] = useState<Array<{ label: string; match_rate: number; variance: number }>>([]);
@@ -405,6 +493,7 @@ export default function ReconciliationCenterPage() {
 
   const [mainError, setMainError] = useState<UiError | null>(null);
   const [panError, setPanError] = useState<UiError | null>(null);
+  const [panAccountedError, setPanAccountedError] = useState<UiError | null>(null);
   const [message, setMessage] = useState("");
   const [successPulse, setSuccessPulse] = useState(false);
 
@@ -419,9 +508,14 @@ export default function ReconciliationCenterPage() {
   const [showRecurringOnly, setShowRecurringOnly] = useState(false);
 
   const [panRecoFy, setPanRecoFy] = useState("");
-  const [panRecoAy, setPanRecoAy] = useState("");
   const [panRecoReturnType, setPanRecoReturnType] = useState("");
   const [panRecoQuarter, setPanRecoQuarter] = useState("");
+  const panRecoAy = panRecoFy ? deriveAyFromFy(panRecoFy) : "";
+  const [panRecoColumnFilters, setPanRecoColumnFilters] = useState<Record<string, string[]>>({});
+  const [panRecoSortState, setPanRecoSortState] = useState<PanRecoSortState>(null);
+  const [panRecoFilterPopup, setPanRecoFilterPopup] = useState<PanRecoFilterPopupState>({ open: false, col: "", top: 0, left: 0 });
+  const [panRecoFilterSearch, setPanRecoFilterSearch] = useState("");
+  const [panRecoFilterTempSelection, setPanRecoFilterTempSelection] = useState<string[]>([]);
 
   const [selectedTxKey, setSelectedTxKey] = useState("");
   const [workflowStatusDraft, setWorkflowStatusDraft] = useState<WorkflowStatus>("Pending Review");
@@ -455,6 +549,7 @@ export default function ReconciliationCenterPage() {
   const [selectedVisibleIndex, setSelectedVisibleIndex] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const panRecoFilterSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [, setAmountPrefVersion] = useState(0);
 
   const getErrorMessage = useCallback((e: any): string => {
@@ -503,6 +598,27 @@ export default function ReconciliationCenterPage() {
     }
   }, [panRecoFy, panRecoAy, panRecoQuarter, panRecoReturnType]);
 
+  const loadPanAccountedWiseReconciliation = useCallback(async () => {
+    setPanAccountedRecoLoading(true);
+    setPanAccountedError(null);
+    try {
+      const res = await tdsApi.panAccountedVsTracesReconciliation({
+        financial_year: panRecoFy || undefined,
+        assessment_year: panRecoAy || undefined,
+        quarter: panRecoQuarter || undefined,
+        return_type: panRecoReturnType || undefined,
+      });
+      setPanAccountedRecoData(res || {});
+      return true;
+    } catch (e: any) {
+      setPanAccountedError(toUiError("PAN_ACCOUNTED_RECO", e));
+      setPanAccountedRecoData({});
+      return false;
+    } finally {
+      setPanAccountedRecoLoading(false);
+    }
+  }, [panRecoFy, panRecoAy, panRecoQuarter, panRecoReturnType]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setMainError(null);
@@ -536,10 +652,10 @@ export default function ReconciliationCenterPage() {
   const refreshAll = useCallback(
     async (options: { silent?: boolean } = {}) => {
       setBusy(true);
-      const [okMain, okPan] = await Promise.all([load(), loadPanWiseReconciliation()]);
+      const [okMain, okPan, okPanAccounted] = await Promise.all([load(), loadPanWiseReconciliation(), loadPanAccountedWiseReconciliation()]);
       await Promise.all([loadPerformance(), loadHistory()]);
       if (!options.silent) {
-        if (okMain || okPan) {
+        if (okMain || okPan || okPanAccounted) {
           setMessage("Reconciliation data refreshed successfully.");
           setSuccessPulse(true);
           setTimeout(() => setSuccessPulse(false), 900);
@@ -549,7 +665,7 @@ export default function ReconciliationCenterPage() {
       }
       setBusy(false);
     },
-    [load, loadPanWiseReconciliation, loadPerformance, loadHistory],
+    [load, loadPanWiseReconciliation, loadPanAccountedWiseReconciliation, loadPerformance, loadHistory],
   );
 
   const loadTrend = useCallback(async () => {
@@ -660,6 +776,20 @@ export default function ReconciliationCenterPage() {
   }, [activeTab, loadTrend, loadComparison]);
 
   useEffect(() => {
+    const normalized = normalizeFinancialYearLabel(panRecoFy);
+    if (normalized !== panRecoFy) {
+      setPanRecoFy(normalized);
+    }
+  }, [panRecoFy]);
+
+  useEffect(() => {
+    if (activeTab !== "pan" && activeTab !== "pan_accounted" && panRecoFilterPopup.open) {
+      setPanRecoFilterPopup({ open: false, col: "", top: 0, left: 0 });
+      setPanRecoFilterSearch("");
+    }
+  }, [activeTab, panRecoFilterPopup.open]);
+
+  useEffect(() => {
     writeLocal(STORAGE_VIEWS, savedViews);
   }, [savedViews]);
 
@@ -676,47 +806,208 @@ export default function ReconciliationCenterPage() {
     } satisfies UserPrefs);
   }, [focusMode, highContrast, pagers.tx.pageSize, visibleColumns]);
 
-  const isLoadingAny = loading || busy || panRecoLoading || panRecoBusy || workflowBusy;
+  const isLoadingAny = loading || busy || panRecoLoading || panRecoBusy || panAccountedRecoLoading || panAccountedRecoBusy || workflowBusy;
   const syncStatus: SyncStatus = useMemo(() => {
     if (isLoadingAny) return "Syncing";
-    if (mainError || panError) return "Failed";
+    if (mainError || panError || panAccountedError) return "Failed";
     if (!lastUpdatedAt) return "Stale";
     const staleMs = 5 * 60 * 1000;
     if (Date.now() - new Date(lastUpdatedAt).getTime() > staleMs) return "Stale";
     return "Live";
-  }, [isLoadingAny, mainError, panError, lastUpdatedAt]);
+  }, [isLoadingAny, mainError, panError, panAccountedError, lastUpdatedAt]);
 
   const txRows: TxRow[] = Array.isArray(data?.rows) ? data.rows : [];
   const panRows = Array.isArray(data?.pan_level?.rows) ? data.pan_level.rows : [];
   const challanRows = Array.isArray(data?.challan_level?.rows) ? data.challan_level.rows : [];
   const panRecoRows: PanRecoRow[] = Array.isArray(panRecoData?.rows) ? panRecoData.rows : [];
+  const panAccountedRecoRows: PanRecoRow[] = Array.isArray(panAccountedRecoData?.rows) ? panAccountedRecoData.rows : [];
   const panRecoSummary = panRecoData?.summary || {};
+  const panAccountedRecoSummary = panAccountedRecoData?.summary || {};
+  const isPanAccountedTab = activeTab === "pan_accounted";
+  const isPanSectionTab = activeTab === "pan" || isPanAccountedTab;
+  const panTableRows = isPanAccountedTab ? panAccountedRecoRows : panRecoRows;
+  const panTableSummary = isPanAccountedTab ? panAccountedRecoSummary : panRecoSummary;
+  const panTableLoading = isPanAccountedTab ? panAccountedRecoLoading : panRecoLoading;
+  const panTableBusy = isPanAccountedTab ? panAccountedRecoBusy : panRecoBusy;
+  const panTabTitle = isPanAccountedTab ? "TDS Accounted vs TRACES (PAN-wise)" : "traces vs TDS Working (Pan Wise)";
+  const panTabSubtitle = isPanAccountedTab
+    ? "PAN-wise reconciliation between data from TRACES upload (Data Ingestion) and data from TDS Accounted module"
+    : "PAN-wise reconciliation between TRACES uploads (Data Ingestion) and TDS Working module";
+  const panPrimarySummaryLabel = isPanAccountedTab ? "TDS Accounted total" : "Books total";
+  const panPrimarySummaryValue = isPanAccountedTab
+    ? Number((panTableSummary?.accounted_total_tds ?? panTableSummary?.books_total_tds) || 0)
+    : Number(panTableSummary?.books_total_tds || 0);
+  const panRefreshSuccessMessage = isPanAccountedTab
+    ? "PAN-wise TDS Accounted vs TRACES reconciliation refreshed."
+    : "PAN-wise TRACES vs TDS Working reconciliation refreshed.";
+  const panExportName = isPanAccountedTab ? "pan_accounted_reconciliation" : "pan_reconciliation";
+
+  const activePanOptions = isPanAccountedTab ? panAccountedRecoData?.options : panRecoData?.options;
 
   const panRecoFyOptions = useMemo(() => {
-    const set = new Set<string>(Array.isArray(panRecoData?.options?.financial_year) ? panRecoData.options.financial_year : []);
-    if (panRecoFy) set.add(panRecoFy);
-    return Array.from(set).sort();
-  }, [panRecoData?.options?.financial_year, panRecoFy]);
-
-  const panRecoAyOptions = useMemo(() => {
-    const set = new Set<string>(Array.isArray(panRecoData?.options?.assessment_year) ? panRecoData.options.assessment_year : []);
-    if (panRecoAy) set.add(panRecoAy);
-    return Array.from(set).sort();
-  }, [panRecoData?.options?.assessment_year, panRecoAy]);
+    const set = new Set<string>();
+    (Array.isArray(activePanOptions?.financial_year) ? activePanOptions.financial_year : []).forEach((item: string) => {
+      const normalized = normalizeFinancialYearLabel(item);
+      if (normalized) set.add(normalized);
+    });
+    if (panRecoFy) set.add(normalizeFinancialYearLabel(panRecoFy));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  }, [activePanOptions?.financial_year, panRecoFy]);
 
   const panRecoQuarterOptions = useMemo(() => {
     const set = new Set<string>(["Q1", "Q2", "Q3", "Q4"]);
-    (Array.isArray(panRecoData?.options?.quarter) ? panRecoData.options.quarter : []).forEach((item: string) => set.add(item));
+    (Array.isArray(activePanOptions?.quarter) ? activePanOptions.quarter : []).forEach((item: string) => set.add(item));
     if (panRecoQuarter) set.add(panRecoQuarter);
     return Array.from(set);
-  }, [panRecoData?.options?.quarter, panRecoQuarter]);
+  }, [activePanOptions?.quarter, panRecoQuarter]);
 
   const panRecoReturnTypeOptions = useMemo(() => {
     const set = new Set<string>(["24Q", "26Q", "27Q", "27EQ"]);
-    (Array.isArray(panRecoData?.options?.return_type) ? panRecoData.options.return_type : []).forEach((item: string) => set.add(item));
+    (Array.isArray(activePanOptions?.return_type) ? activePanOptions.return_type : []).forEach((item: string) => set.add(item));
     if (panRecoReturnType) set.add(panRecoReturnType);
     return Array.from(set);
-  }, [panRecoData?.options?.return_type, panRecoReturnType]);
+  }, [activePanOptions?.return_type, panRecoReturnType]);
+
+  const panRecoFilterOptions = useMemo(() => {
+    const options: Record<PanRecoColumnKey, string[]> = {
+      pan: [],
+      deductee_name: [],
+      books_total_amount: [],
+      books_total_tds: [],
+      traces_total_amount: [],
+      traces_total_tds: [],
+      difference_total_amount: [],
+      difference_total_tds: [],
+      status: [],
+    };
+    PAN_RECO_COLUMN_KEYS.forEach((key) => {
+      options[key] = Array.from(
+        new Set(
+          panTableRows
+            .map((row) => normalizeFilterValue(getPanRecoColumnDisplayValue(row, key)))
+            .filter(Boolean),
+        ),
+      ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+    });
+    return options;
+  }, [panTableRows]);
+
+  const closePanRecoFilterPopup = useCallback(() => {
+    setPanRecoFilterPopup({ open: false, col: "", top: 0, left: 0 });
+    setPanRecoFilterSearch("");
+  }, []);
+
+  const applyPanRecoFilterSelection = useCallback(
+    (col: PanRecoColumnKey, selection: string[]) => {
+      const allOptions = (panRecoFilterOptions[col] || []).map(normalizeFilterValue).filter(Boolean);
+      const normalizedSelection = Array.from(new Set(selection.map(normalizeFilterValue).filter(Boolean)));
+      const shouldClear =
+        normalizedSelection.length === 0 || (allOptions.length > 0 && allOptions.every((option) => normalizedSelection.includes(option)));
+      const nextValues = shouldClear ? [] : normalizedSelection;
+      setPanRecoColumnFilters((prev) => {
+        const next = { ...prev };
+        if (nextValues.length) next[col] = nextValues;
+        else delete next[col];
+        return next;
+      });
+    },
+    [panRecoFilterOptions],
+  );
+
+  const isPanRecoColumnFiltered = useCallback((col: PanRecoColumnKey) => Boolean((panRecoColumnFilters[col] || []).length), [panRecoColumnFilters]);
+
+  const panRecoSortDirForColumn = useCallback(
+    (col: PanRecoColumnKey): SortDir | null => (panRecoSortState && panRecoSortState.col === col ? panRecoSortState.dir : null),
+    [panRecoSortState],
+  );
+
+  const openPanRecoFilterPopup = useCallback(
+    (col: PanRecoColumnKey, anchorEl?: HTMLElement | null) => {
+      const current = panRecoColumnFilters[col] || [];
+      const fallbackAll = panRecoFilterOptions[col] || [];
+      const popupWidth = 340;
+      const viewportPadding = 12;
+      const popupGap = 8;
+      let top = Math.max(viewportPadding, Math.round(window.innerHeight * 0.2));
+      let left = Math.max(viewportPadding, Math.round((window.innerWidth - popupWidth) / 2));
+      if (anchorEl) {
+        const rect = anchorEl.getBoundingClientRect();
+        const canOpenBelow = rect.bottom + popupGap + 320 <= window.innerHeight - viewportPadding;
+        top = canOpenBelow
+          ? Math.round(rect.bottom + popupGap)
+          : Math.max(viewportPadding, Math.round(rect.top - popupGap - 420));
+        left = Math.round(rect.left);
+      }
+      left = Math.min(Math.max(viewportPadding, left), window.innerWidth - popupWidth - viewportPadding);
+      setPanRecoFilterTempSelection(current.length ? [...current] : [...fallbackAll]);
+      setPanRecoFilterSearch("");
+      setPanRecoFilterPopup({ open: true, col, top, left });
+    },
+    [panRecoColumnFilters, panRecoFilterOptions],
+  );
+
+  const panRecoPopupOptions = useMemo(() => {
+    if (!panRecoFilterPopup.open || !panRecoFilterPopup.col) return [];
+    const options = panRecoFilterOptions[panRecoFilterPopup.col] || [];
+    return options.filter((value) => value.toLowerCase().includes(panRecoFilterSearch.toLowerCase()));
+  }, [panRecoFilterPopup, panRecoFilterOptions, panRecoFilterSearch]);
+
+  const panRecoFilteredRows = useMemo(() => {
+    const filtered = panTableRows.filter((row) =>
+      PAN_RECO_COLUMN_KEYS.every((key) => {
+        const selected = (panRecoColumnFilters[key] || []).map(normalizeFilterValue).filter(Boolean);
+        if (!selected.length) return true;
+        const value = normalizeFilterValue(getPanRecoColumnDisplayValue(row, key));
+        return selected.includes(value);
+      }),
+    );
+
+    const sorted = [...filtered];
+    if (panRecoSortState && panRecoSortState.col) {
+      sorted.sort((a, b) => {
+        const av = getPanRecoColumnSortValue(a, panRecoSortState.col);
+        const bv = getPanRecoColumnSortValue(b, panRecoSortState.col);
+        if (typeof av === "number" && typeof bv === "number") {
+          return panRecoSortState.dir === "asc" ? av - bv : bv - av;
+        }
+        const as = String(av ?? "");
+        const bs = String(bv ?? "");
+        return panRecoSortState.dir === "asc"
+          ? as.localeCompare(bs, undefined, { numeric: true, sensitivity: "base" })
+          : bs.localeCompare(as, undefined, { numeric: true, sensitivity: "base" });
+      });
+    }
+    return sorted;
+  }, [panTableRows, panRecoColumnFilters, panRecoSortState]);
+
+  useEffect(() => {
+    if (!panRecoFilterPopup.open) return;
+    setTimeout(() => panRecoFilterSearchInputRef.current?.focus(), 0);
+  }, [panRecoFilterPopup.open]);
+
+  useEffect(() => {
+    if (!panRecoFilterPopup.open) return;
+    const onResize = () => closePanRecoFilterPopup();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [panRecoFilterPopup.open, closePanRecoFilterPopup]);
+
+  useEffect(() => {
+    if (!panRecoFilterPopup.open || !panRecoFilterPopup.col) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closePanRecoFilterPopup();
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applyPanRecoFilterSelection(panRecoFilterPopup.col as PanRecoColumnKey, panRecoFilterTempSelection);
+        closePanRecoFilterPopup();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyPanRecoFilterSelection, closePanRecoFilterPopup, panRecoFilterPopup, panRecoFilterTempSelection]);
 
   const recurringMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -815,7 +1106,7 @@ export default function ReconciliationCenterPage() {
   const pagedTx = paginateRows(filteredTxRows, pagers.tx);
   const pagedPan = paginateRows(panRows, pagers.pan);
   const pagedChallan = paginateRows(challanRows, pagers.challan);
-  const pagedPanReco = paginateRows(panRecoRows, pagers.panReco);
+  const pagedPanReco = paginateRows(panRecoFilteredRows, pagers.panReco);
   const pagedExceptions = paginateRows(exceptionsRows, pagers.exceptions);
   const pagedHistory = paginateRows(historyRows, pagers.history);
 
@@ -844,7 +1135,7 @@ export default function ReconciliationCenterPage() {
     filteredTxRows.length,
     panRows.length,
     challanRows.length,
-    panRecoRows.length,
+    panRecoFilteredRows.length,
     exceptionsRows.length,
     historyRows.length,
   ]);
@@ -1141,6 +1432,11 @@ export default function ReconciliationCenterPage() {
     "inline-flex items-center justify-center gap-2 rounded-xl border border-white/35 bg-gradient-to-r from-amber-500 via-orange-500 to-red-500 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(249,115,22,0.38)] transition duration-200 hover:-translate-y-0.5 hover:from-amber-400 hover:via-orange-400 hover:to-red-400 disabled:opacity-70";
   const buttonGhostClass =
     "inline-flex items-center justify-center gap-2 rounded-xl border border-sky-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition duration-200 hover:-translate-y-0.5 hover:bg-sky-50 disabled:opacity-60";
+  const panRefreshButtonClass =
+    "inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-fuchsia-200 bg-gradient-to-r from-fuchsia-500 via-rose-500 to-amber-400 px-3 py-2 text-xs font-semibold text-white shadow-[0_10px_24px_rgba(236,72,153,0.35)] transition duration-200 hover:-translate-y-0.5 hover:from-fuchsia-400 hover:via-rose-400 hover:to-amber-300 disabled:opacity-60";
+  const panFilterSelectClass = `${controlClass} h-10 w-full border-fuchsia-200 bg-white/85`;
+  const panFilterLabelClass = "block px-1 text-[11px] font-semibold uppercase tracking-wide text-fuchsia-700/85";
+  const panFilterBlockClass = "w-full space-y-1 rounded-2xl border border-white/70 bg-gradient-to-r from-white/90 via-cyan-50/80 to-emerald-50/75 p-2 shadow-sm backdrop-blur animate-section-in";
 
   return (
     <div className={rootClass}>
@@ -1221,6 +1517,15 @@ export default function ReconciliationCenterPage() {
           error={panError}
           onRetry={() => {
             void loadPanWiseReconciliation();
+          }}
+        />
+      ) : null}
+
+      {panAccountedError ? (
+        <ActionableErrorCard
+          error={panAccountedError}
+          onRetry={() => {
+            void loadPanAccountedWiseReconciliation();
           }}
         />
       ) : null}
@@ -1357,9 +1662,10 @@ export default function ReconciliationCenterPage() {
       </SectionWrap>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
           <TabButton active={activeTab === "overview"} onClick={() => setActiveTab("overview")} label="Overview" />
           <TabButton active={activeTab === "pan"} onClick={() => setActiveTab("pan")} label="traces vs TDS Working (Pan Wise)" />
+          <TabButton active={activeTab === "pan_accounted"} onClick={() => setActiveTab("pan_accounted")} label="TDS Accounted vs TRACES (PAN-wise)" />
           <TabButton active={activeTab === "transaction"} onClick={() => setActiveTab("transaction")} label="Transaction Reconciliation" />
           <TabButton active={activeTab === "challan"} onClick={() => setActiveTab("challan")} label="Challan Reconciliation" />
           <TabButton active={activeTab === "exceptions"} onClick={() => setActiveTab("exceptions")} label="Exceptions" />
@@ -1434,114 +1740,143 @@ export default function ReconciliationCenterPage() {
         </SectionWrap>
       ) : null}
 
-      {activeTab === "pan" ? (
+      {isPanSectionTab ? (
         <SectionWrap>
           <PageCard
-            title="traces vs TDS Working (Pan Wise)"
-            subtitle="Books vs TRACES PAN-wise comparison with FY/AY auto-derivation"
-            actions={<StatusPill label={panRecoLoading || panRecoBusy ? "Refreshing" : "Live"} tone={panRecoLoading || panRecoBusy ? "amber" : "emerald"} />}
+            title={panTabTitle}
+            subtitle={panTabSubtitle}
+            actions={<StatusPill label={panTableLoading || panTableBusy ? "Refreshing" : "Live"} tone={panTableLoading || panTableBusy ? "amber" : "emerald"} />}
+            className="relative overflow-hidden border-white/70 bg-gradient-to-br from-white via-cyan-50/70 to-emerald-50/75 shadow-xl shadow-cyan-100/80 animate-section-in card-sheen"
+            headerClassName="border-b border-white/70 bg-white/75 px-4 py-4"
+            contentClassName="relative px-4 pb-5 pt-4 sm:px-5"
           >
-            <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              <select
-                value={panRecoFy}
-                onChange={(e) => {
-                  const nextFy = e.target.value;
-                  setPanRecoFy(nextFy);
-                  if (!nextFy) {
-                    setPanRecoAy("");
-                    return;
-                  }
-                  const derivedAy = deriveAyFromFy(nextFy);
-                  if (!panRecoAy || panRecoAy === deriveAyFromFy(panRecoFy)) setPanRecoAy(derivedAy);
-                }}
-                className={controlClass}
-              >
-                <option value="">Financial Year (All)</option>
-                {panRecoFyOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
+            <div className="pointer-events-none absolute -right-16 -top-16 h-52 w-52 rounded-full bg-gradient-to-br from-fuchsia-300/25 via-rose-300/20 to-transparent blur-3xl animate-orb-float" />
+            <div className="pointer-events-none absolute -left-16 top-28 h-48 w-48 rounded-full bg-gradient-to-br from-cyan-300/20 via-emerald-300/20 to-transparent blur-3xl animate-orb-float-delayed" />
+            <div className="pointer-events-none absolute bottom-0 right-1/3 h-44 w-44 rounded-full bg-gradient-to-br from-amber-300/20 via-orange-300/15 to-transparent blur-3xl animate-orb-float-slow" />
+            <div className="relative">
+            <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className={panFilterBlockClass} style={{ animationDelay: "30ms" }}>
+                <label className={panFilterLabelClass}>Financial Year/Tax year</label>
+                <select value={panRecoFy} onChange={(e) => setPanRecoFy(normalizeFinancialYearLabel(e.target.value))} className={panFilterSelectClass}>
+                  <option value="">Financial Year/Tax year (All)</option>
+                  {panRecoFyOptions.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-              <select value={panRecoAy} onChange={(e) => setPanRecoAy(e.target.value)} className={controlClass}>
-                <option value="">Assessment Year (All)</option>
-                {panRecoAyOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
+              <div className={panFilterBlockClass} style={{ animationDelay: "90ms" }}>
+                <label className={panFilterLabelClass}>Return Type</label>
+                <select value={panRecoReturnType} onChange={(e) => setPanRecoReturnType(e.target.value)} className={panFilterSelectClass}>
+                  <option value="">Return Type (All)</option>
+                  {panRecoReturnTypeOptions.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-              <select value={panRecoReturnType} onChange={(e) => setPanRecoReturnType(e.target.value)} className={controlClass}>
-                <option value="">Return Type (All)</option>
-                {panRecoReturnTypeOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
+              <div className={panFilterBlockClass} style={{ animationDelay: "150ms" }}>
+                <label className={panFilterLabelClass}>Quarter</label>
+                <select value={panRecoQuarter} onChange={(e) => setPanRecoQuarter(e.target.value)} className={panFilterSelectClass}>
+                  <option value="">Quarter (All)</option>
+                  {panRecoQuarterOptions.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-              <select value={panRecoQuarter} onChange={(e) => setPanRecoQuarter(e.target.value)} className={controlClass}>
-                <option value="">Quarter (All)</option>
-                {panRecoQuarterOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                onClick={async () => {
-                  setPanRecoBusy(true);
-                  const ok = await loadPanWiseReconciliation();
-                  if (ok) setMessage("PAN-wise reconciliation refreshed.");
-                  setPanRecoBusy(false);
-                }}
-                className={buttonPrimaryClass}
-                disabled={panRecoBusy}
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${panRecoBusy ? "animate-spin" : ""}`} />
-                Refresh PAN
-              </button>
+              <div className={panFilterBlockClass} style={{ animationDelay: "210ms" }}>
+                <label className={panFilterLabelClass}>Action</label>
+                <button
+                  onClick={async () => {
+                    if (isPanAccountedTab) {
+                      setPanAccountedRecoBusy(true);
+                      const ok = await loadPanAccountedWiseReconciliation();
+                      if (ok) setMessage(panRefreshSuccessMessage);
+                      setPanAccountedRecoBusy(false);
+                      return;
+                    }
+                    setPanRecoBusy(true);
+                    const ok = await loadPanWiseReconciliation();
+                    if (ok) setMessage(panRefreshSuccessMessage);
+                    setPanRecoBusy(false);
+                  }}
+                  className={panRefreshButtonClass}
+                  disabled={panTableBusy}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${panTableBusy ? "animate-spin" : ""}`} />
+                  {panTableBusy ? "Refreshing..." : "Refresh"}
+                </button>
+              </div>
             </div>
 
             <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <Summary label="PAN rows" value={panRecoSummary?.total_pans || 0} tone="slate" />
-              <Summary label="Books TDS total" value={formatCurrency(Number(panRecoSummary?.books_total_tds || 0))} tone="emerald" />
-              <Summary label="TRACES TDS total" value={formatCurrency(Number(panRecoSummary?.traces_total_tds || 0))} tone="amber" />
-              <Summary label="Net TDS diff" value={formatCurrency(Number(panRecoSummary?.difference_total_tds || 0))} tone="rose" />
+              <Summary label="PAN rows" value={panTableSummary?.total_pans || 0} tone="slate" />
+              <Summary label={panPrimarySummaryLabel} value={formatCurrency(panPrimarySummaryValue)} tone="emerald" />
+              <Summary label="TRACES TDS total" value={formatCurrency(Number(panTableSummary?.traces_total_tds || 0))} tone="amber" />
+              <Summary label="Net TDS diff" value={formatCurrency(Number(panTableSummary?.difference_total_tds || 0))} tone="rose" />
             </div>
 
             <div className="mb-3 flex flex-wrap items-center gap-2">
-              <button className={buttonGhostClass} onClick={() => exportTableToExcel("pan_reconciliation", pagedPanReco.rows as unknown as Record<string, unknown>[])}>
+              <button className={buttonGhostClass} onClick={() => exportTableToExcel(panExportName, panRecoFilteredRows as unknown as Record<string, unknown>[])}>
                 <Download className="h-3.5 w-3.5" /> Export PAN Table
+              </button>
+              <button
+                className={buttonGhostClass}
+                onClick={() => {
+                  setPanRecoColumnFilters({});
+                  setPanRecoSortState(null);
+                }}
+                disabled={!Object.keys(panRecoColumnFilters).length && !panRecoSortState}
+              >
+                <Filter className="h-3.5 w-3.5" /> Clear Column Filters
               </button>
               <PaginationControls pager={pagers.panReco} pageCount={pagedPanReco.pageCount} total={pagedPanReco.total} onChange={(patch) => updatePager("panReco", patch)} />
             </div>
 
             {!pagedPanReco.rows.length ? (
-              <EmptyState text={panRecoLoading ? "Loading PAN reconciliation..." : "No PAN rows available. Try changing FY/AY/Quarter filters."} />
+              <EmptyState text={panTableLoading ? "Loading PAN reconciliation..." : "No PAN rows available. Try changing FY/Quarter filters or clear column filters."} />
             ) : (
-              <div className="overflow-auto rounded-2xl border border-sky-100 bg-white shadow-inner">
+              <div className="overflow-auto rounded-2xl border border-fuchsia-100 bg-white/90 shadow-inner backdrop-blur">
                 <table className="min-w-[980px] text-xs">
                   <thead>
-                    <tr className="bg-slate-100 text-left text-slate-700">
+                    <tr className="bg-gradient-to-r from-fuchsia-50 via-rose-50 to-amber-50 text-left text-slate-700">
                       <th className="border-b border-slate-200 px-2 py-2">Sl.</th>
-                      <th className="border-b border-slate-200 px-2 py-2">PAN</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Deductee</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Books Amount</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Books TDS</th>
-                      <th className="border-b border-slate-200 px-2 py-2">TRACES Amount</th>
-                      <th className="border-b border-slate-200 px-2 py-2">TRACES TDS</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Diff Amount</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Diff TDS</th>
-                      <th className="border-b border-slate-200 px-2 py-2">Status</th>
+                      {PAN_RECO_COLUMN_KEYS.map((column) => (
+                        <th key={column} className="border-b border-slate-200 px-2 py-2">
+                          <button
+                            className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-left transition ${
+                              isPanRecoColumnFiltered(column) || panRecoSortDirForColumn(column)
+                                ? "text-cyan-700"
+                                : "text-slate-700 hover:bg-slate-200/70 hover:text-slate-900"
+                            }`}
+                            onClick={(e) => openPanRecoFilterPopup(column, e.currentTarget)}
+                          >
+                            <span>{panRecoColumnLabel(column, isPanAccountedTab)}</span>
+                            <FilterHeaderIcon active={isPanRecoColumnFiltered(column)} sortDir={panRecoSortDirForColumn(column)} />
+                          </button>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
                     {pagedPanReco.rows.map((row, idx) => (
-                      <tr key={`${row.pan}-${idx}`} className="border-t border-slate-100 hover:bg-sky-50/60">
+                      <tr
+                        key={`${row.pan}-${idx}`}
+                        className={`border-t border-slate-100 transition ${
+                          row.status === "matched"
+                            ? "bg-gradient-to-r from-emerald-50/40 to-cyan-50/30 hover:from-emerald-100/60 hover:to-cyan-100/50"
+                            : row.status === "partially_matched"
+                              ? "bg-gradient-to-r from-amber-50/45 to-orange-50/35 hover:from-amber-100/60 hover:to-orange-100/50"
+                              : "bg-gradient-to-r from-rose-50/45 to-pink-50/35 hover:from-rose-100/60 hover:to-pink-100/50"
+                        }`}
+                      >
                         <td className="px-2 py-2">{pagedPanReco.start + idx + 1}</td>
                         <td className="px-2 py-2 font-medium">{row.pan || "UNKNOWN"}</td>
                         <td className="px-2 py-2">{row.deductee_name || "UNKNOWN"}</td>
@@ -1560,6 +1895,97 @@ export default function ReconciliationCenterPage() {
                 </table>
               </div>
             )}
+            {panRecoFilterPopup.open && panRecoFilterPopup.col ? (
+              <div className="fixed inset-0 z-50 bg-black/10" onClick={closePanRecoFilterPopup}>
+                <div
+                  className="absolute flex w-[340px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border border-fuchsia-100 bg-gradient-to-br from-white via-fuchsia-50/70 to-rose-50/65 p-3 shadow-2xl animate-section-in"
+                  style={{ top: panRecoFilterPopup.top, left: panRecoFilterPopup.left, maxHeight: "calc(100vh - 24px)" }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">{panRecoColumnLabel(panRecoFilterPopup.col, isPanAccountedTab)}</p>
+                    <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closePanRecoFilterPopup}>Close</button>
+                  </div>
+                  <div className="mt-2 flex gap-2 text-sm">
+                    <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setPanRecoSortState({ col: panRecoFilterPopup.col as PanRecoColumnKey, dir: "asc" })}>
+                      Sort A to Z
+                    </button>
+                    <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setPanRecoSortState({ col: panRecoFilterPopup.col as PanRecoColumnKey, dir: "desc" })}>
+                      Sort Z to A
+                    </button>
+                  </div>
+                  <div className="mt-2">
+                    <input
+                      ref={panRecoFilterSearchInputRef}
+                      value={panRecoFilterSearch}
+                      onChange={(e) => setPanRecoFilterSearch(e.target.value)}
+                      placeholder="Search"
+                      className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                    />
+                  </div>
+                  <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
+                    <label className="mb-1 flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={panRecoPopupOptions.length > 0 && panRecoPopupOptions.every((value) => panRecoFilterTempSelection.includes(value))}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setPanRecoFilterTempSelection(Array.from(new Set([...panRecoFilterTempSelection, ...panRecoPopupOptions])));
+                          } else {
+                            setPanRecoFilterTempSelection((prev) => prev.filter((value) => !panRecoPopupOptions.includes(value)));
+                          }
+                        }}
+                      />
+                      <span>(Select All)</span>
+                    </label>
+                    {panRecoPopupOptions.length === 0 ? <p className="py-2 text-xs text-slate-500">No values found.</p> : null}
+                    {panRecoPopupOptions.map((value) => (
+                      <label key={value} className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={panRecoFilterTempSelection.includes(value)}
+                          onChange={(e) =>
+                            setPanRecoFilterTempSelection((prev) =>
+                              e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
+                            )
+                          }
+                        />
+                        <span>{value}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-xs text-slate-500">
+                    {isPanRecoColumnFiltered(panRecoFilterPopup.col as PanRecoColumnKey)
+                      ? `Active filter values: ${(panRecoColumnFilters[panRecoFilterPopup.col] || []).length}`
+                      : "No active filter on this column."}
+                  </div>
+                  <div className="mt-3 flex justify-between gap-2">
+                    <button
+                      className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
+                      onClick={() => {
+                        applyPanRecoFilterSelection(panRecoFilterPopup.col as PanRecoColumnKey, []);
+                        closePanRecoFilterPopup();
+                      }}
+                    >
+                      Clear Filter
+                    </button>
+                    <div className="flex gap-2">
+                      <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closePanRecoFilterPopup}>Cancel</button>
+                      <button
+                        className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                        onClick={() => {
+                          applyPanRecoFilterSelection(panRecoFilterPopup.col as PanRecoColumnKey, panRecoFilterTempSelection);
+                          closePanRecoFilterPopup();
+                        }}
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+            </div>
           </PageCard>
         </SectionWrap>
       ) : null}
@@ -2152,6 +2578,22 @@ function ChecklistStep({ label, done }: { label: string; done: boolean }) {
         {done ? <CheckCircle2 className="h-3.5 w-3.5 animate-pulse" /> : <Clock3 className="h-3.5 w-3.5" />} {label}
       </p>
     </div>
+  );
+}
+
+function FilterHeaderIcon({ active, sortDir }: { active: boolean; sortDir: SortDir | null }) {
+  const tone = active || sortDir ? "text-cyan-700" : "text-slate-500";
+  return (
+    <span className={`inline-flex items-center gap-0.5 ${tone}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 5h18l-7 8v6l-4-2v-4L3 5z" />
+      </svg>
+      {sortDir ? (
+        <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" fill="currentColor">
+          {sortDir === "asc" ? <path d="M5 2L8 6H2L5 2z" /> : <path d="M2 4h6L5 8 2 4z" />}
+        </svg>
+      ) : null}
+    </span>
   );
 }
 

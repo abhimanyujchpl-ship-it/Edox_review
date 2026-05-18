@@ -19,7 +19,7 @@ html, body, #root {
 }
 body {
   margin: 0;
-  font-family: 'Aptos', 'Segoe UI', sans-serif;
+  font-family: 'Trebuchet MS', 'Aptos', 'Segoe UI', sans-serif;
   font-size: 12px;
   line-height: 1.35;
   color: var(--ink);
@@ -30,6 +30,75 @@ body {
   overflow-x: hidden;
 }
 .shell { display: grid; grid-template-columns: 280px 1fr; height: 100vh; overflow: hidden; }
+.screen-vibrant {
+  position: relative;
+  isolation: isolate;
+}
+.screen-vibrant::before,
+.screen-vibrant::after {
+  content: '';
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: blur(2px);
+  z-index: -1;
+  animation: driftOrb 16s ease-in-out infinite;
+}
+.screen-vibrant::before {
+  width: 360px;
+  height: 360px;
+  left: -140px;
+  top: 16%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, .96), rgba(79, 160, 255, .22) 58%, rgba(79, 160, 255, 0) 78%);
+}
+.screen-vibrant::after {
+  width: 320px;
+  height: 320px;
+  right: -120px;
+  bottom: 8%;
+  background: radial-gradient(circle at 35% 35%, rgba(255, 255, 255, .96), rgba(255, 172, 92, .24) 56%, rgba(255, 172, 92, 0) 78%);
+  animation-delay: -6s;
+}
+.screen-vibrant .sidebar {
+  background:
+    linear-gradient(170deg, rgba(255,255,255,.82), rgba(242, 250, 255, .74) 48%, rgba(255, 244, 227, .74)),
+    radial-gradient(220px 120px at 90% 0%, rgba(83, 157, 255, .16), transparent 70%);
+}
+.screen-vibrant .module-chip {
+  background: linear-gradient(130deg, #eef7ff, #f7fbff);
+  border-color: #cfe1f8;
+}
+.screen-vibrant .nav button.active {
+  background: linear-gradient(126deg, #1577d9, #36a6ff 56%, #85d8ff);
+}
+.screen-vibrant .main {
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.20), rgba(255,255,255,0)),
+    radial-gradient(1200px 520px at 20% -12%, rgba(88, 169, 255, .18), transparent 66%);
+}
+.screen-vibrant .card {
+  border: 1px solid rgba(193, 216, 243, .86);
+  background:
+    linear-gradient(145deg, rgba(255,255,255,.93), rgba(248, 252, 255, .84)),
+    radial-gradient(260px 120px at 100% -10%, rgba(139, 193, 255, .16), transparent 72%);
+  box-shadow: 0 16px 34px rgba(31, 64, 123, .12);
+  transition: transform .22s ease, box-shadow .22s ease;
+}
+.screen-vibrant .card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 20px 40px rgba(40, 75, 136, .16);
+}
+.screen-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #cce3ff;
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #205286;
+  background: linear-gradient(135deg, rgba(240, 249, 255, .92), rgba(255, 247, 234, .94));
+}
 .sidebar {
   padding: 18px;
   backdrop-filter: blur(12px);
@@ -86,6 +155,14 @@ body {
 .card-value { font-size: 18px; font-weight: 700; margin-top: 4px; }
 .quick-row { display: flex; gap: 8px; align-items: center; }
 .quick-row button { border: 1px solid #d7e6fb; border-radius: 10px; background: #f3f8ff; padding: 6px 8px; font-size: 11.5px; }
+.screen-vibrant .quick-row button {
+  border-color: #c9def8;
+  background: linear-gradient(180deg, #ffffff, #edf6ff);
+}
+.screen-vibrant .quick-row button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 16px rgba(52, 108, 190, .15);
+}
 .quick-row input, .quick-row select {
   border: 1px solid #c9dbf3;
   border-radius: 12px;
@@ -692,6 +769,10 @@ thead th { background: linear-gradient(180deg, #f9fcff, #f4f9ff); position: stic
 @keyframes riseIn {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+@keyframes driftOrb {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(0, -8px, 0) scale(1.06); }
 }
 @media (max-width: 980px) {
   .shell { grid-template-columns: 1fr; }

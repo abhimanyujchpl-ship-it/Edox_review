@@ -151,6 +151,120 @@ export type TdsLedgerSummary = {
   validation_errors: Array<{ code: string; message: string; difference?: number }>;
 };
 
+export type TdsAccountedDeductedRow = {
+  voucher_key: string;
+  branch: string;
+  accounting_date: string;
+  voucher_type: string;
+  voucher_no: string;
+  ref_type: string;
+  ref_no: string;
+  narration: string;
+  party_name: string;
+  nature_of_transaction_ledger_name: string;
+  taxable_value: number;
+  gst_total: number;
+  invoice_value: number;
+  tds_deducted: number;
+  tds_ledger_name: string;
+  party_amount_calculated: number;
+  party_amount_actual: number;
+  party_amount_difference: number;
+  match_status: "Matched" | "Mismatch" | string;
+  gst_rcm?: string;
+  remarks: string;
+  financial_year: string;
+  month_bucket: string;
+  month_label: string;
+  tds_ledger_names?: string[];
+};
+
+export type TdsAccountedPaidRow = {
+  voucher_key: string;
+  branch: string;
+  accounting_date: string;
+  voucher_type: string;
+  voucher_no: string;
+  ref_type: string;
+  ref_no: string;
+  narration: string;
+  tds_ledger_name: string;
+  tds_ledger_names?: string[];
+  amount_paid: number;
+  tds_paid_amount: number;
+  bank_cash_ledger_name: string;
+  bank_cash_amount?: number;
+  challan_no: string;
+  remarks: string;
+  financial_year: string;
+  month_bucket: string;
+  month_label: string;
+};
+
+export type TdsAccountedReconciliationRow = {
+  branch: string;
+  financial_year: string;
+  month_bucket: string;
+  month_label: string;
+  tds_ledger_name: string;
+  opening_balance: number;
+  total_tds_deducted: number;
+  total_tds_paid: number;
+  calculated_closing_balance: number;
+  uploaded_closing_balance: number;
+  difference: number;
+  reconciliation_status: "Matched" | "Mismatch" | string;
+};
+
+export type TdsAccountedSummary = {
+  opening_balance: number;
+  opening_balance_calculated: number;
+  uploaded_opening_balance: number;
+  total_tds_deducted: number;
+  closing_balance_calculated: number;
+  calculated_closing_balance: number;
+  total_tds_paid: number;
+  uploaded_closing_balance: number;
+  difference: number;
+  reconciliation_status: "Matched" | "Mismatch" | string;
+  closing_difference_vs_uploaded: number;
+  closing_balance_matches_uploaded: boolean;
+  tds_deducted_total: number;
+  tds_paid_total: number;
+  deducted_count: number;
+  paid_count: number;
+  active_count: number;
+};
+
+export type TdsAccountedResponse = {
+  filters: {
+    financial_year: string;
+    tax_year: string;
+    assessment_year?: string;
+    month: string;
+    branch?: string;
+    tds_ledger_name?: string;
+    table: "deducted" | "paid" | "reconciliation" | "all";
+  };
+  options: {
+    financial_years: string[];
+    tax_years: string[];
+    months: Array<{ value: string; label: string }>;
+    branches?: string[];
+    tds_ledger_names?: string[];
+  };
+  summary: TdsAccountedSummary;
+  deducted_rows: TdsAccountedDeductedRow[];
+  paid_rows: TdsAccountedPaidRow[];
+  reconciliation_rows?: TdsAccountedReconciliationRow[];
+  rows: Array<TdsAccountedDeductedRow | TdsAccountedPaidRow | TdsAccountedReconciliationRow>;
+  count?: number;
+  opening_closing_reconciliation?: Record<string, unknown>;
+  meta?: {
+    fast_mode?: boolean;
+  };
+};
+
 export type TdsSystemValidationIssue = {
   id: number;
   validation_run_id: string;

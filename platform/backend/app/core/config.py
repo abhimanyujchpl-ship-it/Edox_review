@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20
     COLLECTOR_PUBLIC_API_BASE_URL: str = ""
     COMPLIANCE_TDS_BASE_URL: str = "http://127.0.0.1:3001/api"
-    COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 120.0
+    COMPLIANCE_TDS_TIMEOUT_SECONDS: float = 300.0
     COMPLIANCE_TDS_GATEWAY_TOKEN: str = "change-me-tds-gateway-token"
     COMPLIANCE_GST_BASE_URL: str = "http://127.0.0.1:5002/api"
     COMPLIANCE_GST_TIMEOUT_SECONDS: float = 120.0

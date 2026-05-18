@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Badge, Card, GridTable } from '../components/Ui';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import { get26asApiBase, get26asApiBases, set26asApiBase } from '../lib/apiBase';
-import { formatInr } from '../lib/currency';
+import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from '../lib/currency';
+import DataIngestionPage from '../tdsIsolated/pages/DataIngestionPage';
 
 type Dashboard = {
   totalClients: number;
@@ -41,7 +42,8 @@ type UploadedDocument = {
 
 type SaveSummarySortDir = 'asc' | 'desc';
 type Save26asSummarySortBy = 'part' | 'name' | 'tan' | 'section' | 'transaction_date' | 'amount' | 'tax' | 'deposited';
-type SaveBooksSummarySortBy = 'row' | 'status' | 'accounting_date' | 'voucher_type' | 'invoice_no' | 'party_name' | 'pan' | 'invoice_total' | 'tds_payable' | 'tds_receivable';
+type BooksSaveSummaryCategory = 'new' | 'modified' | 'deleted' | 'duplicate' | 'invalid';
+type SaveBooksSummarySortBy = 'row' | 'category' | 'status' | 'accounting_date' | 'voucher_type' | 'invoice_no' | 'party_name' | 'pan' | 'invoice_total' | 'tds_payable' | 'tds_receivable';
 
 type Save26asSummaryRow = {
   row_no: number;
@@ -59,22 +61,79 @@ type Save26asSummaryRow = {
 };
 
 type SaveBooksSummaryRow = {
+  local_id: string;
   row_no: number;
+  category: BooksSaveSummaryCategory;
+  row_status: string;
+  saveable: boolean;
   status: 'Valid' | 'Invalid';
+  selected: boolean;
   accounting_date: string;
   voucher_type: string;
+  voucher_no: string;
+  invoice_date: string;
   invoice_no: string;
   party_name: string;
   party_pan: string;
+  party_tan: string;
+  taxable_value: number;
+  gst_amount: number;
+  other: number;
   total_invoice_amount: number;
   tds_payable_amount: number;
   tds_receivable_amount: number;
+  narration: string;
   error_text: string;
+  changed_fields: string[];
+  validation_errors: string[];
+  existing_id: string | null;
+  record_key: string;
+  existing_data: Record<string, unknown>;
+  new_data: Record<string, unknown>;
+  row_payload: Record<string, unknown>;
 };
 
 const SELECTED_COMPANY_KEY = 'selected_company_id';
 const SELECTED_COMPANY_NAME_KEY = 'selected_company_name';
+const SELECTED_COMPANY_PAN_KEY = 'selected_company_pan';
 const SELECTED_COMPANY_EVENT = 'selected-company-id-change';
+const DEFAULT_PLACEHOLDER_PAN = 'ABCDE1234F';
+const ACTIVE_CLIENT_YEAR_KEY = 'taxlens_26as_active_client_year_id';
+const ACTIVE_FINANCIAL_YEAR_KEY = 'taxlens_26as_active_financial_year';
+
+function rememberActiveClientYear(year: ClientYear | null) {
+  if (!year) return;
+  localStorage.setItem(ACTIVE_CLIENT_YEAR_KEY, String(year.id || ''));
+  localStorage.setItem(ACTIVE_FINANCIAL_YEAR_KEY, normalizeFinancialYear(year.financialYear || ''));
+}
+
+function resolvePreferredClientYear(years: ClientYear[]) {
+  if (!years.length) return null;
+  const activeId = String(localStorage.getItem(ACTIVE_CLIENT_YEAR_KEY) || '');
+  if (activeId) {
+    const byId = years.find((year) => String(year.id || '') === activeId);
+    if (byId) return byId;
+  }
+  const activeFy = normalizeFinancialYear(localStorage.getItem(ACTIVE_FINANCIAL_YEAR_KEY) || '');
+  if (activeFy) {
+    const byFy = years.find((year) => normalizeFinancialYear(year.financialYear || '') === activeFy);
+    if (byFy) return byFy;
+  }
+  const sorted = [...years].sort((left, right) => Number(String(left.financialYear || '0').slice(0, 4)) - Number(String(right.financialYear || '0').slice(0, 4)));
+  return sorted[0] || years[0];
+}
+
+function normalizePanValue(value: unknown) {
+  return String(value ?? '').trim().toUpperCase();
+}
+
+function resolvePreferredPan(...values: unknown[]) {
+  for (const value of values) {
+    const pan = normalizePanValue(value);
+    if (pan && pan !== DEFAULT_PLACEHOLDER_PAN) return pan;
+  }
+  return '';
+}
 
 function moduleApiUrl(path: string) {
   return `${get26asApiBase()}${path}`;
@@ -84,11 +143,13 @@ function getEntityContext() {
   const fromGlobal = (globalThis as any).__TAXLENS_26AS_ENTITY__;
   const rawId = localStorage.getItem(SELECTED_COMPANY_KEY);
   const cachedName = localStorage.getItem(SELECTED_COMPANY_NAME_KEY);
+  const cachedPan = localStorage.getItem(SELECTED_COMPANY_PAN_KEY);
   const parsedId = rawId ? Number(rawId) : null;
   const localId = parsedId && Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
   const id = localId ?? fromGlobal?.id ?? null;
   const name = (fromGlobal?.id === id ? fromGlobal?.name : null) || cachedName || null;
-  return { id, name };
+  const pan = resolvePreferredPan((fromGlobal?.id === id ? fromGlobal?.pan : null), cachedPan) || null;
+  return { id, name, pan };
 }
 
 function currentFinancialYear() {
@@ -135,12 +196,16 @@ function buildFinancialYearOptionsFrom(startYear = 2020, futureYears = 2) {
 }
 
 function normalizeFinancialYear(value: string) {
-  const text = String(value || '').trim();
-  const fullMatch = text.match(/^(\d{4})-(\d{4})$/);
+  const raw = String(value || '').trim();
+  const text = raw
+    .toUpperCase()
+    .replace(/^F\.?\s*Y\.?\s*:?/, '')
+    .replace(/\s+/g, '');
+  const fullMatch = text.match(/(20\d{2})[-/:](20\d{2})/);
   if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
-  const shortMatch = text.match(/^(\d{4})-(\d{2})$/);
+  const shortMatch = text.match(/(20\d{2})[-/:](\d{2})/);
   if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
-  return text;
+  return raw;
 }
 
 function dedupeClientYears(rows: ClientYear[]) {
@@ -179,6 +244,24 @@ function friendlyColumn(column: string) {
   const raw = source.replace(/^parent_/, '').replace(/^child_/, '');
   return `${prefix}${raw.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())}`;
 }
+
+function stableNumericScopeId(seed: string) {
+  let hash = 0;
+  const text = String(seed || '');
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) - hash + text.charCodeAt(index)) | 0;
+  }
+  return Math.abs(hash);
+}
+
+function buildIsolatedTdsCompanyId(entityId: unknown, clientId: string) {
+  const parsedEntityId = Number(entityId || 0);
+  if (Number.isFinite(parsedEntityId) && parsedEntityId > 0) {
+    return 260000000 + parsedEntityId;
+  }
+  return 260000000 + (stableNumericScopeId(clientId || '26as-default') % 100000000);
+}
+
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const TAN_RE = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 function toErrorMessage(error: unknown) {
@@ -211,6 +294,134 @@ function exportRowsAsExcelCsv(fileName: string, headers: string[], rows: Array<A
   triggerDownload(fileName, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
 }
 
+const BOOKS_PREVIEW_COLUMNS: Array<{ key: string; label: string }> = [
+  { key: '_row_no', label: 'Row' },
+  { key: 'accounting_date', label: 'Accounting Date' },
+  { key: 'voucher_type', label: 'Voucher Type' },
+  { key: 'voucher_no', label: 'Voucher No' },
+  { key: 'invoice_date', label: 'Invoice Date' },
+  { key: 'invoice_no', label: 'Invoice No' },
+  { key: 'party_name', label: 'Party Name' },
+  { key: 'party_pan', label: 'PAN' },
+  { key: 'party_tan', label: 'TAN' },
+  { key: 'taxable_value', label: 'Taxable' },
+  { key: 'gst_amount', label: 'GST' },
+  { key: 'other', label: 'Other' },
+  { key: 'total_invoice_amount', label: 'Invoice Total' },
+  { key: 'tds_payable_amount', label: 'TDS Payable' },
+  { key: 'tds_receivable_amount', label: 'TDS Receivable' },
+  { key: '_errors', label: 'Errors' }
+];
+
+const BOOKS_NUMERIC_FIELDS = new Set([
+  'taxable_value',
+  'gst_amount',
+  'other',
+  'total_invoice_amount',
+  'tds_payable_amount',
+  'tds_receivable_amount'
+]);
+
+const BOOKS_EDITABLE_FIELDS = [
+  'accounting_date',
+  'voucher_type',
+  'voucher_no',
+  'invoice_date',
+  'invoice_no',
+  'party_name',
+  'party_pan',
+  'party_tan',
+  'party_accounts_classification',
+  'party_head_classification',
+  'books_ledger_name',
+  'expense_accounts_classification',
+  'expense_head_classification',
+  'taxable_value',
+  'gst_amount',
+  'other',
+  'total_invoice_amount',
+  'tds_payable_amount',
+  'tds_receivable_amount',
+  'narration'
+];
+
+const BOOKS_SUMMARY_FIELD_LABELS: Record<string, string> = {
+  accounting_date: 'Accounting Date',
+  voucher_type: 'Voucher Type',
+  voucher_no: 'Voucher No',
+  invoice_date: 'Invoice Date',
+  invoice_no: 'Invoice No',
+  party_name: 'Party Name',
+  party_pan: 'PAN',
+  party_tan: 'TAN',
+  party_accounts_classification: 'Party A/cs Classification',
+  party_head_classification: 'Party Head Classification',
+  books_ledger_name: 'Books Ledger Name',
+  expense_accounts_classification: 'Expense A/cs Classification',
+  expense_head_classification: 'Expense Head Classification',
+  taxable_value: 'Taxable',
+  gst_amount: 'GST',
+  other: 'Other',
+  total_invoice_amount: 'Invoice Total',
+  tds_payable_amount: 'TDS Payable',
+  tds_receivable_amount: 'TDS Receivable',
+  narration: 'Narration'
+};
+
+function normalizeBooksPreviewRow(row: any, index: number) {
+  return {
+    ...row,
+    _local_id: String(row?._local_id || `books-row-${Date.now()}-${index + 1}`),
+    _row_no: Number(row?._row_no || index + 1),
+    _row_deleted: Boolean(row?._row_deleted),
+    _is_valid: row?._is_valid !== false,
+    _errors: Array.isArray(row?._errors) ? row._errors : []
+  };
+}
+
+function stripBooksPreviewUiRow(row: any) {
+  const payload: Record<string, unknown> = {};
+  BOOKS_EDITABLE_FIELDS.forEach((field) => {
+    payload[field] = row?.[field] ?? '';
+  });
+  return payload;
+}
+
+function saveCategoryLabel(category: BooksSaveSummaryCategory) {
+  if (category === 'new') return 'New';
+  if (category === 'modified') return 'Modified';
+  if (category === 'deleted') return 'Deleted';
+  if (category === 'duplicate') return 'Duplicate';
+  return 'Invalid';
+}
+
+function booksSummaryFieldLabel(field: string) {
+  return BOOKS_SUMMARY_FIELD_LABELS[field] || friendlyColumn(field);
+}
+
+function IsolatedTdsWorkspace({ companyId, companyName }: { companyId: number; companyName: string }) {
+  const [ready, setReady] = useState(false);
+
+  useLayoutEffect(() => {
+    const scopeKey = '__TAXLENS_26AS_TDS_SCOPE__';
+    (globalThis as any)[scopeKey] = {
+      companyId,
+      companyName,
+      source: 'taxlens-26as'
+    };
+    setReady(true);
+    return () => {
+      if ((globalThis as any)[scopeKey]) delete (globalThis as any)[scopeKey];
+    };
+  }, [companyId, companyName]);
+
+  if (!ready) {
+    return <div style={{ padding: 8, color: '#475569', fontSize: 12 }}>Preparing isolated workspace...</div>;
+  }
+
+  return <DataIngestionPage key={`isolated-tds-${companyId}`} />;
+}
+
 function useClientsYears() {
   const [clients, setClients] = useState<Client[]>([]);
   const [years, setYears] = useState<ClientYear[]>([]);
@@ -229,6 +440,8 @@ function useClientsYears() {
         setYears(allYears);
         return;
       }
+      const entityPan = normalizePanValue(entity.pan);
+      const scopedEntityPan = PAN_RE.test(entityPan) ? entityPan : '';
 
       let selectedClient = allClients.find((client: any) => String((client as any).externalEntityId || '') === String(entity.id));
 
@@ -247,10 +460,25 @@ function useClientsYears() {
         }
       }
 
+      if (!selectedClient && scopedEntityPan) {
+        const byPan = allClients.find((client) => normalizePanValue(client.pan) === scopedEntityPan);
+        if (byPan) {
+          selectedClient = byPan;
+          if (String((byPan as any).externalEntityId || '') !== String(entity.id)) {
+            try {
+              const patched = await apiPatch<Client>(`/clients/${byPan.id}`, { externalEntityId: entity.id });
+              selectedClient = patched;
+            } catch {
+              selectedClient = { ...(byPan as any), externalEntityId: entity.id } as Client;
+            }
+          }
+        }
+      }
+
       if (!selectedClient) {
         selectedClient = await apiPost<Client>('/clients', {
           name: entity.name || `Selected Entity ${entity.id}`,
-          pan: 'ABCDE1234F',
+          pan: scopedEntityPan || '',
           entityType: 'Company',
           contactEmail: '',
           contactPhone: '',
@@ -259,12 +487,25 @@ function useClientsYears() {
         });
       }
 
+      if (selectedClient && scopedEntityPan && String(selectedClient.pan || '').trim().toUpperCase() !== scopedEntityPan) {
+        try {
+          selectedClient = await apiPatch<Client>(`/clients/${selectedClient.id}`, { pan: scopedEntityPan });
+        } catch {
+          selectedClient = { ...selectedClient, pan: scopedEntityPan } as Client;
+        }
+      }
+
+      const resolvedPan = resolvePreferredPan(scopedEntityPan, selectedClient?.pan);
       if (entity.name) {
         localStorage.setItem(SELECTED_COMPANY_NAME_KEY, entity.name);
-        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: entity.name };
+        if (resolvedPan) localStorage.setItem(SELECTED_COMPANY_PAN_KEY, resolvedPan);
+        else localStorage.removeItem(SELECTED_COMPANY_PAN_KEY);
+        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: entity.name, pan: resolvedPan || null };
       } else if (selectedClient?.name) {
         localStorage.setItem(SELECTED_COMPANY_NAME_KEY, selectedClient.name);
-        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: selectedClient.name };
+        if (resolvedPan) localStorage.setItem(SELECTED_COMPANY_PAN_KEY, resolvedPan);
+        else localStorage.removeItem(SELECTED_COMPANY_PAN_KEY);
+        (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entity.id, name: selectedClient.name, pan: resolvedPan || null };
       }
 
       const entityYears = allYears.filter((year) => year.clientId === selectedClient!.id);
@@ -409,6 +650,11 @@ export function PortalSync() {
     }
     setClientId((current) => (clients.some((client) => client.id === current) ? current : clients[0].id));
   }, [clients]);
+
+  useEffect(() => {
+    setBooksShowDecimals(getShowAmountDecimals());
+    return onAmountDecimalPreferenceChange((show) => setBooksShowDecimals(show));
+  }, []);
   useEffect(() => {
     const y = years.find((x) => x.clientId === clientId && x.financialYear === financialYear) || years.find((x) => x.clientId === clientId);
     if (y) {
@@ -765,6 +1011,19 @@ export function DataDockUpload() {
   const [booksPreviewRows, setBooksPreviewRows] = useState<any[]>([]);
   const [booksDraftIds, setBooksDraftIds] = useState<string[]>([]);
   const [booksPreviewSessionId, setBooksPreviewSessionId] = useState('');
+  const [booksShowDecimals, setBooksShowDecimals] = useState<boolean>(() => getShowAmountDecimals());
+  const [booksPreviewPageSize, setBooksPreviewPageSize] = useState(20);
+  const [booksPreviewFilters, setBooksPreviewFilters] = useState<Record<string, string[]>>({});
+  const [booksFilterPopup, setBooksFilterPopup] = useState<{ open: boolean; column: string; top: number; left: number }>({ open: false, column: '', top: 0, left: 0 });
+  const [booksFilterPopupSearch, setBooksFilterPopupSearch] = useState('');
+  const [booksFilterPopupSelection, setBooksFilterPopupSelection] = useState<string[]>([]);
+  const [booksRowEditing, setBooksRowEditing] = useState<Record<string, boolean>>({});
+  const [booksRowDrafts, setBooksRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [booksRowBaselines, setBooksRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
+  const [booksRowUndoSnapshots, setBooksRowUndoSnapshots] = useState<Record<string, Record<string, unknown>>>({});
+  const [booksSummaryRows, setBooksSummaryRows] = useState<SaveBooksSummaryRow[]>([]);
+  const [booksSummaryLoading, setBooksSummaryLoading] = useState(false);
+  const [booksSummaryDuplicateMode, setBooksSummaryDuplicateMode] = useState<'overwrite' | 'append'>('overwrite');
   const [booksSavedRows, setBooksSavedRows] = useState<any[]>([]);
   const [booksSavedTotals, setBooksSavedTotals] = useState<any>({});
   const [booksEditId, setBooksEditId] = useState('');
@@ -785,6 +1044,7 @@ export function DataDockUpload() {
   const [booksSortDir, setBooksSortDir] = useState<'asc' | 'desc'>('asc');
   const [show26asPreview, setShow26asPreview] = useState(true);
   const [showBooksWorkspace, setShowBooksWorkspace] = useState(true);
+  const [booksWorkspaceMode, setBooksWorkspaceMode] = useState<'tds_full' | 'compact'>('tds_full');
   const [activeDockSection, setActiveDockSection] = useState<'overview' | '26as' | 'books'>('overview');
   const [save26asPopupOpen, setSave26asPopupOpen] = useState(false);
   const [saveBooksPopupOpen, setSaveBooksPopupOpen] = useState(false);
@@ -796,6 +1056,7 @@ export function DataDockUpload() {
   const [save26asSummaryPageSize, setSave26asSummaryPageSize] = useState(10);
   const [saveBooksSummarySearch, setSaveBooksSummarySearch] = useState('');
   const [saveBooksSummaryStatusFilter, setSaveBooksSummaryStatusFilter] = useState<'all' | 'valid' | 'invalid'>('all');
+  const [saveBooksSummaryCategoryFilter, setSaveBooksSummaryCategoryFilter] = useState<'all' | BooksSaveSummaryCategory>('all');
   const [saveBooksSummarySortBy, setSaveBooksSummarySortBy] = useState<SaveBooksSummarySortBy>('row');
   const [saveBooksSummarySortDir, setSaveBooksSummarySortDir] = useState<SaveSummarySortDir>('asc');
   const [saveBooksSummaryPage, setSaveBooksSummaryPage] = useState(1);
@@ -839,21 +1100,38 @@ export function DataDockUpload() {
   const selectedClient = clients.find((client) => client.id === clientId);
   const selectedEntityName = selectedClient?.name || currentEntityContext.name || 'Not Selected';
   const assessmentYear = assessmentYearFromFinancialYear(financialYear);
+  const headerFinancialYear = normalizeFinancialYear(String(header?.financial_year || ''));
+  const headerAssessmentYear = normalizeFinancialYear(String(header?.assessment_year || ''));
+  const saveFinancialYear = headerFinancialYear || normalizeFinancialYear(financialYear) || financialYear;
+  const saveAssessmentYear = headerAssessmentYear || assessmentYearFromFinancialYear(saveFinancialYear);
+  const isolatedTdsCompanyId = useMemo(
+    () => buildIsolatedTdsCompanyId(currentEntityContext.id, clientId),
+    [currentEntityContext.id, clientId]
+  );
+  const isolatedTdsCompanyName = `${selectedEntityName} (26AS Isolated)`;
 
-  async function ensureClientYearForSelectedFY(scopeClientId = clientId) {
+  async function ensureClientYearForSelectedFY(
+    scopeClientId = clientId,
+    scopeFinancialYear = financialYear,
+    scopeAssessmentYear = assessmentYearFromFinancialYear(scopeFinancialYear),
+    syncClientYearState = true
+  ) {
     if (!scopeClientId) throw new Error('Select entity first.');
-    const existing = years.find((year) => year.clientId === scopeClientId && year.financialYear === financialYear);
+    const normalizedScopeFinancialYear = normalizeFinancialYear(scopeFinancialYear || '');
+    if (!normalizedScopeFinancialYear) throw new Error('Financial year is required.');
+    const normalizedScopeAssessmentYear = normalizeFinancialYear(scopeAssessmentYear || '') || assessmentYearFromFinancialYear(normalizedScopeFinancialYear);
+    const existing = years.find((year) => year.clientId === scopeClientId && year.financialYear === normalizedScopeFinancialYear);
     if (existing) {
-      setClientYearId(existing.id);
+      if (syncClientYearState) setClientYearId(existing.id);
       return existing.id;
     }
     const created = await apiPost<ClientYear>('/years', {
       clientId: scopeClientId,
-      financialYear,
-      assessmentYear: assessmentYearFromFinancialYear(financialYear),
+      financialYear: normalizedScopeFinancialYear,
+      assessmentYear: normalizedScopeAssessmentYear,
       status: 'Not Started'
     });
-    setClientYearId(created.id);
+    if (syncClientYearState) setClientYearId(created.id);
     return created.id;
   }
 
@@ -863,6 +1141,8 @@ export function DataDockUpload() {
 
     const entity = getEntityContext();
     if (!entity.id) return '';
+    const entityPan = normalizePanValue(entity.pan);
+    const scopedEntityPan = PAN_RE.test(entityPan) ? entityPan : '';
 
     try {
       const allClients = await apiGet<Client[]>('/clients');
@@ -871,11 +1151,14 @@ export function DataDockUpload() {
       if (!mappedClient && entity.name) {
         mappedClient = allClients.find((client) => String(client.name || '').trim().toLowerCase() === String(entity.name || '').trim().toLowerCase());
       }
+      if (!mappedClient && scopedEntityPan) {
+        mappedClient = allClients.find((client) => normalizePanValue(client.pan) === scopedEntityPan);
+      }
 
       if (!mappedClient) {
         mappedClient = await apiPost<Client>('/clients', {
           name: entity.name || `Selected Entity ${entity.id}`,
-          pan: 'ABCDE1234F',
+          pan: scopedEntityPan || '',
           entityType: 'Company',
           contactEmail: '',
           contactPhone: '',
@@ -887,6 +1170,13 @@ export function DataDockUpload() {
           mappedClient = await apiPatch<Client>(`/clients/${mappedClient.id}`, { externalEntityId: entity.id });
         } catch {
           mappedClient = { ...(mappedClient as any), externalEntityId: entity.id } as Client;
+        }
+      }
+      if (mappedClient && scopedEntityPan && String(mappedClient.pan || '').trim().toUpperCase() !== scopedEntityPan) {
+        try {
+          mappedClient = await apiPatch<Client>(`/clients/${mappedClient.id}`, { pan: scopedEntityPan });
+        } catch {
+          mappedClient = { ...(mappedClient as any), pan: scopedEntityPan } as Client;
         }
       }
 
@@ -936,7 +1226,24 @@ export function DataDockUpload() {
     setUploadedReady(false);
   }
 
+  function applyBooksPreviewRows(nextRows: any[]) {
+    const normalized = (nextRows || []).map((row, index) => normalizeBooksPreviewRow(row, index));
+    setBooksPreviewRows(normalized);
+    setBooksRowEditing({});
+    setBooksRowDrafts({});
+    setBooksRowBaselines({});
+    setBooksRowUndoSnapshots({});
+    setBooksPreviewFilters({});
+    setBooksFilterPopup({ open: false, column: '', top: 0, left: 0 });
+    setBooksFilterPopupSearch('');
+    setBooksFilterPopupSelection([]);
+  }
+
   function open26asSaveSummary() {
+    if (!previewRows.length) {
+      setStatusMsg('No parsed 26AS rows available. Upload and convert before saving.');
+      return;
+    }
     setSave26asSummarySearch('');
     setSave26asSummaryPartFilter('all');
     setSave26asSummarySortBy('part');
@@ -946,14 +1253,187 @@ export function DataDockUpload() {
     setSave26asPopupOpen(true);
   }
 
-  function openBooksSaveSummary() {
-    setSaveBooksSummarySearch('');
-    setSaveBooksSummaryStatusFilter('all');
-    setSaveBooksSummarySortBy('row');
-    setSaveBooksSummarySortDir('asc');
-    setSaveBooksSummaryPage(1);
-    setSaveBooksSummaryPageSize(10);
-    setSaveBooksPopupOpen(true);
+  async function openBooksSaveSummary() {
+    if (!booksPreviewRows.length) {
+      setStatusMsg('Upload and validate Books data before opening save summary.');
+      return;
+    }
+    setBooksSummaryLoading(true);
+    try {
+      const payload = await apiPost<any>('/data-dock/books/save-summary', {
+        clientId,
+        clientYearId,
+        entity_id: String(getEntityContext().id || clientId || ''),
+        financial_year: financialYear,
+        rows: booksPreviewRows.map((row) => ({
+          ...stripBooksPreviewUiRow(row),
+          _local_id: row._local_id,
+          _row_no: row._row_no,
+          _row_deleted: Boolean(row._row_deleted)
+        }))
+      });
+      const summaryRows = (payload.summary_rows || []).map((item: any) => {
+        const rowPayload = item.row_payload || {};
+        const existingData = item.existing_data || {};
+        const newData = item.new_data || rowPayload;
+        const validationErrors = Array.isArray(item.validation_errors) ? item.validation_errors : [];
+        const status: 'Valid' | 'Invalid' = validationErrors.length || item.category === 'invalid' ? 'Invalid' : 'Valid';
+        return {
+          local_id: String(item.local_id || ''),
+          row_no: Number(item.row_no || 0),
+          category: (item.category || 'new') as BooksSaveSummaryCategory,
+          row_status: String(item.row_status || (status === 'Invalid' ? 'Invalid' : saveCategoryLabel((item.category || 'new') as BooksSaveSummaryCategory))),
+          saveable: item.saveable !== false,
+          selected: item.saveable !== false && item.category !== 'invalid',
+          status,
+          accounting_date: String(rowPayload.accounting_date || ''),
+          voucher_type: String(rowPayload.voucher_type || ''),
+          voucher_no: String(rowPayload.voucher_no || ''),
+          invoice_date: String(rowPayload.invoice_date || ''),
+          invoice_no: String(rowPayload.invoice_no || ''),
+          party_name: String(rowPayload.party_name || ''),
+          party_pan: String(rowPayload.party_pan || ''),
+          party_tan: String(rowPayload.party_tan || ''),
+          taxable_value: Number(rowPayload.taxable_value || 0),
+          gst_amount: Number(rowPayload.gst_amount || 0),
+          other: Number(rowPayload.other || 0),
+          total_invoice_amount: Number(rowPayload.total_invoice_amount || 0),
+          tds_payable_amount: Number(rowPayload.tds_payable_amount || 0),
+          tds_receivable_amount: Number(rowPayload.tds_receivable_amount || 0),
+          narration: String(rowPayload.narration || ''),
+          error_text: validationErrors.join(' | '),
+          changed_fields: Array.isArray(item.changed_fields) ? item.changed_fields : [],
+          validation_errors: validationErrors,
+          existing_id: item.existing_id ? String(item.existing_id) : null,
+          record_key: String(item.record_key || ''),
+          existing_data: existingData,
+          new_data: newData,
+          row_payload: newData
+        } as SaveBooksSummaryRow;
+      });
+      setBooksSummaryRows(summaryRows);
+      setSaveBooksSummarySearch('');
+      setSaveBooksSummaryStatusFilter('all');
+      setSaveBooksSummaryCategoryFilter('all');
+      setSaveBooksSummarySortBy('row');
+      setSaveBooksSummarySortDir('asc');
+      setSaveBooksSummaryPage(1);
+      setSaveBooksSummaryPageSize(10);
+      setBooksSummaryDuplicateMode('overwrite');
+      setSaveBooksPopupOpen(true);
+    } catch (error) {
+      setStatusMsg(toErrorMessage(error));
+    } finally {
+      setBooksSummaryLoading(false);
+    }
+  }
+
+  function closeBooksFilterPopup() {
+    setBooksFilterPopup({ open: false, column: '', top: 0, left: 0 });
+    setBooksFilterPopupSearch('');
+    setBooksFilterPopupSelection([]);
+  }
+
+  function openBooksFilterPopup(column: string, anchor: HTMLElement) {
+    const rect = anchor.getBoundingClientRect();
+    setBooksFilterPopup({
+      open: true,
+      column,
+      top: Math.min(rect.bottom + window.scrollY + 8, window.scrollY + window.innerHeight - 420),
+      left: Math.min(rect.left + window.scrollX, window.scrollX + window.innerWidth - 380)
+    });
+    setBooksFilterPopupSearch('');
+    setBooksFilterPopupSelection([...(booksPreviewFilters[column] || [])]);
+  }
+
+  function startBooksRowEdit(localId: string) {
+    const row = booksPreviewRows.find((item) => String(item._local_id) === localId);
+    if (!row || row._row_deleted) return;
+    const baseline = stripBooksPreviewUiRow(row);
+    setBooksRowBaselines((prev) => ({ ...prev, [localId]: baseline }));
+    setBooksRowDrafts((prev) => ({ ...prev, [localId]: { ...baseline } }));
+    setBooksRowEditing((prev) => ({ ...prev, [localId]: true }));
+  }
+
+  function cancelBooksRowEdit(localId: string) {
+    setBooksRowEditing((prev) => ({ ...prev, [localId]: false }));
+    setBooksRowDrafts((prev) => {
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+  }
+
+  function updateBooksDraftValue(localId: string, field: string, value: string) {
+    setBooksRowDrafts((prev) => ({
+      ...prev,
+      [localId]: {
+        ...(prev[localId] || {}),
+        [field]: value
+      }
+    }));
+  }
+
+  function commitBooksRowEdit(localId: string) {
+    const draft = booksRowDrafts[localId];
+    if (!draft) return;
+    setBooksPreviewRows((rows) => rows.map((row, index) => {
+      if (String(row._local_id) !== localId) return row;
+      return normalizeBooksPreviewRow({ ...row, ...draft }, index);
+    }));
+    setBooksRowUndoSnapshots((prev) => ({ ...prev, [localId]: booksRowBaselines[localId] || {} }));
+    cancelBooksRowEdit(localId);
+  }
+
+  function undoBooksCommittedRowEdit(localId: string) {
+    const snapshot = booksRowUndoSnapshots[localId];
+    if (!snapshot) return;
+    setBooksPreviewRows((rows) => rows.map((row, index) => {
+      if (String(row._local_id) !== localId) return row;
+      return normalizeBooksPreviewRow({ ...row, ...snapshot }, index);
+    }));
+    setBooksRowUndoSnapshots((prev) => {
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+  }
+
+  function toggleBooksRowDelete(localId: string) {
+    setBooksPreviewRows((rows) => rows.map((row, index) => (
+      String(row._local_id) === localId
+        ? normalizeBooksPreviewRow({ ...row, _row_deleted: !row._row_deleted }, index)
+        : row
+    )));
+    setBooksRowEditing((prev) => ({ ...prev, [localId]: false }));
+  }
+
+  function applyBooksFilterSelection() {
+    const column = booksFilterPopup.column;
+    if (!column) return;
+    setBooksPreviewFilters((prev) => ({ ...prev, [column]: [...booksFilterPopupSelection] }));
+    setBooksPage(1);
+    closeBooksFilterPopup();
+  }
+
+  function clearBooksFilterSelection(column: string) {
+    setBooksPreviewFilters((prev) => ({ ...prev, [column]: [] }));
+    setBooksPage(1);
+  }
+
+  function toggleBooksSummarySelection(localId: string, checked: boolean) {
+    setBooksSummaryRows((rows) => rows.map((row) => (
+      row.local_id === localId
+        ? { ...row, selected: checked && row.saveable }
+        : row
+    )));
+  }
+
+  function applyBooksSummaryGlobalSelection(selectSaveable: boolean) {
+    setBooksSummaryRows((rows) => rows.map((row) => ({
+      ...row,
+      selected: selectSaveable ? row.saveable : false
+    })));
   }
 
   async function downloadBooksTemplate(format: 'csv' | 'xlsx') {
@@ -1001,7 +1481,7 @@ export function DataDockUpload() {
       const resolvedSessionId = String(previewPayloads.find((item: any) => item?.preview_session_id)?.preview_session_id || previewSessionId);
       setBooksPreviewSessionId(resolvedSessionId);
       setBooksDraftIds(previewPayloads.map((item: any) => item.draft_id).filter(Boolean));
-      setBooksPreviewRows(previewPayloads.flatMap((item: any) => item.rows || []));
+      applyBooksPreviewRows(previewPayloads.flatMap((item: any) => item.rows || []));
       setBooksPage(1);
 
       const form = new FormData();
@@ -1027,7 +1507,7 @@ export function DataDockUpload() {
   async function loadLatestBooksPreview(options: { manual?: boolean } = {}) {
     if (!clientId) {
       setBooksDraftIds([]);
-      setBooksPreviewRows([]);
+      applyBooksPreviewRows([]);
       setBooksPreviewSessionId('');
       return;
     }
@@ -1042,7 +1522,7 @@ export function DataDockUpload() {
 
       const payload = await apiGet<any>(`/data-dock/books/preview?${params.toString()}`);
       setBooksDraftIds(payload.draft_ids || []);
-      setBooksPreviewRows(payload.rows || []);
+      applyBooksPreviewRows(payload.rows || []);
       setBooksPreviewSessionId(String(payload.preview_session_id || ''));
       setBooksPage(1);
       if (options.manual) {
@@ -1052,7 +1532,7 @@ export function DataDockUpload() {
     } catch (error) {
       if (isNotFoundHttpError(error)) {
         setBooksDraftIds([]);
-        setBooksPreviewRows([]);
+        applyBooksPreviewRows([]);
         setBooksPreviewSessionId('');
         if (options.manual) setStatusMsg('No saved Books preview found for selected entity and FY.');
         return;
@@ -1064,29 +1544,43 @@ export function DataDockUpload() {
   }
 
   async function performSaveBooksData() {
-    if (!booksDraftIds.length) {
-      setStatusMsg('Upload Books file first.');
+    const selectedSummaryRows = booksSummaryRows.filter((row) => row.selected && row.saveable);
+    if (!selectedSummaryRows.length) {
+      setStatusMsg('Select at least one saveable Books summary row.');
       return;
     }
     setBooksBusy(true);
     try {
       const ensuredClientYearId = await ensureClientYearForSelectedFY();
       const entityId = String(getEntityContext().id || clientId || '');
-      const savedResults = await Promise.all(booksDraftIds.map((draftId) =>
-        apiPost<any>('/data-dock/books/save', {
-          draft_id: draftId,
-          clientId,
-          clientYearId: ensuredClientYearId,
-          entity_id: entityId,
-          entity_name: selectedEntityName,
-          financial_year: financialYear,
-          assessment_year: assessmentYear
-        })
-      ));
-      const totalSaved = savedResults.reduce((sum, item) => sum + Number(item.saved_count || 0), 0);
-      setStatusMsg(`Saved ${totalSaved} Books rows for FY ${financialYear}.`);
+      const result = await apiPost<any>('/data-dock/books/commit-summary', {
+        clientId,
+        clientYearId: ensuredClientYearId,
+        entity_id: entityId,
+        entity_name: selectedEntityName,
+        financial_year: financialYear,
+        assessment_year: assessmentYear,
+        duplicate_mode: booksSummaryDuplicateMode,
+        selected_local_ids: selectedSummaryRows.map((row) => row.local_id),
+        items: booksSummaryRows.map((row) => ({
+          local_id: row.local_id,
+          category: row.category,
+          saveable: row.saveable,
+          row_payload: row.row_payload,
+          selected: row.selected
+        }))
+      });
+      const summary = [
+        `Inserted ${Number(result.inserted || 0)}`,
+        `Updated ${Number(result.updated || 0)}`,
+        `Deleted ${Number(result.deleted || 0)}`,
+        `Skipped ${Number(result.skipped || 0)}`
+      ].join(' | ');
+      setStatusMsg(`Books save completed (${summary}).`);
       setSaveBooksPopupOpen(false);
+      setBooksSummaryRows([]);
       await loadSavedBooksData({ scopeClientYearId: ensuredClientYearId });
+      await loadLatestBooksPreview();
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
     } finally {
@@ -1172,13 +1666,33 @@ export function DataDockUpload() {
     setLoading26asPreview(true);
     try {
       const entityId = String(getEntityContext().id || clientId || '');
-      const params = new URLSearchParams();
-      params.set('client_id', clientId);
-      if (clientYearId) params.set('client_year_id', clientYearId);
-      if (entityId) params.set('entity_id', entityId);
-      if (financialYear) params.set('financial_year', financialYear);
+      const scopedPan = resolvePreferredPan(getEntityContext().pan, selectedClient?.pan, header?.pan);
+      const fetchPreview = async (scope: { withClientId: boolean; withClientYearId: boolean; withEntityId: boolean }) => {
+        const params = new URLSearchParams();
+        if (scope.withClientId && clientId) params.set('client_id', clientId);
+        if (scope.withClientYearId && clientYearId) params.set('client_year_id', clientYearId);
+        if (scope.withEntityId && entityId) params.set('entity_id', entityId);
+        if (financialYear) params.set('financial_year', financialYear);
+        if (scopedPan) params.set('pan', scopedPan);
+        return apiGet<any>(`/data-dock/26as/preview?${params.toString()}`);
+      };
 
-      const data = await apiGet<any>(`/data-dock/26as/preview?${params.toString()}`);
+      let data: any;
+      let loadMode: 'strict' | 'entity_fallback' | 'client_fallback' = 'strict';
+      try {
+        data = await fetchPreview({ withClientId: true, withClientYearId: true, withEntityId: true });
+      } catch (primaryError) {
+        if (!isNotFoundHttpError(primaryError)) throw primaryError;
+        try {
+          data = await fetchPreview({ withClientId: false, withClientYearId: false, withEntityId: true });
+          loadMode = 'entity_fallback';
+        } catch (entityFallbackError) {
+          if (!isNotFoundHttpError(entityFallbackError)) throw entityFallbackError;
+          data = await fetchPreview({ withClientId: true, withClientYearId: true, withEntityId: false });
+          loadMode = 'client_fallback';
+        }
+      }
+
       const nextImportBatchId = String(data.import_batch_id || '');
       setImportBatchId(nextImportBatchId);
       setPreviewRows(normalize26asPreviewRows(data));
@@ -1190,7 +1704,8 @@ export function DataDockUpload() {
       if (options.manual) {
         const totalRows = (data.summary || []).reduce((count: number, part: any) => count + Number(part.record_count || 0), 0);
         const sourceLabel = data.preview_source === 'saved_db' ? 'database' : 'saved upload batch';
-        setStatusMsg(`Loaded 26AS preview from ${sourceLabel} (${totalRows} rows).`);
+        const scopeLabel = loadMode === 'strict' ? '' : loadMode === 'entity_fallback' ? ' using entity+FY recovery' : ' using client+FY recovery';
+        setStatusMsg(`Loaded 26AS preview from ${sourceLabel}${scopeLabel} (${totalRows} rows).`);
       }
     } catch (error) {
       if (isNotFoundHttpError(error)) {
@@ -1208,7 +1723,7 @@ export function DataDockUpload() {
     if (!clientId) {
       clear26asPreviewState();
       setBooksDraftIds([]);
-      setBooksPreviewRows([]);
+      applyBooksPreviewRows([]);
       setBooksPreviewSessionId('');
       return;
     }
@@ -1238,13 +1753,19 @@ export function DataDockUpload() {
       const entityId = String(scopeEntityId || scopeClientId || '');
       const scopeClient = clients.find((client) => client.id === scopeClientId) || selectedClient;
       const scopeEntityName = scopeClient?.name || selectedEntityName || currentEntityContext.name || '';
+      const scopeEntityPan = (() => {
+        const fromEntity = normalizePanValue(currentEntityContext.pan);
+        if (PAN_RE.test(fromEntity)) return fromEntity;
+        const fromClient = resolvePreferredPan(scopeClient?.pan);
+        return PAN_RE.test(fromClient) ? fromClient : '';
+      })();
       const form = new FormData();
       form.append('file', zipFile);
       if (scopeClientId) form.append('client_id', scopeClientId);
       if (ensuredClientYearId) form.append('client_year_id', ensuredClientYearId);
       form.append('entity_name', scopeEntityName);
       form.append('entity_id', entityId);
-      form.append('pan', scopeClient?.pan || '');
+      form.append('pan', scopeEntityPan);
       form.append('financial_year', financialYear);
       form.append('assessment_year', assessmentYear);
       if (password) form.append('password', password);
@@ -1358,9 +1879,13 @@ export function DataDockUpload() {
       setStatusMsg('Upload and convert 26AS data before saving.');
       return;
     }
+    if (!previewRows.length) {
+      setStatusMsg('No parsed 26AS rows available. Upload and convert before saving.');
+      return;
+    }
     setBusy(true);
     try {
-      const ensuredClientYearId = await ensureClientYearForSelectedFY();
+      const ensuredClientYearId = await ensureClientYearForSelectedFY(clientId, saveFinancialYear, saveAssessmentYear, false);
       const entityId = String(getEntityContext().id || clientId || '');
       const result = await apiPost<any>('/data-dock/26as/save', {
         import_batch_id: importBatchId,
@@ -1369,15 +1894,15 @@ export function DataDockUpload() {
         entity_name: selectedEntityName,
         client_id: clientId,
         client_year_id: ensuredClientYearId,
-        financial_year: financialYear,
-        assessment_year: assessmentYear
+        financial_year: saveFinancialYear,
+        assessment_year: saveAssessmentYear
       });
       if (result.duplicate_warning) {
         setStatusMsg(`Detected ${result.duplicate_count} duplicate rows. Duplicate handling is currently set to "${duplicateAction}". Confirm save again to continue.`);
         open26asSaveSummary();
         return;
       }
-      setStatusMsg(`Saved batch ${importBatchId} for ${selectedEntityName} (${financialYear}). Duplicates: ${result.duplicate_count || 0}`);
+      setStatusMsg(`Saved batch ${importBatchId} for ${selectedEntityName} (${saveFinancialYear}). Duplicates: ${result.duplicate_count || 0}`);
       setSave26asPopupOpen(false);
     } catch (error) {
       setStatusMsg(toErrorMessage(error));
@@ -1435,20 +1960,51 @@ export function DataDockUpload() {
     deposited: filtered.reduce((sum, row) => sum + Number(row.deposited || 0), 0)
   };
 
-  const filteredBooks = booksPreviewRows.filter((row) => !booksSearch || JSON.stringify(row).toLowerCase().includes(booksSearch.toLowerCase()));
+  const filteredBooks = booksPreviewRows.filter((row) => {
+    if (booksSearch && !JSON.stringify(row).toLowerCase().includes(booksSearch.toLowerCase())) return false;
+    for (const [column, selectedValues] of Object.entries(booksPreviewFilters)) {
+      if (!selectedValues.length) continue;
+      const rawValue = column === '_errors'
+        ? (Array.isArray(row._errors) ? row._errors.join(' | ') : '')
+        : row[column];
+      const normalizedValue = String(rawValue ?? '');
+      if (!selectedValues.includes(normalizedValue)) return false;
+    }
+    return true;
+  });
   const sortedBooks = [...filteredBooks].sort((a, b) => {
+    if (BOOKS_NUMERIC_FIELDS.has(booksSortBy)) {
+      const av = Number(a[booksSortBy] || 0);
+      const bv = Number(b[booksSortBy] || 0);
+      return booksSortDir === 'asc' ? av - bv : bv - av;
+    }
     const av = String(a[booksSortBy] || '');
     const bv = String(b[booksSortBy] || '');
     return booksSortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
   });
-  const pagedBooks = sortedBooks.slice((booksPage - 1) * pageSize, booksPage * pageSize);
+  const booksPreviewTotalPages = Math.max(1, Math.ceil(sortedBooks.length / booksPreviewPageSize));
+  const booksPreviewSafePage = Math.min(booksPage, booksPreviewTotalPages);
+  const pagedBooks = sortedBooks.slice((booksPreviewSafePage - 1) * booksPreviewPageSize, booksPreviewSafePage * booksPreviewPageSize);
   const booksTotals = {
-    amount: filteredBooks.reduce((sum, row) => sum + Number(row.total_invoice_amount || 0), 0),
-    tax: filteredBooks.reduce((sum, row) => sum + Number(row.tds_payable_amount || 0), 0),
-    deposited: filteredBooks.reduce((sum, row) => sum + Number(row.tds_receivable_amount || 0), 0)
+    amount: filteredBooks.reduce((sum, row) => sum + (row._row_deleted ? 0 : Number(row.total_invoice_amount || 0)), 0),
+    tax: filteredBooks.reduce((sum, row) => sum + (row._row_deleted ? 0 : Number(row.tds_payable_amount || 0)), 0),
+    deposited: filteredBooks.reduce((sum, row) => sum + (row._row_deleted ? 0 : Number(row.tds_receivable_amount || 0)), 0)
   };
-  const booksValidCount = booksPreviewRows.filter((row) => row._is_valid).length;
-  const booksInvalidCount = booksPreviewRows.filter((row) => !row._is_valid).length;
+  const booksValidCount = booksPreviewRows.filter((row) => row._is_valid && !row._row_deleted).length;
+  const booksInvalidCount = booksPreviewRows.filter((row) => !row._is_valid && !row._row_deleted).length;
+  const booksDeletedCount = booksPreviewRows.filter((row) => row._row_deleted).length;
+
+  const booksFilterPopupOptions = useMemo(() => {
+    if (!booksFilterPopup.open || !booksFilterPopup.column) return [];
+    const rawValues = filteredBooks.map((row) => {
+      if (booksFilterPopup.column === '_errors') return Array.isArray(row._errors) ? row._errors.join(' | ') : '';
+      return String(row[booksFilterPopup.column] ?? '');
+    });
+    const unique = Array.from(new Set(rawValues.map((value) => String(value ?? ''))));
+    const q = booksFilterPopupSearch.trim().toLowerCase();
+    if (!q) return unique;
+    return unique.filter((value) => value.toLowerCase().includes(q));
+  }, [booksFilterPopup.open, booksFilterPopup.column, filteredBooks, booksFilterPopupSearch]);
 
   const save26asSummaryRows = useMemo<Save26asSummaryRow[]>(() => {
     const pickField = (source: any, keys: string[]) => {
@@ -1602,31 +2158,27 @@ export function DataDockUpload() {
     save26asSummarySafePage * save26asSummaryPageSize
   );
 
-  const saveBooksSummaryRows = useMemo<SaveBooksSummaryRow[]>(() => (
-    booksPreviewRows.map((row, index) => ({
-      row_no: Number(row._row_no || index + 1),
-      status: row._is_valid ? 'Valid' : 'Invalid',
-      accounting_date: String(row.accounting_date || ''),
-      voucher_type: String(row.voucher_type || ''),
-      invoice_no: String(row.invoice_no || ''),
-      party_name: String(row.party_name || ''),
-      party_pan: String(row.party_pan || ''),
-      total_invoice_amount: Number(row.total_invoice_amount || 0),
-      tds_payable_amount: Number(row.tds_payable_amount || 0),
-      tds_receivable_amount: Number(row.tds_receivable_amount || 0),
-      error_text: Array.isArray(row._errors) ? row._errors.join(' | ') : ''
-    }))
-  ), [booksPreviewRows]);
+  const saveBooksSummaryRows = booksSummaryRows;
 
   const saveBooksSummaryCounts = useMemo(() => {
     const valid = saveBooksSummaryRows.filter((row) => row.status === 'Valid').length;
     const invalid = saveBooksSummaryRows.filter((row) => row.status === 'Invalid').length;
-    return { total: saveBooksSummaryRows.length, valid, invalid };
+    const selected = saveBooksSummaryRows.filter((row) => row.selected).length;
+    const selectedSaveable = saveBooksSummaryRows.filter((row) => row.selected && row.saveable).length;
+    const saveable = saveBooksSummaryRows.filter((row) => row.saveable).length;
+    const categories = saveBooksSummaryRows.reduce((acc, row) => {
+      acc[row.category] = Number(acc[row.category] || 0) + 1;
+      return acc;
+    }, { new: 0, modified: 0, deleted: 0, duplicate: 0, invalid: 0 } as Record<BooksSaveSummaryCategory, number>);
+    return { total: saveBooksSummaryRows.length, valid, invalid, selected, selectedSaveable, saveable, categories };
   }, [saveBooksSummaryRows]);
 
   const saveBooksFilteredRows = useMemo(() => {
     const q = saveBooksSummarySearch.trim().toLowerCase();
     let rows = [...saveBooksSummaryRows];
+    if (saveBooksSummaryCategoryFilter !== 'all') {
+      rows = rows.filter((row) => row.category === saveBooksSummaryCategoryFilter);
+    }
     if (saveBooksSummaryStatusFilter !== 'all') {
       const requiredStatus = saveBooksSummaryStatusFilter === 'valid' ? 'Valid' : 'Invalid';
       rows = rows.filter((row) => row.status === requiredStatus);
@@ -1634,19 +2186,26 @@ export function DataDockUpload() {
     if (q) {
       rows = rows.filter((row) => (
         String(row.row_no).includes(q)
+        || row.category.toLowerCase().includes(q)
         || row.status.toLowerCase().includes(q)
+        || row.row_status.toLowerCase().includes(q)
         || row.accounting_date.toLowerCase().includes(q)
         || row.voucher_type.toLowerCase().includes(q)
+        || row.voucher_no.toLowerCase().includes(q)
+        || row.invoice_date.toLowerCase().includes(q)
         || row.invoice_no.toLowerCase().includes(q)
         || row.party_name.toLowerCase().includes(q)
         || row.party_pan.toLowerCase().includes(q)
+        || row.party_tan.toLowerCase().includes(q)
+        || row.changed_fields.join(' ').toLowerCase().includes(q)
         || row.error_text.toLowerCase().includes(q)
       ));
     }
     const direction = saveBooksSummarySortDir === 'asc' ? 1 : -1;
     rows.sort((left, right) => {
       if (saveBooksSummarySortBy === 'row') return (left.row_no - right.row_no) * direction;
-      if (saveBooksSummarySortBy === 'status') return left.status.localeCompare(right.status) * direction;
+      if (saveBooksSummarySortBy === 'category') return left.category.localeCompare(right.category) * direction;
+      if (saveBooksSummarySortBy === 'status') return (left.row_status || left.status).localeCompare(right.row_status || right.status) * direction;
       if (saveBooksSummarySortBy === 'accounting_date') return left.accounting_date.localeCompare(right.accounting_date) * direction;
       if (saveBooksSummarySortBy === 'voucher_type') return left.voucher_type.localeCompare(right.voucher_type) * direction;
       if (saveBooksSummarySortBy === 'invoice_no') return left.invoice_no.localeCompare(right.invoice_no) * direction;
@@ -1660,6 +2219,7 @@ export function DataDockUpload() {
   }, [
     saveBooksSummaryRows,
     saveBooksSummarySearch,
+    saveBooksSummaryCategoryFilter,
     saveBooksSummaryStatusFilter,
     saveBooksSummarySortBy,
     saveBooksSummarySortDir
@@ -1671,6 +2231,39 @@ export function DataDockUpload() {
     (saveBooksSummarySafePage - 1) * saveBooksSummaryPageSize,
     saveBooksSummarySafePage * saveBooksSummaryPageSize
   );
+
+  function exportBooksPreviewExcel() {
+    const rowsToExport = sortedBooks.filter((row) => !row._row_deleted);
+    if (!rowsToExport.length) {
+      setStatusMsg('No Books preview rows available for export.');
+      return;
+    }
+    exportRowsAsExcelCsv(
+      `Books_Preview_${financialYear}_${String(selectedEntityName || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`,
+      ['Row', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Taxable', 'GST', 'Other', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Narration', 'Status', 'Errors'],
+      rowsToExport.map((row, index) => ([
+        row._row_no || index + 1,
+        row.accounting_date || '',
+        row.voucher_type || '',
+        row.voucher_no || '',
+        row.invoice_date || '',
+        row.invoice_no || '',
+        row.party_name || '',
+        row.party_pan || '',
+        row.party_tan || '',
+        Number(row.taxable_value || 0),
+        Number(row.gst_amount || 0),
+        Number(row.other || 0),
+        Number(row.total_invoice_amount || 0),
+        Number(row.tds_payable_amount || 0),
+        Number(row.tds_receivable_amount || 0),
+        row.narration || '',
+        row._is_valid ? 'Valid' : 'Invalid',
+        Array.isArray(row._errors) ? row._errors.join(' | ') : ''
+      ]))
+    );
+    setStatusMsg(`Exported ${rowsToExport.length} Books preview row(s) to Excel.`);
+  }
 
   function export26asSaveSummaryExcel() {
     if (!save26asFilteredRows.length) {
@@ -1705,19 +2298,23 @@ export function DataDockUpload() {
     }
     exportRowsAsExcelCsv(
       `Books_Save_Summary_${financialYear}_${String(selectedEntityName || 'ENTITY').replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`,
-      ['Row', 'Status', 'Accounting Date', 'Voucher Type', 'Invoice No', 'Party Name', 'PAN', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Errors'],
+      ['Row', 'Category', 'Status', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Details'],
       saveBooksFilteredRows.map((row) => ([
         row.row_no,
-        row.status,
+        saveCategoryLabel(row.category),
+        row.row_status || row.status,
         row.accounting_date,
         row.voucher_type,
+        row.voucher_no,
+        row.invoice_date,
         row.invoice_no,
         row.party_name,
         row.party_pan,
+        row.party_tan,
         row.total_invoice_amount,
         row.tds_payable_amount,
         row.tds_receivable_amount,
-        row.error_text
+        row.changed_fields.length ? `Changed: ${row.changed_fields.join(', ')}` : row.error_text || row.row_status || 'Ready to save'
       ]))
     );
     setStatusMsg(`Exported ${saveBooksFilteredRows.length} Books summary row(s) to Excel.`);
@@ -1728,8 +2325,10 @@ export function DataDockUpload() {
     (table.columns || []).some((column: string) => String(column).includes('deductor_') || String(column).includes('collector_') || String(column).includes('total_'))
     && (table.columns || []).some((column: string) => String(column).includes('transaction_') || String(column).includes('section') || String(column).includes('status_of_booking'))
   );
+  const scopedEntityPan = resolvePreferredPan(currentEntityContext.pan, selectedClient?.pan);
+  const displayedEntityPan = resolvePreferredPan(currentEntityContext.pan, selectedClient?.pan, header?.pan) || '-';
   const matchChecks = {
-    pan: header.pan && selectedClient?.pan ? String(header.pan).toUpperCase() === String(selectedClient.pan).toUpperCase() : null,
+    pan: header.pan && scopedEntityPan ? String(header.pan).toUpperCase() === scopedEntityPan : null,
     fy: header.financial_year && financialYear ? String(header.financial_year) === String(financialYear) : null,
     ay: header.assessment_year && assessmentYear ? String(header.assessment_year) === String(assessmentYear) : null
   };
@@ -1765,7 +2364,7 @@ export function DataDockUpload() {
           </div>
           <div className="portal-field">
             <label>Entity PAN</label>
-            <input value={selectedClient?.pan || '-'} readOnly />
+            <input value={displayedEntityPan} readOnly />
           </div>
         </div>
         <div className="portal-badge-row">
@@ -1962,53 +2561,145 @@ export function DataDockUpload() {
 
           {showBooksWorkspace ? (
             <>
-              <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-                <input type="file" multiple onChange={(e) => setBooksFiles(Array.from(e.target.files || []))} />
-                <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
-                <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
-                <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
-                <button className="btn-secondary dd-btn" onClick={() => loadLatestBooksPreview({ manual: true })} disabled={loadingBooksPreview || booksBusy}>{loadingBooksPreview ? 'Loading Preview...' : 'Load From Database'}</button>
-                <button className="btn-primary dd-btn" onClick={openBooksSaveSummary} disabled={booksBusy || !booksDraftIds.length}>{booksBusy ? 'Saving...' : 'Save Books Data'}</button>
+              <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
+                <button
+                  className={booksWorkspaceMode === 'tds_full' ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'}
+                  onClick={() => setBooksWorkspaceMode('tds_full')}
+                >
+                  Full Workspace
+                </button>
+                <button
+                  className={booksWorkspaceMode === 'compact' ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'}
+                  onClick={() => setBooksWorkspaceMode('compact')}
+                >
+                  Compact 26AS Workspace
+                </button>
+                <Badge label={booksWorkspaceMode === 'tds_full' ? 'Includes Transaction / Ledger / COA Upload' : 'Compact Books Upload'} kind="info" />
               </div>
 
-              <h4 className="dd-subtitle">Books Preview</h4>
-              <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-                <input placeholder="Search any field" value={booksSearch} onChange={(e) => { setBooksSearch(e.target.value); setBooksPage(1); }} />
-                <select value={booksSortBy} onChange={(e) => setBooksSortBy(e.target.value)}>
-                  <option value="invoice_no">Invoice No</option>
-                  <option value="party_name">Party Name</option>
-                  <option value="voucher_type">Voucher Type</option>
-                  <option value="accounting_date">Accounting Date</option>
-                </select>
-                <select value={booksSortDir} onChange={(e) => setBooksSortDir(e.target.value as 'asc' | 'desc')}>
-                  <option value="asc">Asc</option>
-                  <option value="desc">Desc</option>
-                </select>
-              </div>
+              {booksWorkspaceMode === 'tds_full' ? (
+                <div style={{ border: '1px solid #dbeafe', borderRadius: 12, padding: 10, background: '#f8fbff' }}>
+                  <div className="portal-badge-row" style={{ marginBottom: 8 }}>
+                    <Badge label={`26AS Isolated Company ID: ${isolatedTdsCompanyId}`} kind="info" />
+                    <Badge label={`Scope: ${isolatedTdsCompanyName}`} kind="ok" />
+                  </div>
+                  <IsolatedTdsWorkspace companyId={isolatedTdsCompanyId} companyName={isolatedTdsCompanyName} />
+                </div>
+              ) : (
+                <>
+                  <div className="quick-row" style={{ flexWrap: 'wrap' }}>
+                    <input type="file" multiple onChange={(e) => setBooksFiles(Array.from(e.target.files || []))} />
+                    <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
+                    <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
+                    <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
+                    <button className="btn-secondary dd-btn" onClick={() => loadLatestBooksPreview({ manual: true })} disabled={loadingBooksPreview || booksBusy}>{loadingBooksPreview ? 'Loading Preview...' : 'Load From Database'}</button>
+                    <button className="btn-primary dd-btn" onClick={() => void openBooksSaveSummary()} disabled={booksBusy || booksSummaryLoading || !booksPreviewRows.length}>{booksSummaryLoading ? 'Preparing...' : booksBusy ? 'Saving...' : 'Save Books Data'}</button>
+                  </div>
+
+                  <h4 className="dd-subtitle">Books Preview</h4>
+                  <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
+                    <input placeholder="Search any field" value={booksSearch} onChange={(e) => { setBooksSearch(e.target.value); setBooksPage(1); }} />
+                    <select value={booksSortBy} onChange={(e) => setBooksSortBy(e.target.value)}>
+                      <option value="invoice_no">Invoice No</option>
+                      <option value="party_name">Party Name</option>
+                      <option value="voucher_type">Voucher Type</option>
+                      <option value="accounting_date">Accounting Date</option>
+                    </select>
+                    <select value={booksSortDir} onChange={(e) => setBooksSortDir(e.target.value as 'asc' | 'desc')}>
+                      <option value="asc">Asc</option>
+                      <option value="desc">Desc</option>
+                    </select>
+                    <select value={String(booksPreviewPageSize)} onChange={(e) => { setBooksPreviewPageSize(Number(e.target.value)); setBooksPage(1); }}>
+                      <option value="10">10 / page</option>
+                      <option value="20">20 / page</option>
+                      <option value="50">50 / page</option>
+                    </select>
+                    <label className="portal-check" style={{ marginLeft: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={booksShowDecimals}
+                        onChange={(e) => {
+                          setShowAmountDecimals(e.target.checked);
+                          setBooksShowDecimals(e.target.checked);
+                        }}
+                      />
+                      Show decimals
+                    </label>
+                  </div>
 
               <div style={{ maxHeight: 320, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 10 }}>
-                <GridTable
-                  columns={['Row', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Taxable', 'GST', 'Other', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Errors']}
-                  rows={pagedBooks.map((row) => ({
-                    Row: row._row_no || '-',
-                    'Accounting Date': row.accounting_date || '-',
-                    'Voucher Type': row.voucher_type || '-',
-                    'Voucher No': row.voucher_no || '-',
-                    'Invoice Date': row.invoice_date || '-',
-                    'Invoice No': row.invoice_no || '-',
-                    'Party Name': row.party_name || '-',
-                    PAN: row.party_pan || '-',
-                    TAN: row.party_tan || '-',
-                    Taxable: fmt(Number(row.taxable_value || 0)),
-                    GST: fmt(Number(row.gst_amount || 0)),
-                    Other: fmt(Number(row.other || 0)),
-                    'Invoice Total': fmt(Number(row.total_invoice_amount || 0)),
-                    'TDS Payable': fmt(Number(row.tds_payable_amount || 0)),
-                    'TDS Receivable': fmt(Number(row.tds_receivable_amount || 0)),
-                    Errors: row._errors?.length ? row._errors.join('; ') : 'OK',
-                    __rowClass: row._errors?.length ? 'row-error' : ''
-                  }))}
-                />
+                <table className="dd-summary-table">
+                  <thead>
+                    <tr>
+                      {BOOKS_PREVIEW_COLUMNS.map((column) => (
+                        <th key={`preview-col-${column.key}`}>
+                          <button
+                            type="button"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'transparent', cursor: 'pointer', color: '#0f172a' }}
+                            onClick={(event) => openBooksFilterPopup(column.key, event.currentTarget)}
+                          >
+                            <span>{column.label}</span>
+                            {booksPreviewFilters[column.key]?.length ? <span className="dd-summary-chip">{booksPreviewFilters[column.key].length}</span> : null}
+                          </button>
+                        </th>
+                      ))}
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedBooks.map((row, index) => {
+                      const rowId = String(row._local_id || `books-preview-${index + 1}`);
+                      const isEditing = Boolean(booksRowEditing[rowId]) && !row._row_deleted;
+                      const draft = booksRowDrafts[rowId] || {};
+                      return (
+                        <tr key={rowId} className={`${row._errors?.length ? 'dd-summary-row-invalid' : ''} ${row._row_deleted ? 'row-error' : ''}`}>
+                          {BOOKS_PREVIEW_COLUMNS.map((column) => {
+                            const rawValue = column.key === '_errors'
+                              ? (Array.isArray(row._errors) ? row._errors.join(' | ') : '')
+                              : (isEditing ? (draft[column.key] ?? row[column.key]) : row[column.key]);
+                            if (column.key === '_row_no') return <td key={`${rowId}-${column.key}`}>{row._row_no || '-'}</td>;
+                            if (column.key === '_errors') return <td key={`${rowId}-${column.key}`}>{rawValue || 'OK'}</td>;
+                            if (isEditing && BOOKS_EDITABLE_FIELDS.includes(column.key)) {
+                              return (
+                                <td key={`${rowId}-${column.key}`}>
+                                  <input
+                                    value={String(rawValue ?? '')}
+                                    onChange={(e) => updateBooksDraftValue(rowId, column.key, e.target.value)}
+                                    style={{ width: '100%' }}
+                                  />
+                                </td>
+                              );
+                            }
+                            if (BOOKS_NUMERIC_FIELDS.has(column.key)) return <td key={`${rowId}-${column.key}`}>{fmt(Number(rawValue || 0))}</td>;
+                            return <td key={`${rowId}-${column.key}`}>{String(rawValue || '-')}</td>;
+                          })}
+                          <td>
+                            <div className="quick-row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                              {!row._row_deleted ? (
+                                isEditing ? (
+                                  <button className="btn-secondary dd-btn" onClick={() => commitBooksRowEdit(rowId)}>Done</button>
+                                ) : booksRowUndoSnapshots[rowId] ? (
+                                  <button className="btn-secondary dd-btn" onClick={() => undoBooksCommittedRowEdit(rowId)}>Undo</button>
+                                ) : (
+                                  <button className="btn-secondary dd-btn" onClick={() => startBooksRowEdit(rowId)}>Edit</button>
+                                )
+                              ) : (
+                                <span style={{ color: '#64748b' }}>Deleted</span>
+                              )}
+                              {isEditing ? <button className="btn-secondary dd-btn" onClick={() => cancelBooksRowEdit(rowId)}>Cancel</button> : null}
+                              <button className="btn-warning dd-btn" onClick={() => toggleBooksRowDelete(rowId)}>{row._row_deleted ? 'Undo Delete' : 'Delete'}</button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!pagedBooks.length ? (
+                      <tr>
+                        <td colSpan={BOOKS_PREVIEW_COLUMNS.length + 1} className="dd-summary-empty">No preview rows match current filters.</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
               </div>
 
               <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
@@ -2016,8 +2707,11 @@ export function DataDockUpload() {
                 <Badge label={`Total Amount: ${fmt(booksTotals.amount)}`} kind="ok" />
                 <Badge label={`Total TDS/TCS: ${fmt(booksTotals.tax)}`} kind="warn" />
                 <Badge label={`Total Deposited: ${fmt(booksTotals.deposited)}`} kind="ok" />
-                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.max(1, p - 1))}>Prev</button>
-                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => p + 1)}>Next</button>
+                <Badge label={`Deleted: ${booksDeletedCount}`} kind={booksDeletedCount ? 'warn' : 'info'} />
+                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.max(1, p - 1))} disabled={booksPreviewSafePage <= 1}>Prev</button>
+                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.min(booksPreviewTotalPages, p + 1))} disabled={booksPreviewSafePage >= booksPreviewTotalPages}>Next</button>
+                <Badge label={`Page ${booksPreviewSafePage}/${booksPreviewTotalPages}`} kind="info" />
+                <button className="btn-secondary dd-btn" onClick={exportBooksPreviewExcel}>Export Excel</button>
               </div>
 
               <h4 className="dd-subtitle">Saved Books Data</h4>
@@ -2031,6 +2725,17 @@ export function DataDockUpload() {
                 <button className="btn-secondary dd-btn" onClick={() => loadSavedBooksData()}>Apply Filters</button>
                 <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('csv')}>Export CSV</button>
                 <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('xlsx')}>Export Excel</button>
+                <label className="portal-check" style={{ marginLeft: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={booksShowDecimals}
+                    onChange={(e) => {
+                      setShowAmountDecimals(e.target.checked);
+                      setBooksShowDecimals(e.target.checked);
+                    }}
+                  />
+                  Show decimals
+                </label>
               </div>
 
               <div className="portal-badge-row">
@@ -2079,10 +2784,67 @@ export function DataDockUpload() {
                 <button className="btn-secondary dd-btn" onClick={() => updateSavedBooksRow()}>Edit Row</button>
                 <button className="btn-warning dd-btn" onClick={() => booksEditId && deleteSavedBooksRow(booksEditId)}>Delete Row</button>
               </div>
+                </>
+              )}
             </>
           ) : null}
         </section>
       </Card>
+      ) : null}
+
+      {booksWorkspaceMode === 'compact' && booksFilterPopup.open ? (
+        <div className="dd-modal-backdrop" onClick={closeBooksFilterPopup}>
+          <div
+            className="dd-modal-card"
+            style={{ width: 360, maxHeight: 'calc(100vh - 40px)', position: 'absolute', top: booksFilterPopup.top, left: booksFilterPopup.left }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="dd-modal-header">
+              <h4>{BOOKS_PREVIEW_COLUMNS.find((column) => column.key === booksFilterPopup.column)?.label || 'Filter'}</h4>
+              <p>Select values to keep in preview grid.</p>
+            </div>
+            <div className="dd-modal-body">
+              <input
+                value={booksFilterPopupSearch}
+                onChange={(e) => setBooksFilterPopupSearch(e.target.value)}
+                placeholder="Search values"
+              />
+              <div style={{ maxHeight: 240, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 8, marginTop: 8 }}>
+                <label className="portal-check">
+                  <input
+                    type="checkbox"
+                    checked={booksFilterPopupOptions.length > 0 && booksFilterPopupOptions.every((value) => booksFilterPopupSelection.includes(value))}
+                    onChange={(e) => {
+                      if (e.target.checked) setBooksFilterPopupSelection(Array.from(new Set([...(booksFilterPopupSelection || []), ...booksFilterPopupOptions])));
+                      else setBooksFilterPopupSelection((prev) => prev.filter((value) => !booksFilterPopupOptions.includes(value)));
+                    }}
+                  />
+                  Select all
+                </label>
+                {booksFilterPopupOptions.map((value) => (
+                  <label key={`books-filter-${booksFilterPopup.column}-${value}`} className="portal-check" style={{ display: 'flex' }}>
+                    <input
+                      type="checkbox"
+                      checked={booksFilterPopupSelection.includes(value)}
+                      onChange={(e) => setBooksFilterPopupSelection((prev) => (
+                        e.target.checked
+                          ? Array.from(new Set([...prev, value]))
+                          : prev.filter((entry) => entry !== value)
+                      ))}
+                    />
+                    {value || '(Blank)'}
+                  </label>
+                ))}
+                {!booksFilterPopupOptions.length ? <p className="dd-summary-empty" style={{ padding: 6 }}>No values found.</p> : null}
+              </div>
+            </div>
+            <div className="dd-modal-actions">
+              <button className="btn-secondary" onClick={() => clearBooksFilterSelection(booksFilterPopup.column)}>Clear</button>
+              <button className="btn-secondary" onClick={closeBooksFilterPopup}>Cancel</button>
+              <button className="btn-primary" onClick={applyBooksFilterSelection}>Apply</button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {save26asPopupOpen ? (
@@ -2095,8 +2857,8 @@ export function DataDockUpload() {
             <div className="dd-modal-body">
               <div className="portal-badge-row">
                 <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
-                <Badge label={`FY: ${financialYear}`} kind="ok" />
-                <Badge label={`AY: ${assessmentYear}`} kind="ok" />
+                <Badge label={`FY: ${saveFinancialYear}`} kind="ok" />
+                <Badge label={`AY: ${saveAssessmentYear}`} kind="ok" />
                 <Badge label={`Rows: ${save26asSummaryCounts.total}`} kind="warn" />
                 <Badge label={`Batch: ${importBatchId || '-'}`} kind="warn" />
               </div>
@@ -2232,10 +2994,11 @@ export function DataDockUpload() {
                 <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
                 <Badge label={`FY: ${financialYear}`} kind="ok" />
                 <Badge label={`AY: ${assessmentYear}`} kind="ok" />
-                <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
                 <Badge label={`Rows: ${saveBooksSummaryCounts.total}`} kind="warn" />
                 <Badge label={`Valid: ${saveBooksSummaryCounts.valid}`} kind="ok" />
                 <Badge label={`Invalid: ${saveBooksSummaryCounts.invalid}`} kind={saveBooksSummaryCounts.invalid ? 'risk' : 'ok'} />
+                <Badge label={`Selected: ${saveBooksSummaryCounts.selected}`} kind="info" />
+                <Badge label={`Selected Saveable: ${saveBooksSummaryCounts.selectedSaveable}`} kind="ok" />
               </div>
 
               <div className="dd-summary-stat-grid">
@@ -2252,20 +3015,34 @@ export function DataDockUpload() {
                   <strong>{fmtNumber(saveBooksSummaryCounts.invalid)}</strong>
                 </div>
                 <div className="dd-summary-stat-card">
-                  <p>Draft IDs</p>
-                  <strong>{fmtNumber(booksDraftIds.length)}</strong>
+                  <p>Selected Rows</p>
+                  <strong>{fmtNumber(saveBooksSummaryCounts.selected)}</strong>
                 </div>
               </div>
-              {saveBooksSummaryCounts.invalid > 0 ? (
-                <p className="dd-summary-note">Resolve invalid rows before confirming save.</p>
-              ) : null}
+              <div className="portal-badge-row">
+                <Badge label={`New: ${saveBooksSummaryCounts.categories.new}`} kind="ok" />
+                <Badge label={`Modified: ${saveBooksSummaryCounts.categories.modified}`} kind="warn" />
+                <Badge label={`Deleted: ${saveBooksSummaryCounts.categories.deleted}`} kind="risk" />
+                <Badge label={`Duplicate: ${saveBooksSummaryCounts.categories.duplicate}`} kind="info" />
+                <Badge label={`Saveable: ${saveBooksSummaryCounts.saveable}`} kind="ok" />
+              </div>
 
               <div className="dd-summary-toolbar">
+                <button className="btn-secondary" onClick={() => applyBooksSummaryGlobalSelection(true)}>Select All Saveable</button>
+                <button className="btn-secondary" onClick={() => applyBooksSummaryGlobalSelection(false)}>Clear Selection</button>
                 <input
                   value={saveBooksSummarySearch}
                   onChange={(e) => { setSaveBooksSummarySearch(e.target.value); setSaveBooksSummaryPage(1); }}
                   placeholder="Search in save summary"
                 />
+                <select value={saveBooksSummaryCategoryFilter} onChange={(e) => { setSaveBooksSummaryCategoryFilter(e.target.value as 'all' | BooksSaveSummaryCategory); setSaveBooksSummaryPage(1); }}>
+                  <option value="all">All Categories</option>
+                  <option value="new">New</option>
+                  <option value="modified">Modified</option>
+                  <option value="deleted">Deleted</option>
+                  <option value="duplicate">Duplicate</option>
+                  <option value="invalid">Invalid</option>
+                </select>
                 <select value={saveBooksSummaryStatusFilter} onChange={(e) => { setSaveBooksSummaryStatusFilter(e.target.value as 'all' | 'valid' | 'invalid'); setSaveBooksSummaryPage(1); }}>
                   <option value="all">All Status</option>
                   <option value="valid">Valid</option>
@@ -2273,6 +3050,7 @@ export function DataDockUpload() {
                 </select>
                 <select value={saveBooksSummarySortBy} onChange={(e) => setSaveBooksSummarySortBy(e.target.value as SaveBooksSummarySortBy)}>
                   <option value="row">Sort: Row</option>
+                  <option value="category">Sort: Category</option>
                   <option value="status">Sort: Status</option>
                   <option value="accounting_date">Sort: Accounting Date</option>
                   <option value="voucher_type">Sort: Voucher Type</option>
@@ -2287,6 +3065,10 @@ export function DataDockUpload() {
                   <option value="asc">Asc</option>
                   <option value="desc">Desc</option>
                 </select>
+                <select value={booksSummaryDuplicateMode} onChange={(e) => setBooksSummaryDuplicateMode(e.target.value as 'overwrite' | 'append')}>
+                  <option value="overwrite">Duplicates: Overwrite</option>
+                  <option value="append">Duplicates: Append</option>
+                </select>
                 <span className="dd-summary-chip">Filtered Rows: {saveBooksFilteredRows.length}</span>
               </div>
 
@@ -2294,38 +3076,96 @@ export function DataDockUpload() {
                 <table className="dd-summary-table">
                   <thead>
                     <tr>
+                      <th>Select</th>
                       <th>Row</th>
+                      <th>Category</th>
                       <th>Status</th>
                       <th>Accounting Date</th>
                       <th>Voucher Type</th>
+                      <th>Voucher No</th>
+                      <th>Invoice Date</th>
                       <th>Invoice No</th>
                       <th>Party Name</th>
                       <th>PAN</th>
+                      <th>TAN</th>
                       <th>Invoice Total</th>
                       <th>TDS Payable</th>
                       <th>TDS Receivable</th>
-                      <th>Errors</th>
+                      <th>Changes / Errors</th>
                     </tr>
                   </thead>
                   <tbody>
                     {saveBooksSummaryPageRows.map((row) => (
-                      <tr key={`books-summary-${row.row_no}-${row.invoice_no}-${row.party_pan}`} className={row.status === 'Invalid' ? 'dd-summary-row-invalid' : ''}>
+                      <tr key={`books-summary-${row.local_id}`} className={row.status === 'Invalid' ? 'dd-summary-row-invalid' : ''}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={row.selected}
+                            disabled={!row.saveable}
+                            onChange={(e) => toggleBooksSummarySelection(row.local_id, e.target.checked)}
+                          />
+                        </td>
                         <td>{row.row_no}</td>
-                        <td>{row.status}</td>
+                        <td>{saveCategoryLabel(row.category)}</td>
+                        <td>
+                          {row.row_status || row.status}
+                          <div style={{ fontSize: 11, color: '#64748b' }}>{row.status}</div>
+                        </td>
                         <td>{row.accounting_date || '-'}</td>
                         <td>{row.voucher_type || '-'}</td>
+                        <td>{row.voucher_no || '-'}</td>
+                        <td>{row.invoice_date || '-'}</td>
                         <td>{row.invoice_no || '-'}</td>
                         <td>{row.party_name || '-'}</td>
                         <td>{row.party_pan || '-'}</td>
+                        <td>{row.party_tan || '-'}</td>
                         <td>{fmt(row.total_invoice_amount)}</td>
                         <td>{fmt(row.tds_payable_amount)}</td>
                         <td>{fmt(row.tds_receivable_amount)}</td>
-                        <td>{row.error_text || 'OK'}</td>
+                        <td>
+                          {row.category === 'modified' && row.changed_fields.length ? (
+                            <div style={{ maxHeight: 180, overflow: 'auto', border: '1px solid #fde68a', background: '#fffbeb', borderRadius: 6 }}>
+                              <table style={{ minWidth: 360, fontSize: 11 }}>
+                                <thead>
+                                  <tr style={{ textAlign: 'left', color: '#92400e' }}>
+                                    <th style={{ padding: '4px 6px' }}>Field</th>
+                                    <th style={{ padding: '4px 6px' }}>Old Value</th>
+                                    <th style={{ padding: '4px 6px' }}>New Value</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {row.changed_fields.map((field) => {
+                                    const oldValue = row.existing_data?.[field];
+                                    const newValue = row.new_data?.[field];
+                                    const oldText = BOOKS_NUMERIC_FIELDS.has(field) ? fmt(Number(oldValue || 0)) : String(oldValue || '-');
+                                    const newText = BOOKS_NUMERIC_FIELDS.has(field) ? fmt(Number(newValue || 0)) : String(newValue || '-');
+                                    return (
+                                      <tr key={`${row.local_id}-${field}`} style={{ borderTop: '1px solid #fde68a' }}>
+                                        <td style={{ padding: '4px 6px', fontWeight: 600 }}>{booksSummaryFieldLabel(field)}</td>
+                                        <td style={{ padding: '4px 6px', color: '#b91c1c' }}>{oldText}</td>
+                                        <td style={{ padding: '4px 6px', color: '#065f46', fontWeight: 600 }}>{newText}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : row.category === 'deleted' ? (
+                            <span style={{ color: '#b91c1c' }}>Marked for deletion from saved records.</span>
+                          ) : row.category === 'duplicate' ? (
+                            <span style={{ color: '#6d28d9' }}>Duplicate row with no field changes.</span>
+                          ) : row.category === 'invalid' ? (
+                            <span style={{ color: '#b91c1c' }}>{row.error_text || 'Validation failed.'}</span>
+                          ) : (
+                            <span style={{ color: '#475569' }}>Ready to save.</span>
+                          )}
+                          {!row.saveable ? <div style={{ marginTop: 4, fontSize: 11, color: '#64748b' }}>Not saveable</div> : null}
+                        </td>
                       </tr>
                     ))}
                     {!saveBooksSummaryPageRows.length ? (
                       <tr>
-                        <td colSpan={11} className="dd-summary-empty">No rows match current filters.</td>
+                        <td colSpan={16} className="dd-summary-empty">No rows match current filters.</td>
                       </tr>
                     ) : null}
                   </tbody>
@@ -2348,7 +3188,7 @@ export function DataDockUpload() {
             <div className="dd-modal-actions">
               <button className="btn-secondary" onClick={exportBooksSaveSummaryExcel} disabled={!saveBooksFilteredRows.length}>Export Excel</button>
               <button className="btn-secondary" onClick={() => setSaveBooksPopupOpen(false)} disabled={booksBusy}>Cancel</button>
-              <button className="btn-primary" onClick={performSaveBooksData} disabled={booksBusy || !booksDraftIds.length || saveBooksSummaryCounts.invalid > 0}>{booksBusy ? 'Saving...' : 'Confirm Save'}</button>
+              <button className="btn-primary" onClick={performSaveBooksData} disabled={booksBusy || saveBooksSummaryCounts.selected === 0}>{booksBusy ? 'Saving...' : 'Confirm Save'}</button>
             </div>
           </div>
         </div>
@@ -2451,6 +3291,8 @@ export function MatchEngine() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedMatchId, setSelectedMatchId] = useState('');
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoProfile, setDemoProfile] = useState<'showcase' | 'high_match' | 'high_variance'>('showcase');
   const yearOptions = useMemo(() => {
     const byScope = new Map<string, ClientYear>();
     years.forEach((year) => {
@@ -2474,9 +3316,16 @@ export function MatchEngine() {
       return;
     }
     if (!yearOptions.some((year) => year.id === clientYearId)) {
-      setClientYearId(yearOptions[0].id);
+      const preferred = resolvePreferredClientYear(yearOptions);
+      setClientYearId(preferred?.id || yearOptions[0].id);
     }
   }, [yearOptions, clientYearId]);
+
+  const selectedYear = useMemo(() => years.find((row) => row.id === clientYearId) || null, [years, clientYearId]);
+
+  useEffect(() => {
+    if (selectedYear) rememberActiveClientYear(selectedYear);
+  }, [selectedYear?.id]);
 
   async function loadRuns() {
     if (!clientYearId) return;
@@ -2508,11 +3357,12 @@ export function MatchEngine() {
   useEffect(() => { if (selectedRunId) loadRunData(selectedRunId).catch(() => undefined); }, [selectedRunId]);
 
   async function run() {
-    const y = years.find((row) => row.id === clientYearId);
+    const y = selectedYear || years.find((row) => row.id === clientYearId);
     if (!y) {
       setStateMsg('No client year available.');
       return;
     }
+    rememberActiveClientYear(y);
     setBusy(true);
     try {
       const r = await apiPost<any>('/reconciliation/run', {
@@ -2531,6 +3381,67 @@ export function MatchEngine() {
       setBusy(false);
     }
   }
+
+  async function generateDemoDataset() {
+    const y = selectedYear || years.find((row) => row.id === clientYearId);
+    const entity = getEntityContext();
+    if (!y) {
+      setStateMsg('Select a financial year before generating demo data.');
+      return;
+    }
+    rememberActiveClientYear(y);
+    setDemoBusy(true);
+    try {
+      const payload = await apiPost<any>('/demo/books/generate', {
+        clientId: y.clientId,
+        clientYearId: y.id,
+        financial_year: y.financialYear,
+        assessment_year: y.assessmentYear,
+        entity_id: entity.id ? String(entity.id) : undefined,
+        entity_name: entity.name || undefined,
+        preset,
+        demo_profile: demoProfile,
+        overwrite: true,
+        auto_run_reconciliation: true
+      });
+      await loadRuns();
+      if (payload?.reconciliationRun?.id) {
+        setSelectedRunId(payload.reconciliationRun.id);
+        await loadRunData(payload.reconciliationRun.id);
+      }
+      const scenarioText = Object.entries(payload?.scenarioCounts || {})
+        .map(([name, count]) => `${name}: ${count}`)
+        .join(', ');
+      setStateMsg(
+        `Demo books dataset generated (${payload?.demoProfile || demoProfile}) for FY ${y.financialYear}. Created ${payload?.createdBooksRows || 0} rows from ${payload?.source26Rows || 0} 26AS rows.` +
+        (scenarioText ? ` Scenario coverage -> ${scenarioText}.` : '')
+      );
+    } catch (error) {
+      setStateMsg(toErrorMessage(error));
+    } finally {
+      setDemoBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    function onQuickRun() {
+      void run();
+    }
+    function onGenerateDemo() {
+      void generateDemoDataset();
+    }
+    function onQuickExport() {
+      setStateMsg('Open Report Studio to export reports for this run.');
+    }
+    window.addEventListener('taxlens-quick-run', onQuickRun);
+    window.addEventListener('taxlens-generate-demo', onGenerateDemo);
+    window.addEventListener('taxlens-quick-export', onQuickExport);
+    return () => {
+      window.removeEventListener('taxlens-quick-run', onQuickRun);
+      window.removeEventListener('taxlens-generate-demo', onGenerateDemo);
+      window.removeEventListener('taxlens-quick-export', onQuickExport);
+    };
+  }, [clientYearId, selectedYear?.id, preset, demoProfile, years.length]);
 
   async function confirmMatch(id: string) {
     await apiPatch(`/reconciliation/match/${id}/confirm`, {});
@@ -2556,7 +3467,11 @@ export function MatchEngine() {
     <div className="panel">
       <Card title="Match Engine Controls">
         <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <select value={clientYearId} onChange={(e) => setClientYearId(e.target.value)}>
+          <select value={clientYearId} onChange={(e) => {
+            setClientYearId(e.target.value);
+            const chosen = yearOptions.find((year) => year.id === e.target.value) || null;
+            if (chosen) rememberActiveClientYear(chosen);
+          }}>
             {yearOptions.map((y) => <option key={y.id} value={y.id}>{`${y.financialYear} / ${y.assessmentYear}`}</option>)}
           </select>
           <select value={preset} onChange={(e) => setPreset(e.target.value as any)}>
@@ -2564,7 +3479,13 @@ export function MatchEngine() {
             <option value="Balanced">Balanced</option>
             <option value="Flexible">Flexible</option>
           </select>
+          <select value={demoProfile} onChange={(e) => setDemoProfile(e.target.value as any)}>
+            <option value="showcase">Demo Profile: Showcase</option>
+            <option value="high_match">Demo Profile: High Match</option>
+            <option value="high_variance">Demo Profile: High Variance</option>
+          </select>
           <button onClick={() => void run()} disabled={busy}>{busy ? 'Running...' : 'Run Reconciliation'}</button>
+          <button onClick={() => void generateDemoDataset()} disabled={demoBusy}>{demoBusy ? 'Generating...' : 'Generate Demo Dataset + Run'}</button>
           <select value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)}>
             <option value="">Select Run</option>
             {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status} | ${new Date(run.createdAt).toLocaleString()}`}</option>)}
@@ -2662,8 +3583,9 @@ export function GapFinderList() {
   const pageSize = 12;
 
   async function loadRuns() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
     if (!y) return;
+    rememberActiveClientYear(y);
     const payload = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
     setRuns(payload);
     if (!runId && payload[0]) setRunId(payload[0].id);
@@ -2857,8 +3779,9 @@ export function TaxImpact() {
   const [stateMsg, setStateMsg] = useState('');
 
   async function loadRuns() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
     if (!y) return;
+    rememberActiveClientYear(y);
     const payload = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
     setRuns(payload);
     if (!runId && payload[0]) setRunId(payload[0].id);
@@ -3188,8 +4111,10 @@ export function ReportStudio() {
     setSections(s);
     if (!selectedSections.length) setSelectedSections(s);
     setReports(r);
-    if (years[0]) {
-      const runList = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(years[0].clientId)}&clientYearId=${encodeURIComponent(years[0].id)}`);
+    const preferredYear = resolvePreferredClientYear(years);
+    if (preferredYear) {
+      rememberActiveClientYear(preferredYear);
+      const runList = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(preferredYear.clientId)}&clientYearId=${encodeURIComponent(preferredYear.id)}`);
       setRuns(runList);
       if (!selectedRunId && runList[0]) setSelectedRunId(runList[0].id);
     }
@@ -3337,8 +4262,9 @@ export function ReviewFlow() {
   const [stateMsg, setStateMsg] = useState('');
 
   async function load() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
     if (!y) return;
+    rememberActiveClientYear(y);
     const runList = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
     setRuns(runList);
     const current = runId || runList[0]?.id || '';
@@ -3454,7 +4380,8 @@ export function ControlPanelSettings() {
   const [auditFilterUser, setAuditFilterUser] = useState('');
 
   async function load() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
+    if (y) rememberActiveClientYear(y);
     const query = y ? `?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}` : '';
     const [s, u, r, a, n] = await Promise.all([
       apiGet<any>('/control-panel/settings'),
@@ -3500,8 +4427,9 @@ export function ControlPanelSettings() {
   }
 
   async function saveRules() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
     if (!y || !rules) return;
+    rememberActiveClientYear(y);
     try {
       await apiPost('/control-panel/rules', {
         clientId: y.clientId,
@@ -3516,8 +4444,9 @@ export function ControlPanelSettings() {
   }
 
   async function saveMapping() {
-    const y = years[0];
+    const y = resolvePreferredClientYear(years);
     if (!y || !mapping) return;
+    rememberActiveClientYear(y);
     try {
       await apiPost('/control-panel/mapping', {
         clientId: y.clientId,

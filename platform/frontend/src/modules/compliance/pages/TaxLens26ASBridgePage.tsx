@@ -9,10 +9,12 @@ type Company = {
   id: number;
   display_name: string;
   tally_company_name: string;
+  pan?: string | null;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
+const SELECTED_COMPANY_PAN_KEY = "selected_company_pan";
 const TAXLENS_ENTITY_CHANGED_EVENT = "taxlens-entity-changed";
 const TAXLENS_26AS_API_BASE =
   ((import.meta as any).env?.VITE_26AS_API_BASE_URL as string | undefined)?.trim() || "/api/compliance_26as";
@@ -51,11 +53,13 @@ export default function TaxLens26ASBridgePage() {
   useEffect(() => {
     let mounted = true;
 
-    function publishEntityContext(id: number | null, name: string | null) {
-      (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id, name };
+    function publishEntityContext(id: number | null, name: string | null, pan: string | null) {
+      (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id, name, pan };
       if (name) localStorage.setItem(SELECTED_COMPANY_NAME_KEY, name);
       else localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
-      window.dispatchEvent(new CustomEvent(TAXLENS_ENTITY_CHANGED_EVENT, { detail: { id, name } }));
+      if (pan) localStorage.setItem(SELECTED_COMPANY_PAN_KEY, pan);
+      else localStorage.removeItem(SELECTED_COMPANY_PAN_KEY);
+      window.dispatchEvent(new CustomEvent(TAXLENS_ENTITY_CHANGED_EVENT, { detail: { id, name, pan } }));
     }
 
     async function syncEntityContext() {
@@ -63,7 +67,7 @@ export default function TaxLens26ASBridgePage() {
       setEntityId(selectedId);
       if (!selectedId) {
         setEntityName("No Entity Selected");
-        publishEntityContext(null, null);
+        publishEntityContext(null, null, null);
         return;
       }
 
@@ -72,13 +76,14 @@ export default function TaxLens26ASBridgePage() {
         if (!mounted) return;
         const company = (response.data || []).find((item) => item.id === selectedId);
         const nextName = company?.display_name || company?.tally_company_name || `Entity #${selectedId}`;
+        const nextPan = company?.pan ? String(company.pan).trim().toUpperCase() : null;
         setEntityName(nextName);
-        publishEntityContext(selectedId, nextName);
+        publishEntityContext(selectedId, nextName, nextPan);
       } catch {
         if (!mounted) return;
         const fallbackName = `Entity #${selectedId}`;
         setEntityName(fallbackName);
-        publishEntityContext(selectedId, fallbackName);
+        publishEntityContext(selectedId, fallbackName, null);
       }
     }
 

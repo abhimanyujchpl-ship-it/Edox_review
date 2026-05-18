@@ -604,6 +604,10 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_lower_no_deduction_entity_pan_fy_cert ON lower_no_deduction (entity_id, pan, financial_year, certificate_number)",
         "CREATE INDEX IF NOT EXISTS ix_lower_no_deduction_entity_pan_fy ON lower_no_deduction (entity_id, pan, financial_year)",
+        # Performance indexes for TDS ingestion saved-data load paths.
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_record_key_not_deleted ON compliance_tds_records (company_id, record_type, record_key) WHERE status <> 'deleted'",
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_updated_not_deleted ON compliance_tds_records (company_id, record_type, updated_at DESC, id DESC) WHERE status <> 'deleted'",
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_id_updated ON compliance_tds_records (company_id, record_type, id DESC, updated_at DESC)",
     ]
     try:
         with engine.connect() as conn:

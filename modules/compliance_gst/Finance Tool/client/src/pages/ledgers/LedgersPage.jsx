@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Box,
   Paper,
@@ -109,7 +109,7 @@ const LedgersPage = () => {
     try {
       const response = await axios.get(
         `${API_BASE}/api/ledgers/${type}/${currentClient.id}/${selectedFinancialYear.id}`,
-        { withCredentials: true }
+        { withCredentials: true, params: { compact: true } }
       );
       
       if (type === 'credit') {
@@ -332,8 +332,12 @@ const LedgersPage = () => {
         if (!acc[period]) {
           acc[period] = { period, credit: 0, debit: 0 };
         }
-        acc[period].credit += parseFloat(item.credit_total || 0);
-        acc[period].debit += parseFloat(item.debit_total || 0);
+        const amount = parseFloat(item.credit_total || 0);
+        if (item.transaction_type === 'Debit') {
+          acc[period].debit += amount;
+        } else {
+          acc[period].credit += amount;
+        }
         return acc;
       }, {});
       
@@ -672,7 +676,18 @@ const LedgersPage = () => {
     return { title: '', rows: [], columns: [] };
   };
 
-  const tableData = getTableData();
+  const tableData = useMemo(
+    () => getTableData(),
+    [activeTab, creditLedger.data, cashLedger.data, liabilityLedger.data]
+  );
+  const strategicChartData = useMemo(
+    () => prepareChartData(),
+    [activeTab, creditLedger.data, cashLedger.data, liabilityLedger.data]
+  );
+  const taxBreakdownData = useMemo(
+    () => prepareTaxBreakdown(),
+    [activeTab, creditLedger.summary, cashLedger.summary, liabilityLedger.summary]
+  );
 
   if (!currentClient || !selectedFinancialYear) {
     return (
@@ -815,7 +830,7 @@ const LedgersPage = () => {
                   </Typography>
                   <ResponsiveContainer width="100%" height={300}>
                     {activeTab === 2 ? (
-                      <BarChart data={prepareChartData()}>
+                      <BarChart data={strategicChartData}>
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="period" />
                         <YAxis />
@@ -826,7 +841,7 @@ const LedgersPage = () => {
                         <Bar dataKey="difference" fill="#ff7c7c" name="Difference" />
                       </BarChart>
                     ) : (
-                      <LineChart data={prepareChartData()}>
+                      <LineChart data={strategicChartData}>
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="period" />
                         <YAxis />
@@ -856,7 +871,7 @@ const LedgersPage = () => {
                   <ResponsiveContainer width="100%" height={300}>
                     <PieChart>
                       <Pie
-                        data={prepareTaxBreakdown()}
+                        data={taxBreakdownData}
                         cx="50%"
                         cy="50%"
                         labelLine={false}
@@ -865,7 +880,7 @@ const LedgersPage = () => {
                         fill="#8884d8"
                         dataKey="value"
                       >
-                        {prepareTaxBreakdown().map((entry, index) => (
+                        {taxBreakdownData.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                         ))}
                       </Pie>

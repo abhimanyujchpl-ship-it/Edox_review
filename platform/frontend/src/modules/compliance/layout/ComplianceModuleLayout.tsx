@@ -33,6 +33,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/compliance/tds/landing", label: "TDS Overview", icon: LayoutGrid },
       { to: "/module/compliance/tds/masters", label: "Master", icon: BookOpen },
       { to: "/module/compliance/tds/ingestion", label: "Data Ingestion", icon: BookOpen },
+      { to: "/module/compliance/tds/accounted", label: "TDS Accounted", icon: BookOpen },
       { to: "/module/compliance/tds/computation", label: "Computation Engine", icon: Calculator },
       { to: "/module/compliance/tds/section-mapping", label: "Section Mapping", icon: Gavel },
       { to: "/module/compliance/tds/reconciliation", label: "Reconciliation Center", icon: BookCheck },
@@ -44,6 +45,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/compliance/tds/adjustments", label: "Adjustments & Corrections", icon: Calculator },
       { to: "/module/compliance/tds/system-controls", label: "Validation & Controls", icon: Settings2 },
       { to: "/module/compliance/tds/filing", label: "TDS Filing", icon: FileText },
+      { to: "/module/compliance/tds/3cd-reporting", label: "3CD Reporting", icon: FileText },
     ],
   },
   {

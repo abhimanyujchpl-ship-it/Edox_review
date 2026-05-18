@@ -3474,7 +3474,7 @@ function BooksImportWizardModal({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => fileInputRef.current?.click()}
-                    className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
+                    className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700"
                   >
                     {selectedFile ? `Selected: ${selectedFile.name}` : "Select File"}
                   </button>

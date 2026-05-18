@@ -8,6 +8,8 @@ const fs = require('fs').promises;
 const XLSX = require('xlsx');
 const { Readable } = require('stream');
 
+const isCompactResponse = (req) => String(req.query.compact || '').toLowerCase() === 'true';
+
 // File upload configuration
 const upload = multer({ dest: 'uploads/' });
 
@@ -23,9 +25,17 @@ ensureLedgersSchema().catch(console.error);
 router.get('/credit/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const selectColumns = isCompactResponse(req)
+      ? `
+          id, sr_no, date, reference_no, tax_period, description, transaction_type,
+          credit_igst, credit_cgst, credit_sgst, credit_cess, credit_total,
+          balance_igst, balance_cgst, balance_sgst, balance_cess, balance_total,
+          is_frozen
+        `
+      : '*';
     
     const result = await pool.query(
-      `SELECT * FROM credit_ledger 
+      `SELECT ${selectColumns} FROM credit_ledger 
        WHERE client_id = $1 AND financial_year_id = $2
        ORDER BY date ASC, sr_no ASC`,
       [clientId, financialYearId]
@@ -350,9 +360,21 @@ router.put('/credit/update/:id', async (req, res) => {
 router.get('/cash/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const selectColumns = isCompactResponse(req)
+      ? `
+          id, sr_no, date_of_deposit, reference_no, tax_period, description, transaction_type,
+          igst_total_debit, cgst_total_debit, sgst_total_debit, cess_total_debit,
+          igst_total_debit AS igst_total_deposit,
+          cgst_total_debit AS cgst_total_deposit,
+          sgst_total_debit AS sgst_total_deposit,
+          cess_total_debit AS cess_total_deposit,
+          igst_total_balance, cgst_total_balance, sgst_total_balance, cess_total_balance,
+          is_frozen
+        `
+      : '*';
     
     const result = await pool.query(
-      `SELECT * FROM cash_ledger 
+      `SELECT ${selectColumns} FROM cash_ledger 
        WHERE client_id = $1 AND financial_year_id = $2
        ORDER BY date_of_deposit ASC, sr_no ASC`,
       [clientId, financialYearId]
@@ -729,9 +751,20 @@ router.put('/cash/update/:id', async (req, res) => {
 router.get('/liability/:clientId/:financialYearId', async (req, res) => {
   try {
     const { clientId, financialYearId } = req.params;
+    const selectColumns = isCompactResponse(req)
+      ? `
+          id, tax_period,
+          gstr3b_igst, gstr3b_cgst, gstr3b_sgst, gstr3b_cess,
+          gstr2b_igst, gstr2b_cgst, gstr2b_sgst, gstr2b_cess,
+          diff_igst, diff_cgst, diff_sgst, diff_cess,
+          cumulative_igst, cumulative_cgst, cumulative_sgst, cumulative_cess,
+          percent_igst, percent_cgst, percent_sgst, percent_cess,
+          is_frozen
+        `
+      : '*';
     
     const result = await pool.query(
-      `SELECT * FROM liability_ledger 
+      `SELECT ${selectColumns} FROM liability_ledger 
        WHERE client_id = $1 AND financial_year_id = $2
        ORDER BY tax_period ASC`,
       [clientId, financialYearId]

@@ -20,11 +20,12 @@ export function App() {
   const [current, setCurrent] = useState('Match Engine');
   const [showAmountDecimals, setShowAmountDecimals] = useState(getShowAmountDecimals());
   const Screen = useMemo(() => screenRegistry[current], [current]);
+  const screenTheme = current.includes('Data Dock') ? 'screen-data-dock' : 'screen-vibrant';
 
   useEffect(() => onAmountDecimalPreferenceChange(setShowAmountDecimals), []);
 
   return (
-    <div className="shell" data-show-decimals={showAmountDecimals ? '1' : '0'}>
+    <div className={`shell ${screenTheme}`} data-screen={current} data-show-decimals={showAmountDecimals ? '1' : '0'}>
       <aside className="sidebar">
         <h1>TaxLens 26AS</h1>
         <p>Simple 26AS Reconciliation</p>
@@ -39,9 +40,16 @@ export function App() {
       </aside>
       <main className="main main-container">
         <div className="hero">
-          <h2>{current}</h2>
+          <div className="hero-header-row">
+            <h2>{current}</h2>
+            <span className="screen-pill">Compliance Workspace</span>
+          </div>
           <Card title="Quick Actions">
-            <div className="quick-row"><button>Run Match</button><button>Export Report</button></div>
+            <div className="quick-row">
+              <button onClick={() => window.dispatchEvent(new CustomEvent('taxlens-quick-run'))}>Run Match</button>
+              <button onClick={() => window.dispatchEvent(new CustomEvent('taxlens-generate-demo'))}>Generate Demo Dataset</button>
+              <button onClick={() => window.dispatchEvent(new CustomEvent('taxlens-quick-export'))}>Export Report</button>
+            </div>
           </Card>
         </div>
         <Screen />

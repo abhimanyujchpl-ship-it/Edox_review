@@ -30,12 +30,20 @@ export function PageCard({
   actions,
   children,
   showAmountToggle = true,
+  unstyled = false,
+  className = "",
+  headerClassName = "",
+  contentClassName = "",
 }: {
   title: string;
   subtitle: string;
   actions?: ReactNode;
   children: ReactNode;
   showAmountToggle?: boolean;
+  unstyled?: boolean;
+  className?: string;
+  headerClassName?: string;
+  contentClassName?: string;
 }) {
   const [showDecimals, setShowDecimalsLocal] = useState(getShowAmountDecimals());
 
@@ -44,10 +52,19 @@ export function PageCard({
   const onToggleAmountView = (show: boolean) => {
     setShowAmountDecimals(show);
   };
+  const sectionClasses = unstyled
+    ? className
+    : `rounded-2xl border border-slate-200 bg-white shadow-sm ${className}`.trim();
+  const headerClasses = unstyled
+    ? headerClassName
+    : `border-b border-slate-100 p-4 ${headerClassName}`.trim();
+  const contentClasses = unstyled
+    ? contentClassName
+    : `p-4 ${contentClassName}`.trim();
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-100 p-4">
+    <section className={sectionClasses}>
+      <div className={headerClasses}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
@@ -56,7 +73,7 @@ export function PageCard({
           <div>{actions}</div>
         </div>
       </div>
-      <div className="p-4">
+      <div className={contentClasses}>
         {showAmountToggle ? (
           <div className="mb-3 flex justify-end">
             <AmountViewToggle showDecimals={showDecimals} onToggle={onToggleAmountView} />

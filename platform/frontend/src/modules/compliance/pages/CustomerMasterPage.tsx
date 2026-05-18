@@ -524,9 +524,6 @@ function MasterRegistryPage({
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Compliance Master</p>
               <h1 className="mt-1 text-xl font-bold text-slate-900">{title}</h1>
               <p className="mt-1 text-sm text-slate-600">{subtitle}</p>
-              <p className="mt-2 text-xs text-amber-700">
-                This module is separate from the TDS submodule Master.
-              </p>
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -1480,8 +1477,6 @@ export function CustomerMasterPage() {
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Compliance Master</p>
               <h1 className="mt-1 text-xl font-bold text-slate-900">Customer Master</h1>
-              <p className="mt-1 text-sm text-slate-600">Deductee-style staging, validation, upload, and save controls for Customer setup.</p>
-              <p className="mt-2 text-xs text-amber-700">This module is separate from the TDS submodule Master.</p>
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">

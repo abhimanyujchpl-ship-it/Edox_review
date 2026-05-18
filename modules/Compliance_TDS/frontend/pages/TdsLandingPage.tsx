@@ -8,9 +8,9 @@ export default function TdsLandingPage() {
   const { loading, error, data } = useAsyncData(() => tdsApi.landing(), []);
 
   const cards = [
-    ["Ingestion", "ingestion"], ["Masters", "masters"], ["Computation", "computation"], ["Section Mapping", "section-mapping"],
+    ["Ingestion", "ingestion"], ["Masters", "masters"], ["Transaction Compute", "computation"], ["Section Mapping", "section-mapping"],
     ["Reconciliation", "reconciliation"], ["Variance", "variance"], ["Challan", "challan"], ["Ledger", "ledger"],
-    ["Approval", "approval"], ["Reports", "reports"], ["Adjustments", "adjustments"],
+    ["Approval", "approval"], ["Reports", "reports"], ["Adjustments", "adjustments"], ["3CD Reporting", "3cd-reporting"],
   ] as const;
 
   return (

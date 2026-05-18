@@ -44,6 +44,10 @@ async function ensureLedgersSchema() {
       CREATE INDEX IF NOT EXISTS idx_credit_ledger_client_fy 
       ON credit_ledger(client_id, financial_year_id)
     `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_credit_ledger_client_fy_date_sr
+      ON credit_ledger(client_id, financial_year_id, date, sr_no)
+    `);
 
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_credit_ledger_date 
@@ -132,6 +136,10 @@ async function ensureLedgersSchema() {
       CREATE INDEX IF NOT EXISTS idx_cash_ledger_client_fy 
       ON cash_ledger(client_id, financial_year_id)
     `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_cash_ledger_client_fy_date_sr
+      ON cash_ledger(client_id, financial_year_id, date_of_deposit, sr_no)
+    `);
 
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_cash_ledger_date 
@@ -182,6 +190,10 @@ async function ensureLedgersSchema() {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_liability_ledger_client_fy 
       ON liability_ledger(client_id, financial_year_id)
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_liability_ledger_client_fy_period
+      ON liability_ledger(client_id, financial_year_id, tax_period)
     `);
 
     await client.query(`
