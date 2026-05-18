@@ -35,6 +35,7 @@ type GstContext = {
 };
 
 type GstFilterMode = "period" | "range";
+type GstUploadsTabKey = "uploads" | "portal_fetch";
 
 type GstFilters = {
   financialYearId: string;
@@ -241,8 +242,22 @@ function persistGstFiltersToStorage(
 }
 
 function toErrorMessage(error: unknown, fallback: string): string {
-  const detail = (error as { response?: { data?: { detail?: string; message?: string } } })?.response?.data;
-  return detail?.detail || detail?.message || fallback;
+  const payload = (error as { response?: { data?: unknown } })?.response?.data;
+  if (typeof payload === "string" && payload.trim()) return payload;
+  if (isRecord(payload)) {
+    const directDetail = toText(payload.detail, "");
+    const directMessage = toText(payload.message, "");
+    if (directDetail) return directDetail;
+    if (directMessage) return directMessage;
+    const nested = payload.data;
+    if (isRecord(nested)) {
+      const nestedDetail = toText(nested.detail, "");
+      const nestedMessage = toText(nested.message, "");
+      if (nestedDetail) return nestedDetail;
+      if (nestedMessage) return nestedMessage;
+    }
+  }
+  return fallback;
 }
 
 function extractData(payload: unknown): unknown {
@@ -324,6 +339,140 @@ function formatCell(value: Primitive): string {
   if (typeof value === "number") return formatMetricNumber(value);
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return value;
+}
+
+function parseJsonCell(value: unknown): unknown {
+  if (isRecord(value) || Array.isArray(value)) return value;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text || !/^[\[{]/.test(text)) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function flattenJsonRecord(value: unknown, prefix = "", depth = 0): Record<string, Primitive> {
+  if (!isRecord(value) || depth > 5) return {};
+  const flattened: Record<string, Primitive> = {};
+  Object.entries(value).forEach(([key, raw]) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (isRecord(raw) && depth < 5) {
+      const nested = flattenJsonRecord(raw, path, depth + 1);
+      if (Object.keys(nested).length > 0) {
+        Object.assign(flattened, nested);
+      } else {
+        flattened[path] = normalizeCell(raw);
+      }
+      return;
+    }
+    flattened[path] = normalizeCell(raw);
+  });
+  return flattened;
+}
+
+function rawJsonColumnsForRows(rows: TableRow[], rawKey = "raw_data"): string[] {
+  const keys = new Set<string>();
+  rows.forEach((row) => {
+    const parsed = parseJsonCell(row[rawKey]);
+    const flattened = flattenJsonRecord(parsed);
+    Object.entries(flattened).forEach(([key, value]) => {
+      if (hasRenderableValue(value)) keys.add(key);
+    });
+  });
+  return Array.from(keys).sort((left, right) => left.localeCompare(right));
+}
+
+function rawJsonValue(row: TableRow, key: string, rawKey = "raw_data"): Primitive {
+  const parsed = parseJsonCell(row[rawKey]);
+  const flattened = flattenJsonRecord(parsed);
+  return flattened[key] ?? null;
+}
+
+function pickRecordValueCaseInsensitive(record: JsonRecord, keys: string[]): unknown {
+  const lowerKeyMap = new Map(Object.keys(record).map((key) => [key.toLowerCase(), key]));
+  for (const key of keys) {
+    const direct = record[key];
+    if (hasRenderableValue(direct)) return direct;
+    const matchedKey = lowerKeyMap.get(key.toLowerCase());
+    if (matchedKey) {
+      const matchedValue = record[matchedKey];
+      if (hasRenderableValue(matchedValue)) return matchedValue;
+    }
+  }
+  return null;
+}
+
+function pickImsValue(row: TableRow, rowKeys: string[], rawKeys: string[]): Primitive {
+  for (const key of rowKeys) {
+    const value = row[key];
+    if (hasRenderableValue(value)) return value;
+  }
+
+  const parsed = parseJsonCell(row.raw_data);
+  if (isRecord(parsed)) {
+    const direct = pickRecordValueCaseInsensitive(parsed, rawKeys);
+    if (hasRenderableValue(direct)) return normalizeCell(direct);
+
+    const flattened = flattenJsonRecord(parsed);
+    const flattenedValue = pickRecordValueCaseInsensitive(flattened, rawKeys);
+    if (hasRenderableValue(flattenedValue)) return normalizeCell(flattenedValue);
+  }
+
+  return null;
+}
+
+function pickImsNumber(row: TableRow, rowKeys: string[], rawKeys: string[]): number {
+  return toNumber(pickImsValue(row, rowKeys, rawKeys)) ?? 0;
+}
+
+function formatImsFlag(value: unknown): string {
+  const text = toText(value, "").trim();
+  if (!text) return "-";
+  const normalized = text.toLowerCase();
+  if (["true", "1", "yes", "y"].includes(normalized)) return "Yes";
+  if (["false", "0", "no", "n"].includes(normalized)) return "No";
+  return text;
+}
+
+function readJsonDetail(details: JsonRecord, ...keys: string[]): unknown {
+  for (const key of keys) {
+    const direct = details[key];
+    if (hasRenderableValue(direct)) return direct;
+    const nested = getAtPath(details, key.split("."));
+    if (hasRenderableValue(nested)) return nested;
+  }
+  return null;
+}
+
+function toPortalFetchRequestRows(value: unknown): TableRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((row) => {
+    const parsedDetails = parseJsonCell(row.details);
+    const details = isRecord(parsedDetails) ? parsedDetails : {};
+    return {
+      id: normalizeCell(row.id),
+      requested_at: normalizeCell(row.created_at),
+      financial_year: normalizeCell(row.financial_year_name ?? row.financial_year_id ?? null),
+      action_type: normalizeCell(row.action_type),
+      severity: normalizeCell(row.severity),
+      actor: normalizeCell(row.actor_name ?? row.created_by ?? null),
+      gstin: normalizeCell(readJsonDetail(details, "gstin")),
+      download_mode: normalizeCell(readJsonDetail(details, "downloadMode", "portalDownloadMode")),
+      download_source: normalizeCell(readJsonDetail(details, "downloadSource")),
+      portal_file: normalizeCell(readJsonDetail(details, "portalFilename", "filename")),
+      generated_at: normalizeCell(readJsonDetail(details, "portalFileGeneratedAt", "generatedAtText", "portalDetails.generatedAtText")),
+      portal_rows: normalizeCell(readJsonDetail(details, "portalRows", "rows")),
+      imported: normalizeCell(readJsonDetail(details, "portalImported", "importedRecords", "imported")),
+      skipped: normalizeCell(readJsonDetail(details, "portalImportSkipped", "skippedRecords", "skipped")),
+      matched: normalizeCell(readJsonDetail(details, "matched")),
+      updated: normalizeCell(readJsonDetail(details, "updated")),
+      ambiguous: normalizeCell(readJsonDetail(details, "ambiguous")),
+      periods: normalizeCell(readJsonDetail(details, "periods")),
+      details: normalizeCell(details),
+    };
+  });
 }
 
 function toFiniteNumber(value: unknown): number {
@@ -838,6 +987,20 @@ function formatDateLabel(value: unknown): string {
     .replace(/\s+/g, "-");
 }
 
+function formatDateTimeLabel(value: unknown): string {
+  const text = toText(value, "").trim();
+  if (!text) return "-";
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return text;
+  return parsed.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function normalizeComplianceStatus(value: unknown, fallback: string): string {
   const status = toText(value, "").trim();
   if (!status) return fallback;
@@ -1123,9 +1286,10 @@ function useGstFilters(context: GstContext | null): GstFilters {
     }
 
     if (options.some((option) => option.value === returnPeriod)) return;
-    const latestPeriod = options[options.length - 1]?.value || "";
-    if (latestPeriod && latestPeriod !== returnPeriod && (!returnPeriod || financialYearChanged)) {
-      setReturnPeriodState(latestPeriod);
+    // Keep "Select Period" (blank) as a valid state to allow FY-wide filtering.
+    // Only clear stale values that no longer exist in selected FY options.
+    if (returnPeriod || financialYearChanged) {
+      setReturnPeriodState("");
     }
   }, [context, financialYearId, filterMode, returnPeriod, storageHydrated]);
 
@@ -1223,6 +1387,30 @@ function Section({
   );
 }
 
+function HelpTooltip({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <span className="relative inline-flex group">
+      <button
+        type="button"
+        className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-xs font-semibold text-slate-500 shadow-sm transition hover:border-slate-300 hover:text-slate-800"
+        aria-label={title}
+      >
+        ?
+      </button>
+      <span className="pointer-events-none absolute right-0 top-9 z-50 hidden w-80 rounded-xl border border-slate-200 bg-white p-3 text-left text-xs leading-5 text-slate-600 shadow-xl group-hover:block">
+        <span className="mb-1 block font-semibold text-slate-900">{title}</span>
+        {children}
+      </span>
+    </span>
+  );
+}
+
 function Header({
   title,
   subtitle,
@@ -1230,6 +1418,7 @@ function Header({
   contextLoading,
   contextError,
   onRefreshContext,
+  actions,
   children,
 }: {
   title: string;
@@ -1238,6 +1427,7 @@ function Header({
   contextLoading: boolean;
   contextError: string;
   onRefreshContext: () => Promise<void>;
+  actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -1247,13 +1437,16 @@ function Header({
           <h1 className="text-xl font-bold text-slate-900">{title}</h1>
           <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
         </div>
-        <button
-          onClick={() => void onRefreshContext()}
-          disabled={contextLoading}
-          className="h-9 px-3 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          {contextLoading ? "Refreshing..." : "Refresh Context"}
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {actions}
+          <button
+            onClick={() => void onRefreshContext()}
+            disabled={contextLoading}
+            className="h-9 px-3 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {contextLoading ? "Refreshing..." : "Refresh Context"}
+          </button>
+        </div>
       </div>
       {contextError ? <ErrorMessage message={contextError} /> : null}
       {children}
@@ -1357,7 +1550,14 @@ function FilterPanel({
         ) : null}
         {showPeriod ? (
           <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Return Period</label>
+            <div className="mb-1 flex items-center gap-1.5">
+              <label className="block text-[11px] font-medium text-slate-500">Return Period</label>
+              {!rangeActive && filters.financialYearId ? (
+                <HelpTooltip title="Return Period">
+                  Leave as "Select Period" to view full FY data.
+                </HelpTooltip>
+              ) : null}
+            </div>
             <select
               value={filters.returnPeriod}
               onChange={(event) => filters.setReturnPeriod(event.target.value)}
@@ -1589,6 +1789,10 @@ export function GstDashboardPage() {
   const [overallClients, setOverallClients] = useState<TableRow[]>([]);
   const [complianceRows, setComplianceRows] = useState<JsonRecord[]>([]);
   const [complianceListRows, setComplianceListRows] = useState<TableRow[]>([]);
+  const [filingSummaryRows, setFilingSummaryRows] = useState<TableRow[]>([]);
+  const [filingBusy, setFilingBusy] = useState(false);
+  const [filingMessage, setFilingMessage] = useState("");
+  const [filingError, setFilingError] = useState("");
   const inFlightRef = useRef(false);
   const lastLoadAtRef = useRef(0);
   const lastQueryKeyRef = useRef("");
@@ -1622,15 +1826,27 @@ export function GstDashboardPage() {
       const complianceReq = api.get(`/compliance/gst/reports/compliance/${context.clientId}`, {
         params: sharedParams,
       });
+      const filingSummaryReq = api
+        .get(`/compliance/gst/reports/filing-summary/${context.clientId}`, {
+          params: sharedParams,
+        })
+        .catch(() => ({ data: null }));
       const overallReq = context.workspaceId
         ? api.get(`/compliance/gst/reports/dashboard-overall/${context.workspaceId}`)
         : Promise.resolve({ data: null });
 
-      const [dashboardRes, overallRes, complianceRes] = await Promise.all([dashboardReq, overallReq, complianceReq]);
+      const [dashboardRes, overallRes, complianceRes, filingSummaryRes] = await Promise.all([
+        dashboardReq,
+        overallReq,
+        complianceReq,
+        filingSummaryReq,
+      ]);
       const dashboardData = extractData(dashboardRes.data);
       const overallData = extractData(overallRes.data);
       const complianceData = extractData(complianceRes.data);
+      const filingSummaryData = extractData(filingSummaryRes.data);
       const complianceStatus = toRecordArray(getAtPath(complianceData, ["complianceStatus"]));
+      const filingSummaryList = toRecordArray(getAtPath(filingSummaryData, ["rows"]));
       complianceStatus.sort((left, right) => {
         const leftPeriod = parseReturnPeriodValue(toText(left.returnPeriod ?? left.month ?? "", ""));
         const rightPeriod = parseReturnPeriodValue(toText(right.returnPeriod ?? right.month ?? "", ""));
@@ -1639,16 +1855,46 @@ export function GstDashboardPage() {
         if (rightPeriod < 0) return -1;
         return leftPeriod - rightPeriod;
       });
+      filingSummaryList.sort((left, right) => {
+        const leftPeriod = parseReturnPeriodValue(toText(left.returnPeriod ?? left.month ?? "", ""));
+        const rightPeriod = parseReturnPeriodValue(toText(right.returnPeriod ?? right.month ?? "", ""));
+        if (leftPeriod < 0 && rightPeriod < 0) return 0;
+        if (leftPeriod < 0) return 1;
+        if (rightPeriod < 0) return -1;
+        return leftPeriod - rightPeriod;
+      });
+
+      const normalizedFilingRows = filingSummaryList.map((row) => {
+        const gstr1 = isRecord(row.gstr1) ? row.gstr1 : {};
+        const gstr3b = isRecord(row.gstr3b) ? row.gstr3b : {};
+        return {
+          month: normalizeCell(row.month ?? formatPeriodLabel(row.returnPeriod ?? null)),
+          return_period: normalizeCell(row.returnPeriod ?? "-"),
+          gstr1_status: normalizeCell(gstr1.status ?? gstr1.filingStatus ?? "-"),
+          gstr1_filed_date: normalizeCell(formatDateLabel(gstr1.filedDate)),
+          gstr1_due_date: normalizeCell(formatDateLabel(gstr1.dueDate)),
+          gstr1_arn: normalizeCell(gstr1.arn ?? "-"),
+          gstr1_source: normalizeCell(gstr1.source ?? "-"),
+          gstr3b_status: normalizeCell(gstr3b.status ?? gstr3b.filingStatus ?? "-"),
+          gstr3b_filed_date: normalizeCell(formatDateLabel(gstr3b.filedDate)),
+          gstr3b_due_date: normalizeCell(formatDateLabel(gstr3b.dueDate)),
+          gstr3b_arn: normalizeCell(gstr3b.arn ?? "-"),
+          gstr3b_source: normalizeCell(gstr3b.source ?? "-"),
+        } satisfies TableRow;
+      });
+
       setDashboard(isRecord(dashboardData) ? dashboardData : null);
       setOverallClients(toTableRows(getAtPath(overallData, ["clients"])));
       setComplianceRows(complianceStatus);
       setComplianceListRows(toComplianceListRows(complianceStatus));
+      setFilingSummaryRows(normalizedFilingRows);
       list.done();
     } catch (error: unknown) {
       setDashboard(null);
       setOverallClients([]);
       setComplianceRows([]);
       setComplianceListRows([]);
+      setFilingSummaryRows([]);
       list.fail(toErrorMessage(error, "Failed to load GST dashboard."));
     } finally {
       inFlightRef.current = false;
@@ -1658,6 +1904,39 @@ export function GstDashboardPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const fetchFilingSummaryFromPortal = useCallback(async () => {
+    if (!context?.clientId || !filters.financialYearId) return;
+    setFilingBusy(true);
+    setFilingError("");
+    setFilingMessage("");
+    try {
+      const payload: Record<string, unknown> = {
+        financialYearId: Number(filters.financialYearId),
+      };
+      if (filters.filterMode === "period" && filters.returnPeriod) {
+        payload.returnPeriod = filters.returnPeriod;
+      }
+      if (filters.filterMode === "range") {
+        if (filters.startDate) payload.start_date = filters.startDate;
+        if (filters.endDate) payload.end_date = filters.endDate;
+      }
+      const response = await api.post(`/compliance/gst/reports/filing-summary/${context.clientId}/fetch-portal`, payload);
+      const payloadData = extractData(response.data);
+      const responseMessage = toText((response.data as { message?: unknown } | null)?.message ?? "", "").trim();
+      const mappedRows = toNumber(getAtPath(payloadData, ["mappedRows"])) ?? 0;
+      const defaultsApplied = toNumber(getAtPath(payloadData, ["defaultsApplied"])) ?? 0;
+      const message =
+        responseMessage ||
+        `Fetched filing summary from GST portal. Mapped ${formatMetricNumber(mappedRows)} rows, defaulted ${formatMetricNumber(defaultsApplied)} rows.`;
+      setFilingMessage(message);
+      await load(true);
+    } catch (error: unknown) {
+      setFilingError(toErrorMessage(error, "Failed to fetch filing summary from GST portal."));
+    } finally {
+      setFilingBusy(false);
+    }
+  }, [context?.clientId, filters.endDate, filters.filterMode, filters.financialYearId, filters.returnPeriod, filters.startDate, load]);
 
   const metrics = useMemo(() => inferMetrics(dashboard), [dashboard]);
   const ledgerSnapshotRows = useMemo(() => {
@@ -1916,6 +2195,38 @@ export function GstDashboardPage() {
             )}
           </Section>
 
+          <Section
+            title="Filing Summary Sync"
+            subtitle="Primary update source only: GST portal fetch. Manual filing-summary edits are disabled."
+            actions={
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => void fetchFilingSummaryFromPortal()}
+                  disabled={filingBusy || list.state.loading || !filters.financialYearId}
+                  className="h-8 px-3 rounded-lg border border-emerald-200 text-emerald-700 text-xs font-medium hover:bg-emerald-50 disabled:opacity-50"
+                >
+                  {filingBusy ? "Fetching..." : "Fetch From GST Portal"}
+                </button>
+              </div>
+            }
+          >
+            <MessageBanner message={filingError} type="error" />
+            <MessageBanner message={filingMessage} type="success" />
+            <p className="text-xs text-slate-500">
+              Filing status, filed dates, and ARN are read-only in dashboard and refresh through the GST portal fetch action above.
+            </p>
+            <div className="mt-3">
+              <DataTable
+                rows={filingSummaryRows}
+                emptyMessage={
+                  list.state.loading
+                    ? "Loading filing summary..."
+                    : "No filing summary rows found for selected filters."
+                }
+              />
+            </div>
+          </Section>
+
           <Section title="Compliance List" subtitle="Detailed list with status, ARN, and filed dates">
             <DataTable
               rows={complianceListRows}
@@ -2084,6 +2395,35 @@ function parseImportMessage(responseData: unknown, fallback: string) {
   const nested = extractData(responseData);
   const nestedRecord = isRecord(nested) ? nested : {};
   return toText(root.message, "") || toText(nestedRecord.message, "") || fallback;
+}
+
+function formatPortalFileInfo(responseData: unknown): string {
+  const payload = extractData(responseData);
+  if (!isRecord(payload)) return "";
+  const generatedAt = toText(
+    pickFirstValue(payload.portalFileGeneratedAt, payload.generatedAtText, getAtPath(payload, ["portalDetails", "generatedAtText"])),
+    ""
+  ).trim();
+  const filename = toText(pickFirstValue(payload.portalFilename, payload.filename), "").trim();
+  const source = toText(payload.downloadSource, "").trim();
+  const imported = toInteger(pickFirstValue(payload.portalImported, payload.importedRecords));
+  const skipped = toInteger(pickFirstValue(payload.portalImportSkipped, payload.skippedRecords));
+  const sourceLabel =
+    source === "available_file"
+      ? "Downloaded available GST file"
+      : source === "available_after_generate"
+        ? "Downloaded file after generation"
+        : source === "generated_latest" || source === "generated_latest_link"
+          ? "Downloaded latest generated GST file"
+          : generatedAt || filename
+            ? "GST file downloaded"
+            : "";
+  const parts = [sourceLabel];
+  if (generatedAt) parts.push(`Generated: ${generatedAt}`);
+  if (filename) parts.push(`File: ${filename}`);
+  if (imported !== null && imported > 0) parts.push(`Imported: ${imported}`);
+  if (skipped !== null && skipped > 0) parts.push(`Skipped: ${skipped}`);
+  return parts.filter(Boolean).join(" | ");
 }
 
 function fileExtension(name: string) {
@@ -2796,6 +3136,7 @@ type ImsStatusKey = "ALL" | "ACCEPTED" | "REJECTED" | "PENDING" | "NO_ACTION" | 
 type ImsActionStatus = "ACCEPTED" | "REJECTED" | "PENDING" | "NO_ACTION";
 type ImsApprovalStatusFilter = "ALL" | "PENDING" | "APPROVED" | "REJECTED";
 type GstExportFormat = "csv" | "xlsx";
+type ImsPortalDownloadMode = "download_available" | "generate_latest";
 
 const IMS_STATUS_TABS: Array<{ key: ImsStatusKey; label: string }> = [
   { key: "ALL", label: "All" },
@@ -2806,12 +3147,31 @@ const IMS_STATUS_TABS: Array<{ key: ImsStatusKey; label: string }> = [
   { key: "DEEMED_ACCEPTED", label: "Deemed Accepted" },
 ];
 
+const IMS_PORTAL_DOWNLOAD_MODE_OPTIONS: Array<{ value: ImsPortalDownloadMode; label: string; hint: string }> = [
+  {
+    value: "download_available",
+    label: "Download available file",
+    hint: "Use GST's existing JSON if the portal already shows the download link; otherwise request generation.",
+  },
+  {
+    value: "generate_latest",
+    label: "Generate latest file",
+    hint: "Ask GST to generate a fresh JSON file. If GST accepts generation, retry later to download it.",
+  },
+];
+
 function normalizeImsStatus(value: unknown): string {
   const normalized = toText(value, "")
     .trim()
     .toUpperCase()
     .replace(/[\s-]+/g, "_");
-  return normalized || "NO_ACTION";
+  if (!normalized) return "NO_ACTION";
+  const compact = normalized.replace(/_/g, "");
+  if (["A", "ACCEPT", "ACCEPTED"].includes(compact)) return "ACCEPTED";
+  if (["R", "REJECT", "REJECTED"].includes(compact)) return "REJECTED";
+  if (["P", "PENDING"].includes(compact)) return "PENDING";
+  if (["N", "NOACTION", "NONE", "NA", "NIL"].includes(compact)) return "NO_ACTION";
+  return normalized;
 }
 
 function imsStatusClass(status: string): string {
@@ -2874,6 +3234,21 @@ export function GstImsPage() {
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [portalCaptchaBusy, setPortalCaptchaBusy] = useState(false);
+  const [portalFetchBusy, setPortalFetchBusy] = useState(false);
+  const [portalCaptchaToken, setPortalCaptchaToken] = useState("");
+  const [portalCaptchaImage, setPortalCaptchaImage] = useState("");
+  const [portalCaptchaValue, setPortalCaptchaValue] = useState("");
+  const [portalLogsBusy, setPortalLogsBusy] = useState(false);
+  const [portalLogsOpen, setPortalLogsOpen] = useState(false);
+  const [portalLogsJson, setPortalLogsJson] = useState("");
+  const [portalInteractiveBusy, setPortalInteractiveBusy] = useState(false);
+  const [portalInteractiveStatus, setPortalInteractiveStatus] = useState("");
+  const [portalDownloadMode, setPortalDownloadMode] = useState<ImsPortalDownloadMode>("download_available");
+  const [portalLastFileInfo, setPortalLastFileInfo] = useState("");
+  const [portalFetchPanelOpen, setPortalFetchPanelOpen] = useState(false);
+  const [portalPushBusy, setPortalPushBusy] = useState(false);
+  const [portalPushStatus, setPortalPushStatus] = useState("");
   const imsFileInputRef = useRef<HTMLInputElement | null>(null);
   const normalizedSearchFilter = searchFilter.trim();
   const normalizedGstinFilter = gstinFilter.trim().toUpperCase();
@@ -3075,6 +3450,15 @@ export function GstImsPage() {
   const selectedCount = selectedIds.size;
   const actionableCount = selectAllFiltered ? total : selectedCount;
   const hasActionSelection = actionableCount > 0;
+  const portalDownloadModeHint =
+    IMS_PORTAL_DOWNLOAD_MODE_OPTIONS.find((option) => option.value === portalDownloadMode)?.hint || "";
+  const portalBusy = portalInteractiveBusy || portalFetchBusy || portalCaptchaBusy || portalPushBusy;
+  const scopeLabel =
+    filters.filterMode === "range"
+      ? [filters.startDate || "Start", filters.endDate || "End"].join(" to ")
+      : filters.returnPeriod
+        ? formatPeriodLabel(filters.returnPeriod)
+        : "Full financial year";
 
   const toggleSelectAllOnPage = (checked: boolean) => {
     if (selectAllFiltered) return;
@@ -3131,13 +3515,85 @@ export function GstImsPage() {
       });
       const fallbackCount = actionableCount;
       setMessage(parseImportMessage(response.data, `Updated IMS action for ${fallbackCount} record(s).`));
-      setSelectedIds(new Set());
-      setSelectAllFiltered(false);
       await load();
     } catch (error: unknown) {
       setErrorMessage(toErrorMessage(error, "Failed to update IMS action."));
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const pushImsActionsToPortal = async () => {
+    if (!context?.clientId) {
+      setErrorMessage("Select a client before pushing IMS actions to GST portal.");
+      return;
+    }
+    if (!filters.financialYearId) {
+      setErrorMessage("Select a financial year before pushing IMS actions to GST portal.");
+      return;
+    }
+    if (!hasActionSelection) {
+      setErrorMessage("Select IMS rows or tick Select all filtered records before pushing to GST portal.");
+      return;
+    }
+    const selectionText = selectAllFiltered
+      ? `${formatMetricNumber(total)} filtered record(s)`
+      : `${formatMetricNumber(selectedCount)} selected record(s)`;
+    if (
+      !window.confirm(
+        `This will open the GST portal browser and push local Accepted/Rejected/Pending IMS actions for ${selectionText}. Continue?`
+      )
+    ) {
+      return;
+    }
+    setPortalPushBusy(true);
+    setPortalPushStatus("Opening GST portal. Enter captcha and login in the browser window.");
+    setMessage("");
+    setErrorMessage("");
+    try {
+      const actionFilters: Record<string, string | number | boolean> = {
+        ...buildParams(filters, { withPeriod: true, withRange: true }),
+        status: activeStatus,
+      };
+      if (activeDocConfig) {
+        actionFilters.document_type = activeDocConfig.docType ?? activeDocConfig.key;
+        actionFilters.is_rejected = Boolean(activeDocConfig.rejected);
+      }
+      if (normalizedSearchFilter) actionFilters.search = normalizedSearchFilter;
+      if (normalizedGstinFilter) actionFilters.gstin = normalizedGstinFilter;
+
+      const response = await api.post(
+        `/compliance/gst/ims/push-portal-interactive/${context.clientId}`,
+        {
+          financialYearId: Number(filters.financialYearId),
+          recordIds: selectAllFiltered ? [] : Array.from(selectedIds),
+          applyAllFiltered: selectAllFiltered,
+          filters: actionFilters,
+          notes: actionNotes.trim() || undefined,
+        },
+        { timeout: 900000 }
+      );
+      const payload = extractData(response.data);
+      const logs = getAtPath(payload, ["logs"]);
+      if (Array.isArray(logs) && logs.length > 0) {
+        setPortalLogsJson(JSON.stringify(logs, null, 2));
+      }
+      setMessage(parseImportMessage(response.data, "Pushed IMS actions to GST portal."));
+      setSelectedIds(new Set());
+      setSelectAllFiltered(false);
+      await load();
+    } catch (error: unknown) {
+      const maybeLogs =
+        getAtPath((error as { response?: { data?: unknown } })?.response?.data, ["data", "logs"]) ??
+        getAtPath(extractData((error as { response?: { data?: unknown } })?.response?.data), ["logs"]);
+      if (Array.isArray(maybeLogs) && maybeLogs.length > 0) {
+        setPortalLogsJson(JSON.stringify(maybeLogs, null, 2));
+        setPortalLogsOpen(true);
+      }
+      setErrorMessage(toErrorMessage(error, "Failed to push IMS actions to GST portal."));
+    } finally {
+      setPortalPushStatus("");
+      setPortalPushBusy(false);
     }
   };
 
@@ -3257,6 +3713,428 @@ export function GstImsPage() {
     }
   };
 
+  const isRouteNotFoundError = (error: unknown): boolean => {
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (status !== 404) return false;
+    const text = toErrorMessage(error, "").trim().toLowerCase();
+    return text.includes("route not found") || text.includes("not found");
+  };
+
+  const loadPortalCaptcha = async () => {
+    if (!context?.clientId || !filters.financialYearId) return;
+    setPortalCaptchaBusy(true);
+    setMessage("");
+    setErrorMessage("");
+    try {
+      let response;
+      try {
+        response = await api.get(`/compliance/gst/ims/portal-captcha/${context.clientId}`, {
+          params: {
+            financialYearId: Number(filters.financialYearId),
+          },
+        });
+      } catch (primaryError) {
+        if (!isRouteNotFoundError(primaryError)) throw primaryError;
+        response = await api.get("/compliance/gst/ims/portal-captcha", {
+          params: {
+            clientId: Number(context.clientId),
+            financialYearId: Number(filters.financialYearId),
+          },
+        });
+      }
+      const payload = extractData(response.data);
+      const token = toText(getAtPath(payload, ["captchaToken"]), "");
+      const image = toText(getAtPath(payload, ["captchaImage"]), "");
+      if (!token || !image) {
+        throw new Error("Captcha response was incomplete.");
+      }
+      setPortalCaptchaToken(token);
+      setPortalCaptchaImage(image);
+      setPortalCaptchaValue("");
+      setMessage(parseImportMessage(response.data, "Captcha loaded. Enter captcha and fetch IMS data."));
+    } catch (error: unknown) {
+      setPortalCaptchaToken("");
+      setPortalCaptchaImage("");
+      setPortalCaptchaValue("");
+      setErrorMessage(toErrorMessage(error, "Failed to load GST portal captcha."));
+    } finally {
+      setPortalCaptchaBusy(false);
+    }
+  };
+
+  const fetchImsFromPortalInteractive = async () => {
+    if (!context?.clientId) return;
+    setPortalInteractiveBusy(true);
+    setPortalInteractiveStatus(
+      portalDownloadMode === "generate_latest"
+        ? "Opening browser window... Enter the captcha and click Login. GST will be asked to generate the latest IMS JSON file."
+        : "Opening browser window... Enter the captcha and click Login. If GST already has a file, it will be downloaded; otherwise generation will be requested."
+    );
+    setMessage("");
+    setErrorMessage("");
+    setPortalLastFileInfo("");
+    try {
+      const payload: Record<string, unknown> = {
+        downloadMode: portalDownloadMode,
+      };
+      if (filters.financialYearId) {
+        payload.financialYearId = Number(filters.financialYearId);
+      }
+      if (filters.filterMode === "period" && filters.returnPeriod) {
+        payload.returnPeriod = filters.returnPeriod;
+      }
+      if (filters.filterMode === "range") {
+        if (filters.startDate) payload.start_date = filters.startDate;
+        if (filters.endDate) payload.end_date = filters.endDate;
+      }
+      let response;
+      try {
+        response = await api.post(
+          `/compliance/gst/ims/fetch-portal-interactive/${context.clientId}`,
+          payload,
+          { timeout: 480000 }
+        );
+      } catch (primaryError) {
+        if (!isRouteNotFoundError(primaryError)) throw primaryError;
+        response = await api.post(
+          "/compliance/gst/ims/fetch-portal-interactive",
+          { ...payload, clientId: Number(context.clientId) },
+          { timeout: 480000 }
+        );
+      }
+      setPortalInteractiveStatus("");
+      setMessage(parseImportMessage(response.data, "Fetched IMS from GST portal."));
+      setPortalLastFileInfo(formatPortalFileInfo(response.data));
+      await load();
+    } catch (error: unknown) {
+      const maybeLogs =
+        getAtPath((error as { response?: { data?: unknown } })?.response?.data, ["data", "logs"]) ??
+        getAtPath(extractData((error as { response?: { data?: unknown } })?.response?.data), ["logs"]);
+      if (Array.isArray(maybeLogs) && maybeLogs.length > 0) {
+        setPortalLogsJson(JSON.stringify(maybeLogs, null, 2));
+        setPortalLogsOpen(true);
+      }
+      setPortalInteractiveStatus("");
+      setErrorMessage(toErrorMessage(error, "Failed to fetch IMS from GST portal."));
+    } finally {
+      setPortalInteractiveBusy(false);
+    }
+  };
+
+  const fetchImsFromPortal = async () => {
+    if (!context?.clientId || !filters.financialYearId) return;
+    if (!portalCaptchaToken || !portalCaptchaValue.trim()) {
+      setErrorMessage("Load captcha and enter its value before fetching from GST portal.");
+      return;
+    }
+    setPortalFetchBusy(true);
+    setMessage("");
+    setErrorMessage("");
+    setPortalLastFileInfo("");
+    try {
+      const payload: Record<string, unknown> = {
+        financialYearId: Number(filters.financialYearId),
+        captchaToken: portalCaptchaToken,
+        captcha: portalCaptchaValue.trim(),
+        downloadMode: portalDownloadMode,
+      };
+      if (filters.filterMode === "period" && filters.returnPeriod) {
+        payload.returnPeriod = filters.returnPeriod;
+      }
+      if (filters.filterMode === "range") {
+        if (filters.startDate) payload.start_date = filters.startDate;
+        if (filters.endDate) payload.end_date = filters.endDate;
+      }
+
+      let response;
+      try {
+        response = await api.post(`/compliance/gst/ims/fetch-portal/${context.clientId}`, payload, { timeout: 480000 });
+      } catch (primaryError) {
+        if (!isRouteNotFoundError(primaryError)) throw primaryError;
+        response = await api.post(
+          "/compliance/gst/ims/fetch-portal",
+          {
+            ...payload,
+            clientId: Number(context.clientId),
+          },
+          { timeout: 480000 }
+        );
+      }
+      setMessage(parseImportMessage(response.data, "Fetched IMS from GST portal."));
+      setPortalLastFileInfo(formatPortalFileInfo(response.data));
+      await load();
+    } catch (error: unknown) {
+      const maybeLogs =
+        getAtPath((error as { response?: { data?: unknown } })?.response?.data, ["data", "logs"]) ??
+        getAtPath(extractData((error as { response?: { data?: unknown } })?.response?.data), ["logs"]);
+      if (Array.isArray(maybeLogs) && maybeLogs.length > 0) {
+        setPortalLogsJson(JSON.stringify(maybeLogs, null, 2));
+        setPortalLogsOpen(true);
+      }
+      setErrorMessage(toErrorMessage(error, "Failed to fetch IMS from GST portal."));
+    } finally {
+      // Captcha session is one-time; force refresh for next attempt.
+      setPortalCaptchaToken("");
+      setPortalCaptchaImage("");
+      setPortalCaptchaValue("");
+      setPortalFetchBusy(false);
+    }
+  };
+
+  const handlePortalCaptchaImageError = () => {
+    setPortalCaptchaToken("");
+    setPortalCaptchaImage("");
+    setPortalCaptchaValue("");
+    setErrorMessage("GST captcha image is invalid or blocked. Please click Load GST Captcha again.");
+  };
+
+  const loadPortalDebugLogs = async () => {
+    if (!context?.clientId) return;
+    setPortalLogsBusy(true);
+    setErrorMessage("");
+    try {
+      let response;
+      try {
+        response = await api.get(`/compliance/gst/ims/portal-debug/${context.clientId}`, {
+          params: {
+            limit: 120,
+            financialYearId: Number(filters.financialYearId || 0),
+          },
+        });
+      } catch (primaryError) {
+        if (!isRouteNotFoundError(primaryError)) throw primaryError;
+        response = await api.get("/compliance/gst/ims/portal-debug", {
+          params: {
+            clientId: Number(context.clientId),
+            limit: 120,
+            financialYearId: Number(filters.financialYearId || 0),
+          },
+        });
+      }
+      const payload = extractData(response.data);
+      const logs = getAtPath(payload, ["logs"]);
+      const rows = Array.isArray(logs) ? logs : [];
+      setPortalLogsJson(JSON.stringify(rows, null, 2));
+      setPortalLogsOpen(true);
+      if (rows.length === 0) {
+        setMessage("No IMS portal debug logs available yet for current GSTIN.");
+      }
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to load IMS portal debug logs."));
+    } finally {
+      setPortalLogsBusy(false);
+    }
+  };
+
+  const portalFetchContent = (
+    <div className="space-y-4">
+      <div className="grid gap-3 md:grid-cols-2">
+        {IMS_PORTAL_DOWNLOAD_MODE_OPTIONS.map((option) => {
+          const active = option.value === portalDownloadMode;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              onClick={() => setPortalDownloadMode(option.value)}
+              disabled={portalInteractiveBusy || portalFetchBusy}
+              className={`rounded-xl border p-3 text-left transition disabled:opacity-60 ${
+                active
+                  ? "border-blue-300 bg-blue-50 shadow-sm"
+                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className={`text-sm font-semibold ${active ? "text-blue-800" : "text-slate-800"}`}>
+                    {option.label}
+                  </p>
+                  <p className={`mt-1 text-xs leading-5 ${active ? "text-blue-700" : "text-slate-500"}`}>
+                    {option.hint}
+                  </p>
+                </div>
+                <span
+                  className={`mt-0.5 h-4 w-4 rounded-full border ${
+                    active ? "border-blue-600 bg-blue-600 shadow-[inset_0_0_0_3px_white]" : "border-slate-300"
+                  }`}
+                  aria-hidden="true"
+                />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {portalInteractiveStatus ? (
+        <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2">
+          <span className="inline-block h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+          <p className="text-xs text-blue-700">{portalInteractiveStatus}</p>
+        </div>
+      ) : null}
+      {portalLastFileInfo ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          {portalLastFileInfo}
+        </div>
+      ) : null}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50 to-white p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Method 1</p>
+              <h3 className="mt-1 text-base font-semibold text-slate-900">Browser login</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-600">
+                Opens the GST portal window. Enter captcha and login there; the app downloads and imports the IMS file.
+              </p>
+            </div>
+            <span className="rounded-full bg-blue-100 px-2 py-1 text-[11px] font-semibold text-blue-700">
+              Current stable
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchImsFromPortalInteractive()}
+            disabled={portalBusy || !context?.clientId}
+            className="mt-4 h-9 w-full rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
+          >
+            {portalInteractiveBusy ? "Fetching..." : "Fetch from Portal"}
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Method 2</p>
+              <h3 className="mt-1 text-base font-semibold text-slate-900">In-app captcha</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-600">
+                Load captcha here and fetch without opening the visible GST browser window.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadPortalCaptcha()}
+              disabled={portalBusy || !context?.clientId || !filters.financialYearId}
+              className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {portalCaptchaBusy ? "Loading..." : portalCaptchaImage ? "Refresh Captcha" : "Load GST Captcha"}
+            </button>
+          </div>
+
+          {portalCaptchaImage ? (
+            <div className="mt-4 flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">GST Captcha</label>
+                <img
+                  src={portalCaptchaImage}
+                  alt="GST captcha"
+                  className="h-10 w-auto rounded border border-slate-300 bg-white"
+                  onError={handlePortalCaptchaImageError}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Captcha value</label>
+                <input
+                  value={portalCaptchaValue}
+                  onChange={(event) => setPortalCaptchaValue(event.target.value.trim())}
+                  placeholder="Enter captcha"
+                  className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+                  maxLength={10}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchImsFromPortal()}
+                disabled={portalFetchBusy || portalCaptchaBusy || !portalCaptchaToken || !portalCaptchaValue.trim()}
+                className="h-9 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+              >
+                {portalFetchBusy ? "Fetching IMS..." : "Fetch IMS From GST Portal"}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs text-slate-500">
+              Captcha will appear here after loading. This method uses the same file option selected above.
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+        <button
+          type="button"
+          onClick={() => imsFileInputRef.current?.click()}
+          disabled={uploading || !context?.clientId}
+          className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          {uploading ? "Importing..." : "Import IMS JSON / Excel"}
+        </button>
+        {portalDownloadModeHint ? <span className="text-[11px] text-slate-500">{portalDownloadModeHint}</span> : null}
+        <input
+          ref={imsFileInputRef}
+          type="file"
+          accept=".json,.xlsx,.xls,.csv"
+          className="hidden"
+          onChange={(event) => void onImsFileSelected(event.target.files?.[0] || null)}
+        />
+      </div>
+
+      {portalLogsOpen ? (
+        <div className="rounded-lg border border-slate-200 bg-slate-50">
+          <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
+            <p className="text-xs font-semibold text-slate-700">IMS Portal Fetch Logs</p>
+            <button
+              type="button"
+              onClick={() => setPortalLogsOpen(false)}
+              className="h-7 px-2 rounded border border-slate-200 text-xs text-slate-600 hover:bg-slate-100"
+            >
+              Close
+            </button>
+          </div>
+          <pre className="max-h-80 overflow-auto whitespace-pre px-3 py-2 text-[11px] leading-5 text-slate-700">
+            {portalLogsJson || "No logs available."}
+          </pre>
+        </div>
+      ) : null}
+    </div>
+  );
+
+  const recordFiltersContent = (
+    <div className="flex flex-wrap items-end gap-2">
+      <div>
+        <label className="block text-[11px] font-medium text-slate-500 mb-1">Search</label>
+        <input
+          value={searchInput}
+          onChange={(event) => setSearchInput(event.target.value)}
+          placeholder="Invoice, supplier, or trade name"
+          className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[280px]"
+        />
+      </div>
+      <div>
+        <label className="block text-[11px] font-medium text-slate-500 mb-1">Supplier GSTIN</label>
+        <input
+          value={gstinInput}
+          onChange={(event) => setGstinInput(event.target.value.toUpperCase())}
+          placeholder="29ABCDE1234F1Z5"
+          className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[190px]"
+          maxLength={15}
+        />
+      </div>
+      <button
+        type="button"
+        onClick={applySearchFilters}
+        className="h-9 px-3 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700"
+      >
+        Apply Filters
+      </button>
+      <button
+        type="button"
+        onClick={clearSearchFilters}
+        disabled={!normalizedSearchFilter && !normalizedGstinFilter && !searchInput && !gstinInput}
+        className="h-9 px-3 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+      >
+        Clear Filters
+      </button>
+    </div>
+  );
+
   return (
     <div className="space-y-4 max-w-7xl">
       <Header
@@ -3266,42 +4144,78 @@ export function GstImsPage() {
         contextLoading={contextLoading}
         contextError={contextError}
         onRefreshContext={refreshContext}
+        actions={
+          <>
+            <HelpTooltip title="How IMS Works">
+              <span className="block">Open or pending records stay open until you act or GSTR-3B is filed.</span>
+              <span className="mt-1 block">Pending rows can become deemed accepted after GSTR-3B filing.</span>
+              <span className="mt-1 block">Manual actions here override portal status and keep an approval/audit trail.</span>
+              <span className="mt-1 block">Use filters, exports, and bulk actions for period-wise IMS closure.</span>
+            </HelpTooltip>
+            <button
+              type="button"
+              onClick={() => setPortalFetchPanelOpen(true)}
+              disabled={!context?.clientId}
+              className="h-9 rounded-lg bg-blue-600 px-3 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+            >
+              GST Portal Fetch
+            </button>
+          </>
+        }
       >
-        <div className="flex flex-wrap items-end gap-2">
-          <FilterPanel
-            filters={filters}
-            financialYears={context?.financialYears || []}
-            onRefresh={() => void load()}
-            refreshing={loading}
-          />
-          <button
-            onClick={() => imsFileInputRef.current?.click()}
-            disabled={uploading || !context?.clientId}
-            className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
-          >
-            {uploading ? "Importing..." : "Import IMS JSON / Excel"}
-          </button>
-          <input
-            ref={imsFileInputRef}
-            type="file"
-            accept=".json,.xlsx,.xls,.csv"
-            className="hidden"
-            onChange={(event) => void onImsFileSelected(event.target.files?.[0] || null)}
-          />
-        </div>
+        <FilterPanel
+          filters={filters}
+          financialYears={context?.financialYears || []}
+          onRefresh={() => void load()}
+          refreshing={loading}
+        />
       </Header>
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
 
-      <Section title="How IMS Works" subtitle="Action lifecycle for GSTR-2B invoices">
-        <div className="grid gap-2 text-xs text-slate-700">
-          <p>1. `No Action` or `Pending` remains open until user action or GSTR-3B filing event.</p>
-          <p>2. When GSTR-3B is filed, pending/no-action entries become `Deemed Accepted` automatically.</p>
-          <p>3. Manual updates in this page override source status and are stored in action history.</p>
-          <p>4. Use status + document filters, select rows, and apply bulk action for period-wise closure.</p>
-        </div>
-      </Section>
+      {portalFetchPanelOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="ims-portal-fetch-title"
+            >
+              <div className="w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+                  <div>
+                    <h2 id="ims-portal-fetch-title" className="text-base font-semibold text-slate-900">
+                      GST Portal Fetch
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Scope: {scopeLabel}. Choose the file option once; both fetch methods use the same setting.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadPortalDebugLogs()}
+                      disabled={portalLogsBusy || !context?.clientId}
+                      className="h-8 px-3 rounded-lg border border-amber-300 text-xs font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+                    >
+                      {portalLogsBusy ? "Loading Logs..." : "View Fetch Logs"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPortalFetchPanelOpen(false)}
+                      className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-[calc(100vh-12rem)] overflow-auto p-5">{portalFetchContent}</div>
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
 
       <Section
         title="IMS Summary"
@@ -3322,263 +4236,337 @@ export function GstImsPage() {
         <TabStrip tabs={docTabs} activeKey={activeDocTab} onChange={setActiveDocTab} />
       </Section>
 
-      <Section title="Record Filters" subtitle="Apply invoice/party search and supplier GSTIN filters">
-        <div className="flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Search</label>
-            <input
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              placeholder="Invoice, supplier, or trade name"
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[280px]"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Supplier GSTIN</label>
-            <input
-              value={gstinInput}
-              onChange={(event) => setGstinInput(event.target.value.toUpperCase())}
-              placeholder="29ABCDE1234F1Z5"
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[190px]"
-              maxLength={15}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={applySearchFilters}
-            className="h-9 px-3 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700"
-          >
-            Apply Filters
-          </button>
-          <button
-            type="button"
-            onClick={clearSearchFilters}
-            disabled={!normalizedSearchFilter && !normalizedGstinFilter && !searchInput && !gstinInput}
-            className="h-9 px-3 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            Clear Filters
-          </button>
-        </div>
-      </Section>
 
-      <Section title="Bulk Actions" subtitle="Apply action to selected IMS records">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={selectAllFiltered}
-                onChange={(event) => {
-                  const checked = event.target.checked;
-                  setSelectAllFiltered(checked);
-                  if (checked) setSelectedIds(new Set());
-                }}
-                disabled={loading || total <= 0}
+      <Section title="Actions & Approvals" subtitle="Apply selected IMS actions and review approval requests in one place">
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)]">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">Bulk Actions</p>
+                <p className="mt-0.5 text-xs text-slate-500">Export filtered rows or apply an IMS action to selected records.</p>
+              </div>
+              <span className="rounded-full bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                {formatMetricNumber(actionableCount)} selected
+              </span>
+            </div>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectAllFiltered}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setSelectAllFiltered(checked);
+                      if (checked) setSelectedIds(new Set());
+                    }}
+                    disabled={loading || total <= 0}
+                  />
+                  Select all filtered records ({formatMetricNumber(total)})
+                </label>
+                <span className="text-slate-500">
+                  {selectAllFiltered
+                    ? "Bulk action will apply to the full filtered result set."
+                    : "Manual mode: select rows on the current page."}
+                </span>
+              </div>
+              <div className="rounded-lg border border-blue-200 bg-white p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">GST Portal Sync</p>
+                    <p className="mt-0.5 text-[11px] leading-5 text-slate-500">
+                      Pushes only local Accepted/Rejected/Pending rows that differ from GST portal status. GSTR-3B locked rows are skipped.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void pushImsActionsToPortal()}
+                    disabled={portalBusy || !context?.clientId || !filters.financialYearId}
+                    className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {portalPushBusy ? "Pushing..." : "Push to GST Portal"}
+                  </button>
+                </div>
+                {portalPushStatus ? (
+                  <div className="mt-2 flex items-center gap-2 rounded-md bg-blue-50 px-2 py-1.5 text-[11px] text-blue-700">
+                    <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+                    {portalPushStatus}
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void exportImsFile(false, "csv")}
+                  disabled={actionBusy || loading || total === 0}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Export Filtered CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportImsFile(true, "csv")}
+                  disabled={actionBusy || selectedCount === 0 || selectAllFiltered}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Export Selected CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportImsFile(false, "xlsx")}
+                  disabled={actionBusy || loading || total === 0}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Export Filtered Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exportImsFile(true, "xlsx")}
+                  disabled={actionBusy || selectedCount === 0 || selectAllFiltered}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Export Selected Excel
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void applyAction("ACCEPTED")}
+                  disabled={actionBusy || !hasActionSelection}
+                  className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Mark Accepted
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void applyAction("REJECTED")}
+                  disabled={actionBusy || !hasActionSelection}
+                  className="h-8 px-3 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-50"
+                >
+                  Mark Rejected
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void applyAction("PENDING")}
+                  disabled={actionBusy || !hasActionSelection}
+                  className="h-8 px-3 rounded-lg bg-amber-500 text-white text-xs font-medium hover:bg-amber-600 disabled:opacity-50"
+                >
+                  Mark Pending
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void applyAction("NO_ACTION")}
+                  disabled={actionBusy || !hasActionSelection}
+                  className="h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Clear to No Action
+                </button>
+              </div>
+              <textarea
+                value={actionNotes}
+                onChange={(event) => setActionNotes(event.target.value)}
+                placeholder="Optional notes for action log"
+                className="w-full min-h-[84px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
               />
-              Select all filtered records ({formatMetricNumber(total)})
-            </label>
-            <span className="text-slate-500">
-              {selectAllFiltered
-                ? "Bulk action will apply to the full filtered result set."
-                : "Manual mode: select rows on the current page."}
-            </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => void exportImsFile(false, "csv")}
-              disabled={actionBusy || loading || total === 0}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Export Filtered CSV
-            </button>
-            <button
-              onClick={() => void exportImsFile(true, "csv")}
-              disabled={actionBusy || selectedCount === 0 || selectAllFiltered}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Export Selected CSV
-            </button>
-            <button
-              onClick={() => void exportImsFile(false, "xlsx")}
-              disabled={actionBusy || loading || total === 0}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Export Filtered Excel
-            </button>
-            <button
-              onClick={() => void exportImsFile(true, "xlsx")}
-              disabled={actionBusy || selectedCount === 0 || selectAllFiltered}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Export Selected Excel
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => void applyAction("ACCEPTED")}
-              disabled={actionBusy || !hasActionSelection}
-              className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
-            >
-              Mark Accepted
-            </button>
-            <button
-              onClick={() => void applyAction("REJECTED")}
-              disabled={actionBusy || !hasActionSelection}
-              className="h-8 px-3 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-50"
-            >
-              Mark Rejected
-            </button>
-            <button
-              onClick={() => void applyAction("PENDING")}
-              disabled={actionBusy || !hasActionSelection}
-              className="h-8 px-3 rounded-lg bg-amber-500 text-white text-xs font-medium hover:bg-amber-600 disabled:opacity-50"
-            >
-              Mark Pending
-            </button>
-            <button
-              onClick={() => void applyAction("NO_ACTION")}
-              disabled={actionBusy || !hasActionSelection}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Clear to No Action
-            </button>
-          </div>
-          <textarea
-            value={actionNotes}
-            onChange={(event) => setActionNotes(event.target.value)}
-            placeholder="Optional notes for action log"
-            className="w-full min-h-[84px] rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800"
-          />
-        </div>
-      </Section>
 
-      <Section title="Approval Queue" subtitle="Pending and historical IMS action approvals">
-        <div className="mb-3 flex flex-wrap items-end gap-2">
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500 mb-1">Approval Status</label>
-            <select
-              value={approvalStatus}
-              onChange={(event) => setApprovalStatus(event.target.value as ImsApprovalStatusFilter)}
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
-            >
-              <option value="PENDING">Pending</option>
-              <option value="APPROVED">Approved</option>
-              <option value="REJECTED">Rejected</option>
-              <option value="ALL">All</option>
-            </select>
-          </div>
-        </div>
-        {approvalRows.length === 0 ? (
-          <p className="text-sm text-slate-500">
-            {loading ? "Loading approval queue..." : `No ${approvalStatus.toLowerCase()} approval requests found.`}
-          </p>
-        ) : (
-          <div className="space-y-3">
-            <textarea
-              value={approvalNote}
-              onChange={(event) => setApprovalNote(event.target.value)}
-              placeholder="Optional reviewer note for approve/reject"
-              className="w-full min-h-[64px] rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800"
-            />
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="overflow-auto">
-                <table className="min-w-full text-xs whitespace-nowrap">
-                  <thead className="bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-semibold">Request #</th>
-                      <th className="px-3 py-2 text-left font-semibold">Requested At</th>
-                      <th className="px-3 py-2 text-left font-semibold">Requested By</th>
-                      <th className="px-3 py-2 text-left font-semibold">Action</th>
-                      <th className="px-3 py-2 text-left font-semibold">Status</th>
-                      <th className="px-3 py-2 text-left font-semibold">Record Count</th>
-                      <th className="px-3 py-2 text-left font-semibold">Applied Count</th>
-                      <th className="px-3 py-2 text-left font-semibold">Periods</th>
-                      <th className="px-3 py-2 text-left font-semibold">Notes</th>
-                      <th className="px-3 py-2 text-left font-semibold">Reviewed By</th>
-                      <th className="px-3 py-2 text-left font-semibold">Reviewed At</th>
-                      <th className="px-3 py-2 text-left font-semibold">Decision</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {approvalRows.map((row, index) => {
-                      const approvalId = toInteger(row.id) ?? -1;
-                      const approvalStatusLabel = toText(row.approval_status ?? null, "-").toUpperCase();
-                      const isPending = approvalStatusLabel === "PENDING";
-                      const periodsRaw = row.periods;
-                      const periods = Array.isArray(periodsRaw)
-                        ? periodsRaw.map((item) => toText(item, "")).filter(Boolean).map((period) => formatPeriodLabel(period))
-                        : [];
-                      return (
-                        <tr key={`${approvalId}-${index}`} className="border-t border-slate-100">
-                          <td className="px-3 py-2 text-slate-700">#{approvalId > 0 ? approvalId : "-"}</td>
-                          <td className="px-3 py-2 text-slate-700">{formatDateLabel(row.requested_at ?? null)}</td>
-                          <td className="px-3 py-2 text-slate-700">{toText(row.requested_by_name ?? null, "-")}</td>
-                          <td className="px-3 py-2 text-slate-700">{formatImsStatusLabel(toText(row.action_status ?? null, "NO_ACTION"))}</td>
-                          <td className="px-3 py-2 text-slate-700">{approvalStatusLabel}</td>
-                          <td className="px-3 py-2 text-slate-700">{formatCell(toNumber(row.record_count) ?? 0)}</td>
-                          <td className="px-3 py-2 text-slate-700">{formatCell(toNumber(row.applied_count) ?? 0)}</td>
-                          <td className="px-3 py-2 text-slate-700">{periods.length ? periods.join(", ") : "-"}</td>
-                          <td className="px-3 py-2 text-slate-700 max-w-[360px]" title={toText(row.request_notes ?? null, "")}>
-                            {toText(row.request_notes ?? null, "-")}
-                          </td>
-                          <td className="px-3 py-2 text-slate-700">{toText(row.reviewed_by_name ?? null, "-")}</td>
-                          <td className="px-3 py-2 text-slate-700">{formatDateLabel(row.reviewed_at ?? null)}</td>
-                          <td className="px-3 py-2">
-                            <div className="flex items-center gap-2">
-                              {isPending ? (
-                                <>
-                                  <button
-                                    onClick={() => void reviewApproval(approvalId, "APPROVE")}
-                                    disabled={approvalId <= 0 || approvalBusyId === approvalId}
-                                    className="h-7 px-2 rounded border border-emerald-200 text-[11px] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
-                                  >
-                                    {approvalBusyId === approvalId ? "Working..." : "Approve"}
-                                  </button>
-                                  <button
-                                    onClick={() => void reviewApproval(approvalId, "REJECT")}
-                                    disabled={approvalId <= 0 || approvalBusyId === approvalId}
-                                    className="h-7 px-2 rounded border border-red-200 text-[11px] text-red-700 hover:bg-red-50 disabled:opacity-50"
-                                  >
-                                    {approvalBusyId === approvalId ? "Working..." : "Reject"}
-                                  </button>
-                                </>
-                              ) : (
-                                <span className="text-[11px] text-slate-500">Already reviewed</span>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">Approval Queue</p>
+                <p className="mt-0.5 text-xs text-slate-500">Review pending and historical IMS action approvals.</p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Approval Status</label>
+                <select
+                  value={approvalStatus}
+                  onChange={(event) => setApprovalStatus(event.target.value as ImsApprovalStatusFilter)}
+                  className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+                >
+                  <option value="PENDING">Pending</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="REJECTED">Rejected</option>
+                  <option value="ALL">All</option>
+                </select>
               </div>
             </div>
-            <TablePagination
-              page={approvalPage}
-              pageSize={approvalPageSize}
-              totalRows={approvalTotal}
-              hideWhenSinglePage
-              onPageChange={setApprovalPage}
-              onPageSizeChange={(nextPageSize) => {
-                setApprovalPageSize(nextPageSize);
-                setApprovalPage(1);
-              }}
-            />
+            {approvalRows.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-6 text-center">
+                <p className="text-sm text-slate-500">
+                  {loading ? "Loading approval queue..." : `No ${approvalStatus.toLowerCase()} approval requests found.`}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <textarea
+                  value={approvalNote}
+                  onChange={(event) => setApprovalNote(event.target.value)}
+                  placeholder="Optional reviewer note for approve/reject"
+                  className="w-full min-h-[64px] rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800"
+                />
+                <div className="border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="overflow-auto">
+                    <table className="min-w-full text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-semibold">Request #</th>
+                          <th className="px-3 py-2 text-left font-semibold">Requested At</th>
+                          <th className="px-3 py-2 text-left font-semibold">Requested By</th>
+                          <th className="px-3 py-2 text-left font-semibold">Action</th>
+                          <th className="px-3 py-2 text-left font-semibold">Status</th>
+                          <th className="px-3 py-2 text-left font-semibold">Record Count</th>
+                          <th className="px-3 py-2 text-left font-semibold">Applied Count</th>
+                          <th className="px-3 py-2 text-left font-semibold">Periods</th>
+                          <th className="px-3 py-2 text-left font-semibold">Notes</th>
+                          <th className="px-3 py-2 text-left font-semibold">Reviewed By</th>
+                          <th className="px-3 py-2 text-left font-semibold">Reviewed At</th>
+                          <th className="px-3 py-2 text-left font-semibold">Decision</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {approvalRows.map((row, index) => {
+                          const approvalId = toInteger(row.id) ?? -1;
+                          const approvalStatusLabel = toText(row.approval_status ?? null, "-").toUpperCase();
+                          const isPending = approvalStatusLabel === "PENDING";
+                          const periodsRaw = row.periods;
+                          const periods = Array.isArray(periodsRaw)
+                            ? periodsRaw.map((item) => toText(item, "")).filter(Boolean).map((period) => formatPeriodLabel(period))
+                            : [];
+                          return (
+                            <tr key={`${approvalId}-${index}`} className="border-t border-slate-100">
+                              <td className="px-3 py-2 text-slate-700">#{approvalId > 0 ? approvalId : "-"}</td>
+                              <td className="px-3 py-2 text-slate-700">{formatDateLabel(row.requested_at ?? null)}</td>
+                              <td className="px-3 py-2 text-slate-700">{toText(row.requested_by_name ?? null, "-")}</td>
+                              <td className="px-3 py-2 text-slate-700">{formatImsStatusLabel(toText(row.action_status ?? null, "NO_ACTION"))}</td>
+                              <td className="px-3 py-2 text-slate-700">{approvalStatusLabel}</td>
+                              <td className="px-3 py-2 text-slate-700">{formatCell(toNumber(row.record_count) ?? 0)}</td>
+                              <td className="px-3 py-2 text-slate-700">{formatCell(toNumber(row.applied_count) ?? 0)}</td>
+                              <td className="px-3 py-2 text-slate-700">{periods.length ? periods.join(", ") : "-"}</td>
+                              <td className="px-3 py-2 text-slate-700 max-w-[360px]" title={toText(row.request_notes ?? null, "")}>{toText(row.request_notes ?? null, "-")}</td>
+                              <td className="px-3 py-2 text-slate-700">{toText(row.reviewed_by_name ?? null, "-")}</td>
+                              <td className="px-3 py-2 text-slate-700">{formatDateLabel(row.reviewed_at ?? null)}</td>
+                              <td className="px-3 py-2">
+                                <div className="flex items-center gap-2">
+                                  {isPending ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => void reviewApproval(approvalId, "APPROVE")}
+                                        disabled={approvalId <= 0 || approvalBusyId === approvalId}
+                                        className="h-7 px-2 rounded border border-emerald-200 text-[11px] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+                                      >
+                                        {approvalBusyId === approvalId ? "Working..." : "Approve"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void reviewApproval(approvalId, "REJECT")}
+                                        disabled={approvalId <= 0 || approvalBusyId === approvalId}
+                                        className="h-7 px-2 rounded border border-red-200 text-[11px] text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                      >
+                                        {approvalBusyId === approvalId ? "Working..." : "Reject"}
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-500">Already reviewed</span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <TablePagination
+                  page={approvalPage}
+                  pageSize={approvalPageSize}
+                  totalRows={approvalTotal}
+                  hideWhenSinglePage
+                  onPageChange={setApprovalPage}
+                  onPageSizeChange={(nextPageSize) => {
+                    setApprovalPageSize(nextPageSize);
+                    setApprovalPage(1);
+                  }}
+                />
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </Section>
 
-      <Section title="IMS Records" subtitle="Select rows and apply actions">
+      <Section
+        title="IMS Records"
+        subtitle="Clean IMS data grid with portal status, manual action, supplier, invoice, and tax values."
+        actions={
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void load()}
+              disabled={loading}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
+            <button
+              onClick={() => {
+                setSelectedIds(new Set());
+                setSelectAllFiltered(false);
+              }}
+              disabled={!hasActionSelection}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Clear Selection
+            </button>
+          </div>
+        }
+      >
+        <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Record Filters</p>
+              <p className="mt-0.5 text-xs text-slate-500">Search within IMS records before export or action.</p>
+            </div>
+            {normalizedSearchFilter || normalizedGstinFilter ? (
+              <span className="rounded-full bg-blue-100 px-2 py-1 text-[11px] font-semibold text-blue-700">
+                Filters applied
+              </span>
+            ) : null}
+          </div>
+          {recordFiltersContent}
+        </div>
         {records.length === 0 ? (
-          <p className="text-sm text-slate-500">{loading ? "Loading IMS records..." : "No IMS records found for selected filters."}</p>
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center">
+            <p className="text-sm font-medium text-slate-700">
+              {loading ? "Loading IMS records..." : "No IMS records found for selected filters."}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Try changing the status/document filters or fetching IMS from the GST portal.
+            </p>
+          </div>
         ) : (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
-            <div className="overflow-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <span className="rounded-full bg-white px-2 py-1 ring-1 ring-slate-200">
+                  Showing {formatMetricNumber(records.length)} of {formatMetricNumber(total)}
+                </span>
+                <span className="rounded-full bg-white px-2 py-1 ring-1 ring-slate-200">
+                  Selected {formatMetricNumber(actionableCount)}
+                </span>
+                {selectAllFiltered ? (
+                  <span className="rounded-full bg-amber-100 px-2 py-1 text-amber-700 ring-1 ring-amber-200">
+                    All filtered rows selected
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-[11px] text-slate-500">Tip: first two columns stay pinned while scrolling.</p>
+            </div>
+            <div className="max-h-[68vh] overflow-auto">
               <table className="min-w-full text-xs whitespace-nowrap">
-                <thead className="bg-slate-50 text-slate-600">
+                <thead className="sticky top-0 z-20 bg-slate-50 text-slate-600 shadow-[0_1px_0_#e2e8f0]">
                   <tr>
-                    <th className="px-3 py-2 text-left font-semibold w-12">
+                    <th className="sticky left-0 z-30 w-12 bg-slate-50 px-3 py-2 text-left font-semibold">
                       <input
                         type="checkbox"
                         checked={allPageSelected}
@@ -3587,21 +4575,28 @@ export function GstImsPage() {
                         aria-label="Select all rows on current page"
                       />
                     </th>
-                    <th className="px-3 py-2 text-left font-semibold">Status</th>
-                    <th className="px-3 py-2 text-left font-semibold">Source IMS</th>
-                    <th className="px-3 py-2 text-left font-semibold">Manual Action</th>
-                    <th className="px-3 py-2 text-left font-semibold">Action Source</th>
-                    <th className="px-3 py-2 text-left font-semibold">Action Notes</th>
-                    <th className="px-3 py-2 text-left font-semibold">Acted At</th>
+                    <th className="sticky left-[48px] z-30 bg-slate-50 px-3 py-2 text-left font-semibold">Status</th>
+                    <th className="px-3 py-2 text-left font-semibold">As per GST Portal IMS Status</th>
+                    <th className="px-3 py-2 text-left font-semibold">Local IMS Status</th>
+                    <th className="px-3 py-2 text-left font-semibold">Portal Sync</th>
                     <th className="px-3 py-2 text-left font-semibold">Document</th>
                     <th className="px-3 py-2 text-left font-semibold">Return Period</th>
                     <th className="px-3 py-2 text-left font-semibold">Invoice Number</th>
                     <th className="px-3 py-2 text-left font-semibold">Invoice Date</th>
                     <th className="px-3 py-2 text-left font-semibold">Supplier</th>
                     <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
+                    <th className="px-3 py-2 text-left font-semibold">Place of Supply</th>
                     <th className="px-3 py-2 text-right font-semibold">Taxable Value</th>
+                    <th className="px-3 py-2 text-right font-semibold">IGST</th>
+                    <th className="px-3 py-2 text-right font-semibold">CGST</th>
+                    <th className="px-3 py-2 text-right font-semibold">SGST</th>
+                    <th className="px-3 py-2 text-right font-semibold">CESS</th>
                     <th className="px-3 py-2 text-right font-semibold">Tax Total</th>
                     <th className="px-3 py-2 text-right font-semibold">Invoice Value</th>
+                    <th className="px-3 py-2 text-left font-semibold">Source Form</th>
+                    <th className="px-3 py-2 text-left font-semibold">Filing Status</th>
+                    <th className="px-3 py-2 text-left font-semibold">Action Blocked</th>
+                    <th className="px-3 py-2 text-left font-semibold">Remarks Blocked</th>
                     <th className="px-3 py-2 text-left font-semibold">GSTR-3B Filed</th>
                   </tr>
                 </thead>
@@ -3609,27 +4604,64 @@ export function GstImsPage() {
                   {records.map((row, index) => {
                     const rowId = toInteger(row.id) ?? -1;
                     const checked = rowId > 0 && selectedIds.has(rowId);
-                    const igst = toFiniteNumber(row.igst);
-                    const cgst = toFiniteNumber(row.cgst);
-                    const sgst = toFiniteNumber(row.sgst);
-                    const cess = toFiniteNumber(row.cess);
+                    const rawPortalAction = pickImsValue(row, [], ["action", "imsStatus", "ims_status", "status"]);
+                    const sourceStatusValue = row.source_ims_status ?? rawPortalAction ?? "NO_ACTION";
+                    const igst = pickImsNumber(row, ["igst"], ["igst", "iamt"]);
+                    const cgst = pickImsNumber(row, ["cgst"], ["cgst", "camt"]);
+                    const sgst = pickImsNumber(row, ["sgst"], ["sgst", "samt"]);
+                    const cess = pickImsNumber(row, ["cess"], ["cess", "csamt"]);
                     const totalTax = igst + cgst + sgst + cess;
-                    const effectiveStatus = normalizeImsStatus(
-                      row.effective_status ?? row.manual_action_status ?? row.source_ims_status ?? "NO_ACTION"
-                    );
-                    const supplierName = toText(row.supplier_name ?? row.trade_name ?? null, "").trim() || "-";
+                    const taxableValue = pickImsNumber(row, ["taxable_value"], ["taxableValue", "taxable_value", "txval"]);
+                    const invoiceValue = pickImsNumber(row, ["invoice_value"], ["invoiceValue", "invoice_value", "val"]);
+                    const documentType = toText(pickImsValue(row, ["document_type"], ["inv_typ", "invoice_type", "documentType", "document_type"]), "UNKNOWN");
+                    const returnPeriod = pickImsValue(row, ["return_period"], ["rtnprd", "returnPeriod", "return_period", "fp"]);
+                    const invoiceNumber = toText(pickImsValue(row, ["invoice_number"], ["inum", "invoiceNumber", "invoice_number"]), "-");
+                    const invoiceDate = pickImsValue(row, ["invoice_date"], ["idt", "invoiceDate", "invoice_date"]);
+                    const supplierName =
+                      toText(
+                        pickImsValue(row, ["supplier_name", "trade_name"], ["tradenm", "trdnm", "supplierName", "supplier_name", "tradeName", "trade_name", "lgnm"]),
+                        ""
+                      ).trim() || "-";
+                    const supplierGstin = toText(pickImsValue(row, ["supplier_gstin"], ["stin", "ctin", "supplierGstin", "supplier_gstin"]), "-");
+                    const placeOfSupply = pickImsValue(row, ["place_of_supply"], ["pos", "placeOfSupply", "place_of_supply"]);
+                    const sourceForm =
+                      pickImsValue(row, [], ["srcform", "sourceForm"]) ??
+                      pickImsValue(row, ["source_type"], ["sourceType", "source_type"]);
+                    const filingStatus = pickImsValue(row, [], ["srcfilstatus", "sourceFilingStatus", "filingStatus"]);
+                    const actionBlocked = pickImsValue(row, [], ["ispendactblocked", "isPendingActionBlocked"]);
+                    const remarksBlocked = pickImsValue(row, [], ["is_remarks_blocked", "isRemarksBlocked"]);
                     const rejected = row.is_rejected === true || toText(row.is_rejected ?? null, "").toLowerCase() === "true";
                     const gstr3bFiled = row.gstr3b_filed === true || toText(row.gstr3b_filed ?? null, "").toLowerCase() === "true";
-                    const docLabel = `${toText(row.document_type ?? null, "UNKNOWN")}${rejected ? " (Rejected)" : ""}`;
-                    const sourceStatus = formatImsStatusLabel(toText(row.source_ims_status ?? null, "NO_ACTION"));
+                    const docLabel = `${documentType}${rejected ? " (Rejected)" : ""}`;
+                    const portalStatusNormalized = normalizeImsStatus(toText(sourceStatusValue, "NO_ACTION"));
+                    const sourceStatus = formatImsStatusLabel(portalStatusNormalized);
                     const manualStatusRaw = toText(row.manual_action_status ?? null, "");
+                    const localStatusNormalized = manualStatusRaw ? normalizeImsStatus(manualStatusRaw) : "";
                     const manualStatus = manualStatusRaw ? formatImsStatusLabel(manualStatusRaw) : "-";
-                    const actionSource = toText(row.action_source ?? null, "-");
-                    const actionNotesValue = toText(row.action_notes ?? null, "-");
-                    const actedAtValue = formatDateLabel(row.acted_at ?? null);
+                    const effectiveStatus = normalizeImsStatus(
+                      manualStatusRaw || row.effective_status || row.source_ims_status || rawPortalAction || "NO_ACTION"
+                    );
+                    const portalPushableStatuses = ["ACCEPTED", "REJECTED", "PENDING"];
+                    const syncLabel = gstr3bFiled
+                      ? "Locked"
+                      : !localStatusNormalized
+                        ? "No local action"
+                        : localStatusNormalized === portalStatusNormalized
+                          ? "In sync"
+                          : portalPushableStatuses.includes(localStatusNormalized)
+                            ? "Ready to push"
+                            : "Not pushable";
+                    const syncClass =
+                      syncLabel === "Ready to push"
+                        ? "bg-blue-100 border-blue-200 text-blue-700"
+                        : syncLabel === "In sync"
+                          ? "bg-emerald-100 border-emerald-200 text-emerald-700"
+                          : syncLabel === "Locked"
+                            ? "bg-slate-100 border-slate-200 text-slate-600"
+                            : "bg-amber-100 border-amber-200 text-amber-700";
                     return (
-                      <tr key={`${rowId}-${index}`} className="border-t border-slate-100">
-                        <td className="px-3 py-2">
+                      <tr key={`${rowId}-${index}`} className="group border-t border-slate-100 hover:bg-slate-50/70">
+                        <td className="sticky left-0 z-10 bg-white px-3 py-2 group-hover:bg-slate-50">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -3640,31 +4672,40 @@ export function GstImsPage() {
                             aria-label={`Select IMS row ${rowId}`}
                           />
                         </td>
-                        <td className="px-3 py-2 align-top">
+                        <td className="sticky left-[48px] z-10 bg-white px-3 py-2 align-top shadow-[1px_0_0_#e2e8f0] group-hover:bg-slate-50">
                           <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${imsStatusClass(effectiveStatus)}`}>
                             {formatImsStatusLabel(effectiveStatus)}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-slate-700 align-top">{sourceStatus}</td>
                         <td className="px-3 py-2 text-slate-700 align-top">{manualStatus}</td>
-                        <td className="px-3 py-2 text-slate-700 align-top">{actionSource}</td>
-                        <td className="px-3 py-2 text-slate-700 align-top max-w-[320px]" title={actionNotesValue}>
-                          {actionNotesValue}
+                        <td className="px-3 py-2 text-slate-700 align-top">
+                          <span className={`inline-flex rounded border px-2 py-0.5 text-[11px] font-semibold ${syncClass}`}>
+                            {syncLabel}
+                          </span>
                         </td>
-                        <td className="px-3 py-2 text-slate-700 align-top">{actedAtValue}</td>
                         <td className="px-3 py-2 text-slate-700 align-top">{docLabel}</td>
-                        <td className="px-3 py-2 text-slate-700 align-top">{formatPeriodLabel(row.return_period ?? null)}</td>
-                        <td className="px-3 py-2 text-slate-700 align-top" title={toText(row.invoice_number ?? null, "-")}>
-                          {toText(row.invoice_number ?? null, "-")}
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatPeriodLabel(returnPeriod)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top" title={invoiceNumber}>
+                          {invoiceNumber}
                         </td>
-                        <td className="px-3 py-2 text-slate-700 align-top">{formatDateLabel(row.invoice_date ?? null)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatDateLabel(invoiceDate)}</td>
                         <td className="px-3 py-2 text-slate-700 align-top" title={supplierName}>
                           {supplierName}
                         </td>
-                        <td className="px-3 py-2 text-slate-700 align-top">{toText(row.supplier_gstin ?? null, "-")}</td>
-                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(toNumber(row.taxable_value) ?? 0)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{supplierGstin}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatCell(placeOfSupply)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(taxableValue)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(igst)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(cgst)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(sgst)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(cess)}</td>
                         <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(totalTax)}</td>
-                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(toNumber(row.invoice_value) ?? 0)}</td>
+                        <td className="px-3 py-2 text-slate-700 text-right align-top">{formatCell(invoiceValue)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatCell(sourceForm)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatCell(filingStatus)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatImsFlag(actionBlocked)}</td>
+                        <td className="px-3 py-2 text-slate-700 align-top">{formatImsFlag(remarksBlocked)}</td>
                         <td className="px-3 py-2 text-slate-700 align-top">{gstr3bFiled ? "Yes" : "No"}</td>
                       </tr>
                     );
@@ -9412,10 +10453,18 @@ export function GstUploadsPage() {
   const [validations, setValidations] = useState<TableRow[]>([]);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [activeTab, setActiveTab] = useState<GstUploadsTabKey>("uploads");
+  const [portalFetchPage, setPortalFetchPage] = useState(1);
+  const [portalFetchRows, setPortalFetchRows] = useState<TableRow[]>([]);
+  const [portalFetchSummary, setPortalFetchSummary] = useState<unknown>(null);
+  const [portalFetchTotalPages, setPortalFetchTotalPages] = useState(1);
+  const [portalFetchLoading, setPortalFetchLoading] = useState(false);
   const uploadLoadTokenRef = useRef(0);
+  const portalFetchLoadTokenRef = useRef(0);
 
   useEffect(() => {
     uploadLoadTokenRef.current += 1;
+    portalFetchLoadTokenRef.current += 1;
     setPage(1);
     setUploads([]);
     setSummary(null);
@@ -9425,6 +10474,12 @@ export function GstUploadsPage() {
     setValidations([]);
     setMessage("");
     setErrorMessage("");
+    setActiveTab("uploads");
+    setPortalFetchPage(1);
+    setPortalFetchRows([]);
+    setPortalFetchSummary(null);
+    setPortalFetchTotalPages(1);
+    setPortalFetchLoading(false);
     list.done();
   }, [context?.clientId, list]);
 
@@ -9474,6 +10529,51 @@ export function GstUploadsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadPortalFetchRequests = useCallback(async () => {
+    const clientId = context?.clientId ?? null;
+    if (!clientId) {
+      portalFetchLoadTokenRef.current += 1;
+      setPortalFetchRows([]);
+      setPortalFetchSummary(null);
+      setPortalFetchTotalPages(1);
+      setPortalFetchLoading(false);
+      return;
+    }
+    const loadToken = ++portalFetchLoadTokenRef.current;
+    setPortalFetchLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/ims/portal-fetch-requests/${clientId}`, {
+        params: {
+          page: portalFetchPage,
+          pageSize: 50,
+        },
+      });
+      if (loadToken !== portalFetchLoadTokenRef.current) return;
+      const data = extractData(response.data);
+      setPortalFetchRows(toPortalFetchRequestRows(getAtPath(data, ["rows"])));
+      setPortalFetchSummary(getAtPath(data, ["summary"]) ?? null);
+      const pages = toInteger(getAtPath(data, ["pagination", "totalPages"])) ?? 1;
+      setPortalFetchTotalPages(Math.max(pages, 1));
+    } catch (error: unknown) {
+      if (loadToken !== portalFetchLoadTokenRef.current) return;
+      setPortalFetchRows([]);
+      setPortalFetchSummary(null);
+      setPortalFetchTotalPages(1);
+      setErrorMessage(toErrorMessage(error, "Failed to load GST portal fetch requests."));
+    } finally {
+      if (loadToken === portalFetchLoadTokenRef.current) {
+        setPortalFetchLoading(false);
+      }
+    }
+  }, [context?.clientId, portalFetchPage]);
+
+  useEffect(() => {
+    if (activeTab === "portal_fetch") {
+      void loadPortalFetchRequests();
+    }
+  }, [activeTab, loadPortalFetchRequests]);
 
   const loadUploadDetails = useCallback(async (uploadId: number) => {
     try {
@@ -9536,6 +10636,16 @@ export function GstUploadsPage() {
   };
 
   const metrics = useMemo(() => inferMetrics(summary, 8), [summary]);
+  const portalFetchMetrics = useMemo(() => inferMetrics(portalFetchSummary, 8), [portalFetchSummary]);
+  const uploadTabCount = toInteger(getAtPath(summary, ["total"])) ?? uploads.length;
+  const portalFetchTabCount = toInteger(getAtPath(portalFetchSummary, ["total"])) ?? portalFetchRows.length;
+  const refreshCurrentTab = useCallback(() => {
+    if (activeTab === "portal_fetch") {
+      void loadPortalFetchRequests();
+      return;
+    }
+    void load();
+  }, [activeTab, load, loadPortalFetchRequests]);
 
   return (
     <div className="space-y-4 max-w-7xl">
@@ -9553,8 +10663,8 @@ export function GstUploadsPage() {
           showFinancialYear={false}
           showPeriod={false}
           showRange={false}
-          onRefresh={() => void load()}
-          refreshing={list.state.loading}
+          onRefresh={refreshCurrentTab}
+          refreshing={activeTab === "portal_fetch" ? portalFetchLoading : list.state.loading}
         />
       </Header>
 
@@ -9562,109 +10672,236 @@ export function GstUploadsPage() {
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
 
-      <Section title="Upload Summary" subtitle="Processed/error/pending counts">
-        <MetricGrid metrics={metrics} />
-      </Section>
+      <TabStrip
+        tabs={[
+          { key: "uploads", label: "Uploads", count: uploadTabCount },
+          { key: "portal_fetch", label: "GST Portal Fetch Requests", count: portalFetchTabCount },
+        ]}
+        activeKey={activeTab}
+        onChange={(key) => setActiveTab(key === "portal_fetch" ? "portal_fetch" : "uploads")}
+      />
 
-      <Section
-        title="Uploads"
-        subtitle={`Page ${page} of ${totalPages}`}
-        actions={
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setPage((current) => Math.max(1, current - 1))}
-              disabled={page <= 1}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Previous
-            </button>
-            <button
-              onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
-              disabled={page >= totalPages}
-              className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              Next
-            </button>
-          </div>
-        }
-      >
-        {uploads.length ? (
-          <div className="overflow-auto border border-slate-200 rounded-lg">
-            <table className="min-w-full text-xs whitespace-nowrap">
-              <thead className="bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-2 py-2 text-left font-semibold">ID</th>
-                  <th className="px-2 py-2 text-left font-semibold">File</th>
-                  <th className="px-2 py-2 text-left font-semibold">Type</th>
-                  <th className="px-2 py-2 text-left font-semibold">Status</th>
-                  <th className="px-2 py-2 text-left font-semibold">Created</th>
-                  <th className="px-2 py-2 text-left font-semibold">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {uploads.map((row, index) => {
-                  const uploadId = toInteger(row.id);
-                  const status = toText(row.status ?? null, "unknown");
-                  return (
-                    <tr key={`${uploadId || index}`} className="border-t border-slate-100">
-                      <td className="px-2 py-2">{formatCell(uploadId)}</td>
-                      <td className="px-2 py-2">{formatCell(row.original_filename ?? row.file_name ?? null)}</td>
-                      <td className="px-2 py-2">{formatCell(row.upload_type ?? null)}</td>
-                      <td className="px-2 py-2">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded border ${statusBadgeClass(status)}`}>
-                          {status}
-                        </span>
-                      </td>
-                      <td className="px-2 py-2">{formatCell(row.created_at ?? null)}</td>
-                      <td className="px-2 py-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => uploadId && void loadUploadDetails(uploadId)}
-                            className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
-                          >
-                            Details
-                          </button>
-                          <button
-                            onClick={() => uploadId && void downloadUpload(uploadId)}
-                            className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
-                          >
-                            Download
-                          </button>
-                          <button
-                            onClick={() => uploadId && void reprocessUpload(uploadId)}
-                            className="h-7 px-2 rounded border border-amber-200 text-amber-700 hover:bg-amber-50"
-                          >
-                            Reprocess
-                          </button>
-                          <button
-                            onClick={() => uploadId && void deleteUpload(uploadId)}
-                            className="h-7 px-2 rounded border border-red-200 text-red-700 hover:bg-red-50"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="text-sm text-slate-500">{list.state.loading ? "Loading uploads..." : "No uploads found for selected filters."}</p>
-        )}
-      </Section>
-
-      {selectedUpload ? (
+      {activeTab === "uploads" ? (
         <>
-          <Section title={`Upload #${selectedUploadId || ""} Details`} subtitle="Metadata and processing details">
-            <DataTable rows={[selectedUpload]} emptyMessage="No upload selected." />
+          <Section title="Upload Summary" subtitle="Processed/error/pending counts">
+            <MetricGrid metrics={metrics} />
           </Section>
-          <Section title="Validation Errors" subtitle="Row-level validations from upload pipeline">
-            <DataTable
-              rows={validations}
-              emptyMessage={list.state.loading ? "Loading validations..." : "No validation errors recorded."}
-            />
+
+          <Section
+            title="Uploads"
+            subtitle={`Page ${page} of ${totalPages}`}
+            actions={
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setPage((current) => Math.max(1, current - 1))}
+                  disabled={page <= 1}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                  disabled={page >= totalPages}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            }
+          >
+            {uploads.length ? (
+              <div className="overflow-auto border border-slate-200 rounded-lg">
+                <table className="min-w-full text-xs whitespace-nowrap">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-2 py-2 text-left font-semibold">ID</th>
+                      <th className="px-2 py-2 text-left font-semibold">File</th>
+                      <th className="px-2 py-2 text-left font-semibold">Type</th>
+                      <th className="px-2 py-2 text-left font-semibold">Status</th>
+                      <th className="px-2 py-2 text-left font-semibold">Created</th>
+                      <th className="px-2 py-2 text-left font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {uploads.map((row, index) => {
+                      const uploadId = toInteger(row.id);
+                      const status = toText(row.status ?? null, "unknown");
+                      return (
+                        <tr key={`${uploadId || index}`} className="border-t border-slate-100">
+                          <td className="px-2 py-2">{formatCell(uploadId)}</td>
+                          <td className="px-2 py-2">{formatCell(row.original_filename ?? row.file_name ?? null)}</td>
+                          <td className="px-2 py-2">{formatCell(row.upload_type ?? null)}</td>
+                          <td className="px-2 py-2">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded border ${statusBadgeClass(status)}`}>
+                              {status}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2">{formatCell(row.created_at ?? null)}</td>
+                          <td className="px-2 py-2">
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => uploadId && void loadUploadDetails(uploadId)}
+                                className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
+                              >
+                                Details
+                              </button>
+                              <button
+                                onClick={() => uploadId && void downloadUpload(uploadId)}
+                                className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
+                              >
+                                Download
+                              </button>
+                              <button
+                                onClick={() => uploadId && void reprocessUpload(uploadId)}
+                                className="h-7 px-2 rounded border border-amber-200 text-amber-700 hover:bg-amber-50"
+                              >
+                                Reprocess
+                              </button>
+                              <button
+                                onClick={() => uploadId && void deleteUpload(uploadId)}
+                                className="h-7 px-2 rounded border border-red-200 text-red-700 hover:bg-red-50"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500">
+                {list.state.loading ? "Loading uploads..." : "No uploads found for selected filters."}
+              </p>
+            )}
+          </Section>
+
+          {selectedUpload ? (
+            <>
+              <Section title={`Upload #${selectedUploadId || ""} Details`} subtitle="Metadata and processing details">
+                <DataTable rows={[selectedUpload]} emptyMessage="No upload selected." />
+              </Section>
+              <Section title="Validation Errors" subtitle="Row-level validations from upload pipeline">
+                <DataTable
+                  rows={validations}
+                  emptyMessage={list.state.loading ? "Loading validations..." : "No validation errors recorded."}
+                />
+              </Section>
+            </>
+          ) : null}
+        </>
+      ) : null}
+
+      {activeTab === "portal_fetch" ? (
+        <>
+          <Section title="GST Portal Fetch Summary" subtitle="IMS portal download/import request counts">
+            <MetricGrid metrics={portalFetchMetrics} />
+          </Section>
+
+          <Section
+            title="GST Portal Fetch Requests"
+            subtitle={`Page ${portalFetchPage} of ${portalFetchTotalPages}`}
+            actions={
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => void loadPortalFetchRequests()}
+                  disabled={portalFetchLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Refresh
+                </button>
+                <button
+                  onClick={() => setPortalFetchPage((current) => Math.max(1, current - 1))}
+                  disabled={portalFetchPage <= 1 || portalFetchLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={() => setPortalFetchPage((current) => Math.min(portalFetchTotalPages, current + 1))}
+                  disabled={portalFetchPage >= portalFetchTotalPages || portalFetchLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            }
+          >
+            {portalFetchRows.length ? (
+              <div className="overflow-auto border border-slate-200 rounded-lg">
+                <table className="min-w-full text-xs whitespace-nowrap">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-2 py-2 text-left font-semibold">ID</th>
+                      <th className="px-2 py-2 text-left font-semibold">Requested At</th>
+                      <th className="px-2 py-2 text-left font-semibold">GSTIN</th>
+                      <th className="px-2 py-2 text-left font-semibold">Financial Year</th>
+                      <th className="px-2 py-2 text-left font-semibold">Mode</th>
+                      <th className="px-2 py-2 text-left font-semibold">Source</th>
+                      <th className="px-2 py-2 text-left font-semibold">File</th>
+                      <th className="px-2 py-2 text-left font-semibold">Generated At</th>
+                      <th className="px-2 py-2 text-right font-semibold">Portal Rows</th>
+                      <th className="px-2 py-2 text-right font-semibold">Imported</th>
+                      <th className="px-2 py-2 text-right font-semibold">Skipped</th>
+                      <th className="px-2 py-2 text-right font-semibold">Matched</th>
+                      <th className="px-2 py-2 text-right font-semibold">Updated</th>
+                      <th className="px-2 py-2 text-right font-semibold">Ambiguous</th>
+                      <th className="px-2 py-2 text-left font-semibold">Periods</th>
+                      <th className="px-2 py-2 text-left font-semibold">Actor</th>
+                      <th className="px-2 py-2 text-left font-semibold">Severity</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {portalFetchRows.map((row, index) => {
+                      const severity = toText(row.severity ?? null, "info");
+                      const severityClass =
+                        severity.toLowerCase() === "error"
+                          ? "bg-red-100 text-red-700 border-red-200"
+                          : severity.toLowerCase() === "warning"
+                            ? "bg-amber-100 text-amber-700 border-amber-200"
+                            : "bg-emerald-100 text-emerald-700 border-emerald-200";
+                      const fileText = formatCell(row.portal_file ?? null);
+                      const periodsText = formatCell(row.periods ?? null);
+                      return (
+                        <tr key={`${row.id ?? "portal-fetch"}-${index}`} className="border-t border-slate-100">
+                          <td className="px-2 py-2 text-slate-700">{formatCell(row.id ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatDateTimeLabel(row.requested_at ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700 font-mono">{formatCell(row.gstin ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCell(row.financial_year ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCell(row.download_mode ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCell(row.download_source ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700 max-w-[280px]" title={fileText}>
+                            {fileText}
+                          </td>
+                          <td className="px-2 py-2 text-slate-700">{formatDateTimeLabel(row.generated_at ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.portal_rows ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.imported ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.skipped ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.matched ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.updated ?? null)}</td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.ambiguous ?? null)}</td>
+                          <td className="px-2 py-2 text-slate-700 max-w-[240px]" title={periodsText}>
+                            {periodsText}
+                          </td>
+                          <td className="px-2 py-2 text-slate-700">{formatCell(row.actor ?? null)}</td>
+                          <td className="px-2 py-2">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded border ${severityClass}`}>
+                              {severity}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500">
+                {portalFetchLoading ? "Loading GST portal fetch requests..." : "No IMS portal fetch requests found for this client."}
+              </p>
+            )}
           </Section>
         </>
       ) : null}

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Building2, ChevronDown, Download, Pencil, Plus, Save, Trash2, Upload, X } from "lucide-react";
+import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
 
 import { useCompany } from "../contexts/CompanyContext";
@@ -48,6 +49,39 @@ const INITIAL_FORM: MasterForm = {
   storeStatus: "Operational",
 };
 
+const MASTER_TEMPLATE_MAX_ROWS = 5000;
+
+function applyDropdownValidation(worksheet: any, range: string, formula: string, columnLabel: string) {
+  worksheet.dataValidations.add(range, {
+    type: "list",
+    allowBlank: true,
+    showErrorMessage: true,
+    errorStyle: "error",
+    errorTitle: `Invalid ${columnLabel}`,
+    error: `Please select a valid ${columnLabel.toLowerCase()} from the dropdown.`,
+    formulae: [formula],
+  });
+}
+
+function toExcelColumnName(index: number): string {
+  let out = "";
+  let n = index;
+  while (n > 0) {
+    const remainder = (n - 1) % 26;
+    out = String.fromCharCode(65 + remainder) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function toCategoryRangeName(type: string): string {
+  const normalized = type
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `category_list_${normalized || "unknown"}`;
+}
+
 function formatAmount(value?: number | null) {
   if (value == null) return "-";
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(value);
@@ -71,6 +105,73 @@ function parseExcelDate(value: any): string | null {
   return null;
 }
 
+function parseOptionalNumber(value: any): number | null {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const normalized = text.replace(/,/g, "");
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatErrorDetailItem(item: any): string {
+  if (item == null) return "";
+  if (typeof item === "string") return item.trim();
+  if (typeof item === "number" || typeof item === "boolean") return String(item);
+  if (typeof item === "object") {
+    const location = Array.isArray(item.loc)
+      ? item.loc
+          .filter((part: any) => String(part || "").toLowerCase() !== "body")
+          .map((part: any) => String(part))
+          .join(".")
+      : "";
+    const message = typeof item.msg === "string"
+      ? item.msg
+      : (typeof item.message === "string" ? item.message : "");
+    if (location && message) return `${location}: ${message}`;
+    if (message) return message;
+    try {
+      return JSON.stringify(item);
+    } catch {
+      return String(item);
+    }
+  }
+  return String(item);
+}
+
+function formatErrorDetail(detail: any, maxItems = 8): string {
+  if (detail == null) return "";
+  if (typeof detail === "string") return detail.trim();
+  if (typeof detail === "number" || typeof detail === "boolean") return String(detail);
+  if (Array.isArray(detail)) {
+    const messages = detail.map((item) => formatErrorDetailItem(item)).filter(Boolean);
+    if (!messages.length) return "";
+    const visible = messages.slice(0, maxItems);
+    if (messages.length > maxItems) {
+      visible.push(`...and ${messages.length - maxItems} more issue(s).`);
+    }
+    return visible.join(" | ");
+  }
+  if (typeof detail === "object") {
+    if (typeof detail.message === "string" && detail.message.trim()) return detail.message.trim();
+    if ("detail" in detail) {
+      const nested = formatErrorDetail(detail.detail, maxItems);
+      if (nested) return nested;
+    }
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return String(detail);
+    }
+  }
+  return String(detail);
+}
+
+function extractApiErrorMessage(err: any, fallback: string): string {
+  const responseData = err?.response?.data;
+  const message = formatErrorDetail(responseData?.detail ?? responseData) || formatErrorDetail(err?.message);
+  return message || fallback;
+}
+
 export default function RetailMisMastersPage() {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const [rows, setRows] = useState<any[]>([]);
@@ -83,6 +184,8 @@ export default function RetailMisMastersPage() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [isImportMenuOpen, setIsImportMenuOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const isAnyModalOpen = isFormModalOpen;
@@ -99,7 +202,7 @@ export default function RetailMisMastersPage() {
       setRows(data);
     } catch (err: any) {
       setRows([]);
-      setError(String(err?.response?.data?.detail || err?.message || "Failed to load masters."));
+      setError(extractApiErrorMessage(err, "Failed to load masters."));
     } finally {
       setLoading(false);
     }
@@ -147,6 +250,23 @@ export default function RetailMisMastersPage() {
       ].some((field) => String(field || "").toLowerCase().includes(q))
     );
   }, [rows, search]);
+
+  const totalRows = filteredRows.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const paginatedRows = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, currentPage, pageSize]);
+  const pageStart = totalRows === 0 ? 0 : ((currentPage - 1) * pageSize) + 1;
+  const pageEnd = totalRows === 0 ? 0 : Math.min(totalRows, currentPage * pageSize);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize, selectedCompanyId]);
+
+  useEffect(() => {
+    setCurrentPage((prev) => Math.min(prev, totalPages));
+  }, [totalPages]);
 
   const categoryOptions = useMemo(() => getCategoryOptions(form.type), [form.type]);
   const categoryLocked = categoryOptions.length === 1;
@@ -222,7 +342,7 @@ export default function RetailMisMastersPage() {
       closeFormModal();
       await loadRows();
     } catch (err: any) {
-      setError(String(err?.response?.data?.detail || err?.message || "Failed to save master."));
+      setError(extractApiErrorMessage(err, "Failed to save master."));
     }
   }
 
@@ -253,11 +373,12 @@ export default function RetailMisMastersPage() {
       setMessage("Master row deleted.");
       await loadRows();
     } catch (err: any) {
-      setError(String(err?.response?.data?.detail || err?.message || "Failed to delete master."));
+      setError(extractApiErrorMessage(err, "Failed to delete master."));
     }
   }
 
-  function downloadTemplate() {
+  async function downloadTemplate() {
+    setIsImportMenuOpen(false);
     const headers = [
       "Store code",
       "Store name",
@@ -299,12 +420,92 @@ export default function RetailMisMastersPage() {
         "Store status": "",
       },
     ];
-    const ws = XLSX.utils.json_to_sheet(sampleRows, { header: headers });
-    ws["!cols"] = headers.map((header) => ({ wch: Math.max(header.length + 2, 18) }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Retail MIS Masters");
-    XLSX.writeFile(wb, "retail_mis_masters_template.xlsx");
-    setIsImportMenuOpen(false);
+    const typeOptions = [...RETAIL_MIS_TYPES];
+    const categoryOptions = Array.from(new Set(RETAIL_MIS_TYPES.flatMap((type) => getCategoryOptions(type))));
+    const statusOptions = [...RETAIL_MIS_STATUS_OPTIONS];
+    const categoryLookupByType = typeOptions.map((type) => ({
+      type,
+      categories: getCategoryOptions(type),
+      rangeName: toCategoryRangeName(type),
+    }));
+
+    try {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet("Retail MIS Masters");
+      const listSheet = wb.addWorksheet("TemplateLists");
+
+      listSheet.state = "veryHidden";
+      listSheet.getCell("A1").value = "Type";
+      listSheet.getCell("B1").value = "Store Status";
+      listSheet.getCell("C1").value = "All Categories";
+      typeOptions.forEach((value, index) => {
+        listSheet.getCell(`A${index + 2}`).value = value;
+      });
+      statusOptions.forEach((value, index) => {
+        listSheet.getCell(`B${index + 2}`).value = value;
+      });
+      categoryOptions.forEach((value, index) => {
+        listSheet.getCell(`C${index + 2}`).value = value;
+      });
+
+      wb.definedNames.add(`'TemplateLists'!$C$2:$C$${categoryOptions.length + 1}`, "category_list_all");
+
+      const categoryStartColumnIndex = 4; // D
+      categoryLookupByType.forEach((entry, index) => {
+        const columnName = toExcelColumnName(categoryStartColumnIndex + index);
+        listSheet.getCell(`${columnName}1`).value = `${entry.type} Categories`;
+        entry.categories.forEach((value, rowIndex) => {
+          listSheet.getCell(`${columnName}${rowIndex + 2}`).value = value;
+        });
+        wb.definedNames.add(
+          `'TemplateLists'!$${columnName}$2:$${columnName}$${entry.categories.length + 1}`,
+          entry.rangeName
+        );
+      });
+
+      listSheet.getCell("H1").value = "Type Lookup";
+      listSheet.getCell("I1").value = "Category Range Name";
+      categoryLookupByType.forEach((entry, index) => {
+        const rowNo = index + 2;
+        listSheet.getCell(`H${rowNo}`).value = entry.type;
+        listSheet.getCell(`I${rowNo}`).value = entry.rangeName;
+      });
+
+      ws.columns = headers.map((header) => ({ header, key: header, width: Math.max(header.length + 2, 18) }));
+      sampleRows.forEach((row) => ws.addRow(row));
+      ws.views = [{ state: "frozen", ySplit: 1 }];
+      ws.getRow(1).font = { bold: true };
+
+      applyDropdownValidation(ws, `E2:E${MASTER_TEMPLATE_MAX_ROWS}`, `='TemplateLists'!$A$2:$A$${typeOptions.length + 1}`, "Type");
+      const lookupRowEnd = categoryLookupByType.length + 1;
+      const categorySourceFormula =
+        `=INDIRECT(IFERROR(VLOOKUP($E2,'TemplateLists'!$H$2:$I$${lookupRowEnd},2,FALSE),"category_list_all"))`;
+      applyDropdownValidation(
+        ws,
+        `F2:F${MASTER_TEMPLATE_MAX_ROWS}`,
+        categorySourceFormula,
+        "Category"
+      );
+      applyDropdownValidation(
+        ws,
+        `K2:K${MASTER_TEMPLATE_MAX_ROWS}`,
+        `='TemplateLists'!$B$2:$B$${statusOptions.length + 1}`,
+        "Store status"
+      );
+
+      const buffer = await wb.xlsx.writeBuffer();
+      const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "retail_mis_masters_template.xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setError(String(err?.message || "Failed to download template."));
+    }
   }
 
   function triggerUploadTemplate() {
@@ -328,9 +529,10 @@ export default function RetailMisMastersPage() {
     try {
       const arrayBuffer = await file.arrayBuffer();
       const wb = XLSX.read(arrayBuffer, { type: "array" });
-      const firstSheet = wb.SheetNames[0];
-      if (!firstSheet) throw new Error("Workbook has no sheets.");
-      const ws = wb.Sheets[firstSheet];
+      const preferredSheet = wb.SheetNames.find((sheet) => String(sheet || "").trim().toLowerCase() === "retail mis masters");
+      const selectedSheet = preferredSheet || wb.SheetNames[0];
+      if (!selectedSheet) throw new Error("Workbook has no sheets.");
+      const ws = wb.Sheets[selectedSheet];
       const rawRows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false }) as Record<string, any>[];
       if (!rawRows.length) throw new Error("No rows found in the uploaded file.");
 
@@ -343,15 +545,19 @@ export default function RetailMisMastersPage() {
           const type = String(normalized.type || "").trim() || "Retail";
           const categoryInput = String(normalized.category || "").trim();
           const statusInput = String(normalized.storestatus || "").trim();
-
-          const sqfRaw = Number(normalized.sqf);
-          const invRaw = Number(normalized.investment);
-          const sqf = Number.isFinite(sqfRaw) ? sqfRaw : null;
-          const investment = Number.isFinite(invRaw) ? invRaw : null;
+          const sqf = parseOptionalNumber(normalized.sqf);
+          const investment = parseOptionalNumber(normalized.investment);
 
           const storeCode = String(normalized.storecode || "").trim();
           const storeName = String(normalized.storename || "").trim();
           if (!storeCode || !storeName) return null;
+
+          const allowedCategories = getCategoryOptions(type);
+          const category = allowedCategories.includes(categoryInput) ? categoryInput : getDefaultCategory(type);
+          const statusAllowed = isStoreStatusApplicable(type);
+          const storeStatus = statusAllowed
+            ? (RETAIL_MIS_STATUS_OPTIONS.includes(statusInput as any) ? statusInput : RETAIL_MIS_STATUS_OPTIONS[0])
+            : null;
 
           return {
             store_code: storeCode,
@@ -359,12 +565,12 @@ export default function RetailMisMastersPage() {
             sqf,
             investment,
             type,
-            category: categoryInput || getDefaultCategory(type),
+            category,
             address: String(normalized.address || "").trim() || null,
             state: String(normalized.state || "").trim() || null,
             city: String(normalized.city || "").trim() || null,
             open_date: parseExcelDate(normalized.storeopendate),
-            store_status: statusInput || null,
+            store_status: storeStatus,
           };
         })
         .filter(Boolean);
@@ -379,7 +585,7 @@ export default function RetailMisMastersPage() {
       );
       await loadRows();
     } catch (err: any) {
-      setError(String(err?.response?.data?.detail || err?.message || "Failed to import master data."));
+      setError(extractApiErrorMessage(err, "Failed to import master data."));
     } finally {
       setIsImporting(false);
     }
@@ -447,7 +653,7 @@ export default function RetailMisMastersPage() {
                   <div className="absolute right-0 mt-2 w-48 rounded-lg border border-slate-200 bg-white shadow-lg z-20 p-1">
                     <button
                       type="button"
-                      onClick={downloadTemplate}
+                      onClick={() => void downloadTemplate()}
                       className="w-full text-left px-2.5 py-2 text-xs rounded-md hover:bg-slate-50 text-slate-700 flex items-center gap-2"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -482,22 +688,22 @@ export default function RetailMisMastersPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[62vh]">
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200">
-                  <th className="text-left px-3 py-2 font-semibold">Store Code</th>
-                  <th className="text-left px-3 py-2 font-semibold">Store Name</th>
-                  <th className="text-right px-3 py-2 font-semibold">SQF</th>
-                  <th className="text-right px-3 py-2 font-semibold">Investment</th>
-                  <th className="text-left px-3 py-2 font-semibold">Type</th>
-                  <th className="text-left px-3 py-2 font-semibold">Category</th>
-                  <th className="text-left px-3 py-2 font-semibold">Address</th>
-                  <th className="text-left px-3 py-2 font-semibold">State</th>
-                  <th className="text-left px-3 py-2 font-semibold">City</th>
-                  <th className="text-left px-3 py-2 font-semibold">Open Date</th>
-                  <th className="text-left px-3 py-2 font-semibold">Store Status</th>
-                  <th className="text-right px-3 py-2 font-semibold">Actions</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Store Code</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Store Name</th>
+                  <th className="sticky top-0 z-10 text-right px-3 py-2 font-semibold bg-slate-50">SQF</th>
+                  <th className="sticky top-0 z-10 text-right px-3 py-2 font-semibold bg-slate-50">Investment</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Type</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Category</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Address</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">State</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">City</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Open Date</th>
+                  <th className="sticky top-0 z-10 text-left px-3 py-2 font-semibold bg-slate-50">Store Status</th>
+                  <th className="sticky top-0 z-10 text-right px-3 py-2 font-semibold bg-slate-50">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -513,7 +719,7 @@ export default function RetailMisMastersPage() {
                     </td>
                   </tr>
                 )}
-                {!loading && filteredRows.map((row) => (
+                {!loading && paginatedRows.map((row) => (
                   <tr key={row.id} className="border-b border-slate-100 align-top">
                     <td className="px-3 py-2.5 font-medium text-slate-700">{row.store_code || "-"}</td>
                     <td className="px-3 py-2.5 text-slate-700">{row.store_name || "-"}</td>
@@ -550,6 +756,45 @@ export default function RetailMisMastersPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-slate-500">
+              Showing {pageStart}-{pageEnd} of {totalRows}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-slate-500 flex items-center gap-1">
+                Rows
+                <select
+                  value={pageSize}
+                  onChange={(event) => setPageSize(Number(event.target.value) || 25)}
+                  className="h-8 rounded-md border border-slate-200 px-2 bg-white text-xs text-slate-700"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
+                disabled={currentPage <= 1}
+                className="h-8 px-2.5 rounded-md border border-slate-200 text-xs text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50"
+              >
+                Prev
+              </button>
+              <span className="text-xs text-slate-600">
+                Page {currentPage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
+                disabled={currentPage >= totalPages}
+                className="h-8 px-2.5 rounded-md border border-slate-200 text-xs text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50"
+              >
+                Next
+              </button>
+            </div>
           </div>
         </div>
       </div>

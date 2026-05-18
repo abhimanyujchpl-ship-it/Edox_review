@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, Plus, RefreshCw, StickyNote, Trash2, X } from 'lucide-react';
 import PeriodSelector from '../components/PeriodSelector';
 import { useNotes, type FinancialNote, type FinancialStandard } from '../hooks/useFinancials';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 const POLICY_KEYWORDS = ['policy', 'policies', 'accounting policy', 'significant accounting'];
 
@@ -37,6 +38,7 @@ export default function SignificantAccountingPoliciesPage({
   showPeriodSelector = true,
   refreshSignal,
 }: SignificantAccountingPoliciesPageProps) {
+  const { financialBasis } = useFinancialBasisContext();
   const [localPeriodId, setLocalPeriodId] = useState<number | null>(null);
   const isExternallyControlled = externalPeriodId !== undefined;
   const periodId = isExternallyControlled ? (externalPeriodId ?? null) : localPeriodId;
@@ -101,7 +103,13 @@ export default function SignificantAccountingPoliciesPage({
       </div>
 
       {showPeriodSelector && (
-        <PeriodSelector periodId={periodId} onSelect={setPeriodId} onComputed={refetch} standard={standard} />
+        <PeriodSelector
+          periodId={periodId}
+          onSelect={setPeriodId}
+          onComputed={refetch}
+          standard={standard}
+          financialBasis={financialBasis}
+        />
       )}
 
       {periodId && (

@@ -147,6 +147,85 @@ class RetailMisStructureItem(Base):
     )
 
 
+class RetailMisStructureLibraryItem(Base):
+    __tablename__ = "retail_mis_structure_library_item"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    statement_type = Column(String(40), nullable=False)  # profit_loss | balance_sheet
+    main_category = Column(String(255), nullable=False)
+    sub_category = Column(String(255), nullable=True)
+    sub_sub_category = Column(String(255), nullable=True)
+    display_order = Column(Integer, nullable=False, default=0)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_retail_mis_library_company_statement", "company_id", "statement_type"),
+        Index("ix_retail_mis_library_company_active", "company_id", "is_active"),
+    )
+
+
+class RetailMisStructureOrderAudit(Base):
+    __tablename__ = "retail_mis_structure_order_audit"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    statement_type = Column(String(40), nullable=False)  # profit_loss | balance_sheet
+    action = Column(String(60), nullable=False, default="manual_reorder")
+    ordered_main_category_ids = Column(JSON, nullable=False)
+    triggered_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True)
+    triggered_by_username = Column(String(120), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_retail_mis_order_audit_company_stmt_created", "company_id", "statement_type", "created_at"),
+    )
+
+
+class RetailMisLedger(Base):
+    __tablename__ = "retail_mis_ledger"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(500), nullable=False)
+    parent = Column(String(500), nullable=True)
+    primary_group = Column(String(255), nullable=True)
+    is_revenue = Column(Boolean, nullable=False, default=False)
+    opening_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    closing_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    source_kind = Column(String(40), nullable=False, default="connector")  # manual | connector
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_retail_mis_ledger_company_name"),
+        Index("ix_retail_mis_ledger_company_name", "company_id", "name"),
+    )
+
+
+class RetailMisLedgerConnectorSnapshot(Base):
+    __tablename__ = "retail_mis_ledger_connector_snapshot"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(500), nullable=False)
+    parent = Column(String(500), nullable=True)
+    primary_group = Column(String(255), nullable=True)
+    is_revenue = Column(Boolean, nullable=False, default=False)
+    opening_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    closing_balance = Column(Numeric(18, 2), nullable=False, default=0)
+    fetched_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_retail_mis_ledger_snapshot_company_name"),
+        Index("ix_retail_mis_ledger_snapshot_company_name", "company_id", "name"),
+    )
+
+
 class RetailMisLedgerMapping(Base):
     __tablename__ = "retail_mis_ledger_mapping"
 

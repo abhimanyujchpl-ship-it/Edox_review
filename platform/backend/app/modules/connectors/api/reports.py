@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.company import Company
-from app.models.masters import LedgerMaster, StockItemMaster, VoucherTypeMaster
+from app.models.masters import GroupMaster, LedgerMaster, StockItemMaster, VoucherTypeMaster
 from app.models.raw_xml import RawXmlStore
 from app.models.sync import SyncRun
 from app.models.tenancy import EntityBook, EntityBranch, EntityGstin
@@ -115,6 +115,51 @@ def _normalize_voucher_category(value: Optional[str]) -> Optional[str]:
     }
     txt = aliases.get(txt, txt)
     return txt if txt in _VOUCHER_CATEGORIES else None
+
+
+def _normalize_group_key(value: Optional[str]) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _is_root_primary_group(value: Optional[str]) -> bool:
+    return _normalize_group_key(value) in {"primary", "primary group"}
+
+
+def _resolve_primary_group(
+    parent_name: Optional[str],
+    parent_by_key: dict[str, str],
+    display_by_key: dict[str, str],
+    explicit_primary_by_key: dict[str, str],
+) -> Optional[str]:
+    current = (parent_name or "").strip()
+    if not current:
+        return None
+
+    seen: set[str] = set()
+    fallback = current
+    while current:
+        key = _normalize_group_key(current)
+        if not key or key in seen:
+            break
+        seen.add(key)
+        fallback = display_by_key.get(key) or current
+
+        explicit = (explicit_primary_by_key.get(key) or "").strip()
+        if explicit and not _is_root_primary_group(explicit):
+            return explicit
+
+        next_parent = (parent_by_key.get(key) or "").strip()
+        if not next_parent:
+            return fallback
+
+        next_key = _normalize_group_key(next_parent)
+        if not next_key or next_key == key:
+            return fallback
+        if _is_root_primary_group(next_parent):
+            return fallback
+        current = display_by_key.get(next_key) or next_parent
+
+    return fallback
 
 
 def _suggest_voucher_category(voucher_type: Optional[str], parent: Optional[str]) -> Optional[str]:
@@ -1221,6 +1266,25 @@ def list_ledgers(
         q = q.filter(LedgerMaster.name.ilike(f"%{search}%"))
     total = q.count()
     items = q.order_by(LedgerMaster.name).offset((page - 1) * page_size).limit(page_size).all()
+
+    parent_by_key: dict[str, str] = {}
+    display_by_key: dict[str, str] = {}
+    explicit_primary_by_key: dict[str, str] = {}
+    if company_id and any(not (l.primary_group or "").strip() for l in items):
+        group_rows = db.query(GroupMaster).filter(GroupMaster.company_id == company_id).all()
+        for grp in group_rows:
+            name = (grp.name or "").strip()
+            if not name:
+                continue
+            key = _normalize_group_key(name)
+            if not key:
+                continue
+            display_by_key[key] = name
+            if (grp.parent or "").strip():
+                parent_by_key[key] = grp.parent.strip()
+            if (grp.primary_group or "").strip():
+                explicit_primary_by_key[key] = grp.primary_group.strip()
+
     return {
         "total": total,
         "page": page,
@@ -1230,7 +1294,15 @@ def list_ledgers(
                 "id": l.id,
                 "name": l.name,
                 "parent": l.parent,
-                "primary_group": l.primary_group,
+                "primary_group": (
+                    (l.primary_group or "").strip()
+                    or _resolve_primary_group(
+                        l.parent,
+                        parent_by_key,
+                        display_by_key,
+                        explicit_primary_by_key,
+                    )
+                ),
                 "gstin": l.gstin,
                 "opening_balance": float(l.opening_balance or 0),
                 "closing_balance": float(l.closing_balance or 0),

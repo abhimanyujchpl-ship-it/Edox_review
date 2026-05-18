@@ -140,6 +140,99 @@ const findSheet = (workbook, names) =>
     names.some((name) => sheet.toLowerCase() === name.toLowerCase())
   );
 
+const normalizeHeaderKey = (value) =>
+  String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+const normalizeSheetKey = (value) => normalizeHeaderKey(value);
+
+const hasCellValue = (value) =>
+  value !== null && value !== undefined && String(value).trim() !== '';
+
+const expandSheetRange = (sheet) => {
+  const addresses = Object.keys(sheet || {}).filter((key) => !key.startsWith('!'));
+  if (!addresses.length) return sheet;
+
+  const decoded = addresses.map((address) => xlsx.utils.decode_cell(address));
+  const range = decoded.reduce(
+    (acc, cell) => ({
+      s: {
+        r: Math.min(acc.s.r, cell.r),
+        c: Math.min(acc.s.c, cell.c),
+      },
+      e: {
+        r: Math.max(acc.e.r, cell.r),
+        c: Math.max(acc.e.c, cell.c),
+      },
+    }),
+    { s: { r: decoded[0].r, c: decoded[0].c }, e: { r: decoded[0].r, c: decoded[0].c } }
+  );
+
+  sheet['!ref'] = xlsx.utils.encode_range(range);
+  return sheet;
+};
+
+const getRowValue = (row, aliases, fallback = '') => {
+  const lookup = Object.entries(row).reduce((acc, [key, value]) => {
+    const normalized = normalizeHeaderKey(key);
+    if (normalized && acc[normalized] === undefined) {
+      acc[normalized] = value;
+    }
+    return acc;
+  }, {});
+
+  for (const alias of aliases) {
+    if (Object.prototype.hasOwnProperty.call(row, alias) && hasCellValue(row[alias])) {
+      return row[alias];
+    }
+    const normalized = normalizeHeaderKey(alias);
+    if (normalized && hasCellValue(lookup[normalized])) {
+      return lookup[normalized];
+    }
+  }
+  return fallback;
+};
+
+const findHeaderRowIndex = (sheet, aliases, fallback = 3) => {
+  const expandedSheet = expandSheetRange(sheet);
+  const rows = xlsx.utils.sheet_to_json(expandedSheet, { header: 1, raw: true, defval: '', blankrows: true });
+  const wanted = new Set(aliases.map(normalizeHeaderKey).filter(Boolean));
+  let best = { index: fallback, hits: 0 };
+
+  rows.slice(0, 20).forEach((row, index) => {
+    const hits = row.reduce((count, cell) => count + (wanted.has(normalizeHeaderKey(cell)) ? 1 : 0), 0);
+    if (hits > best.hits) {
+      best = { index, hits };
+    }
+  });
+
+  return best.hits >= 2 ? best.index : fallback;
+};
+
+const parseSheetRows = (sheet, headerAliases) => {
+  const expandedSheet = expandSheetRange(sheet);
+  const headerRowIndex = findHeaderRowIndex(expandedSheet, headerAliases);
+  return xlsx.utils
+    .sheet_to_json(expandedSheet, { range: headerRowIndex, raw: true, defval: '', blankrows: false })
+    .filter((row) => Object.values(row).some(hasCellValue));
+};
+
+const findSheetByPredicate = (workbook, predicate) =>
+  workbook.SheetNames.find((sheet) => {
+    const normalized = normalizeSheetKey(sheet);
+    if (normalized === 'readme') return false;
+    return predicate(normalized, sheet);
+  });
+
+const inferInvoiceDocumentType = (supplyType) => {
+  const normalized = String(supplyType || '').toUpperCase().replace(/\s/g, '');
+  if (normalized.startsWith('EXP')) return 'EXP';
+  return 'B2B';
+};
+
+const inferCreditDocumentType = (receiverGstin) => (receiverGstin ? 'CDNR' : 'CDNUR');
+
 const extractReadmeInfo = (workbook) => {
   const readmeName = findSheet(workbook, ['Read me', 'Readme', 'README']);
   if (!readmeName) return { gstin: null, taxPeriod: null };
@@ -151,7 +244,7 @@ const extractReadmeInfo = (workbook) => {
     if (label === 'gstin') {
       gstin = row[2] || row[1] || row[3] || null;
     }
-    if (label === 'tax period') {
+    if (label === 'tax period' || label === 'period') {
       taxPeriod = row[2] || row[1] || row[3] || null;
     }
   });
@@ -169,79 +262,107 @@ const parseEinvoiceWorkbook = (filePath) => {
   const records = [];
 
   const b2bSheetName = findSheet(workbook, ['b2b, sez, de', 'B2B, SEZ, DE', 'B2B']);
+  const generatedInvoiceSheetName = findSheetByPredicate(
+    workbook,
+    (sheet) => sheet.startsWith('invoices') && (sheet.includes('b2b') || sheet.includes('exp'))
+  );
   const cdnrSheetName = findSheet(workbook, ['cdnr', 'CDNR']);
+  const generatedCdnSheetName = findSheetByPredicate(
+    workbook,
+    (sheet) => !['cdnr', 'cdnur'].includes(sheet) && (sheet.startsWith('cdn') || sheet.includes('creditdebitnote'))
+  );
   const cdnurSheetName = findSheet(workbook, ['cdnur', 'CDNUR']);
   const expSheetName = findSheet(workbook, ['exp', 'EXP']);
+
+  const commonHeaderAliases = [
+    'GSTIN/UIN of Recipient',
+    'Recipient GSTIN',
+    'Invoice number',
+    'Invoice Number',
+    'Document Number',
+    'Invoice date',
+    'Invoice Date',
+    'Document Date',
+    'Note Number',
+    'Note Date',
+    'IRN',
+  ];
 
   const pushRecord = (record) => {
     if (!record.invoice_number && !record.note_number) return;
     records.push(record);
   };
 
-  if (b2bSheetName) {
-    const rows = xlsx.utils.sheet_to_json(workbook.Sheets[b2bSheetName], { range: 3, defval: '' });
+  const invoiceSheetName = b2bSheetName || generatedInvoiceSheetName;
+  if (invoiceSheetName) {
+    const rows = parseSheetRows(workbook.Sheets[invoiceSheetName], commonHeaderAliases);
     rows.forEach((row) => {
-      const invoiceDate = parseDateValue(row['Invoice date'] || row['Invoice Date']);
+      const invoiceDate = parseDateValue(getRowValue(row, ['Invoice date', 'Invoice Date', 'Document Date']));
+      const supplyType = getRowValue(row, ['Supply Type Code', 'Supply Type']);
+      const documentType = inferInvoiceDocumentType(supplyType);
       pushRecord({
-        document_type: 'B2B',
-        receiver_gstin: row['GSTIN/UIN of Recipient'] || '',
-        receiver_name: row['Receiver Name'] || '',
-        invoice_number: row['Invoice number'] || row['Invoice Number'] || '',
+        document_type: documentType,
+        receiver_gstin: getRowValue(row, ['GSTIN/UIN of Recipient', 'Recipient GSTIN']),
+        receiver_name: getRowValue(row, ['Receiver Name', 'Recipient Name']),
+        invoice_number: getRowValue(row, ['Invoice number', 'Invoice Number', 'Document Number']),
         invoice_date: invoiceDate,
-        invoice_value: parseNumber(row['Invoice value']),
-        place_of_supply: row['Place of Supply'] || '',
-        reverse_charge: row['Reverse Charge'] || null,
-        applicable_tax_rate_pct: parseNumber(row['Applicable % of Tax Rate'], null),
-        invoice_type: row['Invoice Type'] || null,
-        ecommerce_gstin: row['E-Commerce GSTIN'] || null,
-        rate: parseNumber(row['Rate'], null),
-        taxable_value: parseNumber(row['Taxable Value']),
-        igst: parseNumber(row['Integrated Tax']),
-        cgst: parseNumber(row['Central Tax']),
-        sgst: parseNumber(row['State/UT Tax']),
-        cess: parseNumber(row['Cess Amount']),
-        irn: row['IRN'] || null,
-        irn_date: parseDateValue(row['IRN date']),
-        einvoice_status: row['E-invoice status'] || null,
-        gstr1_autopop_date: parseDateValue(row['GSTR-1 auto-population/ deletion upon cancellation date']),
-        gstr1_autopop_status: row['GSTR-1 auto-population/ deletion status'] || null,
-        gstr1_autopop_error: row['Error in auto-population/ deletion'] || null,
+        invoice_value: parseNumber(getRowValue(row, ['Invoice value', 'Invoice Value', 'Total Invoice Amount( ₹)', 'Total Invoice Amount'])),
+        place_of_supply: getRowValue(row, ['Place of Supply']),
+        reverse_charge: getRowValue(row, ['Reverse Charge'], null),
+        applicable_tax_rate_pct: parseNumber(getRowValue(row, ['Applicable % of Tax Rate']), null),
+        invoice_type: getRowValue(row, ['Invoice Type', 'Supply Type Code', 'Supply Type'], null),
+        ecommerce_gstin: getRowValue(row, ['E-Commerce GSTIN'], null),
+        rate: parseNumber(getRowValue(row, ['Rate']), null),
+        taxable_value: parseNumber(getRowValue(row, ['Taxable Value'])),
+        igst: parseNumber(getRowValue(row, ['Integrated Tax', 'IGST'])),
+        cgst: parseNumber(getRowValue(row, ['Central Tax', 'CGST'])),
+        sgst: parseNumber(getRowValue(row, ['State/UT Tax', 'State Tax', 'SGST'])),
+        cess: parseNumber(getRowValue(row, ['Cess Amount', 'Cess'])),
+        irn: getRowValue(row, ['IRN'], null),
+        irn_date: parseDateValue(getRowValue(row, ['IRN date', 'IRN Date'])),
+        einvoice_status: getRowValue(row, ['E-invoice status', 'IRN Status'], null),
+        gstr1_autopop_date: parseDateValue(getRowValue(row, ['GSTR-1 auto-population/ deletion upon cancellation date'])),
+        gstr1_autopop_status: getRowValue(row, ['GSTR-1 auto-population/ deletion status'], null),
+        gstr1_autopop_error: getRowValue(row, ['Error in auto-population/ deletion'], null),
         raw_data: row,
         return_period: getReturnPeriodFromDate(invoiceDate) || taxPeriod,
       });
     });
   }
 
-  if (cdnrSheetName) {
-    const rows = xlsx.utils.sheet_to_json(workbook.Sheets[cdnrSheetName], { range: 3, defval: '' });
+  const registeredCdnSheetName = cdnrSheetName || generatedCdnSheetName;
+  if (registeredCdnSheetName) {
+    const rows = parseSheetRows(workbook.Sheets[registeredCdnSheetName], commonHeaderAliases);
     rows.forEach((row) => {
-      const noteDate = parseDateValue(row['Note Date']);
+      const receiverGstin = getRowValue(row, ['GSTIN/UIN of Recipient', 'Recipient GSTIN']);
+      const noteDate = parseDateValue(getRowValue(row, ['Note Date', 'Document Date']));
+      const noteNumber = getRowValue(row, ['Note Number', 'Document Number']);
       pushRecord({
-        document_type: 'CDNR',
-        receiver_gstin: row['GSTIN/UIN of Recipient'] || '',
-        receiver_name: row['Receiver Name'] || '',
-        invoice_number: row['Note Number'] || '',
+        document_type: inferCreditDocumentType(receiverGstin),
+        receiver_gstin: receiverGstin,
+        receiver_name: getRowValue(row, ['Receiver Name', 'Recipient Name']),
+        invoice_number: noteNumber,
         invoice_date: noteDate,
-        invoice_value: parseNumber(row['Note value']),
-        place_of_supply: row['Place of Supply'] || '',
-        reverse_charge: row['Reverse Charge'] || null,
-        applicable_tax_rate_pct: parseNumber(row['Applicable % of Tax Rate'], null),
-        note_number: row['Note Number'] || '',
+        invoice_value: parseNumber(getRowValue(row, ['Note value', 'Note Value', 'Total Invoice Amount( ₹)', 'Total Invoice Amount'])),
+        place_of_supply: getRowValue(row, ['Place of Supply']),
+        reverse_charge: getRowValue(row, ['Reverse Charge'], null),
+        applicable_tax_rate_pct: parseNumber(getRowValue(row, ['Applicable % of Tax Rate']), null),
+        note_number: noteNumber,
         note_date: noteDate,
-        note_type: row['Note Type'] || null,
-        note_supply_type: row['Note Supply Type'] || null,
-        rate: parseNumber(row['Rate'], null),
-        taxable_value: parseNumber(row['Taxable Value']),
-        igst: parseNumber(row['Integrated Tax']),
-        cgst: parseNumber(row['Central Tax']),
-        sgst: parseNumber(row['State/UT Tax']),
-        cess: parseNumber(row['Cess Amount']),
-        irn: row['IRN'] || null,
-        irn_date: parseDateValue(row['IRN date']),
-        einvoice_status: row['E-invoice status'] || null,
-        gstr1_autopop_date: parseDateValue(row['GSTR-1 auto-population/ deletion upon cancellation date']),
-        gstr1_autopop_status: row['GSTR-1 auto-population/ deletion status'] || null,
-        gstr1_autopop_error: row['Error in auto-population/ deletion'] || null,
+        note_type: getRowValue(row, ['Note Type', 'Document Type'], null),
+        note_supply_type: getRowValue(row, ['Note Supply Type', 'Supply Type Code', 'Supply Type'], null),
+        rate: parseNumber(getRowValue(row, ['Rate']), null),
+        taxable_value: parseNumber(getRowValue(row, ['Taxable Value'])),
+        igst: parseNumber(getRowValue(row, ['Integrated Tax', 'IGST'])),
+        cgst: parseNumber(getRowValue(row, ['Central Tax', 'CGST'])),
+        sgst: parseNumber(getRowValue(row, ['State/UT Tax', 'State Tax', 'SGST'])),
+        cess: parseNumber(getRowValue(row, ['Cess Amount', 'Cess'])),
+        irn: getRowValue(row, ['IRN'], null),
+        irn_date: parseDateValue(getRowValue(row, ['IRN date', 'IRN Date'])),
+        einvoice_status: getRowValue(row, ['E-invoice status', 'IRN Status'], null),
+        gstr1_autopop_date: parseDateValue(getRowValue(row, ['GSTR-1 auto-population/ deletion upon cancellation date'])),
+        gstr1_autopop_status: getRowValue(row, ['GSTR-1 auto-population/ deletion status'], null),
+        gstr1_autopop_error: getRowValue(row, ['Error in auto-population/ deletion'], null),
         raw_data: row,
         return_period: getReturnPeriodFromDate(noteDate) || taxPeriod,
       });
@@ -249,34 +370,35 @@ const parseEinvoiceWorkbook = (filePath) => {
   }
 
   if (cdnurSheetName) {
-    const rows = xlsx.utils.sheet_to_json(workbook.Sheets[cdnurSheetName], { range: 3, defval: '' });
+    const rows = parseSheetRows(workbook.Sheets[cdnurSheetName], commonHeaderAliases);
     rows.forEach((row) => {
-      const noteDate = parseDateValue(row['Note Date']);
+      const noteDate = parseDateValue(getRowValue(row, ['Note Date', 'Document Date']));
+      const noteNumber = getRowValue(row, ['Note Number', 'Document Number']);
       pushRecord({
         document_type: 'CDNUR',
         receiver_gstin: null,
         receiver_name: null,
-        invoice_number: row['Note Number'] || '',
+        invoice_number: noteNumber,
         invoice_date: noteDate,
-        invoice_value: parseNumber(row['Note value']),
-        place_of_supply: row['Place of Supply'] || '',
-        applicable_tax_rate_pct: parseNumber(row['Applicable % of Tax Rate'], null),
-        note_number: row['Note Number'] || '',
+        invoice_value: parseNumber(getRowValue(row, ['Note value', 'Note Value', 'Total Invoice Amount( ₹)', 'Total Invoice Amount'])),
+        place_of_supply: getRowValue(row, ['Place of Supply']),
+        applicable_tax_rate_pct: parseNumber(getRowValue(row, ['Applicable % of Tax Rate']), null),
+        note_number: noteNumber,
         note_date: noteDate,
-        note_type: row['Note Type'] || null,
-        ur_type: row['UR Type'] || null,
-        rate: parseNumber(row['Rate'], null),
-        taxable_value: parseNumber(row['Taxable Value']),
-        igst: parseNumber(row['Integrated Tax']),
+        note_type: getRowValue(row, ['Note Type', 'Document Type'], null),
+        ur_type: getRowValue(row, ['UR Type'], null),
+        rate: parseNumber(getRowValue(row, ['Rate']), null),
+        taxable_value: parseNumber(getRowValue(row, ['Taxable Value'])),
+        igst: parseNumber(getRowValue(row, ['Integrated Tax', 'IGST'])),
         cgst: 0,
         sgst: 0,
-        cess: parseNumber(row['Cess Amount']),
-        irn: row['IRN'] || null,
-        irn_date: parseDateValue(row['IRN date']),
-        einvoice_status: row['E-invoice status'] || null,
-        gstr1_autopop_date: parseDateValue(row['GSTR-1 auto-population/ deletion upon cancellation date']),
-        gstr1_autopop_status: row['GSTR-1 auto-population/ deletion status'] || null,
-        gstr1_autopop_error: row['Error in auto-population/ deletion'] || null,
+        cess: parseNumber(getRowValue(row, ['Cess Amount', 'Cess'])),
+        irn: getRowValue(row, ['IRN'], null),
+        irn_date: parseDateValue(getRowValue(row, ['IRN date', 'IRN Date'])),
+        einvoice_status: getRowValue(row, ['E-invoice status', 'IRN Status'], null),
+        gstr1_autopop_date: parseDateValue(getRowValue(row, ['GSTR-1 auto-population/ deletion upon cancellation date'])),
+        gstr1_autopop_status: getRowValue(row, ['GSTR-1 auto-population/ deletion status'], null),
+        gstr1_autopop_error: getRowValue(row, ['Error in auto-population/ deletion'], null),
         raw_data: row,
         return_period: getReturnPeriodFromDate(noteDate) || taxPeriod,
       });
@@ -284,32 +406,32 @@ const parseEinvoiceWorkbook = (filePath) => {
   }
 
   if (expSheetName) {
-    const rows = xlsx.utils.sheet_to_json(workbook.Sheets[expSheetName], { range: 3, defval: '' });
+    const rows = parseSheetRows(workbook.Sheets[expSheetName], commonHeaderAliases);
     rows.forEach((row) => {
-      const invoiceDate = parseDateValue(row['Invoice Date'] || row['Invoice date']);
+      const invoiceDate = parseDateValue(getRowValue(row, ['Invoice Date', 'Invoice date', 'Document Date']));
       pushRecord({
         document_type: 'EXP',
         receiver_gstin: null,
         receiver_name: null,
-        invoice_number: row['Invoice Number'] || row['Invoice number'] || '',
+        invoice_number: getRowValue(row, ['Invoice Number', 'Invoice number', 'Document Number']),
         invoice_date: invoiceDate,
-        invoice_value: parseNumber(row['Invoice value']),
-        export_type: row['Export Type'] || null,
-        port_code: row['Port Code'] || null,
-        shipping_bill_number: row['Shipping Bill Number'] || null,
-        shipping_bill_date: parseDateValue(row['Shipping Bill Date']),
-        rate: parseNumber(row['Rate'], null),
-        taxable_value: parseNumber(row['Taxable Value']),
-        igst: parseNumber(row['Integrated Tax']),
+        invoice_value: parseNumber(getRowValue(row, ['Invoice value', 'Invoice Value', 'Total Invoice Amount( ₹)', 'Total Invoice Amount'])),
+        export_type: getRowValue(row, ['Export Type', 'Supply Type Code', 'Supply Type'], null),
+        port_code: getRowValue(row, ['Port Code'], null),
+        shipping_bill_number: getRowValue(row, ['Shipping Bill Number'], null),
+        shipping_bill_date: parseDateValue(getRowValue(row, ['Shipping Bill Date'])),
+        rate: parseNumber(getRowValue(row, ['Rate']), null),
+        taxable_value: parseNumber(getRowValue(row, ['Taxable Value'])),
+        igst: parseNumber(getRowValue(row, ['Integrated Tax', 'IGST'])),
         cgst: 0,
         sgst: 0,
-        cess: parseNumber(row['Cess Amount']),
-        irn: row['IRN'] || null,
-        irn_date: parseDateValue(row['IRN date']),
-        einvoice_status: row['E-invoice status'] || null,
-        gstr1_autopop_date: parseDateValue(row['GSTR-1 auto-population/ deletion upon cancellation date']),
-        gstr1_autopop_status: row['GSTR-1 auto-population/ deletion status'] || null,
-        gstr1_autopop_error: row['Error in auto-population/ deletion'] || null,
+        cess: parseNumber(getRowValue(row, ['Cess Amount', 'Cess'])),
+        irn: getRowValue(row, ['IRN'], null),
+        irn_date: parseDateValue(getRowValue(row, ['IRN date', 'IRN Date'])),
+        einvoice_status: getRowValue(row, ['E-invoice status', 'IRN Status'], null),
+        gstr1_autopop_date: parseDateValue(getRowValue(row, ['GSTR-1 auto-population/ deletion upon cancellation date'])),
+        gstr1_autopop_status: getRowValue(row, ['GSTR-1 auto-population/ deletion status'], null),
+        gstr1_autopop_error: getRowValue(row, ['Error in auto-population/ deletion'], null),
         raw_data: row,
         return_period: getReturnPeriodFromDate(invoiceDate) || taxPeriod,
       });
@@ -663,3 +785,10 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
 });
 
 module.exports = router;
+module.exports._internals = {
+  parseEinvoiceWorkbook,
+  parseDateValue,
+  extractReadmeInfo,
+  expandSheetRange,
+  normalizeHeaderKey,
+};

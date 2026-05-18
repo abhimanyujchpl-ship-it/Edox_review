@@ -4,6 +4,10 @@ const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 const { enforceClientAccess } = require('../middleware/clientAccess');
 const { getComplianceSettings, normalizeComplianceSettings } = require('../utils/complianceSettings');
+const {
+  fetchPortalReturnStatusRowsViaPlaywright,
+  buildGstPortalPlaywrightErrorMessage,
+} = require('../utils/gstPortalPlaywright');
 
 // Apply auth middleware to all routes
 router.use(authMiddleware);
@@ -11,6 +15,24 @@ router.use(enforceClientAccess());
 
 const COMPLIANCE_OVERRIDE_MODULES = new Set(['gstr1', 'gstr2b', 'gstr3b', 'ims', 'books']);
 const APPROVAL_STATUSES = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const FILING_RETURN_TYPES = new Set(['GSTR1', 'GSTR3B']);
+const FILING_STATUS_VALUES = new Set(['FILED', 'NOT_FILED', 'PENDING', 'NIL_FILED', 'NOT_APPLICABLE']);
+const PORTAL_MONTHS = {
+  JANUARY: 1,
+  FEBRUARY: 2,
+  MARCH: 3,
+  APRIL: 4,
+  MAY: 5,
+  JUNE: 6,
+  JULY: 7,
+  AUGUST: 8,
+  SEPTEMBER: 9,
+  OCTOBER: 10,
+  NOVEMBER: 11,
+  DECEMBER: 12,
+};
+const PORTAL_MAX_RETRY_ATTEMPTS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGHT_MAX_RETRIES) || 3;
+const PORTAL_PLAYWRIGHT_TIMEOUT_MS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGHT_TIMEOUT_MS) || 60000;
 
 function toPositiveInt(value) {
   const parsed = Number(value);
@@ -38,6 +60,206 @@ function normalizeModuleKey(value) {
 function normalizeOverrideStatus(value) {
   const text = String(value || '').trim();
   return text ? text.slice(0, 64) : null;
+}
+
+function normalizeReturnPeriodValue(value) {
+  const text = String(value || '').trim();
+  return /^\d{6}$/.test(text) ? text : null;
+}
+
+function normalizeFilingReturnType(value) {
+  const normalized = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (FILING_RETURN_TYPES.has(normalized)) return normalized;
+  if (normalized === 'GSTR1' || normalized === 'GSTR01' || normalized === '1') return 'GSTR1';
+  if (normalized === 'GSTR3B' || normalized === 'GSTR03B' || normalized === '3B') return 'GSTR3B';
+  return null;
+}
+
+function normalizeFilingStatus(value, fallback = 'NOT_FILED') {
+  const normalized = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^A-Z_]/g, '');
+
+  if (!normalized) return fallback;
+  if (FILING_STATUS_VALUES.has(normalized)) return normalized;
+  if (['FILED', 'SUBMITTED', 'DONE', 'YES'].includes(normalized)) return 'FILED';
+  if (['NIL', 'NILRETURN', 'NIL_FILED'].includes(normalized)) return 'NIL_FILED';
+  if (['PENDING', 'IN_PROGRESS', 'DUE', 'OVERDUE'].includes(normalized)) return 'PENDING';
+  if (['NOTFILED', 'NOT_FILED', 'NO'].includes(normalized)) return 'NOT_FILED';
+  if (['NA', 'N_A', 'NOTAPPLICABLE', 'NOT_APPLICABLE'].includes(normalized)) return 'NOT_APPLICABLE';
+  return fallback;
+}
+
+function filingStatusIndicatesFiled(status) {
+  const normalized = normalizeFilingStatus(status, 'NOT_FILED');
+  return normalized === 'FILED' || normalized === 'NIL_FILED';
+}
+
+function filingStatusToComplianceStatus(status) {
+  const normalized = normalizeFilingStatus(status, 'NOT_FILED');
+  if (normalized === 'FILED' || normalized === 'NIL_FILED') return 'Filed';
+  if (normalized === 'NOT_APPLICABLE') return 'Not Available';
+  return 'Pending';
+}
+
+function normalizeFilingSource(value, fallback = 'MANUAL') {
+  const normalized = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^A-Z0-9_]/g, '');
+  if (!normalized) return fallback;
+  return normalized.slice(0, 32);
+}
+
+function parseIsoDateValue(value) {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  const month = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(parsed.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function normalizeArn(value) {
+  const text = String(value || '').trim();
+  if (!text || text.toUpperCase() === 'NA' || text === '-') return null;
+  return text.slice(0, 64);
+}
+
+function parsePortalDateValue(value) {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+
+  const ddmmyyyy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (ddmmyyyy) {
+    const day = Number(ddmmyyyy[1]);
+    const month = Number(ddmmyyyy[2]);
+    const year = Number(ddmmyyyy[3]);
+    if (
+      Number.isInteger(day) &&
+      Number.isInteger(month) &&
+      Number.isInteger(year) &&
+      day >= 1 &&
+      day <= 31 &&
+      month >= 1 &&
+      month <= 12
+    ) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  return parseIsoDateValue(raw);
+}
+
+function parsePortalFyStartYear(financialYear, fallback = null) {
+  const fromDate = String(financialYear?.year_start || '').slice(0, 4);
+  if (/^\d{4}$/.test(fromDate)) return Number(fromDate);
+
+  const fromName = String(financialYear?.name || '').match(/(\d{4})/);
+  if (fromName) return Number(fromName[1]);
+
+  return fallback;
+}
+
+function normalizePortalMonth(value) {
+  const text = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '');
+  if (!text) return null;
+  if (text in PORTAL_MONTHS) return PORTAL_MONTHS[text];
+  const token = Object.keys(PORTAL_MONTHS).find((monthName) => monthName.startsWith(text));
+  return token ? PORTAL_MONTHS[token] : null;
+}
+
+function resolvePortalReturnPeriod(row, fyStartYear) {
+  const direct = normalizeReturnPeriodValue(
+    row?.ret_prd || row?.return_period || row?.returnPeriod || row?.tax_period || row?.period || row?.fp
+  );
+  if (direct) return direct;
+
+  const month = normalizePortalMonth(row?.taxp || row?.tax_period_label || row?.month || row?.period_label);
+  if (!month || !fyStartYear) return null;
+  const year = month >= 4 ? fyStartYear : fyStartYear + 1;
+  return `${String(month).padStart(2, '0')}${year}`;
+}
+
+function extractPortalFilingEntries(rows, fyStartYear, validPeriodsSet) {
+  const entries = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const returnType = normalizeFilingReturnType(row.rtntype || row.return_type || row.returnType);
+    if (!returnType) continue;
+    if (!['GSTR1', 'GSTR3B'].includes(returnType)) continue;
+
+    const returnPeriod = resolvePortalReturnPeriod(row, fyStartYear);
+    if (!returnPeriod || !validPeriodsSet.has(returnPeriod)) continue;
+
+    const filingStatus = normalizeFilingStatus(row.status || row.filing_status || row.filingStatus, 'NOT_FILED');
+    const filedDate = filingStatusIndicatesFiled(filingStatus)
+      ? parsePortalDateValue(row.dof || row.filedDate || row.filing_date || row.filingDate || null)
+      : null;
+    const arn = filingStatusIndicatesFiled(filingStatus) ? normalizeArn(row.arn || row.reference_no || row.referenceNo) : null;
+
+    entries.push({
+      returnPeriod,
+      returnType,
+      filingStatus,
+      filedDate,
+      arn,
+      source: 'GST_PORTAL',
+      rawData: row,
+    });
+  }
+  return entries;
+}
+
+function buildPortalFetchFailureMessage(error) {
+  return buildGstPortalPlaywrightErrorMessage(error, {
+    maxAttempts: PORTAL_MAX_RETRY_ATTEMPTS,
+  });
+}
+
+function buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date }) {
+  const months = generateMonths(financialYear.year_start, financialYear.year_end);
+  let filteredMonths = months;
+
+  if (returnPeriod) {
+    filteredMonths = filteredMonths.filter((month) => month.period === returnPeriod);
+  }
+
+  if (start_date) {
+    const startBoundary = new Date(start_date);
+    if (!Number.isNaN(startBoundary.getTime())) {
+      filteredMonths = filteredMonths.filter((month) => {
+        const monthDate = new Date(month.year, month.month - 1, 1);
+        return monthDate >= startBoundary;
+      });
+    }
+  }
+
+  if (end_date) {
+    const endBoundary = new Date(end_date);
+    if (!Number.isNaN(endBoundary.getTime())) {
+      filteredMonths = filteredMonths.filter((month) => {
+        const monthDate = new Date(month.year, month.month - 1, 1);
+        return monthDate <= endBoundary;
+      });
+    }
+  }
+
+  return filteredMonths;
 }
 
 async function logGstActivity({
@@ -80,6 +302,56 @@ async function logGstActivity({
   } catch (error) {
     console.error('GST activity log error:', error);
   }
+}
+
+async function upsertFilingSummaryEntries(db, clientId, financialYearId, actorId, entries) {
+  let upserted = 0;
+  for (const entry of entries) {
+    const result = await db.query(
+      `INSERT INTO gst_filing_summary (
+         client_id,
+         financial_year_id,
+         return_period,
+         return_type,
+         filing_status,
+         filed_date,
+         due_date,
+         arn,
+         source,
+         raw_data,
+         synced_at,
+         created_by,
+         updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8, $9, $10::jsonb, CURRENT_TIMESTAMP, $11, CURRENT_TIMESTAMP)
+       ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+       DO UPDATE SET
+         filing_status = EXCLUDED.filing_status,
+         filed_date = EXCLUDED.filed_date,
+         due_date = EXCLUDED.due_date,
+         arn = EXCLUDED.arn,
+         source = EXCLUDED.source,
+         raw_data = EXCLUDED.raw_data,
+         synced_at = CURRENT_TIMESTAMP,
+         created_by = EXCLUDED.created_by,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        clientId,
+        financialYearId,
+        entry.returnPeriod,
+        entry.returnType,
+        entry.filingStatus,
+        entry.filedDate,
+        entry.dueDate,
+        entry.arn,
+        entry.source,
+        entry.rawData ? JSON.stringify(entry.rawData) : null,
+        actorId,
+      ]
+    );
+    upserted += result.rowCount || 0;
+  }
+  return upserted;
 }
 
 // Get Reconciliation Summary Report (OPTIMIZED - batch queries)
@@ -641,8 +913,8 @@ router.get('/compliance/:clientId', async (req, res) => {
       });
     }
 
-    // Run all queries in parallel (6 queries total instead of period-wise loops)
-    const [gstr1Result, gstr2bResult, gstr3bResult, booksSalesResult, booksPurchasesResult, imsByPeriodResult] = await Promise.all([
+    // Run all queries in parallel (7 queries total instead of period-wise loops)
+    const [gstr1Result, gstr2bResult, gstr3bResult, booksSalesResult, booksPurchasesResult, imsByPeriodResult, filingSummaryResult] = await Promise.all([
       // GSTR-1 aggregated by return_period
       pool.query(
         `SELECT return_period, COUNT(*) as count, MAX(filing_date) as filing_date, MAX(arn) as arn 
@@ -735,6 +1007,23 @@ router.get('/compliance/:clientId', async (req, res) => {
          GROUP BY return_period`,
         [clientId, financialYearId, returnPeriods]
       ),
+      // Manual/portal filing summary (if present)
+      pool.query(
+        `SELECT
+           return_period,
+           return_type,
+           filing_status,
+           filed_date,
+           due_date,
+           arn,
+           source,
+           synced_at
+         FROM gst_filing_summary
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)`,
+        [clientId, financialYearId, returnPeriods]
+      ),
     ]);
 
     const overridesResult = await pool.query(
@@ -763,6 +1052,12 @@ router.get('/compliance/:clientId', async (req, res) => {
     const booksSalesMap = new Map(booksSalesResult.rows.map(r => [r.return_period, r]));
     const booksPurchasesMap = new Map(booksPurchasesResult.rows.map(r => [r.return_period, r]));
     const imsMap = new Map(imsByPeriodResult.rows.map(r => [r.return_period, r]));
+    const filingSummaryMap = new Map();
+    for (const row of filingSummaryResult.rows || []) {
+      const returnType = normalizeFilingReturnType(row.return_type);
+      if (!returnType) continue;
+      filingSummaryMap.set(`${row.return_period}:${returnType}`, row);
+    }
     const overrideMap = new Map();
     for (const overrideRow of overridesResult.rows || []) {
       const moduleKey = normalizeModuleKey(overrideRow.module_key);
@@ -811,8 +1106,12 @@ router.get('/compliance/:clientId', async (req, res) => {
         }
       }
 
-      const gstr1Filed = Boolean(gstr1?.filing_date || gstr1?.arn);
-      const gstr3bFiled = Boolean(
+      const dueDates = getDueDate(returnPeriod);
+      const gstr1FilingSummary = filingSummaryMap.get(`${returnPeriod}:GSTR1`) || null;
+      const gstr3bFilingSummary = filingSummaryMap.get(`${returnPeriod}:GSTR3B`) || null;
+
+      const gstr1FiledFromRaw = Boolean(gstr1?.filing_date || gstr1?.arn);
+      const gstr3bFiledFromRaw = Boolean(
         gstr3bData &&
         (
           String(gstr3bData.filing_status || '').toLowerCase() === 'filed' ||
@@ -820,16 +1119,31 @@ router.get('/compliance/:clientId', async (req, res) => {
           gstr3bData.arn
         )
       );
+      const gstr1FilingStatus = gstr1FilingSummary
+        ? normalizeFilingStatus(gstr1FilingSummary.filing_status, 'NOT_FILED')
+        : (gstr1FiledFromRaw ? 'FILED' : 'NOT_FILED');
+      const gstr3bFilingStatus = gstr3bFilingSummary
+        ? normalizeFilingStatus(gstr3bFilingSummary.filing_status, 'NOT_FILED')
+        : (gstr3bFiledFromRaw ? 'FILED' : 'NOT_FILED');
+
+      const gstr1Filed = filingStatusIndicatesFiled(gstr1FilingStatus);
+      const gstr3bFiled = filingStatusIndicatesFiled(gstr3bFilingStatus);
 
       const statusRow = {
         month: month.label,
         returnPeriod,
-        dueDate: getDueDate(returnPeriod),
+        dueDate: {
+          gstr1: parseIsoDateValue(gstr1FilingSummary?.due_date) || dueDates.gstr1,
+          gstr3b: parseIsoDateValue(gstr3bFilingSummary?.due_date) || dueDates.gstr3b,
+        },
         gstr1: {
-          status: gstr1Filed ? 'Filed' : 'Pending',
+          status: filingStatusToComplianceStatus(gstr1FilingStatus),
+          filingStatus: gstr1FilingStatus,
           invoices: gstr1Count,
-          arn: gstr1?.arn || null,
-          filedDate: gstr1?.filing_date || null,
+          arn: normalizeArn(gstr1FilingSummary?.arn) || normalizeArn(gstr1?.arn) || null,
+          filedDate: parseIsoDateValue(gstr1FilingSummary?.filed_date) || parseIsoDateValue(gstr1?.filing_date) || null,
+          source: gstr1FilingSummary ? normalizeFilingSource(gstr1FilingSummary.source, 'MANUAL') : 'DERIVED_DATA',
+          syncedAt: gstr1FilingSummary?.synced_at || null,
         },
         gstr2b: {
           status: gstr2bCount > 0 ? 'Available' : 'Not Available',
@@ -846,7 +1160,8 @@ router.get('/compliance/:clientId', async (req, res) => {
           deemedAccepted: imsDeemedAccepted,
         },
         gstr3b: {
-          status: gstr3bFiled ? 'Filed' : 'Pending',
+          status: filingStatusToComplianceStatus(gstr3bFilingStatus),
+          filingStatus: gstr3bFilingStatus,
           taxPayable: gstr3bData ? 
             parseFloat(gstr3bData.tax_payable_igst || 0) + 
             parseFloat(gstr3bData.tax_payable_cgst || 0) + 
@@ -855,8 +1170,10 @@ router.get('/compliance/:clientId', async (req, res) => {
             parseFloat(gstr3bData.itc_net_igst || 0) +
             parseFloat(gstr3bData.itc_net_cgst || 0) +
             parseFloat(gstr3bData.itc_net_sgst || 0) : 0,
-          arn: gstr3bData?.arn || null,
-          filedDate: gstr3bData?.filing_date || null,
+          arn: normalizeArn(gstr3bFilingSummary?.arn) || normalizeArn(gstr3bData?.arn) || null,
+          filedDate: parseIsoDateValue(gstr3bFilingSummary?.filed_date) || parseIsoDateValue(gstr3bData?.filing_date) || null,
+          source: gstr3bFilingSummary ? normalizeFilingSource(gstr3bFilingSummary.source, 'MANUAL') : 'DERIVED_DATA',
+          syncedAt: gstr3bFilingSummary?.synced_at || null,
           gstin: gstr3bData?.gstin || null,
           legalName: gstr3bData?.legal_name || null,
           tradeName: gstr3bData?.trade_name || null,
@@ -958,6 +1275,514 @@ router.get('/compliance/:clientId', async (req, res) => {
   } catch (error) {
     console.error('Compliance report error:', error);
     res.status(500).json({ message: 'Failed to generate compliance report' });
+  }
+});
+
+// Filing summary by month (GSTR-1 / GSTR-3B)
+router.get('/filing-summary/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const financialYearId = toPositiveInt(req.query.financialYearId);
+    const { returnPeriod, start_date, end_date } = req.query;
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    }
+
+    const fyResult = await pool.query(
+      `SELECT id, client_id, year_start, year_end, name
+       FROM financial_years
+       WHERE id = $1 AND client_id = $2
+       LIMIT 1`,
+      [financialYearId, clientId]
+    );
+    if (fyResult.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+
+    const filteredMonths = buildFilteredMonths(fyResult.rows[0], { returnPeriod, start_date, end_date });
+    const returnPeriods = filteredMonths.map((row) => row.period);
+    if (returnPeriods.length === 0) {
+      return res.json({
+        success: true,
+        data: {
+          rows: [],
+          summary: {
+            totalMonths: 0,
+            gstr1Filed: 0,
+            gstr1Pending: 0,
+            gstr3bFiled: 0,
+            gstr3bPending: 0,
+          },
+        },
+      });
+    }
+
+    const [summaryResult, gstr1Result, gstr3bResult] = await Promise.all([
+      pool.query(
+        `SELECT
+           return_period,
+           return_type,
+           filing_status,
+           filed_date,
+           due_date,
+           arn,
+           source,
+           synced_at,
+           updated_at
+         FROM gst_filing_summary
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+      pool.query(
+        `SELECT
+           return_period,
+           MAX(filing_date) AS filing_date,
+           MAX(arn) AS arn,
+           BOOL_OR(
+             filing_date IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+           ) AS is_filed
+         FROM gstr1_data
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)
+         GROUP BY return_period`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+      pool.query(
+        `SELECT
+           return_period,
+           MAX(filing_date) AS filing_date,
+           MAX(arn) AS arn,
+           BOOL_OR(
+             LOWER(COALESCE(filing_status, '')) = 'filed'
+             OR filing_date IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+           ) AS is_filed
+         FROM gstr3b_data
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)
+         GROUP BY return_period`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+    ]);
+
+    const summaryMap = new Map();
+    for (const row of summaryResult.rows || []) {
+      const returnType = normalizeFilingReturnType(row.return_type);
+      if (!returnType) continue;
+      summaryMap.set(`${row.return_period}:${returnType}`, row);
+    }
+    const gstr1Map = new Map(gstr1Result.rows.map((row) => [row.return_period, row]));
+    const gstr3bMap = new Map(gstr3bResult.rows.map((row) => [row.return_period, row]));
+
+    const rows = filteredMonths.map((month) => {
+      const period = month.period;
+      const dueDates = getDueDate(period);
+      const gstr1Summary = summaryMap.get(`${period}:GSTR1`) || null;
+      const gstr3bSummary = summaryMap.get(`${period}:GSTR3B`) || null;
+      const gstr1Fallback = gstr1Map.get(period) || null;
+      const gstr3bFallback = gstr3bMap.get(period) || null;
+
+      const gstr1Status = gstr1Summary
+        ? normalizeFilingStatus(gstr1Summary.filing_status, 'NOT_FILED')
+        : (gstr1Fallback?.is_filed ? 'FILED' : 'NOT_FILED');
+      const gstr3bStatus = gstr3bSummary
+        ? normalizeFilingStatus(gstr3bSummary.filing_status, 'NOT_FILED')
+        : (gstr3bFallback?.is_filed ? 'FILED' : 'NOT_FILED');
+
+      const gstr1DueDate = parseIsoDateValue(gstr1Summary?.due_date) || dueDates.gstr1;
+      const gstr3bDueDate = parseIsoDateValue(gstr3bSummary?.due_date) || dueDates.gstr3b;
+
+      return {
+        month: month.label,
+        returnPeriod: period,
+        gstr1: {
+          filingStatus: gstr1Status,
+          status: filingStatusToComplianceStatus(gstr1Status),
+          filedDate: parseIsoDateValue(gstr1Summary?.filed_date) || parseIsoDateValue(gstr1Fallback?.filing_date) || null,
+          dueDate: gstr1DueDate,
+          arn: normalizeArn(gstr1Summary?.arn) || normalizeArn(gstr1Fallback?.arn) || null,
+          source: gstr1Summary ? normalizeFilingSource(gstr1Summary.source, 'MANUAL') : 'DERIVED_DATA',
+          syncedAt: gstr1Summary?.synced_at || null,
+          updatedAt: gstr1Summary?.updated_at || null,
+        },
+        gstr3b: {
+          filingStatus: gstr3bStatus,
+          status: filingStatusToComplianceStatus(gstr3bStatus),
+          filedDate: parseIsoDateValue(gstr3bSummary?.filed_date) || parseIsoDateValue(gstr3bFallback?.filing_date) || null,
+          dueDate: gstr3bDueDate,
+          arn: normalizeArn(gstr3bSummary?.arn) || normalizeArn(gstr3bFallback?.arn) || null,
+          source: gstr3bSummary ? normalizeFilingSource(gstr3bSummary.source, 'MANUAL') : 'DERIVED_DATA',
+          syncedAt: gstr3bSummary?.synced_at || null,
+          updatedAt: gstr3bSummary?.updated_at || null,
+        },
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        rows,
+        summary: {
+          totalMonths: rows.length,
+          gstr1Filed: rows.filter((row) => filingStatusIndicatesFiled(row.gstr1.filingStatus)).length,
+          gstr1Pending: rows.filter((row) => !filingStatusIndicatesFiled(row.gstr1.filingStatus)).length,
+          gstr3bFiled: rows.filter((row) => filingStatusIndicatesFiled(row.gstr3b.filingStatus)).length,
+          gstr3bPending: rows.filter((row) => !filingStatusIndicatesFiled(row.gstr3b.filingStatus)).length,
+        },
+      },
+    });
+  } catch (error) {
+    console.error('Filing summary fetch error:', error);
+    res.status(500).json({ success: false, message: 'Failed to fetch filing summary.' });
+  }
+});
+
+// Manual filing-summary edits are disabled. Use GST portal fetch as primary source.
+router.put('/filing-summary/:clientId', async (_req, res) => {
+  return res.status(405).json({
+    success: false,
+    message: 'Manual filing summary updates are disabled. Use "Fetch From GST Portal".',
+  });
+});
+
+// Fetch filing summary from GST portal public filing-status endpoint.
+router.post('/filing-summary/:clientId/fetch-portal', async (req, res) => {
+  const db = await pool.connect();
+  try {
+    const { clientId } = req.params;
+    const financialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
+    const returnPeriod = req.body?.returnPeriod || req.query?.returnPeriod || null;
+    const start_date = req.body?.start_date || req.query?.start_date || null;
+    const end_date = req.body?.end_date || req.query?.end_date || null;
+    const actorId = toPositiveInt(req.user?.id);
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    }
+
+    const fyResult = await db.query(
+      `SELECT id, client_id, year_start, year_end, name
+       FROM financial_years
+       WHERE id = $1 AND client_id = $2
+       LIMIT 1`,
+      [financialYearId, clientId]
+    );
+    if (fyResult.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+
+    const financialYear = fyResult.rows[0];
+    const filteredMonths = buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date });
+    const returnPeriods = filteredMonths.map((row) => row.period);
+    if (returnPeriods.length === 0) {
+      return res.json({ success: true, message: 'No periods matched filters.', data: { upserted: 0, entries: 0 } });
+    }
+
+    const headerGstin = String(req.headers['x-selected-gstin'] || '').trim().toUpperCase();
+    const payloadGstin = String(req.body?.gstin || req.query?.gstin || '').trim().toUpperCase();
+    let selectedGstin = normalizeArn(payloadGstin) || normalizeArn(headerGstin);
+    if (!selectedGstin) {
+      const gstinResult = await db.query(
+        `SELECT gstin
+         FROM client_gstins
+         WHERE client_id = $1
+         ORDER BY is_primary DESC, id ASC
+         LIMIT 1`,
+        [clientId]
+      );
+      selectedGstin = normalizeArn(gstinResult.rows[0]?.gstin);
+    }
+    if (!selectedGstin) {
+      const clientResult = await db.query(`SELECT gstin FROM clients WHERE id = $1 LIMIT 1`, [clientId]);
+      selectedGstin = normalizeArn(clientResult.rows[0]?.gstin);
+    }
+    if (!selectedGstin || !/^[0-9A-Z]{15}$/.test(selectedGstin)) {
+      return res.status(400).json({
+        success: false,
+        message: 'No valid GSTIN found for selected entity. Please configure entity GSTIN first.',
+      });
+    }
+
+    const fyStartYear = parsePortalFyStartYear(financialYear);
+    if (!fyStartYear) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unable to derive financial year start for GST portal fetch.',
+      });
+    }
+
+    const portalResult = await fetchPortalReturnStatusRowsViaPlaywright(selectedGstin, fyStartYear, {
+      timeoutMs: PORTAL_PLAYWRIGHT_TIMEOUT_MS,
+      maxAttempts: PORTAL_MAX_RETRY_ATTEMPTS,
+    });
+    const portalRows = Array.isArray(portalResult?.rows) ? portalResult.rows : [];
+    const validPeriodsSet = new Set(returnPeriods);
+    const portalEntries = extractPortalFilingEntries(portalRows, fyStartYear, validPeriodsSet);
+
+    const mergedMap = new Map();
+    for (const period of returnPeriods) {
+      const dueDates = getDueDate(period);
+      mergedMap.set(`${period}:GSTR1`, {
+        returnPeriod: period,
+        returnType: 'GSTR1',
+        filingStatus: 'NOT_FILED',
+        filedDate: null,
+        dueDate: dueDates.gstr1,
+        arn: null,
+        source: 'GST_PORTAL',
+        rawData: null,
+      });
+      mergedMap.set(`${period}:GSTR3B`, {
+        returnPeriod: period,
+        returnType: 'GSTR3B',
+        filingStatus: 'NOT_FILED',
+        filedDate: null,
+        dueDate: dueDates.gstr3b,
+        arn: null,
+        source: 'GST_PORTAL',
+        rawData: null,
+      });
+    }
+    for (const entry of portalEntries) {
+      const dueDates = getDueDate(entry.returnPeriod);
+      mergedMap.set(`${entry.returnPeriod}:${entry.returnType}`, {
+        returnPeriod: entry.returnPeriod,
+        returnType: entry.returnType,
+        filingStatus: entry.filingStatus,
+        filedDate: entry.filedDate,
+        dueDate: entry.returnType === 'GSTR1' ? dueDates.gstr1 : dueDates.gstr3b,
+        arn: entry.arn,
+        source: normalizeFilingSource(entry.source, 'GST_PORTAL'),
+        rawData: entry.rawData,
+      });
+    }
+
+    const entries = Array.from(mergedMap.values());
+
+    await db.query('BEGIN');
+    const upserted = await upsertFilingSummaryEntries(db, clientId, financialYearId, actorId, entries);
+    await db.query('COMMIT');
+
+    await logGstActivity({
+      clientId,
+      financialYearId,
+      moduleKey: 'gstr1',
+      actionType: 'filing_summary_portal_fetch',
+      severity: 'info',
+      entityType: 'filing_summary',
+      entityIds: returnPeriods,
+      details: {
+        gstin: selectedGstin,
+        method: 'PLAYWRIGHT',
+        attempts: toPositiveInt(portalResult?.attemptsUsed) || 1,
+        portalRows: portalRows.length,
+        mappedRows: portalEntries.length,
+        defaultsApplied: entries.length - portalEntries.length,
+        upserted,
+      },
+      createdBy: actorId,
+    });
+
+    return res.json({
+      success: true,
+      message: `Fetched filing summary from GST portal for ${selectedGstin}.`,
+      data: {
+        gstin: selectedGstin,
+        periods: returnPeriods.length,
+        method: 'PLAYWRIGHT',
+        attempts: toPositiveInt(portalResult?.attemptsUsed) || 1,
+        portalRows: portalRows.length,
+        mappedRows: portalEntries.length,
+        defaultsApplied: entries.length - portalEntries.length,
+        entries: entries.length,
+        upserted,
+      },
+    });
+  } catch (error) {
+    try {
+      await db.query('ROLLBACK');
+    } catch (_rollbackError) {
+      // ignore rollback errors when transaction was not started
+    }
+    const message = buildPortalFetchFailureMessage(error);
+    console.error('Filing summary portal fetch error:', error);
+    return res.status(500).json({ success: false, message });
+  } finally {
+    db.release();
+  }
+});
+
+// Rebuild filing summary from imported GSTR-1/GSTR-3B data (no portal API needed)
+router.post('/filing-summary/:clientId/rebuild', async (req, res) => {
+  const db = await pool.connect();
+  try {
+    const { clientId } = req.params;
+    const financialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
+    const returnPeriod = req.body?.returnPeriod || req.query?.returnPeriod || null;
+    const start_date = req.body?.start_date || req.query?.start_date || null;
+    const end_date = req.body?.end_date || req.query?.end_date || null;
+    const overwrite = Boolean(req.body?.overwrite);
+    const actorId = toPositiveInt(req.user?.id);
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    }
+
+    const fyResult = await db.query(
+      `SELECT id, client_id, year_start, year_end, name
+       FROM financial_years
+       WHERE id = $1 AND client_id = $2
+       LIMIT 1`,
+      [financialYearId, clientId]
+    );
+    if (fyResult.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
+    }
+
+    const filteredMonths = buildFilteredMonths(fyResult.rows[0], { returnPeriod, start_date, end_date });
+    const returnPeriods = filteredMonths.map((row) => row.period);
+    if (returnPeriods.length === 0) {
+      return res.json({ success: true, message: 'No periods matched filters.', data: { upserted: 0, skipped: 0 } });
+    }
+
+    const [existingResult, gstr1Result, gstr3bResult] = await Promise.all([
+      db.query(
+        `SELECT return_period, return_type
+         FROM gst_filing_summary
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+      db.query(
+        `SELECT
+           return_period,
+           MAX(filing_date) AS filing_date,
+           MAX(arn) AS arn,
+           BOOL_OR(
+             filing_date IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+           ) AS is_filed
+         FROM gstr1_data
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)
+         GROUP BY return_period`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+      db.query(
+        `SELECT
+           return_period,
+           MAX(filing_date) AS filing_date,
+           MAX(arn) AS arn,
+           BOOL_OR(
+             LOWER(COALESCE(filing_status, '')) = 'filed'
+             OR filing_date IS NOT NULL
+             OR NULLIF(TRIM(COALESCE(arn, '')), '') IS NOT NULL
+           ) AS is_filed
+         FROM gstr3b_data
+         WHERE client_id = $1
+           AND financial_year_id = $2
+           AND return_period = ANY($3)
+         GROUP BY return_period`,
+        [clientId, financialYearId, returnPeriods]
+      ),
+    ]);
+
+    const existingSet = new Set(
+      existingResult.rows.map((row) => `${row.return_period}:${normalizeFilingReturnType(row.return_type)}`)
+    );
+    const gstr1Map = new Map(gstr1Result.rows.map((row) => [row.return_period, row]));
+    const gstr3bMap = new Map(gstr3bResult.rows.map((row) => [row.return_period, row]));
+
+    await db.query('BEGIN');
+    let upserted = 0;
+    let skipped = 0;
+
+    for (const month of filteredMonths) {
+      const period = month.period;
+      const dueDates = getDueDate(period);
+      const targets = [
+        { returnType: 'GSTR1', fallback: gstr1Map.get(period) || null, dueDate: dueDates.gstr1 },
+        { returnType: 'GSTR3B', fallback: gstr3bMap.get(period) || null, dueDate: dueDates.gstr3b },
+      ];
+
+      for (const target of targets) {
+        const key = `${period}:${target.returnType}`;
+        if (!overwrite && existingSet.has(key)) {
+          skipped += 1;
+          continue;
+        }
+
+        const isFiled = Boolean(target.fallback?.is_filed);
+        const filingStatus = isFiled ? 'FILED' : 'NOT_FILED';
+        const filedDate = isFiled ? parseIsoDateValue(target.fallback?.filing_date) : null;
+        const arn = isFiled ? normalizeArn(target.fallback?.arn) : null;
+
+        const result = await db.query(
+          `INSERT INTO gst_filing_summary (
+             client_id,
+             financial_year_id,
+             return_period,
+             return_type,
+             filing_status,
+             filed_date,
+             due_date,
+             arn,
+             source,
+             raw_data,
+             synced_at,
+             created_by,
+             updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8, 'DERIVED_DATA', NULL, CURRENT_TIMESTAMP, $9, CURRENT_TIMESTAMP)
+           ON CONFLICT (client_id, financial_year_id, return_period, return_type)
+           DO UPDATE SET
+             filing_status = EXCLUDED.filing_status,
+             filed_date = EXCLUDED.filed_date,
+             due_date = EXCLUDED.due_date,
+             arn = EXCLUDED.arn,
+             source = EXCLUDED.source,
+             synced_at = CURRENT_TIMESTAMP,
+             created_by = EXCLUDED.created_by,
+             updated_at = CURRENT_TIMESTAMP`,
+          [clientId, financialYearId, period, target.returnType, filingStatus, filedDate, target.dueDate, arn, actorId]
+        );
+        upserted += result.rowCount || 0;
+      }
+    }
+
+    await db.query('COMMIT');
+
+    await logGstActivity({
+      clientId,
+      financialYearId,
+      moduleKey: 'gstr3b',
+      actionType: 'filing_summary_rebuild',
+      severity: 'info',
+      entityType: 'filing_summary',
+      entityIds: returnPeriods,
+      details: { upserted, skipped, overwrite },
+      createdBy: actorId,
+    });
+
+    return res.json({
+      success: true,
+      message: `Filing summary rebuilt for ${returnPeriods.length} period(s).`,
+      data: { upserted, skipped, periods: returnPeriods.length },
+    });
+  } catch (error) {
+    await db.query('ROLLBACK');
+    console.error('Filing summary rebuild error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to rebuild filing summary.' });
+  } finally {
+    db.release();
   }
 });
 

@@ -23,17 +23,38 @@ from app.models.masters import LedgerMaster, GroupMaster
 from app.models.voucher import VoucherHeader, VoucherLedgerLine
 from app.models.financial import FinancialPeriod, FinancialAnnexure
 from app.core.company_scope import get_company_scope_ids
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
 
 
-def generate_all_schedules(db: Session, company_id: int, period_id: int | None = None) -> dict:
+def generate_all_schedules(
+    db: Session,
+    company_id: int,
+    period_id: int | None = None,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
     """Generate all automated schedules for a financial period."""
+    basis_key = normalize_financial_basis(financial_basis)
     if period_id:
-        period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+        period = (
+            db.query(FinancialPeriod)
+            .filter(
+                FinancialPeriod.id == period_id,
+                FinancialPeriod.company_id == company_id,
+                FinancialPeriod.financial_basis == basis_key,
+            )
+            .first()
+        )
     else:
         # Use the latest period for this company
         period = (
             db.query(FinancialPeriod)
-            .filter(FinancialPeriod.company_id == company_id)
+            .filter(
+                FinancialPeriod.company_id == company_id,
+                FinancialPeriod.financial_basis == basis_key,
+            )
             .order_by(FinancialPeriod.start_date.desc())
             .first()
         )
@@ -421,29 +442,80 @@ def _generate_investment_schedule(db: Session, company_id: int, period: Financia
 
 # ── Public wrappers for individual schedules (used by API) ──────────────────
 
-def generate_fixed_asset_schedule(db: Session, company_id: int, period_id: int) -> dict:
-    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+def _resolve_period(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    basis_key: str,
+) -> FinancialPeriod | None:
+    if period_id:
+        return (
+            db.query(FinancialPeriod)
+            .filter(
+                FinancialPeriod.id == period_id,
+                FinancialPeriod.company_id == company_id,
+                FinancialPeriod.financial_basis == basis_key,
+            )
+            .first()
+        )
+    return (
+        db.query(FinancialPeriod)
+        .filter(
+            FinancialPeriod.company_id == company_id,
+            FinancialPeriod.financial_basis == basis_key,
+        )
+        .order_by(FinancialPeriod.start_date.desc())
+        .first()
+    )
+
+
+def generate_fixed_asset_schedule(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
+    basis_key = normalize_financial_basis(financial_basis)
+    period = _resolve_period(db, company_id, period_id, basis_key)
     if not period:
         raise ValueError("Period not found")
     return _generate_fixed_asset_schedule(db, company_id, period)
 
 
-def generate_depreciation_schedule(db: Session, company_id: int, period_id: int) -> dict:
-    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+def generate_depreciation_schedule(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
+    basis_key = normalize_financial_basis(financial_basis)
+    period = _resolve_period(db, company_id, period_id, basis_key)
     if not period:
         raise ValueError("Period not found")
     return _generate_depreciation_schedule(db, company_id, period)
 
 
-def generate_borrowing_schedule(db: Session, company_id: int, period_id: int) -> dict:
-    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+def generate_borrowing_schedule(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
+    basis_key = normalize_financial_basis(financial_basis)
+    period = _resolve_period(db, company_id, period_id, basis_key)
     if not period:
         raise ValueError("Period not found")
     return _generate_borrowings_schedule(db, company_id, period)
 
 
-def generate_investment_schedule(db: Session, company_id: int, period_id: int) -> dict:
-    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+def generate_investment_schedule(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
+    basis_key = normalize_financial_basis(financial_basis)
+    period = _resolve_period(db, company_id, period_id, basis_key)
     if not period:
         raise ValueError("Period not found")
     return _generate_investment_schedule(db, company_id, period)
@@ -454,8 +526,15 @@ def generate_provision_schedule(db: Session, company_id: int, period_id: int) ->
     return {"title": "Provisions Schedule", "columns": [], "rows": []}
 
 
-def generate_ageing_report(db: Session, company_id: int, period_id: int, report_type: str = "debtors") -> dict:
-    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+def generate_ageing_report(
+    db: Session,
+    company_id: int,
+    period_id: int | None,
+    report_type: str = "debtors",
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
+) -> dict:
+    basis_key = normalize_financial_basis(financial_basis)
+    period = _resolve_period(db, company_id, period_id, basis_key)
     if not period:
         raise ValueError("Period not found")
     return _generate_ageing_report(db, company_id, period, report_type)

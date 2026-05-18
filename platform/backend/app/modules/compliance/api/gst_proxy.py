@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
@@ -53,8 +54,11 @@ class ScopeSnapshot:
     workspace_name: str
     company_id: int
     company_name: str
+    company_gstin: str | None = None
     entity_gstin_id: int | None = None
     entity_gstin: str | None = None
+    gstn_username: str | None = None
+    gstn_password: str | None = None
 
 
 _scope_cache_lock = threading.Lock()
@@ -186,6 +190,10 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
 
     selected_gstin_id: int | None = None
     selected_gstin: str | None = None
+    gstn_username: str | None = None
+    gstn_password: str | None = None
+    company_gstin: str | None = (company.gstin or "").strip().upper() if company and company.gstin else None
+
     if entity_gstin_id:
         if not company:
             raise HTTPException(
@@ -206,15 +214,48 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
                 detail="Selected GSTIN does not belong to selected entity.",
             )
         selected_gstin_id = int(gstin_row.id)
-        selected_gstin = (gstin_row.gstin or "").strip() or None
+        selected_gstin = (gstin_row.gstin or "").strip().upper() or None
+        gstn_username = (gstin_row.gstn_username or "").strip() or None
+        gstn_password = decrypt_gstn_password(gstin_row.gstn_password_encrypted)
+
+    if not company_gstin and company:
+        fallback_gstin_row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == company_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+        if fallback_gstin_row:
+            company_gstin = (fallback_gstin_row.gstin or "").strip().upper() or None
+            if not gstn_username:
+                gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
+            if not gstn_password:
+                gstn_password = decrypt_gstn_password(fallback_gstin_row.gstn_password_encrypted)
+    elif company and (not gstn_username or not gstn_password):
+        fallback_gstin_row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == company_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+        if fallback_gstin_row:
+            if not gstn_username:
+                gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
+            if not gstn_password:
+                gstn_password = decrypt_gstn_password(fallback_gstin_row.gstn_password_encrypted)
 
     snapshot = ScopeSnapshot(
         workspace_id=workspace.id,
         workspace_name=workspace.license_name,
         company_id=company.id if company else company_id,
         company_name=company_name,
+        company_gstin=company_gstin,
         entity_gstin_id=selected_gstin_id,
         entity_gstin=selected_gstin,
+        gstn_username=gstn_username,
+        gstn_password=gstn_password,
     )
     _cache_set_scope(cache_key, snapshot)
     return snapshot
@@ -243,6 +284,7 @@ def _build_forward_headers(
             "x-workspace-name",
             "x-company-id",
             "x-company-name",
+            "x-company-gstin",
             "x-company-role",
             "x-entity-gstin-id",
             "x-selected-entity-gstin-id",
@@ -251,6 +293,8 @@ def _build_forward_headers(
             "x-user-name",
             "x-user-email",
             "x-user-role",
+            "x-gstn-username",
+            "x-gstn-password",
         }
     )
     forwarded: Dict[str, str] = {}
@@ -267,11 +311,17 @@ def _build_forward_headers(
     forwarded["x-workspace-name"] = scope.workspace_name
     forwarded["x-company-id"] = str(scope.company_id)
     forwarded["x-company-name"] = scope.company_name
+    if scope.company_gstin:
+        forwarded["x-company-gstin"] = scope.company_gstin
     forwarded["x-company-role"] = _normalize_company_role(user.role)
     if scope.entity_gstin_id:
         forwarded["x-entity-gstin-id"] = str(scope.entity_gstin_id)
-    if scope.entity_gstin:
-        forwarded["x-selected-gstin"] = scope.entity_gstin
+    if scope.entity_gstin or scope.company_gstin:
+        forwarded["x-selected-gstin"] = scope.entity_gstin or scope.company_gstin
+    if scope.gstn_username:
+        forwarded["x-gstn-username"] = scope.gstn_username
+    if scope.gstn_password:
+        forwarded["x-gstn-password"] = scope.gstn_password
     forwarded["x-user-id"] = f"platform-user-{user.username}"
     forwarded["x-user-name"] = user.full_name or user.username
     forwarded["x-user-email"] = user.email
@@ -294,6 +344,7 @@ def _build_workspace_forward_headers(
             "x-workspace-name",
             "x-company-id",
             "x-company-name",
+            "x-company-gstin",
             "x-company-role",
             "x-entity-gstin-id",
             "x-selected-entity-gstin-id",
@@ -302,6 +353,8 @@ def _build_workspace_forward_headers(
             "x-user-name",
             "x-user-email",
             "x-user-role",
+            "x-gstn-username",
+            "x-gstn-password",
         }
     )
     forwarded: Dict[str, str] = {}
@@ -374,7 +427,8 @@ async def _forward_request(
     relative = target_path.strip("/")
     upstream_url = f"{base_url}/{relative}" if relative else base_url
 
-    timeout = httpx.Timeout(settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
+    is_interactive = "fetch-portal-interactive" in target_path or "push-portal-interactive" in target_path
+    timeout = httpx.Timeout(900.0 if "push-portal-interactive" in target_path else 480.0 if is_interactive else settings.COMPLIANCE_GST_TIMEOUT_SECONDS)
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
             upstream = await client.request(

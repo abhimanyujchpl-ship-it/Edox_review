@@ -4,7 +4,7 @@ param(
     [int]$TdsPort = 3001,
     [int]$GstPort = 5002,
     [int]$TrackerPort = 5101,
-    [int]$StartupTimeoutSeconds = 60,
+    [int]$StartupTimeoutSeconds = 180,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
     [switch]$Watch,

@@ -436,6 +436,35 @@ const MIGRATIONS = [
        ALTER COLUMN invoice_type TYPE VARCHAR(50)`,
     ],
   },
+  {
+    id: '20260513_gst_filing_summary',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gst_filing_summary (
+        id SERIAL PRIMARY KEY,
+        client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        financial_year_id INTEGER NOT NULL REFERENCES financial_years(id) ON DELETE CASCADE,
+        return_period VARCHAR(10) NOT NULL,
+        return_type VARCHAR(16) NOT NULL,
+        filing_status VARCHAR(32) NOT NULL DEFAULT 'NOT_FILED',
+        filed_date DATE,
+        due_date DATE,
+        arn VARCHAR(64),
+        source VARCHAR(32) NOT NULL DEFAULT 'MANUAL',
+        raw_data JSONB,
+        synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        created_by INTEGER REFERENCES users(id),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(client_id, financial_year_id, return_period, return_type)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_filing_summary_scope
+       ON gst_filing_summary(client_id, financial_year_id, return_period, return_type)`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_filing_summary_status
+       ON gst_filing_summary(client_id, financial_year_id, return_type, filing_status)`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_filing_summary_synced
+       ON gst_filing_summary(client_id, financial_year_id, synced_at DESC)`,
+    ],
+  },
 ];
 
 async function runSchemaMigrations() {

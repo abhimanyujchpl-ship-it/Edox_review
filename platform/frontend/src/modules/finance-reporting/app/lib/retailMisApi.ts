@@ -12,7 +12,7 @@ export async function createRetailMisMaster(companyId: number, payload: any) {
 }
 
 export async function bulkUpsertRetailMisMasters(companyId: number, rows: any[], updateExisting = true) {
-  const { data } = await api.put("/retail-mis/masters/bulk-upsert", {
+  const { data } = await api.put("/retail-mis/masters/bulk/upsert", {
     company_id: companyId,
     rows,
     update_existing: updateExisting,
@@ -120,10 +120,123 @@ export async function deleteRetailMisStructure(structureId: number) {
   return data;
 }
 
-export async function getRetailMisLedgers(companyId: number, search = "", page = 1, pageSize = 500) {
-  const { data } = await api.get("/retail-mis/ledgers", {
-    params: { company_id: companyId, search: search || undefined, page, page_size: pageSize },
+export async function getRetailMisStructureLibrary(
+  companyId: number,
+  statementType?: "profit_loss" | "balance_sheet",
+  includeInactive = true
+) {
+  const { data } = await api.get("/retail-mis/structure-library", {
+    params: { company_id: companyId, statement_type: statementType, include_inactive: includeInactive },
   });
+  return Array.isArray(data) ? data : [];
+}
+
+export async function createRetailMisStructureLibrary(companyId: number, payload: any) {
+  const { data } = await api.post("/retail-mis/structure-library", payload, { params: { company_id: companyId } });
+  return data;
+}
+
+export async function updateRetailMisStructureLibrary(libraryId: number, payload: any) {
+  const { data } = await api.put(`/retail-mis/structure-library/${libraryId}`, payload);
+  return data;
+}
+
+export async function updateRetailMisStructureLibraryStatus(libraryId: number, isActive: boolean) {
+  const { data } = await api.put(`/retail-mis/structure-library/${libraryId}/status`, { is_active: isActive });
+  return data;
+}
+
+export async function deleteRetailMisStructureLibrary(libraryId: number) {
+  const { data } = await api.delete(`/retail-mis/structure-library/${libraryId}`);
+  return data;
+}
+
+export async function reorderRetailMisMainCategories(
+  companyId: number,
+  statementType: "profit_loss" | "balance_sheet",
+  orderedMainCategoryIds: number[],
+  syncStructureOrder = true,
+  action = "manual_reorder",
+  note?: string
+) {
+  const { data } = await api.put("/retail-mis/structure-library/reorder-main/order", {
+    company_id: companyId,
+    statement_type: statementType,
+    ordered_main_category_ids: orderedMainCategoryIds,
+    sync_structure_order: syncStructureOrder,
+    action,
+    note,
+  });
+  return data;
+}
+
+export async function getRetailMisMainCategoryReorderAudit(
+  companyId: number,
+  statementType?: "profit_loss" | "balance_sheet",
+  page = 1,
+  pageSize = 20
+) {
+  const { data } = await api.get("/retail-mis/structure-library/reorder-main/audit", {
+    params: {
+      company_id: companyId,
+      statement_type: statementType,
+      page,
+      page_size: pageSize,
+    },
+  });
+  return data;
+}
+
+export async function getRetailMisLedgers(
+  companyId: number,
+  search = "",
+  page = 1,
+  pageSize = 500,
+  primaryGroups?: string[]
+) {
+  const { data } = await api.get("/retail-mis/ledgers", {
+    params: {
+      company_id: companyId,
+      search: search || undefined,
+      page,
+      page_size: pageSize,
+      primary_groups: Array.isArray(primaryGroups) && primaryGroups.length > 0 ? primaryGroups.join(",") : undefined,
+    },
+  });
+  return data;
+}
+
+export async function getRetailMisConnectorLedgers(
+  companyId: number,
+  search = "",
+  page = 1,
+  pageSize = 500,
+  primaryGroups?: string[]
+) {
+  const { data } = await api.get("/retail-mis/ledgers/connectors", {
+    params: {
+      company_id: companyId,
+      search: search || undefined,
+      page,
+      page_size: pageSize,
+      primary_groups: Array.isArray(primaryGroups) && primaryGroups.length > 0 ? primaryGroups.join(",") : undefined,
+    },
+  });
+  return data;
+}
+
+export async function replaceRetailMisLedgers(companyId: number, rows: any[]) {
+  const { data } = await api.put("/retail-mis/ledgers/bulk", { company_id: companyId, rows });
+  return data;
+}
+
+export async function getRetailMisLedgerConnectorSnapshot(companyId: number) {
+  const { data } = await api.get("/retail-mis/ledger-connector-snapshot", { params: { company_id: companyId } });
+  return Array.isArray(data) ? data : [];
+}
+
+export async function replaceRetailMisLedgerConnectorSnapshot(companyId: number, rows: any[]) {
+  const { data } = await api.put("/retail-mis/ledger-connector-snapshot/bulk", { company_id: companyId, rows });
   return data;
 }
 

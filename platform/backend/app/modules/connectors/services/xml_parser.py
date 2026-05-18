@@ -309,6 +309,7 @@ def parse_ledgers(xml_text: str) -> List[Dict[str, Any]]:
         results.append({
             "name": _fit_text((_text(ledger, "NAME") or ledger.get("NAME", "")).strip(), 500),
             "parent": _fit_text(_text(ledger, "PARENT"), 500),
+            "primary_group": _fit_text(_text(ledger, "PRIMARYGROUP"), 255),
             "opening_balance": _decimal(ledger, "OPENINGBALANCE"),
             "closing_balance": _decimal(ledger, "CLOSINGBALANCE"),
             "gstin": _fit_text(_text(ledger, "LEDGERGSTIN"), 20),
@@ -559,6 +560,7 @@ def parse_groups(xml_text: str) -> List[Dict[str, Any]]:
         results.append({
             "name": (_text(grp, "NAME") or grp.get("NAME", "")).strip(),
             "parent": _text(grp, "PARENT"),
+            "primary_group": _fit_text(_text(grp, "PRIMARYGROUP"), 255),
             "is_revenue": _bool(grp, "ISREVENUE"),
         })
     return results

@@ -18,6 +18,10 @@ from app.models.financial import FinancialPeriod
 from app.models.trial_balance import TrialBalance, TrialBalanceLine, TBVersion
 from app.models.adjustment import AdjustmentEntry, AdjustmentLine
 from app.core.company_scope import get_company_scope_ids
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
 
 
 def generate_trial_balance(
@@ -29,12 +33,14 @@ def generate_trial_balance(
     generated_by: str | None = None,
     period_id: int | None = None,
     include_adjustments: bool = False,
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS,
 ) -> dict:
     """Generate a trial balance for the given company and date range.
 
     Returns the created TrialBalance ID and summary stats.
     """
     company_ids = get_company_scope_ids(db, int(company_id), active_only=False)
+    basis_key = normalize_financial_basis(financial_basis)
 
     # Fetch all ledgers for the company
     ledgers = (
@@ -94,6 +100,7 @@ def generate_trial_balance(
             .join(AdjustmentEntry, AdjustmentLine.adjustment_id == AdjustmentEntry.id)
             .filter(
                 AdjustmentEntry.company_id.in_(company_ids),
+                AdjustmentEntry.financial_basis == basis_key,
                 AdjustmentEntry.entry_date >= from_date,
                 AdjustmentEntry.entry_date <= to_date,
                 AdjustmentEntry.status == "posted",
@@ -107,6 +114,7 @@ def generate_trial_balance(
     # Create the trial balance record
     tb = TrialBalance(
         company_id=company_id,
+        financial_basis=basis_key,
         period_id=period_id,
         name=name,
         as_on_date=to_date,
@@ -192,6 +200,7 @@ def generate_trial_balance(
 
     return {
         "trial_balance_id": tb.id,
+        "financial_basis": basis_key,
         "name": tb.name,
         "lines_count": lines_created,
         "total_debit": float(total_debit),
@@ -235,6 +244,7 @@ def get_trial_balance_data(db: Session, tb_id: int) -> dict:
         "id": tb.id,
         "name": tb.name,
         "company_id": tb.company_id,
+        "financial_basis": tb.financial_basis,
         "from_date": str(tb.from_date),
         "to_date": str(tb.to_date),
         "as_on_date": str(tb.as_on_date),

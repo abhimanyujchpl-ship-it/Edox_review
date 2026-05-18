@@ -70,6 +70,8 @@ type Gstin = {
   state_code: string | null;
   state_name: string | null;
   registration_type: string | null;
+  gstn_username: string | null;
+  has_gstn_password: boolean;
   is_active: boolean;
 };
 
@@ -139,6 +141,9 @@ type GstinForm = {
   gstin: string;
   state_name: string;
   registration_type: string;
+  gstn_username: string;
+  gstn_password: string;
+  clear_gstn_password: boolean;
 };
 
 type BookForm = {
@@ -197,7 +202,10 @@ const EMPTY_BRANCH_FORM: BranchForm = {
 const EMPTY_GSTIN_FORM: GstinForm = {
   gstin: "",
   state_name: "",
-  registration_type: ""
+  registration_type: "",
+  gstn_username: "",
+  gstn_password: "",
+  clear_gstn_password: false,
 };
 
 const EMPTY_BOOK_FORM: BookForm = {
@@ -246,10 +254,12 @@ export default function CompaniesPage() {
   const [branchLoading, setBranchLoading] = useState(false);
 
   const [showGstinModal, setShowGstinModal] = useState(false);
+  const [editingGstin, setEditingGstin] = useState<Gstin | null>(null);
   const [gstinForm, setGstinForm] = useState<GstinForm>(EMPTY_GSTIN_FORM);
   const [gstinSaving, setGstinSaving] = useState(false);
   const [gstinError, setGstinError] = useState("");
   const [gstinLoading, setGstinLoading] = useState(false);
+  const [showGstinPassword, setShowGstinPassword] = useState(false);
 
   const [showBookModal, setShowBookModal] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
@@ -746,40 +756,71 @@ export default function CompaniesPage() {
       toast.warning("Select an entity first.");
       return;
     }
+    setEditingGstin(null);
+    setShowGstinPassword(false);
     setGstinError("");
     setGstinForm(EMPTY_GSTIN_FORM);
     setShowGstinModal(true);
   }
 
+  function openEditGstinModal(gstin: Gstin) {
+    if (!selectedEntityId) {
+      toast.warning("Select an entity first.");
+      return;
+    }
+    setEditingGstin(gstin);
+    setShowGstinPassword(false);
+    setGstinError("");
+    setGstinForm({
+      gstin: gstin.gstin || "",
+      state_name: gstin.state_name || "",
+      registration_type: gstin.registration_type || "",
+      gstn_username: gstin.gstn_username || "",
+      gstn_password: "",
+      clear_gstn_password: false,
+    });
+    setShowGstinModal(true);
+  }
+
   function closeGstinModal() {
     setShowGstinModal(false);
+    setEditingGstin(null);
     setGstinSaving(false);
+    setShowGstinPassword(false);
     setGstinError("");
     setGstinForm(EMPTY_GSTIN_FORM);
   }
 
-  async function createGstin() {
+  async function saveGstin() {
     if (!selectedEntityId) return;
     setGstinSaving(true);
     setGstinError("");
     try {
+      const gstnPasswordTrimmed = gstinForm.gstn_password.trim();
       const payload = {
         gstin: gstinForm.gstin.trim().toUpperCase(),
         state_name: gstinForm.state_name.trim() || null,
         registration_type: gstinForm.registration_type.trim() || null,
+        gstn_username: gstinForm.gstn_username.trim() || null,
+        ...(gstnPasswordTrimmed ? { gstn_password: gstnPasswordTrimmed } : {}),
+        ...(editingGstin ? { clear_gstn_password: gstinForm.clear_gstn_password } : {}),
       };
       if (!payload.gstin) {
         setGstinError("GSTIN is required.");
         return;
       }
-      await api.post(`/companies/${selectedEntityId}/gstins`, payload);
+      if (editingGstin) {
+        await api.put(`/companies/${selectedEntityId}/gstins/${editingGstin.id}`, payload);
+      } else {
+        await api.post(`/companies/${selectedEntityId}/gstins`, payload);
+      }
       closeGstinModal();
       await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId), loadBaseData()]);
-      toast.success("GSTIN created.");
+      toast.success(editingGstin ? "GSTIN updated." : "GSTIN created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to create GSTIN.";
+        (editingGstin ? "Failed to update GSTIN." : "Failed to create GSTIN.");
       setGstinError(detail);
       toast.error(detail);
     } finally {
@@ -1241,6 +1282,8 @@ export default function CompaniesPage() {
                       <th className="text-left py-2 px-3 font-semibold">PAN</th>
                       <th className="text-left py-2 px-3 font-semibold">State</th>
                       <th className="text-left py-2 px-3 font-semibold">Registration Type</th>
+                      <th className="text-left py-2 px-3 font-semibold">GSTN Username</th>
+                      <th className="text-left py-2 px-3 font-semibold">GSTN Password</th>
                       <th className="text-left py-2 px-3 font-semibold">Status</th>
                       <th className="text-right py-2 px-3 font-semibold">Actions</th>
                     </tr>
@@ -1252,8 +1295,17 @@ export default function CompaniesPage() {
                         <td className="py-2 px-3 text-slate-600">{row.pan}</td>
                         <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.gstn_username || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.has_gstn_password ? "Saved" : "Not Set"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
                         <td className="py-2 px-3 text-right">
+                          <button
+                            onClick={() => openEditGstinModal(row)}
+                            className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                            title="Edit GSTIN"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={() => deleteGstin(row.id)}
                             className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
@@ -1640,7 +1692,7 @@ export default function CompaniesPage() {
       )}
 
       {showGstinModal && (
-        <Modal title="Add GSTIN" onClose={closeGstinModal}>
+        <Modal title={editingGstin ? "Edit GSTIN" : "Add GSTIN"} onClose={closeGstinModal}>
           {gstinError && <ErrorStrip message={gstinError} />}
           <div className="space-y-3">
             <Field label="GSTIN">
@@ -1665,11 +1717,49 @@ export default function CompaniesPage() {
                 placeholder="Regular / Composition"
               />
             </Field>
+            <Field label="GSTN Username">
+              <input
+                value={gstinForm.gstn_username}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, gstn_username: event.target.value }))}
+                className={inputClass}
+                placeholder="GST portal username"
+              />
+            </Field>
+            <Field label={editingGstin ? "GSTN Password (leave blank to keep existing)" : "GSTN Password"}>
+              <div className="flex items-center gap-2">
+                <input
+                  type={showGstinPassword ? "text" : "password"}
+                  value={gstinForm.gstn_password}
+                  onChange={(event) => setGstinForm((prev) => ({ ...prev, gstn_password: event.target.value }))}
+                  className={inputClass}
+                  placeholder={editingGstin ? "Enter only if updating password" : "GST portal password"}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGstinPassword((prev) => !prev)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  {showGstinPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </Field>
+            {editingGstin?.has_gstn_password ? (
+              <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={gstinForm.clear_gstn_password}
+                  onChange={(event) =>
+                    setGstinForm((prev) => ({ ...prev, clear_gstn_password: event.target.checked }))
+                  }
+                />
+                Clear saved GSTN password
+              </label>
+            ) : null}
           </div>
           <ModalFooter
             saving={gstinSaving}
-            saveLabel="Create"
-            onSave={createGstin}
+            saveLabel={editingGstin ? "Update" : "Create"}
+            onSave={saveGstin}
             onCancel={closeGstinModal}
           />
         </Modal>

@@ -20,6 +20,7 @@ class FinancialPeriod(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_basis = Column(String(40), nullable=False, default="general_mis_fin", index=True)  # ind_as_fin | as_fin | general_mis_fin
     name = Column(String(100), nullable=False)              # e.g. "FY 2024-25"
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=False)
@@ -32,12 +33,13 @@ class FinancialPeriod(Base):
     previous_start_date = Column(Date, nullable=True)
     previous_end_date = Column(Date, nullable=True)
     is_audited = Column(Boolean, default=False)
-    status = Column(String(30), default="draft")            # draft / finalized
+    status = Column(String(30), default="draft")            # draft / in_review / approved / locked
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
         Index("ix_fp_company_dates", "company_id", "start_date", "end_date"),
+        Index("ix_fp_company_basis_dates", "company_id", "financial_basis", "start_date", "end_date"),
     )
 
 

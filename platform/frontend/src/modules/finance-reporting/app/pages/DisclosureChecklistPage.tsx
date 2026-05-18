@@ -3,9 +3,11 @@ import { useState, useEffect, useCallback } from 'react';
 import { useCompany } from '../contexts/CompanyContext';
 import api from '../lib/api';
 import { Plus, CheckCircle, Circle, ChevronDown, ChevronRight, Shield } from 'lucide-react';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 export default function DisclosureChecklistPage() {
   const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
   const [checklists, setChecklists] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedChecklist, setSelectedChecklist] = useState<any>(null);
@@ -16,19 +18,23 @@ export default function DisclosureChecklistPage() {
     if (!selectedCompanyId) return;
     setLoading(true);
     try {
-      const { data } = await api.get('/disclosures/checklists', { params: { company_id: selectedCompanyId } });
+      const { data } = await api.get('/disclosures/checklists', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       setChecklists(data);
     } catch (e) { console.error(e); }
     setLoading(false);
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   const fetchSummary = useCallback(async () => {
     if (!selectedCompanyId) return;
     try {
-      const { data } = await api.get('/disclosures/summary', { params: { company_id: selectedCompanyId } });
+      const { data } = await api.get('/disclosures/summary', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       setSummary(data);
     } catch (e) { console.error(e); }
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   useEffect(() => { fetchChecklists(); fetchSummary(); }, [fetchChecklists, fetchSummary]);
 
@@ -49,7 +55,12 @@ export default function DisclosureChecklistPage() {
 
   const createChecklist = async (name: string, type: string) => {
     try {
-      await api.post('/disclosures/checklists', { company_id: selectedCompanyId, name, checklist_type: type });
+      await api.post('/disclosures/checklists', {
+        company_id: selectedCompanyId,
+        financial_basis: financialBasis,
+        name,
+        checklist_type: type,
+      });
       fetchChecklists();
       fetchSummary();
       setShowCreate(false);

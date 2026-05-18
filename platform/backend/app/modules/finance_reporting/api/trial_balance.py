@@ -15,6 +15,10 @@ from app.modules.finance_reporting.services.trial_balance_engine import (
     get_trial_balance_data,
     update_tb_status,
 )
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
 
 router = APIRouter(prefix="/api/trial-balance", tags=["Trial Balance"])
 
@@ -23,6 +27,7 @@ router = APIRouter(prefix="/api/trial-balance", tags=["Trial Balance"])
 
 class TBGenerateRequest(BaseModel):
     company_id: int
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS
     from_date: date
     to_date: date
     name: str
@@ -32,6 +37,7 @@ class TBGenerateRequest(BaseModel):
 class TBOut(BaseModel):
     id: int
     company_id: int
+    financial_basis: str
     name: str
     as_on_date: date
     from_date: date
@@ -52,6 +58,7 @@ class TBStatusUpdate(BaseModel):
 
 class PeriodLockRequest(BaseModel):
     company_id: int
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS
     period_year: int
     period_month: int  # 0 = full year
     reason: Optional[str] = None
@@ -69,12 +76,18 @@ def generate_tb(
     current_user=Depends(get_current_user),
 ):
     """Generate a new trial balance from voucher data."""
+    try:
+        basis_key = normalize_financial_basis(req.financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
     company_ids = get_company_scope_ids(db, int(req.company_id), active_only=False)
     # Check period lock
     lock = (
         db.query(PeriodLock)
         .filter(
             PeriodLock.company_id.in_(company_ids),
+            PeriodLock.financial_basis == basis_key,
             PeriodLock.period_year == req.to_date.year,
             PeriodLock.period_month.in_([0, req.to_date.month]),
             PeriodLock.is_locked == True,
@@ -93,6 +106,7 @@ def generate_tb(
         generated_by=current_user.username if current_user else None,
         period_id=req.period_id,
         include_adjustments=req.include_adjustments,
+        financial_basis=basis_key,
     )
     return result
 
@@ -100,14 +114,22 @@ def generate_tb(
 @router.get("/list", response_model=List[TBOut])
 def list_trial_balances(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """List all trial balances for a company."""
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     company_ids = get_company_scope_ids(db, int(company_id), active_only=False)
     return (
         db.query(TrialBalance)
-        .filter(TrialBalance.company_id.in_(company_ids))
+        .filter(
+            TrialBalance.company_id.in_(company_ids),
+            TrialBalance.financial_basis == basis_key,
+        )
         .order_by(TrialBalance.created_at.desc())
         .all()
     )
@@ -196,10 +218,15 @@ def lock_period(
     current_user=Depends(get_current_user),
 ):
     """Lock a period (month/year) to prevent changes."""
+    try:
+        basis_key = normalize_financial_basis(req.financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     existing = (
         db.query(PeriodLock)
         .filter(
             PeriodLock.company_id == req.company_id,
+            PeriodLock.financial_basis == basis_key,
             PeriodLock.period_year == req.period_year,
             PeriodLock.period_month == req.period_month,
         )
@@ -216,6 +243,7 @@ def lock_period(
 
     lock = PeriodLock(
         company_id=req.company_id,
+        financial_basis=basis_key,
         period_year=req.period_year,
         period_month=req.period_month,
         locked_by=current_user.username if current_user else None,
@@ -253,20 +281,29 @@ def unlock_period(
 @router.get("/period-locks/list")
 def list_period_locks(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """List all period locks for a company."""
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     company_ids = get_company_scope_ids(db, int(company_id), active_only=False)
     locks = (
         db.query(PeriodLock)
-        .filter(PeriodLock.company_id.in_(company_ids))
+        .filter(
+            PeriodLock.company_id.in_(company_ids),
+            PeriodLock.financial_basis == basis_key,
+        )
         .order_by(PeriodLock.period_year.desc(), PeriodLock.period_month.desc())
         .all()
     )
     return [
         {
             "id": l.id,
+            "financial_basis": l.financial_basis,
             "period_year": l.period_year,
             "period_month": l.period_month,
             "is_locked": l.is_locked,

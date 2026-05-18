@@ -60,9 +60,15 @@ class EntityGstin(Base):
     state_code = Column(String(2), nullable=True)
     state_name = Column(String(100), nullable=True)
     registration_type = Column(String(50), nullable=True)
+    gstn_username = Column(String(150), nullable=True)
+    gstn_password_encrypted = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    @property
+    def has_gstn_password(self) -> bool:
+        return bool(self.gstn_password_encrypted)
 
 
 class EntityBook(Base):

@@ -7,6 +7,7 @@ from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.gstn_credentials import encrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
@@ -1093,6 +1094,8 @@ def create_entity_gstin(
         state_code=gstin[:2],
         state_name=_clean_optional_text(req.state_name),
         registration_type=_clean_optional_text(req.registration_type),
+        gstn_username=_clean_optional_text(req.gstn_username),
+        gstn_password_encrypted=encrypt_gstn_password(req.gstn_password),
         is_active=bool(req.is_active),
     )
     db.add(row)
@@ -1131,6 +1134,14 @@ def update_entity_gstin(
         row.state_name = _clean_optional_text(payload["state_name"])
     if "registration_type" in payload:
         row.registration_type = _clean_optional_text(payload["registration_type"])
+    if "gstn_username" in payload:
+        row.gstn_username = _clean_optional_text(payload["gstn_username"])
+    if bool(payload.get("clear_gstn_password")):
+        row.gstn_password_encrypted = None
+    if "gstn_password" in payload:
+        next_password = _clean_optional_text(payload["gstn_password"])
+        if next_password:
+            row.gstn_password_encrypted = encrypt_gstn_password(next_password)
     if "is_active" in payload:
         next_active = bool(payload["is_active"])
         if not next_active:

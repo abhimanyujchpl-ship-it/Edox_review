@@ -23,12 +23,20 @@ type Book = {
   is_active: boolean;
 };
 
-export type SecondaryNavItem = {
+export type SecondaryNavLinkItem = {
   to: string;
   label: string;
   icon: LucideIcon;
+  type?: "link";
   children?: SecondaryNavItem[];
 };
+
+export type SecondaryNavDividerItem = {
+  type: "divider";
+  key: string;
+};
+
+export type SecondaryNavItem = SecondaryNavLinkItem | SecondaryNavDividerItem;
 
 export type PrimaryNavItem = {
   key: string;
@@ -91,6 +99,7 @@ function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]
 
   for (const primary of primaryItems) {
     for (const item of primary.items) {
+      if (item.type === "divider") continue;
       if (!pathMatches(pathname, item.to)) continue;
       const score = item.to.length;
       if (score > bestScore) {
@@ -417,9 +426,10 @@ export default function ModuleShell({
 
   function handlePrimaryClick(item: PrimaryNavItem) {
     setActivePrimaryKey(item.key);
-    const currentInPrimary = item.items.some((sub) => pathMatches(location.pathname, sub.to));
-    if (!currentInPrimary && item.items[0]) {
-      navigate(item.items[0].to);
+    const currentInPrimary = item.items.some((sub) => sub.type !== "divider" && pathMatches(location.pathname, sub.to));
+    const firstNavigable = item.items.find((sub): sub is SecondaryNavLinkItem => sub.type !== "divider");
+    if (!currentInPrimary && firstNavigable) {
+      navigate(firstNavigable.to);
     }
   }
 
@@ -437,6 +447,20 @@ export default function ModuleShell({
 
   function renderSecondaryNav(items: SecondaryNavItem[], compact = false, level = 0) {
     return items.map((item) => {
+      if (item.type === "divider") {
+        return (
+          <div
+            key={item.key}
+            role="separator"
+            className={cn(
+              "my-2 border-t border-slate-200/80",
+              compact ? "mx-2.5" : "mx-1.5",
+              level > 0 && (compact ? "ml-6" : "ml-6")
+            )}
+          />
+        );
+      }
+
       const isActive = pathEquals(location.pathname, item.to);
       const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
       return (

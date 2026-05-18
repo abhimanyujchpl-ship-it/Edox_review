@@ -146,6 +146,7 @@ class CollectorPairResetOut(BaseModel):
 class SyncResumeIn(BaseModel):
     date_from: Optional[str] = None
     date_to: Optional[str] = None
+    reuse_current_run: bool = True
 
 
 class VoucherHeaderOut(BaseModel):

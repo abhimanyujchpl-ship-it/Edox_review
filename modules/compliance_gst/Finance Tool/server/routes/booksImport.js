@@ -82,7 +82,7 @@ async function getBatchWithScope({
     FROM books_import_batches b
     LEFT JOIN clients c ON c.id = b.client_id
     WHERE b.id = $1
-    ${forUpdate ? 'FOR UPDATE' : ''}`;
+    ${forUpdate ? 'FOR UPDATE OF b' : ''}`;
   const result = await db.query(query, [parsedBatchId]);
   if (!result.rows.length) {
     const error = new Error('Batch not found');
@@ -707,8 +707,8 @@ const calculateMatchConfidence = (uploaded, existing, module = 'sales') => {
   
   // Date match (weight: 15)
   maxScore += 15;
-  const date1 = uploaded.invoice_date || uploaded.book_date;
-  const date2 = existing.invoice_date || existing.book_date;
+  const date1 = uploaded.invoice_date || uploaded.book_date || uploaded.book_voucher_date;
+  const date2 = existing.invoice_date || existing.book_date || existing.book_voucher_date;
   if (date1 && date2) {
     const d1 = new Date(date1);
     const d2 = new Date(date2);
@@ -1959,6 +1959,8 @@ router.post('/batch/:batchId/apply', async (req, res) => {
     const module = batchData.module;
     const stagingTable = module === 'sales' ? 'books_import_staging_sales' : 'books_import_staging_purchases';
     const booksTable = module === 'sales' ? 'books_sales' : 'books_purchases';
+    const varcharLimits = await getTableVarcharLimits(client, booksTable);
+    const fitValue = (columnName, value) => fitToVarcharLimit(value, columnName, varcharLimits);
     
     await client.query(
       `UPDATE books_import_batches SET status = 'applying', applied_at = NOW() WHERE id = $1`,

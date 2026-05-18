@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import api from '../lib/api';
 import { useCompany } from '../contexts/CompanyContext';
+import { DEFAULT_FINANCIAL_BASIS, type FinancialBasis } from '../lib/financialBasis';
 
 const FINANCIAL_SCOPE_BRANCH_KEY_PREFIX = 'financials_scope_branch';
 const FINANCIAL_SCOPE_GSTIN_KEY_PREFIX = 'financials_scope_gstin';
@@ -23,6 +24,7 @@ function parsePositiveInt(raw: string | null): number | null {
 export interface FinancialPeriod {
   id: number;
   company_id: number;
+  financial_basis: FinancialBasis;
   name: string;
   start_date: string;
   end_date: string;
@@ -247,12 +249,16 @@ export interface ComputeResult {
   items_updated: number;
   notes_updated: number;
   note_amounts: Record<string, number>;
+  source?: 'vouchers' | 'trial_balance';
+  trial_balance_id?: number | null;
 }
 
 export interface ComputePreview {
   period: { id: number; name: string; start: string; end: string };
   total_ledgers: number;
   total_voucher_lines: number;
+  source?: 'vouchers' | 'trial_balance';
+  trial_balance_id?: number | null;
   mapped: Array<{
     ledger: string;
     group: string;
@@ -376,7 +382,7 @@ export interface MonthlyData extends MonthlyPeriodSnapshot {
 
 /* â”€â”€ Periods hook â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-export function usePeriods() {
+export function usePeriods(financialBasis: FinancialBasis = DEFAULT_FINANCIAL_BASIS) {
   const { selectedCompanyId } = useCompany();
   const [periods, setPeriods] = useState<FinancialPeriod[]>([]);
   const [selectedPeriodId, setSelectedPeriodId] = useState<number | null>(null);
@@ -386,7 +392,9 @@ export function usePeriods() {
     if (!selectedCompanyId) { setPeriods([]); setSelectedPeriodId(null); return; }
     setLoading(true);
     try {
-      const r = await api.get('/financials/periods', { params: { company_id: selectedCompanyId } });
+      const r = await api.get('/financials/periods', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       const list: FinancialPeriod[] = r.data;
       setPeriods(list);
       if (list.length > 0 && (!selectedPeriodId || !list.find(p => p.id === selectedPeriodId))) {
@@ -394,7 +402,7 @@ export function usePeriods() {
       }
     } catch { setPeriods([]); }
     finally { setLoading(false); }
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   useEffect(() => { fetchPeriods(); }, [fetchPeriods]);
 
@@ -407,6 +415,7 @@ export function usePeriods() {
   ) => {
     const r = await api.post('/financials/periods', {
       company_id: selectedCompanyId,
+      financial_basis: financialBasis,
       name,
       start_date: start,
       end_date: end,
@@ -450,13 +459,15 @@ export function usePeriods() {
   const computePeriod = async (
     periodId: number,
     standard: FinancialStandard = 'schedule_iii',
-    scope?: FinancialScopeFilters
+    scope?: FinancialScopeFilters,
+    options?: { trial_balance_id?: number | null }
   ) => {
     const effectiveScope = scope ?? readFinancialScope(selectedCompanyId);
     const params: Record<string, unknown> = { standard };
     if (effectiveScope?.branch_id) params.branch_id = effectiveScope.branch_id;
     if (effectiveScope?.entity_gstin_id) params.entity_gstin_id = effectiveScope.entity_gstin_id;
     if (effectiveScope?.entity_book_id) params.entity_book_id = effectiveScope.entity_book_id;
+    if (options?.trial_balance_id) params.trial_balance_id = options.trial_balance_id;
     const r = await api.post(`/financials/periods/${periodId}/compute`, null, { params });
     return r.data as ComputeResult;
   };
@@ -464,13 +475,15 @@ export function usePeriods() {
   const previewComputation = async (
     periodId: number,
     standard: FinancialStandard = 'schedule_iii',
-    scope?: FinancialScopeFilters
+    scope?: FinancialScopeFilters,
+    options?: { trial_balance_id?: number | null }
   ) => {
     const effectiveScope = scope ?? readFinancialScope(selectedCompanyId);
     const params: Record<string, unknown> = { standard };
     if (effectiveScope?.branch_id) params.branch_id = effectiveScope.branch_id;
     if (effectiveScope?.entity_gstin_id) params.entity_gstin_id = effectiveScope.entity_gstin_id;
     if (effectiveScope?.entity_book_id) params.entity_book_id = effectiveScope.entity_book_id;
+    if (options?.trial_balance_id) params.trial_balance_id = options.trial_balance_id;
     const r = await api.get(`/financials/periods/${periodId}/preview`, { params });
     return r.data as ComputePreview;
   };
@@ -629,6 +642,7 @@ export function useLedgerMapping(
   companyId: number | null,
   periodId?: number | null,
   standard: FinancialStandard = 'schedule_iii',
+  financialBasis: FinancialBasis = DEFAULT_FINANCIAL_BASIS,
   includeMovements = true,
 ) {
   const [mapping, setMapping] = useState<LedgerMappingRow[]>([]);
@@ -639,12 +653,13 @@ export function useLedgerMapping(
     setLoading(true);
     try {
       const params: Record<string, unknown> = { company_id: companyId, standard, include_movements: includeMovements };
+      params.financial_basis = financialBasis;
       if (periodId) params.period_id = periodId;
       const r = await api.get('/financials/ledger-mapping', { params });
       setMapping(r.data);
     } catch { setMapping([]); }
     finally { setLoading(false); }
-  }, [companyId, periodId, standard, includeMovements]);
+  }, [companyId, periodId, standard, financialBasis, includeMovements]);
 
   useEffect(() => { fetch(); }, [fetch]);
 
@@ -661,7 +676,9 @@ export function useLedgerMapping(
       clear?: boolean;
     }
   ) => {
-    await api.put(`/financials/ledger-mapping/${ledgerId}`, data);
+    await api.put(`/financials/ledger-mapping/${ledgerId}`, data, {
+      params: { financial_basis: financialBasis },
+    });
     await fetch();
   };
 
@@ -678,13 +695,17 @@ export function useLedgerMapping(
       clear?: boolean;
     }
   ) => {
-    await api.put('/financials/ledger-mapping-bulk', { ledger_ids: ledgerIds, ...data });
+    await api.put(
+      '/financials/ledger-mapping-bulk',
+      { ledger_ids: ledgerIds, ...data },
+      { params: { financial_basis: financialBasis } }
+    );
     await fetch();
   };
 
   const downloadMappingXlsx = async () => {
     if (!companyId) return;
-    const params: Record<string, unknown> = { company_id: companyId, standard };
+    const params: Record<string, unknown> = { company_id: companyId, standard, financial_basis: financialBasis };
     if (periodId) params.period_id = periodId;
 
     const r = await api.get('/financials/ledger-mapping/xlsx', {
@@ -709,7 +730,7 @@ export function useLedgerMapping(
 
   const uploadMappingXlsx = async (file: File) => {
     if (!companyId) throw new Error('Company is not selected.');
-    const params: Record<string, unknown> = { company_id: companyId, standard };
+    const params: Record<string, unknown> = { company_id: companyId, standard, financial_basis: financialBasis };
     if (periodId) params.period_id = periodId;
 
     const formData = new FormData();

@@ -4,6 +4,7 @@ import { useCompany } from '../contexts/CompanyContext';
 import api from '../lib/api';
 import { Plus, Trash2, CheckCircle, RotateCcw, FileText, Upload } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 function ModalPortal({ children }: { children: ReactNode }) {
   useEffect(() => {
@@ -18,8 +19,9 @@ function ModalPortal({ children }: { children: ReactNode }) {
   return createPortal(children, document.body);
 }
 
-export default function AdjustmentsPage() {
-  const { selectedCompanyId } = useCompany();
+export default function AdjustmentsPage() {
+  const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
   const [adjustments, setAdjustments] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -32,11 +34,17 @@ export default function AdjustmentsPage() {
     if (!selectedCompanyId) return;
     setLoading(true);
     try {
-      const { data } = await api.get('/adjustments/list', { params: { company_id: selectedCompanyId, status: statusFilter || undefined } });
+      const { data } = await api.get('/adjustments/list', {
+        params: {
+          company_id: selectedCompanyId,
+          financial_basis: financialBasis,
+          status: statusFilter || undefined,
+        },
+      });
       setAdjustments(data);
     } catch (e) { console.error(e); }
     setLoading(false);
-  }, [selectedCompanyId, statusFilter]);
+  }, [selectedCompanyId, statusFilter, financialBasis]);
 
   useEffect(() => { fetchAdjustments(); }, [fetchAdjustments]);
 
@@ -109,6 +117,7 @@ export default function AdjustmentsPage() {
       {showImport && (
         <ImportAdjustmentsModal
           companyId={selectedCompanyId!}
+          financialBasis={financialBasis}
           onClose={() => setShowImport(false)}
           onImported={(summary) => {
             setShowImport(false);
@@ -120,7 +129,12 @@ export default function AdjustmentsPage() {
 
       {/* Create Modal */}
       {showCreate && (
-        <CreateAdjustmentModal companyId={selectedCompanyId!} onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); fetchAdjustments(); }} />
+        <CreateAdjustmentModal
+          companyId={selectedCompanyId!}
+          financialBasis={financialBasis}
+          onClose={() => setShowCreate(false)}
+          onCreated={() => { setShowCreate(false); fetchAdjustments(); }}
+        />
       )}
 
       {/* Detail Modal */}
@@ -171,7 +185,7 @@ function AdjustmentRow({ adj, onPost, onReverse, onDelete, onSelect }: {
   );
 }
 
-function ImportAdjustmentsModal({ companyId, onClose, onImported }: { companyId: number; onClose: () => void; onImported: (summary: string) => void; }) {
+function ImportAdjustmentsModal({ companyId, financialBasis, onClose, onImported }: { companyId: number; financialBasis: string; onClose: () => void; onImported: (summary: string) => void; }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -204,7 +218,7 @@ function ImportAdjustmentsModal({ companyId, onClose, onImported }: { companyId:
     setSubmitting(true);
     try {
       const { data } = await api.post('/adjustments/import', formData, {
-        params: { company_id: companyId },
+        params: { company_id: companyId, financial_basis: financialBasis },
       });
       const created = Number(data?.created || 0);
       const groups = Number(data?.groups_processed || 0);
@@ -274,7 +288,7 @@ function ImportAdjustmentsModal({ companyId, onClose, onImported }: { companyId:
 
 
 
-function CreateAdjustmentModal({ companyId, onClose, onCreated }: { companyId: number; onClose: () => void; onCreated: () => void; }) {
+function CreateAdjustmentModal({ companyId, financialBasis, onClose, onCreated }: { companyId: number; financialBasis: string; onClose: () => void; onCreated: () => void; }) {
   const [entryDate, setEntryDate] = useState(new Date().toISOString().split('T')[0]);
   const [narration, setNarration] = useState('');
   const [lines, setLines] = useState([
@@ -368,6 +382,7 @@ function CreateAdjustmentModal({ companyId, onClose, onCreated }: { companyId: n
     try {
       await api.post('/adjustments/create', {
         company_id: companyId,
+        financial_basis: financialBasis,
         entry_date: entryDate,
         narration,
         lines: sanitizedLines,

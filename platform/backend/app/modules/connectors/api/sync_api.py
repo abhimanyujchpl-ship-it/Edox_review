@@ -1,12 +1,14 @@
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import json
+import logging
 import secrets
 import zipfile
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import func as sqlfunc
+from sqlalchemy.exc import OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import generate_session_token, hash_session_token
@@ -42,15 +44,54 @@ from app.modules.connectors.services.sync_engine import _upsert_vouchers_from_pa
 
 router = APIRouter(prefix="/api/sync", tags=["Sync"])
 settings = get_settings()
+logger = logging.getLogger(__name__)
 STARTUP_INTERRUPTED_MSG = "Sync interrupted: server restarted while sync was in progress. Resume from checkpoint or re-trigger."
 STARTUP_INTERRUPTED_MSG_LEGACY = "Sync interrupted: server restarted while sync was in progress. Please re-trigger."
 STALE_INTERRUPTED_MSG = "Sync stalled or interrupted while worker was inactive. Resume from checkpoint or re-trigger."
 STALE_INTERRUPTED_PARTIAL_MSG = "Sync stalled after partial import while worker was inactive. Use Resume from checkpoint to continue."
+_LAST_STALE_SCAN_AT: datetime | None = None
+_STALE_SCAN_MIN_INTERVAL_SECONDS = 15
 
 
 def _is_startup_interrupted_error(message: str | None) -> bool:
     txt = (message or "").strip()
     return txt in {STARTUP_INTERRUPTED_MSG, STARTUP_INTERRUPTED_MSG_LEGACY}
+
+
+def _normalize_interrupted_error_text(run: SyncRun) -> bool:
+    """Convert legacy startup-interrupted wording into current stale wording."""
+    if not _is_startup_interrupted_error(run.error_summary):
+        return False
+
+    processed = int(run.records_processed or 0)
+    if processed > 0:
+        run.status = "partial"
+        run.stage_status = "partial"
+        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG
+        if not run.progress_note:
+            run.progress_note = (
+                f"Recovered as partial ({processed:,} processed); use Resume from checkpoint to continue."
+            )
+    else:
+        run.error_summary = STALE_INTERRUPTED_MSG
+        if run.status not in ("failed", "cancelled"):
+            run.status = "failed"
+        if run.stage_status not in ("failed", "cancelled"):
+            run.stage_status = "failed"
+    return True
+
+
+def _stale_timeout_seconds_for_run(run: SyncRun, default_minutes: int) -> int:
+    timeout_seconds = max(1, int(default_minutes)) * 60
+    module = (run.module or "").strip().lower()
+    strategy = (run.strategy or "").strip().lower()
+    stage = (run.stage or "").strip().lower()
+    if module == "vouchers" and strategy in {"live_only", "hybrid", "offline_only"}:
+        # Voucher sync can spend long uninterrupted time in fetch/parse/upsert stages
+        # for high-volume books; avoid false "worker inactive" failures.
+        if stage in {"init", "live_primary", "live_retry", "offline_import", "enrich", "queued"}:
+            timeout_seconds = max(timeout_seconds, 6 * 60 * 60)
+    return timeout_seconds
 
 
 def _resolve_api_base_url(request: Request) -> str:
@@ -93,91 +134,63 @@ def _verify_agent_token(db: Session, x_agent_token: str | None, *, agent_id: str
 
 
 def _expire_stale_jobs(db: Session) -> None:
-    _recover_runs_from_active_agent_jobs(db)
-    timeout_minutes = max(1, int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10))
-    stale_rows = (
-        db.query(SyncAgentJob)
-        .filter(SyncAgentJob.status == "running")
-        .all()
-    )
+    global _LAST_STALE_SCAN_AT
     now = datetime.now(timezone.utc)
-    touched = False
-    for job in stale_rows:
-        if not job.heartbeat_at:
-            continue
-        if (now - job.heartbeat_at).total_seconds() <= timeout_minutes * 60:
-            continue
-        job.status = "failed"
-        job.error_summary = f"Agent heartbeat timeout (> {timeout_minutes} min)"
-        job.completed_at = now
-        run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
-        if run and run.status in ("running", "queued"):
-            run.status = "failed"
-            run.stage = "offline_import"
-            run.stage_status = "failed"
-            run.error_summary = job.error_summary
-            run.finished_at = now
-            run.last_activity_at = now
-        touched = True
+    if _LAST_STALE_SCAN_AT and (now - _LAST_STALE_SCAN_AT).total_seconds() < _STALE_SCAN_MIN_INTERVAL_SECONDS:
+        return
+    _LAST_STALE_SCAN_AT = now
 
-    # Repair older startup-interrupted failed runs that already imported data.
-    recover_rows = (
-        db.query(SyncRun)
-        .filter(SyncRun.status == "failed")
-        .filter(sqlfunc.coalesce(SyncRun.records_processed, 0) > 0)
-        .all()
-    )
-    for run in recover_rows:
-        if not _is_startup_interrupted_error(run.error_summary):
-            continue
-        run.status = "partial"
-        run.stage_status = "partial"
-        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG
-        run.finished_at = run.finished_at or now
-        run.last_activity_at = now
-        if not run.progress_note or "accepted partial import" not in run.progress_note.lower():
-            run.progress_note = (
-                f"Auto-recovered as partial ({run.records_processed:,} processed); use Resume to continue."
-            )
-        touched = True
+    try:
+        _recover_runs_from_active_agent_jobs(db)
+        timeout_minutes = max(1, int(settings.AGENT_HEARTBEAT_TIMEOUT_MINUTES or 10))
+        stale_rows = (
+            db.query(SyncAgentJob)
+            .filter(SyncAgentJob.status == "running")
+            .all()
+        )
+        touched = False
+        for job in stale_rows:
+            if not job.heartbeat_at:
+                continue
+            if (now - job.heartbeat_at).total_seconds() <= timeout_minutes * 60:
+                continue
+            job.status = "failed"
+            job.error_summary = f"Agent heartbeat timeout (> {timeout_minutes} min)"
+            job.completed_at = now
+            run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
+            if run and run.status in ("running", "queued"):
+                run.status = "failed"
+                run.stage = "offline_import"
+                run.stage_status = "failed"
+                run.error_summary = job.error_summary
+                run.finished_at = now
+                run.last_activity_at = now
+            touched = True
 
-    # Mark non-agent queued/running runs as stale only after inactivity timeout.
-    active_agent_run_ids = {
-        run_id
-        for (run_id,) in db.query(SyncAgentJob.sync_run_id)
-        .filter(SyncAgentJob.status.in_(["queued", "running"]))
-        .all()
-    }
-    stale_sync_rows = (
-        db.query(SyncRun)
-        .filter(SyncRun.status.in_(["queued", "running"]))
-        .all()
-    )
-    for run in stale_sync_rows:
-        if run.id in active_agent_run_ids:
-            continue
-        last_activity = run.last_activity_at or run.started_at
-        if not last_activity:
-            continue
-        if last_activity.tzinfo is None:
-            continue
-        if (now - last_activity).total_seconds() <= timeout_minutes * 60:
-            continue
+        # Repair older startup-interrupted runs into clearer stale wording.
+        legacy_rows = (
+            db.query(SyncRun)
+            .filter(SyncRun.error_summary.in_([STARTUP_INTERRUPTED_MSG, STARTUP_INTERRUPTED_MSG_LEGACY]))
+            .all()
+        )
+        for run in legacy_rows:
+            if _normalize_interrupted_error_text(run):
+                run.finished_at = run.finished_at or now
+                run.last_activity_at = now
+                touched = True
 
-        processed = int(run.records_processed or 0)
-        run.status = "partial" if processed > 0 else "failed"
-        run.stage_status = "partial" if processed > 0 else "failed"
-        run.error_summary = STALE_INTERRUPTED_PARTIAL_MSG if processed > 0 else STALE_INTERRUPTED_MSG
-        run.finished_at = now
-        run.last_activity_at = now
-        if processed > 0:
-            run.progress_note = (
-                f"Stale-run recovery preserved {processed:,} imported records; use Resume to continue."
-            )
-        touched = True
+        # NOTE: Non-agent stale conversion is intentionally disabled here to
+        # avoid false positives during long voucher sync operations. Users can
+        # still cancel manually from the UI when needed.
 
-    if touched:
-        db.commit()
+        if touched:
+            db.commit()
+    except (OperationalError, SATimeoutError) as exc:
+        db.rollback()
+        logger.warning("Skipping stale sync cleanup due DB lock conflict: %s", exc)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Skipping stale sync cleanup due unexpected error: %s", exc)
 
 
 def _recover_runs_from_active_agent_jobs(db: Session) -> None:
@@ -423,7 +436,6 @@ def sync_history(
     limit: int = 50,
     db: Session = Depends(get_db),
 ):
-    _expire_stale_jobs(db)
     page = max(1, int(page or 1))
     limit = max(1, min(int(limit or 50), 200))
 
@@ -464,7 +476,6 @@ def sync_history(
 
 @router.get("/history/{run_id}", response_model=SyncRunOut)
 def sync_run_detail(run_id: int, db: Session = Depends(get_db)):
-    _expire_stale_jobs(db)
     run = db.query(SyncRun).filter(SyncRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Sync run not found")
@@ -1385,19 +1396,21 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
         raise HTTPException(status_code=400, detail=f"Run status '{source_run.status}' is not eligible for resume")
     if (source_run.module or "all").strip().lower() != "vouchers":
         raise HTTPException(status_code=400, detail="Resume is currently supported only for voucher runs")
+    reuse_current_run = bool(getattr(req, "reuse_current_run", True))
 
     # Idempotency guard: do not create parallel resume runs from the same source run.
-    existing_resume = (
-        db.query(SyncRun)
-        .filter(SyncRun.company_id == source_run.company_id)
-        .filter(SyncRun.module == "vouchers")
-        .filter(SyncRun.triggered_by == f"resume:{source_run.id}")
-        .filter(SyncRun.status.in_(["queued", "running"]))
-        .order_by(SyncRun.id.desc())
-        .first()
-    )
-    if existing_resume:
-        return SyncRunOut.model_validate(existing_resume)
+    if not reuse_current_run:
+        existing_resume = (
+            db.query(SyncRun)
+            .filter(SyncRun.company_id == source_run.company_id)
+            .filter(SyncRun.module == "vouchers")
+            .filter(SyncRun.triggered_by == f"resume:{source_run.id}")
+            .filter(SyncRun.status.in_(["queued", "running"]))
+            .order_by(SyncRun.id.desc())
+            .first()
+        )
+        if existing_resume:
+            return SyncRunOut.model_validate(existing_resume)
 
     company = db.query(Company).filter(Company.id == source_run.company_id).first()
     if not company:
@@ -1431,6 +1444,39 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
         strategy = "hybrid"
     if (not stock_enabled) and strategy == "offline_only":
         strategy = "live_only"
+
+    if reuse_current_run:
+        now_utc = datetime.now(timezone.utc)
+        source_run.status = "queued"
+        source_run.finished_at = None
+        source_run.error_summary = None
+        source_run.stage = "queued"
+        source_run.stage_status = "queued"
+        source_run.progress_note = f"In-place resume requested ({strategy})"
+        source_run.last_activity_at = now_utc
+        source_run.triggered_by = f"resume-inplace:{source_run.id}"
+        source_run.date_from = from_dt.isoformat()
+        source_run.date_to = to_dt.isoformat()
+        source_run.strategy = strategy
+        source_run.load_mode = source_run.load_mode or "full"
+
+        db.query(SyncAgentJob).filter(
+            SyncAgentJob.sync_run_id == source_run.id,
+            SyncAgentJob.status.in_(["queued", "running"]),
+        ).update({"status": "cancelled", "completed_at": now_utc}, synchronize_session=False)
+
+        db.commit()
+        db.refresh(source_run)
+
+        if strategy == "offline_only" and not source_run.offline_source_id:
+            _enqueue_offline_agent_job(db, source_run, company)
+            db.commit()
+            db.refresh(source_run)
+        else:
+            from app.modules.connectors.services.sync_engine import execute_sync
+
+            background_tasks.add_task(execute_sync, source_run.id)
+        return SyncRunOut.model_validate(source_run)
 
     resumed_run = SyncRun(
         company_id=source_run.company_id,
@@ -1507,7 +1553,6 @@ def test_tally_connection(company_id: int, entity_book_id: int | None = None, db
 
 @router.get("/company-stats/{company_id}")
 def company_sync_stats(company_id: int, db: Session = Depends(get_db)):
-    _expire_stale_jobs(db)
     total_vouchers = (
         db.query(sqlfunc.count(VoucherHeader.id))
         .filter(VoucherHeader.company_id == company_id)
@@ -1533,7 +1578,6 @@ def company_sync_stats(company_id: int, db: Session = Depends(get_db)):
 
 @router.get("/agent/status/{company_id}")
 def agent_status(company_id: int, db: Session = Depends(get_db)):
-    _expire_stale_jobs(db)
     job = (
         db.query(SyncAgentJob)
         .filter(

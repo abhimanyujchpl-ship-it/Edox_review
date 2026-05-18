@@ -37,6 +37,18 @@ from app.modules.finance_reporting.services.financial_engine import (
     compute_monthly,
     normalize_financial_standard,
 )
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    FINANCIAL_BASIS_AS,
+    FINANCIAL_BASIS_GENERAL_MIS,
+    FINANCIAL_BASIS_IND_AS,
+    basis_to_standard,
+    normalize_financial_basis,
+)
+from app.modules.finance_reporting.services.mapping_storage import (
+    get_custom_mapping_for_basis,
+    set_custom_mapping_for_basis,
+)
 from app.modules.finance_reporting.services.notes_engine import (
     validate_notes as _validate_notes,
     get_note_accounting_policy,
@@ -59,6 +71,18 @@ from app.modules.finance_reporting.services.statement_config import (
 )
 
 router = APIRouter(prefix="/api/financials", tags=["Financials"])
+
+_PERIOD_STATUS_DRAFT = "draft"
+_PERIOD_STATUS_IN_REVIEW = "in_review"
+_PERIOD_STATUS_APPROVED = "approved"
+_PERIOD_STATUS_LOCKED = "locked"
+
+_PERIOD_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    _PERIOD_STATUS_DRAFT: {_PERIOD_STATUS_IN_REVIEW},
+    _PERIOD_STATUS_IN_REVIEW: {_PERIOD_STATUS_DRAFT, _PERIOD_STATUS_APPROVED},
+    _PERIOD_STATUS_APPROVED: {_PERIOD_STATUS_IN_REVIEW, _PERIOD_STATUS_LOCKED},
+    _PERIOD_STATUS_LOCKED: {_PERIOD_STATUS_APPROVED},
+}
 
 
 def _validate_financial_scope_filters(
@@ -178,6 +202,7 @@ def _apply_previous_period_comparatives(
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
         return {"linked": False, "rows_copied": 0}
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
 
     current_items = (
         db.query(FinancialLineItem)
@@ -240,6 +265,7 @@ def _apply_previous_period_comparatives(
             .filter(
                 FinancialPeriod.id == period.previous_period_id,
                 FinancialPeriod.company_id == period.company_id,
+                FinancialPeriod.financial_basis == period_basis,
             )
             .first()
         )
@@ -252,6 +278,7 @@ def _apply_previous_period_comparatives(
             db.query(FinancialPeriod)
             .filter(
                 FinancialPeriod.company_id == period.company_id,
+                FinancialPeriod.financial_basis == period_basis,
                 FinancialPeriod.start_date == period.previous_start_date,
                 FinancialPeriod.end_date == period.previous_end_date,
                 FinancialPeriod.id != period.id,
@@ -376,6 +403,7 @@ def _ensure_previous_comparatives(
 
 class PeriodCreate(BaseModel):
     company_id: int
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS
     name: str
     start_date: date
     end_date: date
@@ -387,6 +415,7 @@ class PeriodCreate(BaseModel):
 class PeriodOut(BaseModel):
     id: int
     company_id: int
+    financial_basis: str
     name: str
     start_date: date
     end_date: date
@@ -401,6 +430,7 @@ class PeriodOut(BaseModel):
 
 
 class PeriodUpdate(BaseModel):
+    financial_basis: Optional[str] = None
     name: Optional[str] = None
     start_date: Optional[date] = None
     end_date: Optional[date] = None
@@ -408,6 +438,10 @@ class PeriodUpdate(BaseModel):
     previous_start_date: Optional[date] = None
     previous_end_date: Optional[date] = None
     is_audited: Optional[bool] = None
+
+
+class PeriodStatusUpdate(BaseModel):
+    status: str
 
 class LineItemOut(BaseModel):
     id: int
@@ -521,12 +555,21 @@ class AnnexureUpdate(BaseModel):
 @router.get("/periods", response_model=List[PeriodOut])
 def list_periods(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
     periods = (
         db.query(FinancialPeriod)
-        .filter(FinancialPeriod.company_id == company_id)
+        .filter(
+            FinancialPeriod.company_id == company_id,
+            FinancialPeriod.financial_basis == basis_key,
+        )
         .order_by(FinancialPeriod.start_date.desc(), FinancialPeriod.id.desc())
         .all()
     )
@@ -560,7 +603,13 @@ def create_period(
     if req.start_date > req.end_date:
         raise HTTPException(400, "Start date cannot be after end date.")
 
+    try:
+        basis_key = normalize_financial_basis(req.financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
     payload = req.model_dump()
+    payload["financial_basis"] = basis_key
     previous_period: Optional[FinancialPeriod] = None
     has_prev_start = req.previous_start_date is not None
     has_prev_end = req.previous_end_date is not None
@@ -579,7 +628,10 @@ def create_period(
     if previous_period_id is not None:
         previous_period = (
             db.query(FinancialPeriod)
-            .filter(FinancialPeriod.id == previous_period_id)
+            .filter(
+                FinancialPeriod.id == previous_period_id,
+                FinancialPeriod.financial_basis == basis_key,
+            )
             .first()
         )
         if previous_period is None:
@@ -609,6 +661,7 @@ def create_period(
             db.query(FinancialPeriod)
             .filter(
                 FinancialPeriod.company_id == req.company_id,
+                FinancialPeriod.financial_basis == basis_key,
                 FinancialPeriod.start_date == req.previous_start_date,
                 FinancialPeriod.end_date == req.previous_end_date,
             )
@@ -645,8 +698,16 @@ def update_period(
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
         raise HTTPException(404, "Period not found")
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
 
     payload = req.model_dump(exclude_unset=True)
+    if "financial_basis" in payload and payload.get("financial_basis") is not None:
+        try:
+            requested_basis = normalize_financial_basis(payload.get("financial_basis"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if requested_basis != period_basis:
+            raise HTTPException(400, "financial_basis cannot be changed for an existing period.")
 
     name = payload.get("name", period.name)
     start_date_val = payload.get("start_date", period.start_date)
@@ -684,7 +745,10 @@ def update_period(
     if previous_period_id is not None:
         previous_period = (
             db.query(FinancialPeriod)
-            .filter(FinancialPeriod.id == previous_period_id)
+            .filter(
+                FinancialPeriod.id == previous_period_id,
+                FinancialPeriod.financial_basis == period_basis,
+            )
             .first()
         )
         if previous_period is None:
@@ -715,6 +779,7 @@ def update_period(
             db.query(FinancialPeriod)
             .filter(
                 FinancialPeriod.company_id == period.company_id,
+                FinancialPeriod.financial_basis == period_basis,
                 FinancialPeriod.start_date == prev_start_val,
                 FinancialPeriod.end_date == prev_end_val,
                 FinancialPeriod.id != period.id,
@@ -737,6 +802,47 @@ def update_period(
     db.refresh(period)
     _ensure_previous_comparatives(db, period.id, force=True)
     db.refresh(period)
+    if period.previous_period_id:
+        previous_name = (
+            db.query(FinancialPeriod.name)
+            .filter(FinancialPeriod.id == period.previous_period_id)
+            .scalar()
+        )
+        setattr(period, "previous_period_name", previous_name)
+    elif period.previous_start_date and period.previous_end_date:
+        setattr(period, "previous_period_name", f"{period.previous_start_date} to {period.previous_end_date}")
+    else:
+        setattr(period, "previous_period_name", None)
+    return period
+
+
+@router.put("/periods/{period_id}/status", response_model=PeriodOut)
+def update_period_status(
+    period_id: int,
+    req: PeriodStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+    if not period:
+        raise HTTPException(404, "Period not found")
+
+    current_status = str(period.status or _PERIOD_STATUS_DRAFT).strip().lower()
+    target_status = str(req.status or "").strip().lower()
+    allowed_targets = _PERIOD_STATUS_TRANSITIONS.get(current_status, set())
+
+    if target_status not in allowed_targets:
+        raise HTTPException(400, f"Cannot transition period status from '{current_status}' to '{target_status}'.")
+
+    requires_admin = target_status in {_PERIOD_STATUS_APPROVED, _PERIOD_STATUS_LOCKED} or current_status == _PERIOD_STATUS_LOCKED
+    user_role = str(getattr(current_user, "role", "") or "").lower()
+    if requires_admin and user_role not in {"admin", "super_admin"}:
+        raise HTTPException(403, "Only admin users can approve/lock/unlock periods.")
+
+    period.status = target_status
+    db.commit()
+    db.refresh(period)
+
     if period.previous_period_id:
         previous_name = (
             db.query(FinancialPeriod.name)
@@ -1275,10 +1381,11 @@ def _apply_ind_as_templates_without_note_deletion(db: Session, period_id: int) -
 @router.post("/periods/{period_id}/compute")
 def compute_period(
     period_id: int,
-    standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    standard: Optional[str] = Query(None, description="schedule_iii | ind_as"),
     branch_id: Optional[int] = Query(None),
     entity_gstin_id: Optional[int] = Query(None),
     entity_book_id: Optional[int] = Query(None),
+    trial_balance_id: Optional[int] = Query(None, description="Use a saved trial balance snapshot as source"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -1288,6 +1395,10 @@ def compute_period(
     date range, maps them to Schedule III line items, and updates amounts.
     Also populates Notes with ledger-wise breakdowns.
     """
+    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+    if not period:
+        raise HTTPException(404, "Period not found")
+
     try:
         _validate_financial_scope_filters(
             db,
@@ -1296,7 +1407,7 @@ def compute_period(
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
         )
-        standard_key = normalize_financial_standard(standard)
+        standard_key = normalize_financial_standard(standard or basis_to_standard(period.financial_basis))
         template_upgraded = False
         if standard_key == STANDARD_IND_AS:
             if _needs_ind_as_face_upgrade(db, period_id) or _needs_ind_as_metadata_upgrade(db, period_id):
@@ -1309,6 +1420,7 @@ def compute_period(
             branch_id=branch_id,
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
+            trial_balance_id=trial_balance_id,
         )
         if branch_id is None and entity_gstin_id is None and entity_book_id is None:
             comparative_sync = _apply_previous_period_comparatives(db, period_id, standard=standard_key)
@@ -1329,10 +1441,11 @@ def compute_period(
 @router.get("/periods/{period_id}/preview")
 def preview_computation(
     period_id: int,
-    standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    standard: Optional[str] = Query(None, description="schedule_iii | ind_as"),
     branch_id: Optional[int] = Query(None),
     entity_gstin_id: Optional[int] = Query(None),
     entity_book_id: Optional[int] = Query(None),
+    trial_balance_id: Optional[int] = Query(None, description="Preview mapping using a trial balance snapshot"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -1341,6 +1454,10 @@ def preview_computation(
     Returns all mapped & unmapped ledgers with their computed amounts,
     useful for verifying the mapping before running compute.
     """
+    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+    if not period:
+        raise HTTPException(404, "Period not found")
+
     try:
         _validate_financial_scope_filters(
             db,
@@ -1349,7 +1466,7 @@ def preview_computation(
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
         )
-        standard_key = normalize_financial_standard(standard)
+        standard_key = normalize_financial_standard(standard or basis_to_standard(period.financial_basis))
         return get_computation_preview(
             db,
             period_id,
@@ -1357,6 +1474,7 @@ def preview_computation(
             branch_id=branch_id,
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
+            trial_balance_id=trial_balance_id,
         )
     except ValueError as e:
         msg = str(e)
@@ -1860,6 +1978,7 @@ def get_note_row_catalog(
 def download_ledger_mapping_xlsx(
     company_id: int = Query(...),
     period_id: Optional[int] = Query(None),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
@@ -1867,6 +1986,7 @@ def download_ledger_mapping_xlsx(
     """Download ledger financial mapping workbook with Note dropdowns."""
     try:
         standard_key = normalize_financial_standard(standard)
+        basis_key = normalize_financial_basis(financial_basis)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -1874,7 +1994,13 @@ def download_ledger_mapping_xlsx(
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.worksheet.datavalidation import DataValidation
 
-    rows = get_ledger_mapping_with_movements(db, company_id, period_id, standard=standard_key)
+    rows = get_ledger_mapping_with_movements(
+        db,
+        company_id,
+        period_id,
+        standard=standard_key,
+        financial_basis=basis_key,
+    )
     note_catalog = _note_mapping_catalog_for_standard(standard_key)
     note_lookup = {n["note_ref"]: n for n in note_catalog}
 
@@ -2318,6 +2444,7 @@ def download_ledger_mapping_xlsx(
 async def import_ledger_mapping_xlsx(
     company_id: int = Query(...),
     period_id: Optional[int] = Query(None),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -2326,6 +2453,7 @@ async def import_ledger_mapping_xlsx(
     """Upload edited ledger mapping workbook and apply note overrides."""
     try:
         standard_key = normalize_financial_standard(standard)
+        basis_key = normalize_financial_basis(financial_basis)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -2456,7 +2584,13 @@ async def import_ledger_mapping_xlsx(
                     row_map[(note_ref, sec_key, row_label.lower())] = payload
                     row_map[(note_ref, sec_key, row_key.lower())] = payload
 
-    current_rows = get_ledger_mapping_with_movements(db, company_id, period_id, standard=standard_key)
+    current_rows = get_ledger_mapping_with_movements(
+        db,
+        company_id,
+        period_id,
+        standard=standard_key,
+        financial_basis=basis_key,
+    )
     current_by_id = {int(r["ledger_id"]): r for r in current_rows}
 
     ledger_ids = [int(r["ledger_id"]) for r in current_rows]
@@ -2608,9 +2742,12 @@ async def import_ledger_mapping_xlsx(
         extra = dict(ledger.extra or {})
 
         if selected_ref == "__AUTO__":
-            if extra.get("financial_mapping") is not None:
-                extra.pop("financial_mapping", None)
-                ledger.extra = extra
+            if get_custom_mapping_for_basis(extra, financial_basis=basis_key) is not None:
+                ledger.extra = set_custom_mapping_for_basis(
+                    extra,
+                    financial_basis=basis_key,
+                    mapping=None,
+                )
                 cleared += 1
             else:
                 skipped += 1
@@ -2652,8 +2789,11 @@ async def import_ledger_mapping_xlsx(
             mapping_payload["note_row_key"] = selected_row_key
         if selected_row_label:
             mapping_payload["note_row_label"] = selected_row_label
-        extra["financial_mapping"] = mapping_payload
-        ledger.extra = extra
+        ledger.extra = set_custom_mapping_for_basis(
+            extra,
+            financial_basis=basis_key,
+            mapping=mapping_payload,
+        )
         updated += 1
 
     db.commit()
@@ -2672,6 +2812,7 @@ async def import_ledger_mapping_xlsx(
 def get_ledger_mapping(
     company_id: int = Query(...),
     period_id: Optional[int] = None,
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
     include_movements: bool = Query(True, description="Include period-wise Dr/Cr movements"),
     db: Session = Depends(get_db),
@@ -2680,11 +2821,13 @@ def get_ledger_mapping(
     """Return all ledgers with mapping (auto + custom overrides) and optional period movements."""
     try:
         standard_key = normalize_financial_standard(standard)
+        basis_key = normalize_financial_basis(financial_basis)
         return get_ledger_mapping_with_movements(
             db,
             company_id,
             period_id,
             standard=standard_key,
+            financial_basis=basis_key,
             include_movements=include_movements,
         )
     except ValueError as e:
@@ -2695,6 +2838,7 @@ def get_ledger_mapping(
 def update_ledger_mapping(
     ledger_id: int,
     req: LedgerMappingUpdate,
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -2702,9 +2846,17 @@ def update_ledger_mapping(
     ledger = db.query(LedgerMaster).filter(LedgerMaster.id == ledger_id).first()
     if not ledger:
         raise HTTPException(404, "Ledger not found")
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     extra = dict(ledger.extra or {})
     if req.clear:
-        extra.pop("financial_mapping", None)
+        extra = set_custom_mapping_for_basis(
+            extra,
+            financial_basis=basis_key,
+            mapping=None,
+        )
     else:
         if not (req.note_ref and req.statement and req.sign is not None):
             raise HTTPException(400, "note_ref, statement and sign are required when clear=false")
@@ -2717,15 +2869,20 @@ def update_ledger_mapping(
             value = getattr(req, field)
             if isinstance(value, str) and value.strip():
                 mapping_payload[field] = value.strip()
-        extra["financial_mapping"] = mapping_payload
+        extra = set_custom_mapping_for_basis(
+            extra,
+            financial_basis=basis_key,
+            mapping=mapping_payload,
+        )
     ledger.extra = extra
     db.commit()
-    return {"success": True, "ledger_id": ledger_id, "extra": extra}
+    return {"success": True, "ledger_id": ledger_id, "financial_basis": basis_key, "extra": extra}
 
 
 @router.put("/ledger-mapping-bulk")
 def bulk_update_ledger_mapping(
     req: BulkLedgerMappingUpdate,
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -2745,19 +2902,32 @@ def bulk_update_ledger_mapping(
                 mapping_payload[field] = value.strip()
 
     updated = 0
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
     for lid in req.ledger_ids:
         ledger = db.query(LedgerMaster).filter(LedgerMaster.id == lid).first()
         if not ledger:
             continue
         extra = dict(ledger.extra or {})
         if req.clear:
-            extra.pop("financial_mapping", None)
+            extra = set_custom_mapping_for_basis(
+                extra,
+                financial_basis=basis_key,
+                mapping=None,
+            )
         else:
-            extra["financial_mapping"] = mapping_payload
+            extra = set_custom_mapping_for_basis(
+                extra,
+                financial_basis=basis_key,
+                mapping=mapping_payload,
+            )
         ledger.extra = extra
         updated += 1
     db.commit()
-    return {"success": True, "updated": updated}
+    return {"success": True, "financial_basis": basis_key, "updated": updated}
 
 
 # â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
@@ -2767,7 +2937,7 @@ def bulk_update_ledger_mapping(
 @router.get("/periods/{period_id}/monthly")
 def get_monthly_breakdown(
     period_id: int,
-    standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    standard: Optional[str] = Query(None, description="schedule_iii | ind_as"),
     branch_id: Optional[int] = Query(None),
     entity_gstin_id: Optional[int] = Query(None),
     entity_book_id: Optional[int] = Query(None),
@@ -2775,6 +2945,11 @@ def get_monthly_breakdown(
     current_user=Depends(get_current_user),
 ):
     """Return month-by-month breakdown for current period and linked previous period."""
+    period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
+    if not period:
+        raise HTTPException(404, "Period not found")
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
+
     try:
         _validate_financial_scope_filters(
             db,
@@ -2783,7 +2958,7 @@ def get_monthly_breakdown(
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
         )
-        standard_key = normalize_financial_standard(standard)
+        standard_key = normalize_financial_standard(standard or basis_to_standard(period.financial_basis))
         payload = compute_monthly(
             db,
             period_id,
@@ -2792,7 +2967,6 @@ def get_monthly_breakdown(
             entity_gstin_id=entity_gstin_id,
             entity_book_id=entity_book_id,
         )
-        period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
         previous_payload = None
         if period:
             previous_period = None
@@ -2815,6 +2989,7 @@ def get_monthly_breakdown(
                         .filter(
                             FinancialPeriod.id == period.previous_period_id,
                             FinancialPeriod.company_id == period.company_id,
+                            FinancialPeriod.financial_basis == period_basis,
                         )
                         .first()
                     )
@@ -3038,7 +3213,7 @@ def _seed_templates_for_standard(standard_key: str) -> dict:
 @router.post("/periods/{period_id}/seed")
 def seed_period(
     period_id: int,
-    standard: str = Query(DEFAULT_STANDARD, description="schedule_iii | ind_as"),
+    standard: Optional[str] = Query(None, description="schedule_iii | ind_as"),
     force: bool = Query(False, description="Replace existing seeded template rows for this period"),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
@@ -3049,7 +3224,7 @@ def seed_period(
         raise HTTPException(404, "Period not found")
 
     try:
-        standard_key = normalize_financial_standard(standard)
+        standard_key = normalize_financial_standard(standard or basis_to_standard(period.financial_basis))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

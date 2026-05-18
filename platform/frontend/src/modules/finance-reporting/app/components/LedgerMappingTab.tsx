@@ -28,6 +28,7 @@ import { useCompany } from '../contexts/CompanyContext';
 import { useToast } from '../contexts/ToastContext';
 import api from '../lib/api';
 import { formatDate } from '../lib/utils';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 import {
   buildIndAsMasterHierarchy,
   parseIndAsPrimaryIdentifier,
@@ -226,8 +227,9 @@ interface SubNoteLedgerPopupState {
 
 export default function LedgerMappingTab({ periodId }: Props) {
   const { selectedCompanyId } = useCompany();
+  const { financialBasis, standard: standardFromBasis } = useFinancialBasisContext();
   const toast = useToast();
-  const [standard, setStandard] = useState<FinancialStandard>('schedule_iii');
+  const [standard, setStandard] = useState<FinancialStandard>(standardFromBasis);
   const [includeMovements, setIncludeMovements] = useState(false);
   const {
     mapping,
@@ -238,7 +240,7 @@ export default function LedgerMappingTab({ periodId }: Props) {
     uploadMappingXlsx,
     refetch,
   } = useLedgerMapping(
-    selectedCompanyId, periodId, standard, includeMovements
+    selectedCompanyId, periodId, standard, financialBasis, includeMovements
   );
   const noteLabels = NOTE_LABELS_BY_STANDARD[standard];
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -285,6 +287,10 @@ export default function LedgerMappingTab({ periodId }: Props) {
   const [ledgerPopupData, setLedgerPopupData] = useState<LedgerRegisterResponse | null>(null);
   const [ledgerPopupSourceRow, setLedgerPopupSourceRow] = useState<LedgerMappingRow | null>(null);
   const [subNotePopup, setSubNotePopup] = useState<SubNoteLedgerPopupState | null>(null);
+
+  useEffect(() => {
+    setStandard(standardFromBasis);
+  }, [standardFromBasis]);
 
   useEffect(() => {
     if (!periodId) {

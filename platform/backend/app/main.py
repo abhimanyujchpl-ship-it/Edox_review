@@ -22,6 +22,7 @@ from app.models import (  # noqa: F401
     financial,
     mapping,
     masters,
+    metalco_mis,
     raw_xml,
     retail_mis,
     stock_cache,
@@ -44,6 +45,7 @@ from app.modules.finance_reporting.api import (
     export_api,
     financials,
     mapping_api,
+    metalco_mis,
     retail_mis,
     schedules,
     search_api,
@@ -100,6 +102,7 @@ app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
 app.include_router(retail_mis.router)
+app.include_router(metalco_mis.router)
 app.include_router(gst_proxy.router)
 app.include_router(tds_bridge.router)
 
@@ -107,6 +110,7 @@ app.include_router(tds_bridge.router)
 @app.on_event("startup")
 def apply_schema_migrations() -> None:
     """Add new columns to existing tables without breaking running instances."""
+    logger = logging.getLogger(__name__)
     migrations = [
         """
         CREATE TABLE IF NOT EXISTS global_users (
@@ -303,11 +307,15 @@ def apply_schema_migrations() -> None:
             state_code VARCHAR(2),
             state_name VARCHAR(100),
             registration_type VARCHAR(50),
+            gstn_username VARCHAR(150),
+            gstn_password_encrypted TEXT,
             is_active BOOLEAN DEFAULT TRUE,
             created_at TIMESTAMPTZ DEFAULT NOW(),
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )
         """,
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_username VARCHAR(150)",
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_password_encrypted TEXT",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
         """
         CREATE TABLE IF NOT EXISTS entity_books (
@@ -631,14 +639,104 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_sva_target_hash ON stock_value_adjustment_allocations (target_signature_hash)",
         "CREATE INDEX IF NOT EXISTS ix_sva_company_active ON stock_value_adjustment_allocations (company_id, is_active)",
         "CREATE INDEX IF NOT EXISTS ix_sva_company_source_target_active ON stock_value_adjustment_allocations (company_id, source_signature_hash, target_signature_hash, is_active)",
+        "ALTER TABLE financial_periods ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE financial_periods SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE financial_periods ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "CREATE INDEX IF NOT EXISTS ix_fp_company_basis_dates ON financial_periods (company_id, financial_basis, start_date, end_date)",
+        "ALTER TABLE adjustment_entries ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE adjustment_entries SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE adjustment_entries ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "CREATE INDEX IF NOT EXISTS ix_adj_company_basis_date ON adjustment_entries (company_id, financial_basis, entry_date)",
+        "ALTER TABLE disclosure_checklists ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE disclosure_checklists SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE disclosure_checklists ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "CREATE INDEX IF NOT EXISTS ix_disclosure_company_basis ON disclosure_checklists (company_id, financial_basis)",
+        "ALTER TABLE trial_balances ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE trial_balances SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE trial_balances ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "CREATE INDEX IF NOT EXISTS ix_tb_company_basis_date ON trial_balances (company_id, financial_basis, as_on_date)",
+        "ALTER TABLE period_locks ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE period_locks SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE period_locks ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        """
+        CREATE TABLE IF NOT EXISTS retail_mis_structure_order_audit (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            statement_type VARCHAR(40) NOT NULL,
+            action VARCHAR(60) NOT NULL DEFAULT 'manual_reorder',
+            ordered_main_category_ids JSON NOT NULL,
+            triggered_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            triggered_by_username VARCHAR(120),
+            note TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_order_audit_company_stmt_created ON retail_mis_structure_order_audit (company_id, statement_type, created_at)",
+        "ALTER TABLE retail_mis_structure_library_item ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0",
+        """
+        WITH ranked AS (
+            SELECT
+                id,
+                ROW_NUMBER() OVER (
+                    PARTITION BY company_id, statement_type
+                    ORDER BY lower(main_category), id
+                ) * 10 AS order_value
+            FROM retail_mis_structure_library_item
+            WHERE COALESCE(NULLIF(btrim(sub_category), ''), '') = ''
+              AND COALESCE(NULLIF(btrim(sub_sub_category), ''), '') = ''
+        )
+        UPDATE retail_mis_structure_library_item lib
+        SET display_order = ranked.order_value
+        FROM ranked
+        WHERE lib.id = ranked.id
+          AND COALESCE(lib.display_order, 0) = 0
+        """,
+        """
+        UPDATE retail_mis_structure_library_item child
+        SET display_order = parent.display_order
+        FROM retail_mis_structure_library_item parent
+        WHERE child.company_id = parent.company_id
+          AND child.statement_type = parent.statement_type
+          AND lower(child.main_category) = lower(parent.main_category)
+          AND COALESCE(NULLIF(btrim(parent.sub_category), ''), '') = ''
+          AND COALESCE(NULLIF(btrim(parent.sub_sub_category), ''), '') = ''
+          AND COALESCE(child.display_order, 0) = 0
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_library_company_stmt_order ON retail_mis_structure_library_item (company_id, statement_type, display_order)",
+        "DROP INDEX IF EXISTS ix_pl_company_period",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_pl_company_basis_period ON period_locks (company_id, financial_basis, period_year, period_month)",
     ]
+    skipped_statements = 0
     try:
         with engine.connect() as conn:
             for stmt in migrations:
-                conn.execute(text(stmt))
-            conn.commit()
+                try:
+                    # Run each statement in its own short-lived transaction so a
+                    # lock/timeout on one statement does not block app startup.
+                    conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                    conn.execute(text("SET LOCAL statement_timeout = '8s'"))
+                    conn.execute(text(stmt))
+                    conn.commit()
+                except Exception as stmt_exc:
+                    conn.rollback()
+                    skipped_statements += 1
+                    compact_stmt = " ".join(stmt.split())
+                    if len(compact_stmt) > 180:
+                        compact_stmt = f"{compact_stmt[:177]}..."
+                    logger.warning(
+                        "Schema migration statement skipped: %s [sql=%s]",
+                        stmt_exc,
+                        compact_stmt,
+                    )
     except Exception as exc:
-        logging.getLogger(__name__).warning("Schema migration skipped: %s", exc)
+        logger.warning("Schema migration skipped: %s", exc)
+        return
+
+    if skipped_statements:
+        logger.warning(
+            "Schema migration completed with %s skipped statement(s).",
+            skipped_statements,
+        )
 
 
 @app.on_event("startup")
@@ -775,10 +873,7 @@ def cleanup_orphaned_sync_runs() -> None:
                     END
                 WHERE status IN ('running', 'queued')
                   AND COALESCE(last_activity_at, started_at) <= NOW() - (:stale_minutes * INTERVAL '1 minute')
-                  AND NOT (
-                    module = 'vouchers'
-                    AND strategy = 'offline_only'
-                  )
+                  AND COALESCE(module, '') <> 'vouchers'
                   AND NOT EXISTS (
                     SELECT 1
                     FROM sync_agent_jobs saj

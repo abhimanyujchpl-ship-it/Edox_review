@@ -6,21 +6,25 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func as sqlfunc
+from sqlalchemy import func as sqlfunc, text
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_roles
 from app.models.company import Company
-from app.models.masters import LedgerMaster
+from app.models.masters import GroupMaster, LedgerMaster
 from app.models.retail_mis import (
     RetailMisConnectorSnapshot,
     RetailMisCostCentre,
     RetailMisCostCentreMapping,
     RetailMisImportAudit,
+    RetailMisLedger,
+    RetailMisLedgerConnectorSnapshot,
     RetailMisLedgerMapping,
     RetailMisMaster,
     RetailMisStructureItem,
+    RetailMisStructureLibraryItem,
+    RetailMisStructureOrderAudit,
 )
 
 router = APIRouter(prefix="/api/retail-mis", tags=["Retail MIS"])
@@ -45,6 +49,82 @@ def _normalize_key(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _parse_csv_values(value: Optional[str]) -> list[str]:
+    if value is None:
+        return []
+    parts: list[str] = []
+    seen: set[str] = set()
+    for raw in str(value).split(","):
+        clean = raw.strip()
+        if not clean:
+            continue
+        key = clean.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(clean)
+    return parts
+
+
+def _normalize_group_key(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def _build_group_parent_index(db: Session, company_id: int) -> tuple[dict[str, str | None], dict[str, str]]:
+    rows = (
+        db.query(GroupMaster.name, GroupMaster.parent)
+        .filter(GroupMaster.company_id == company_id)
+        .all()
+    )
+    parent_by_key: dict[str, str | None] = {}
+    display_by_key: dict[str, str] = {}
+    for name, parent in rows:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            continue
+        key = _normalize_group_key(clean_name)
+        if not key:
+            continue
+        clean_parent = str(parent or "").strip()
+        parent_by_key[key] = _normalize_group_key(clean_parent) or None
+        display_by_key[key] = clean_name
+    return parent_by_key, display_by_key
+
+
+def _resolve_primary_group(
+    primary_group: Any,
+    parent: Any,
+    group_parent_by_key: dict[str, str | None],
+    group_display_by_key: dict[str, str],
+) -> str:
+    explicit = str(primary_group or "").strip()
+    if explicit:
+        return explicit
+
+    current_raw = str(parent or "").strip()
+    if not current_raw:
+        return ""
+    current_key = _normalize_group_key(current_raw)
+    if not current_key:
+        return current_raw
+
+    visited: set[str] = set()
+    last_known_key = current_key
+    while current_key and current_key not in visited:
+        visited.add(current_key)
+        last_known_key = current_key
+        parent_key = group_parent_by_key.get(current_key)
+        if not parent_key:
+            break
+        current_key = parent_key
+
+    resolved_key = current_key or last_known_key
+    return group_display_by_key.get(resolved_key, group_display_by_key.get(last_known_key, current_raw))
+
+
 def _slug_part(value: Any) -> str:
     raw = str(value or "").strip().lower()
     if not raw:
@@ -59,6 +139,223 @@ def _build_identifier(statement_type: str, main_category: str, sub_category: str
     parts = [prefix, _slug_part(main_category), _slug_part(sub_category), _slug_part(sub_sub_category)]
     filtered = [part for part in parts if part]
     return "_".join(filtered)[:160]
+
+
+def _ensure_library_order_schema(db: Session) -> None:
+    statements = [
+        "ALTER TABLE retail_mis_structure_library_item ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0",
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_library_company_stmt_order ON retail_mis_structure_library_item (company_id, statement_type, display_order)",
+        """
+        WITH ranked AS (
+            SELECT
+                id,
+                ROW_NUMBER() OVER (
+                    PARTITION BY company_id, statement_type
+                    ORDER BY lower(main_category), id
+                ) * 10 AS order_value
+            FROM retail_mis_structure_library_item
+            WHERE COALESCE(NULLIF(btrim(sub_category), ''), '') = ''
+              AND COALESCE(NULLIF(btrim(sub_sub_category), ''), '') = ''
+        )
+        UPDATE retail_mis_structure_library_item lib
+        SET display_order = ranked.order_value
+        FROM ranked
+        WHERE lib.id = ranked.id
+          AND COALESCE(lib.display_order, 0) = 0
+        """,
+        """
+        UPDATE retail_mis_structure_library_item child
+        SET display_order = parent.display_order
+        FROM retail_mis_structure_library_item parent
+        WHERE child.company_id = parent.company_id
+          AND child.statement_type = parent.statement_type
+          AND lower(child.main_category) = lower(parent.main_category)
+          AND COALESCE(NULLIF(btrim(parent.sub_category), ''), '') = ''
+          AND COALESCE(NULLIF(btrim(parent.sub_sub_category), ''), '') = ''
+          AND COALESCE(child.display_order, 0) = 0
+        """,
+    ]
+    for stmt in statements:
+        try:
+            db.execute(text(stmt))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
+def _ensure_library_order_audit_schema(db: Session) -> None:
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS retail_mis_structure_order_audit (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            statement_type VARCHAR(40) NOT NULL,
+            action VARCHAR(60) NOT NULL DEFAULT 'manual_reorder',
+            ordered_main_category_ids JSON NOT NULL,
+            triggered_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            triggered_by_username VARCHAR(120),
+            note TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_order_audit_company_stmt_created ON retail_mis_structure_order_audit (company_id, statement_type, created_at)",
+    ]
+    for stmt in statements:
+        try:
+            db.execute(text(stmt))
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
+DEFAULT_STRUCTURE_LIBRARY: dict[str, dict[str, dict[str, list[str]]]] = {
+    "profit_loss": {
+        "Revenue": {
+            "Sale of Goods": ["Retail Sales", "Wholesale Sales", "Online Sales", "Franchise Sales"],
+            "Service Income": ["Service Charges", "Consultancy Income", "AMC Income"],
+            "Export Sales": ["Export Retail", "Export Wholesale"],
+            "Domestic Sales": ["Domestic Retail", "Domestic Wholesale"],
+            "Other Operating Revenue": ["Scrap Sales", "Recovery from Customers", "Operational Misc Income"],
+        },
+        "Other Income": {
+            "Interest Income": ["Bank Interest", "FD Interest", "Interest on Loans"],
+            "Commission Income": ["Sales Commission", "Referral Commission"],
+            "Discount Received": ["Purchase Discount", "Cash Discount Received"],
+            "Rental Income": ["Property Rent", "Equipment Rent"],
+            "Miscellaneous Income": ["Sundry Income", "Prior Period Income"],
+        },
+        "Cost of Goods Sold": {
+            "Opening Stock": ["Opening RM", "Opening FG", "Opening Trading Stock"],
+            "Purchases": ["Raw Material Purchase", "Trading Goods Purchase", "Packing Material Purchase"],
+            "Direct Expenses": ["Freight Inward", "Loading and Unloading", "Factory Direct Expense"],
+            "Closing Stock Adjustment": ["Closing RM", "Closing FG", "Closing Trading Stock"],
+        },
+        "Employee Benefits Expense": {
+            "Salaries and Wages": ["Office Salaries", "Factory Wages", "Contract Labour"],
+            "Bonus and Incentives": ["Sales Incentives", "Performance Bonus"],
+            "PF and ESIC": ["Employer PF", "Employer ESIC"],
+            "Staff Welfare": ["Food and Refreshment", "Medical Welfare", "Uniform Expense"],
+        },
+        "Finance Cost": {
+            "Interest on Borrowings": ["Term Loan Interest", "CC/OD Interest", "Unsecured Loan Interest"],
+            "Bank Charges": ["Bank Charges", "Cheque Bounce Charges", "Payment Gateway Charges"],
+            "Processing Charges": ["Loan Processing Charges", "LC/BG Charges"],
+            "Foreign Exchange Loss": ["Forex Realized Loss", "Forex Unrealized Loss"],
+        },
+        "Depreciation and Amortization": {
+            "Depreciation": ["Building Depreciation", "Plant Depreciation", "Computer Depreciation"],
+            "Amortization": ["Software Amortization", "Intangible Amortization"],
+        },
+        "Other Expenses": {
+            "Rent": ["Office Rent", "Warehouse Rent", "Store Rent"],
+            "Power and Fuel": ["Electricity", "Diesel", "Gas"],
+            "Repairs and Maintenance": ["Building Maintenance", "Machine Maintenance", "IT Maintenance"],
+            "Selling and Distribution": ["Advertisement", "Freight Outward", "Commission on Sales"],
+            "Administrative Expenses": ["Professional Fees", "Printing and Stationery", "Telephone and Internet"],
+        },
+        "Tax Expense": {
+            "Current Tax": ["Income Tax Current Year", "MAT"],
+            "Deferred Tax": ["Deferred Tax Liability", "Deferred Tax Asset"],
+        },
+        "Extraordinary Items": {
+            "Exceptional Income": ["Profit on Sale of Asset", "Insurance Claim Income"],
+            "Exceptional Expense": ["Loss on Sale of Asset", "One-time Settlement Loss"],
+        },
+    },
+    "balance_sheet": {
+        "Equity": {
+            "Share Capital": ["Equity Share Capital", "Preference Share Capital"],
+            "Reserves and Surplus": ["General Reserve", "Securities Premium", "Capital Reserve"],
+            "Retained Earnings": ["Opening Retained Earnings", "Current Year Earnings"],
+            "Other Equity": ["OCI Reserve", "ESOP Reserve"],
+        },
+        "Non-Current Liabilities": {
+            "Long-term Borrowings": ["Term Loans", "Debentures", "Unsecured Long-term Loans"],
+            "Deferred Tax Liabilities": ["DTL on Depreciation", "DTL Others"],
+            "Long-term Provisions": ["Provision for Gratuity", "Provision for Leave Encashment"],
+            "Lease Liabilities": ["Lease Liability Non-current"],
+        },
+        "Current Liabilities": {
+            "Short-term Borrowings": ["CC/OD", "Short-term Loan", "Current Maturity of LT Debt"],
+            "Trade Payables": ["Trade Payables MSME", "Trade Payables Others"],
+            "Other Current Liabilities": ["Statutory Payables", "Advance from Customers", "Accrued Expenses"],
+            "Short-term Provisions": ["Provision for Expenses", "Provision for Tax"],
+        },
+        "Non-Current Assets": {
+            "Property Plant and Equipment": ["Land", "Building", "Plant and Machinery", "Furniture and Fixtures"],
+            "Capital Work in Progress": ["CWIP Civil", "CWIP Machinery"],
+            "Intangible Assets": ["Software", "Trademark", "Goodwill"],
+            "Investments": ["Investments in Subsidiary", "Long-term Mutual Fund"],
+            "Long-term Loans and Advances": ["Security Deposits", "Long-term Advances"],
+        },
+        "Current Assets": {
+            "Inventories": ["Raw Material", "WIP", "Finished Goods", "Trading Stock"],
+            "Trade Receivables": ["Receivables < 6 Months", "Receivables > 6 Months"],
+            "Cash and Bank Balances": ["Cash in Hand", "Bank Current Account", "Bank Deposit < 3 Months"],
+            "Short-term Loans and Advances": ["Advance to Vendors", "Employee Advances"],
+            "Other Current Assets": ["Prepaid Expenses", "GST Receivable", "Other Receivables"],
+        },
+        "Contingent Liabilities": {
+            "Guarantees": ["Bank Guarantees", "Corporate Guarantees"],
+            "Claims Not Acknowledged as Debt": ["Tax Disputes", "Legal Claims"],
+            "Other Contingent Liabilities": ["Performance Guarantees", "Other Contingencies"],
+        },
+    },
+}
+
+
+def _seed_structure_library_defaults(db: Session, company_id: int) -> None:
+    existing = (
+        db.query(RetailMisStructureLibraryItem.id)
+        .filter(RetailMisStructureLibraryItem.company_id == company_id)
+        .first()
+    )
+    if existing:
+        return
+
+    to_create: list[RetailMisStructureLibraryItem] = []
+    for statement_type, mains in DEFAULT_STRUCTURE_LIBRARY.items():
+        main_display_order = 10
+        for main_category, subs in mains.items():
+            to_create.append(
+                RetailMisStructureLibraryItem(
+                    company_id=company_id,
+                    statement_type=statement_type,
+                    main_category=main_category,
+                    sub_category=None,
+                    sub_sub_category=None,
+                    display_order=main_display_order,
+                    is_active=True,
+                )
+            )
+            for sub_category, sub_sub_categories in subs.items():
+                to_create.append(
+                    RetailMisStructureLibraryItem(
+                        company_id=company_id,
+                        statement_type=statement_type,
+                        main_category=main_category,
+                        sub_category=sub_category,
+                        sub_sub_category=None,
+                        display_order=main_display_order,
+                        is_active=True,
+                    )
+                )
+                for sub_sub_category in sub_sub_categories:
+                    to_create.append(
+                        RetailMisStructureLibraryItem(
+                            company_id=company_id,
+                            statement_type=statement_type,
+                            main_category=main_category,
+                            sub_category=sub_category,
+                            sub_sub_category=sub_sub_category,
+                            display_order=main_display_order,
+                            is_active=True,
+                        )
+                    )
+            main_display_order += 10
+    if to_create:
+        db.bulk_save_objects(to_create)
+        db.commit()
 
 
 def _new_totals() -> dict[str, float | int]:
@@ -334,6 +631,130 @@ class RetailMisStructureOut(BaseModel):
         from_attributes = True
 
 
+class RetailMisStructureLibraryIn(BaseModel):
+    statement_type: Literal["profit_loss", "balance_sheet"]
+    main_category: str = Field(min_length=1, max_length=255)
+    sub_category: Optional[str] = None
+    sub_sub_category: Optional[str] = None
+    display_order: Optional[int] = None
+    is_active: bool = True
+
+
+class RetailMisStructureLibraryUpdateIn(BaseModel):
+    main_category: str = Field(min_length=1, max_length=255)
+    sub_category: Optional[str] = None
+    sub_sub_category: Optional[str] = None
+    display_order: Optional[int] = None
+    is_active: bool = True
+
+
+class RetailMisStructureLibraryStatusIn(BaseModel):
+    is_active: bool
+
+
+class RetailMisStructureLibraryOut(BaseModel):
+    id: int
+    company_id: int
+    statement_type: str
+    main_category: str
+    sub_category: Optional[str]
+    sub_sub_category: Optional[str]
+    display_order: Optional[int] = 0
+    is_active: bool
+    created_at: Optional[datetime]
+    updated_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class RetailMisStructureLibraryReorderIn(BaseModel):
+    company_id: int
+    statement_type: Literal["profit_loss", "balance_sheet"]
+    ordered_main_category_ids: list[int] = Field(default_factory=list)
+    sync_structure_order: bool = True
+    action: Optional[str] = None
+    note: Optional[str] = None
+
+
+class RetailMisStructureOrderAuditOut(BaseModel):
+    id: int
+    company_id: int
+    statement_type: str
+    action: str
+    ordered_main_category_ids: list[int]
+    triggered_by_user_id: Optional[int]
+    triggered_by_username: Optional[str]
+    note: Optional[str]
+    created_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class RetailMisLedgerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=500)
+    parent: Optional[str] = None
+    primary_group: Optional[str] = None
+    is_revenue: bool = False
+    opening_balance: float = 0
+    closing_balance: float = 0
+    source_kind: Literal["manual", "connector"] = "connector"
+
+
+class RetailMisLedgerBulkIn(BaseModel):
+    company_id: int
+    rows: list[RetailMisLedgerIn]
+
+
+class RetailMisLedgerOut(BaseModel):
+    id: int
+    company_id: int
+    name: str
+    parent: Optional[str]
+    primary_group: Optional[str]
+    is_revenue: bool
+    opening_balance: float
+    closing_balance: float
+    source_kind: str
+    created_at: Optional[datetime]
+    updated_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class RetailMisLedgerSnapshotIn(BaseModel):
+    name: str = Field(min_length=1, max_length=500)
+    parent: Optional[str] = None
+    primary_group: Optional[str] = None
+    is_revenue: bool = False
+    opening_balance: float = 0
+    closing_balance: float = 0
+    fetched_at: datetime
+
+
+class RetailMisLedgerSnapshotBulkIn(BaseModel):
+    company_id: int
+    rows: list[RetailMisLedgerSnapshotIn]
+
+
+class RetailMisLedgerSnapshotOut(BaseModel):
+    id: int
+    company_id: int
+    name: str
+    parent: Optional[str]
+    primary_group: Optional[str]
+    is_revenue: bool
+    opening_balance: float
+    closing_balance: float
+    fetched_at: datetime
+    updated_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
 class RetailMisLedgerMappingIn(BaseModel):
     ledger_name: str = Field(min_length=1, max_length=500)
     identifier: str = Field(min_length=1, max_length=160)
@@ -480,6 +901,9 @@ def delete_master(
     return {"ok": True}
 
 
+# Keep legacy route for backward compatibility, and add a non-conflicting route
+# because /masters/{master_id} can otherwise capture "bulk-upsert".
+@router.put("/masters/bulk/upsert")
 @router.put("/masters/bulk-upsert")
 def bulk_upsert_masters(
     payload: RetailMisMasterBulkUpsertIn,
@@ -991,6 +1415,465 @@ def list_import_audit(
     }
 
 
+def _structure_library_exists(
+    db: Session,
+    company_id: int,
+    statement_type: str,
+    main_category: str,
+    sub_category: str | None,
+    sub_sub_category: str | None,
+    exclude_id: int | None = None,
+) -> bool:
+    q = db.query(RetailMisStructureLibraryItem.id).filter(
+        RetailMisStructureLibraryItem.company_id == company_id,
+        RetailMisStructureLibraryItem.statement_type == statement_type,
+        sqlfunc.lower(RetailMisStructureLibraryItem.main_category) == main_category.lower(),
+        sqlfunc.lower(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_category, "")) == (sub_category or "").lower(),
+        sqlfunc.lower(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_sub_category, "")) == (sub_sub_category or "").lower(),
+    )
+    if exclude_id:
+        q = q.filter(RetailMisStructureLibraryItem.id != exclude_id)
+    return q.first() is not None
+
+
+def _is_blank_text(value: Any) -> bool:
+    return not str(value or "").strip()
+
+
+def _main_category_row_filter(company_id: int, statement_type: str):
+    return (
+        RetailMisStructureLibraryItem.company_id == company_id,
+        RetailMisStructureLibraryItem.statement_type == statement_type,
+        sqlfunc.length(sqlfunc.trim(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_category, ""))) == 0,
+        sqlfunc.length(sqlfunc.trim(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_sub_category, ""))) == 0,
+    )
+
+
+def _next_library_display_order(db: Session, company_id: int, statement_type: str) -> int:
+    max_order = (
+        db.query(sqlfunc.max(RetailMisStructureLibraryItem.display_order))
+        .filter(
+            RetailMisStructureLibraryItem.company_id == company_id,
+            RetailMisStructureLibraryItem.statement_type == statement_type,
+        )
+        .scalar()
+    )
+    try:
+        base = int(max_order or 0)
+    except Exception:
+        base = 0
+    return base + 10
+
+
+def _main_category_order_map(db: Session, company_id: int, statement_type: str) -> dict[str, int]:
+    rows = (
+        db.query(
+            RetailMisStructureLibraryItem.main_category,
+            RetailMisStructureLibraryItem.display_order,
+            RetailMisStructureLibraryItem.id,
+        )
+        .filter(*_main_category_row_filter(company_id, statement_type))
+        .order_by(
+            RetailMisStructureLibraryItem.display_order.asc(),
+            RetailMisStructureLibraryItem.id.asc(),
+        )
+        .all()
+    )
+    out: dict[str, int] = {}
+    fallback_rank = 10
+    for main_category, display_order, _id in rows:
+        key = _normalize_key(main_category)
+        if not key or key in out:
+            continue
+        try:
+            out[key] = int(display_order or fallback_rank)
+        except Exception:
+            out[key] = fallback_rank
+        fallback_rank += 10
+    return out
+
+
+def _main_category_display_order(db: Session, company_id: int, statement_type: str, main_category: str) -> int | None:
+    target_key = _normalize_key(main_category)
+    if not target_key:
+        return None
+    rows = (
+        db.query(
+            RetailMisStructureLibraryItem.display_order,
+            RetailMisStructureLibraryItem.id,
+        )
+        .filter(*_main_category_row_filter(company_id, statement_type))
+        .filter(sqlfunc.lower(RetailMisStructureLibraryItem.main_category) == target_key)
+        .order_by(
+            RetailMisStructureLibraryItem.display_order.asc(),
+            RetailMisStructureLibraryItem.id.asc(),
+        )
+        .all()
+    )
+    if not rows:
+        return None
+    display_order = rows[0][0]
+    try:
+        return int(display_order or 0)
+    except Exception:
+        return 0
+
+
+def _sync_library_children_display_order(db: Session, company_id: int, statement_type: str) -> None:
+    db.flush()
+    main_order = _main_category_order_map(db, company_id, statement_type)
+    if not main_order:
+        return
+    rows = (
+        db.query(RetailMisStructureLibraryItem)
+        .filter(
+            RetailMisStructureLibraryItem.company_id == company_id,
+            RetailMisStructureLibraryItem.statement_type == statement_type,
+            (
+                sqlfunc.length(sqlfunc.trim(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_category, "")))
+                + sqlfunc.length(sqlfunc.trim(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_sub_category, "")))
+            )
+            > 0,
+        )
+        .all()
+    )
+    for row in rows:
+        rank = main_order.get(_normalize_key(row.main_category))
+        if rank is None:
+            continue
+        row.display_order = int(rank)
+
+
+def _sync_structure_display_order_to_main_category_rank(
+    db: Session,
+    company_id: int,
+    statement_type: str,
+) -> None:
+    db.flush()
+    main_order = _main_category_order_map(db, company_id, statement_type)
+    if not main_order:
+        return
+    rows = (
+        db.query(RetailMisStructureItem)
+        .filter(
+            RetailMisStructureItem.company_id == company_id,
+            RetailMisStructureItem.statement_type == statement_type,
+            RetailMisStructureItem.is_active == True,
+        )
+        .order_by(RetailMisStructureItem.display_order.asc(), RetailMisStructureItem.id.asc())
+        .all()
+    )
+    if not rows:
+        return
+
+    sorted_rows = sorted(
+        rows,
+        key=lambda row: (
+            main_order.get(_normalize_key(row.main_category), 10**9),
+            int(row.display_order or 0),
+            int(row.id or 0),
+        ),
+    )
+    for idx, row in enumerate(sorted_rows, start=1):
+        row.display_order = idx * 10
+
+
+def _create_structure_order_audit(
+    db: Session,
+    company_id: int,
+    statement_type: str,
+    ordered_main_category_ids: list[int],
+    action: str,
+    note: str | None,
+    current_user: Any,
+) -> None:
+    db.add(
+        RetailMisStructureOrderAudit(
+            company_id=company_id,
+            statement_type=statement_type,
+            action=(action or "manual_reorder").strip()[:60] or "manual_reorder",
+            ordered_main_category_ids=[int(value) for value in ordered_main_category_ids],
+            triggered_by_user_id=getattr(current_user, "id", None),
+            triggered_by_username=getattr(current_user, "username", None),
+            note=(note or "").strip() or None,
+        )
+    )
+
+
+@router.get("/structure-library")
+def list_structure_library(
+    company_id: int,
+    statement_type: Optional[Literal["profit_loss", "balance_sheet"]] = None,
+    include_inactive: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
+):
+    _ensure_company_exists(db, company_id)
+    _ensure_library_order_schema(db)
+    _seed_structure_library_defaults(db, company_id)
+
+    q = db.query(RetailMisStructureLibraryItem).filter(RetailMisStructureLibraryItem.company_id == company_id)
+    if statement_type:
+        q = q.filter(RetailMisStructureLibraryItem.statement_type == statement_type)
+    if not include_inactive:
+        q = q.filter(RetailMisStructureLibraryItem.is_active == True)
+    rows = (
+        q.order_by(
+            RetailMisStructureLibraryItem.statement_type.asc(),
+            RetailMisStructureLibraryItem.display_order.asc(),
+            sqlfunc.lower(RetailMisStructureLibraryItem.main_category).asc(),
+            sqlfunc.lower(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_category, "")).asc(),
+            sqlfunc.lower(sqlfunc.coalesce(RetailMisStructureLibraryItem.sub_sub_category, "")).asc(),
+            RetailMisStructureLibraryItem.id.asc(),
+        )
+        .all()
+    )
+    return [RetailMisStructureLibraryOut.model_validate(row).model_dump() for row in rows]
+
+
+@router.post("/structure-library")
+def create_structure_library_item(
+    company_id: int,
+    payload: RetailMisStructureLibraryIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_company_exists(db, company_id)
+    _ensure_library_order_schema(db)
+    _seed_structure_library_defaults(db, company_id)
+
+    main_category = payload.main_category.strip()
+    sub_category = (payload.sub_category or "").strip() or None
+    sub_sub_category = (payload.sub_sub_category or "").strip() or None
+    if sub_sub_category and not sub_category:
+        raise HTTPException(status_code=400, detail="Sub category is required when Sub Sub category is provided.")
+    is_main_row = _is_blank_text(sub_category) and _is_blank_text(sub_sub_category)
+
+    if _structure_library_exists(
+        db,
+        company_id=company_id,
+        statement_type=payload.statement_type,
+        main_category=main_category,
+        sub_category=sub_category,
+        sub_sub_category=sub_sub_category,
+    ):
+        raise HTTPException(status_code=400, detail="Library entry already exists.")
+
+    if is_main_row:
+        display_order = (
+            int(payload.display_order)
+            if payload.display_order is not None
+            else _next_library_display_order(db, company_id, payload.statement_type)
+        )
+    else:
+        parent_order = _main_category_display_order(db, company_id, payload.statement_type, main_category)
+        display_order = int(parent_order if parent_order is not None else _next_library_display_order(db, company_id, payload.statement_type))
+
+    row = RetailMisStructureLibraryItem(
+        company_id=company_id,
+        statement_type=payload.statement_type,
+        main_category=main_category,
+        sub_category=sub_category,
+        sub_sub_category=sub_sub_category,
+        display_order=max(0, int(display_order or 0)),
+        is_active=bool(payload.is_active),
+    )
+    db.add(row)
+    if is_main_row:
+        _sync_library_children_display_order(db, company_id, payload.statement_type)
+        _sync_structure_display_order_to_main_category_rank(db, company_id, payload.statement_type)
+    db.commit()
+    db.refresh(row)
+    return RetailMisStructureLibraryOut.model_validate(row).model_dump()
+
+
+@router.put("/structure-library/{library_id}")
+def update_structure_library_item(
+    library_id: int,
+    payload: RetailMisStructureLibraryUpdateIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_library_order_schema(db)
+    row = (
+        db.query(RetailMisStructureLibraryItem)
+        .filter(RetailMisStructureLibraryItem.id == library_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Structure library row not found.")
+
+    main_category = payload.main_category.strip()
+    sub_category = (payload.sub_category or "").strip() or None
+    sub_sub_category = (payload.sub_sub_category or "").strip() or None
+    is_main_row = _is_blank_text(sub_category) and _is_blank_text(sub_sub_category)
+    if sub_sub_category and not sub_category:
+        raise HTTPException(status_code=400, detail="Sub category is required when Sub Sub category is provided.")
+
+    if _structure_library_exists(
+        db,
+        company_id=row.company_id,
+        statement_type=row.statement_type,
+        main_category=main_category,
+        sub_category=sub_category,
+        sub_sub_category=sub_sub_category,
+        exclude_id=row.id,
+    ):
+        raise HTTPException(status_code=400, detail="Library entry already exists.")
+
+    row.main_category = main_category
+    row.sub_category = sub_category
+    row.sub_sub_category = sub_sub_category
+    if is_main_row:
+        if payload.display_order is not None:
+            row.display_order = max(0, int(payload.display_order or 0))
+        elif int(row.display_order or 0) <= 0:
+            row.display_order = _next_library_display_order(db, row.company_id, row.statement_type)
+    else:
+        parent_order = _main_category_display_order(db, row.company_id, row.statement_type, main_category)
+        if parent_order is not None:
+            row.display_order = int(parent_order)
+        elif int(row.display_order or 0) <= 0:
+            row.display_order = _next_library_display_order(db, row.company_id, row.statement_type)
+    row.is_active = bool(payload.is_active)
+    _sync_library_children_display_order(db, row.company_id, row.statement_type)
+    _sync_structure_display_order_to_main_category_rank(db, row.company_id, row.statement_type)
+    db.commit()
+    db.refresh(row)
+    return RetailMisStructureLibraryOut.model_validate(row).model_dump()
+
+
+@router.put("/structure-library/{library_id}/status")
+def update_structure_library_status(
+    library_id: int,
+    payload: RetailMisStructureLibraryStatusIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_library_order_schema(db)
+    row = (
+        db.query(RetailMisStructureLibraryItem)
+        .filter(RetailMisStructureLibraryItem.id == library_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Structure library row not found.")
+    row.is_active = bool(payload.is_active)
+    db.commit()
+    db.refresh(row)
+    return RetailMisStructureLibraryOut.model_validate(row).model_dump()
+
+
+@router.delete("/structure-library/{library_id}")
+def delete_structure_library_item(
+    library_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_library_order_schema(db)
+    row = (
+        db.query(RetailMisStructureLibraryItem)
+        .filter(RetailMisStructureLibraryItem.id == library_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Structure library row not found.")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+@router.put("/structure-library/reorder-main/order")
+def reorder_main_categories(
+    payload: RetailMisStructureLibraryReorderIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_company_exists(db, payload.company_id)
+    _ensure_library_order_schema(db)
+    _ensure_library_order_audit_schema(db)
+    _seed_structure_library_defaults(db, payload.company_id)
+
+    main_rows = (
+        db.query(RetailMisStructureLibraryItem)
+        .filter(*_main_category_row_filter(payload.company_id, payload.statement_type))
+        .order_by(
+            RetailMisStructureLibraryItem.display_order.asc(),
+            RetailMisStructureLibraryItem.id.asc(),
+        )
+        .all()
+    )
+    if not main_rows:
+        return {"ok": True, "count": 0, "ordered_main_category_ids": []}
+
+    by_id = {int(row.id): row for row in main_rows}
+    existing_ids = [int(row.id) for row in main_rows]
+    seen: set[int] = set()
+    requested_ids: list[int] = []
+    for raw in payload.ordered_main_category_ids:
+        try:
+            value = int(raw)
+        except Exception:
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        if value in by_id:
+            requested_ids.append(value)
+    ordered_ids = requested_ids + [row_id for row_id in existing_ids if row_id not in seen]
+
+    for idx, row_id in enumerate(ordered_ids, start=1):
+        row = by_id[row_id]
+        row.display_order = idx * 10
+
+    _sync_library_children_display_order(db, payload.company_id, payload.statement_type)
+    if payload.sync_structure_order:
+        _sync_structure_display_order_to_main_category_rank(db, payload.company_id, payload.statement_type)
+
+    _create_structure_order_audit(
+        db=db,
+        company_id=payload.company_id,
+        statement_type=payload.statement_type,
+        ordered_main_category_ids=ordered_ids,
+        action=(payload.action or "manual_reorder"),
+        note=payload.note,
+        current_user=current_user,
+    )
+    db.commit()
+    return {"ok": True, "count": len(ordered_ids), "ordered_main_category_ids": ordered_ids}
+
+
+@router.get("/structure-library/reorder-main/audit")
+def list_main_category_reorder_audit(
+    company_id: int,
+    statement_type: Optional[Literal["profit_loss", "balance_sheet"]] = None,
+    page: int = 1,
+    page_size: int = 20,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
+):
+    _ensure_company_exists(db, company_id)
+    _ensure_library_order_audit_schema(db)
+    page = max(1, int(page or 1))
+    page_size = max(1, min(100, int(page_size or 20)))
+    q = db.query(RetailMisStructureOrderAudit).filter(RetailMisStructureOrderAudit.company_id == company_id)
+    if statement_type:
+        q = q.filter(RetailMisStructureOrderAudit.statement_type == statement_type)
+    total = q.count()
+    rows = (
+        q.order_by(RetailMisStructureOrderAudit.created_at.desc(), RetailMisStructureOrderAudit.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [RetailMisStructureOrderAuditOut.model_validate(row).model_dump() for row in rows],
+    }
+
+
 @router.get("/structure")
 def list_structure(
     company_id: int,
@@ -999,6 +1882,7 @@ def list_structure(
     current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
 ):
     _ensure_company_exists(db, company_id)
+    _ensure_library_order_schema(db)
     q = db.query(RetailMisStructureItem).filter(
         RetailMisStructureItem.company_id == company_id,
         RetailMisStructureItem.is_active == True,
@@ -1014,7 +1898,24 @@ def list_structure(
         )
         .all()
     )
-    return [RetailMisStructureOut.model_validate(row).model_dump() for row in rows]
+    rank_cache: dict[str, dict[str, int]] = {}
+
+    def _main_rank(statement: str, main_category: str) -> int:
+        if statement not in rank_cache:
+            rank_cache[statement] = _main_category_order_map(db, company_id, statement)
+        return rank_cache[statement].get(_normalize_key(main_category), 10**9)
+
+    sorted_rows = sorted(
+        rows,
+        key=lambda row: (
+            row.statement_type,
+            _main_rank(row.statement_type, row.main_category),
+            int(row.display_order or 0),
+            _normalize_key(row.main_category),
+            int(row.id or 0),
+        ),
+    )
+    return [RetailMisStructureOut.model_validate(row).model_dump() for row in sorted_rows]
 
 
 def _resolve_structure_identifier(
@@ -1173,6 +2074,70 @@ def delete_structure_item(
 def list_ledgers(
     company_id: int,
     search: Optional[str] = None,
+    primary_groups: Optional[str] = Query(None, description="Comma-separated primary groups filter"),
+    page: int = 1,
+    page_size: int = 500,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
+):
+    _ensure_company_exists(db, company_id)
+    page = max(1, int(page or 1))
+    page_size = max(1, min(5000, int(page_size or 500)))
+    q = db.query(RetailMisLedger).filter(RetailMisLedger.company_id == company_id)
+    if search:
+        q = q.filter(RetailMisLedger.name.ilike(f"%{search.strip()}%"))
+    requested_groups = {_normalize_group_key(group) for group in _parse_csv_values(primary_groups)}
+    requested_groups.discard("")
+    parent_by_key, display_by_key = _build_group_parent_index(db, company_id)
+
+    if requested_groups:
+        all_rows = q.order_by(sqlfunc.lower(RetailMisLedger.name), RetailMisLedger.id.asc()).all()
+        filtered_rows = [
+            row
+            for row in all_rows
+            if _normalize_group_key(
+                _resolve_primary_group(row.primary_group, row.parent, parent_by_key, display_by_key)
+            )
+            in requested_groups
+        ]
+        total = len(filtered_rows)
+        start = (page - 1) * page_size
+        end = start + page_size
+        rows = filtered_rows[start:end]
+    else:
+        total = q.count()
+        rows = (
+            q.order_by(sqlfunc.lower(RetailMisLedger.name), RetailMisLedger.id.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [
+            {
+                "id": int(row.id),
+                "name": row.name,
+                "parent": row.parent,
+                "primary_group": _resolve_primary_group(row.primary_group, row.parent, parent_by_key, display_by_key)
+                or None,
+                "is_revenue": bool(row.is_revenue),
+                "opening_balance": _to_float(row.opening_balance),
+                "closing_balance": _to_float(row.closing_balance),
+                "source_kind": row.source_kind or "connector",
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.get("/ledgers/connectors")
+def list_connector_ledgers(
+    company_id: int,
+    search: Optional[str] = None,
+    primary_groups: Optional[str] = Query(None, description="Comma-separated primary groups filter"),
     page: int = 1,
     page_size: int = 500,
     db: Session = Depends(get_db),
@@ -1184,13 +2149,30 @@ def list_ledgers(
     q = db.query(LedgerMaster).filter(LedgerMaster.company_id == company_id)
     if search:
         q = q.filter(LedgerMaster.name.ilike(f"%{search.strip()}%"))
-    total = q.count()
-    rows = (
-        q.order_by(sqlfunc.lower(LedgerMaster.name), LedgerMaster.id.asc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    requested_groups = {_normalize_group_key(group) for group in _parse_csv_values(primary_groups)}
+    requested_groups.discard("")
+
+    parent_by_key, display_by_key = _build_group_parent_index(db, company_id)
+    ordered_query = q.order_by(sqlfunc.lower(LedgerMaster.name), LedgerMaster.id.asc())
+
+    if requested_groups:
+        all_rows = ordered_query.all()
+        filtered_rows = [
+            row
+            for row in all_rows
+            if _normalize_group_key(
+                _resolve_primary_group(row.primary_group, row.parent, parent_by_key, display_by_key)
+            )
+            in requested_groups
+        ]
+        total = len(filtered_rows)
+        start = (page - 1) * page_size
+        end = start + page_size
+        rows = filtered_rows[start:end]
+    else:
+        total = q.count()
+        rows = ordered_query.offset((page - 1) * page_size).limit(page_size).all()
+
     return {
         "total": total,
         "page": page,
@@ -1200,12 +2182,158 @@ def list_ledgers(
                 "id": int(row.id),
                 "name": row.name,
                 "parent": row.parent,
-                "primary_group": row.primary_group,
+                "primary_group": _resolve_primary_group(row.primary_group, row.parent, parent_by_key, display_by_key)
+                or None,
                 "is_revenue": bool(row.is_revenue),
+                "opening_balance": _to_float(row.opening_balance),
+                "closing_balance": _to_float(row.closing_balance),
             }
             for row in rows
         ],
     }
+
+
+@router.put("/ledgers/bulk")
+def replace_ledgers_bulk(
+    payload: RetailMisLedgerBulkIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_company_exists(db, payload.company_id)
+
+    normalized_rows: list[RetailMisLedgerIn] = []
+    seen_names: set[str] = set()
+    for row in payload.rows:
+        name = row.name.strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+        normalized_rows.append(
+            RetailMisLedgerIn(
+                name=name,
+                parent=(row.parent or "").strip() or None,
+                primary_group=(row.primary_group or "").strip() or None,
+                is_revenue=bool(row.is_revenue),
+                opening_balance=row.opening_balance,
+                closing_balance=row.closing_balance,
+                source_kind=row.source_kind,
+            )
+        )
+
+    db.query(RetailMisLedger).filter(RetailMisLedger.company_id == payload.company_id).delete(
+        synchronize_session=False
+    )
+    if normalized_rows:
+        db.bulk_save_objects(
+            [
+                RetailMisLedger(
+                    company_id=payload.company_id,
+                    name=row.name,
+                    parent=row.parent,
+                    primary_group=row.primary_group,
+                    is_revenue=row.is_revenue,
+                    opening_balance=row.opening_balance,
+                    closing_balance=row.closing_balance,
+                    source_kind=row.source_kind,
+                )
+                for row in normalized_rows
+            ]
+        )
+
+    valid_names = {row.name.lower() for row in normalized_rows}
+    if valid_names:
+        mapping_rows = (
+            db.query(RetailMisLedgerMapping)
+            .filter(RetailMisLedgerMapping.company_id == payload.company_id)
+            .all()
+        )
+        for map_row in mapping_rows:
+            if _normalize_key(map_row.ledger_name) not in valid_names:
+                db.delete(map_row)
+    else:
+        db.query(RetailMisLedgerMapping).filter(
+            RetailMisLedgerMapping.company_id == payload.company_id
+        ).delete(synchronize_session=False)
+    db.commit()
+    return {"ok": True, "count": len(normalized_rows)}
+
+
+@router.get("/ledger-connector-snapshot")
+def list_ledger_connector_snapshot(
+    company_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator", "viewer")),
+):
+    _ensure_company_exists(db, company_id)
+    rows = (
+        db.query(RetailMisLedgerConnectorSnapshot)
+        .filter(RetailMisLedgerConnectorSnapshot.company_id == company_id)
+        .order_by(sqlfunc.lower(RetailMisLedgerConnectorSnapshot.name), RetailMisLedgerConnectorSnapshot.id.asc())
+        .all()
+    )
+    return [
+        {
+            **RetailMisLedgerSnapshotOut.model_validate(row).model_dump(),
+            "opening_balance": _to_float(row.opening_balance),
+            "closing_balance": _to_float(row.closing_balance),
+        }
+        for row in rows
+    ]
+
+
+@router.put("/ledger-connector-snapshot/bulk")
+def replace_ledger_connector_snapshot_bulk(
+    payload: RetailMisLedgerSnapshotBulkIn,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_roles("super_admin", "admin", "operator")),
+):
+    _ensure_company_exists(db, payload.company_id)
+    normalized_rows: list[RetailMisLedgerSnapshotIn] = []
+    seen_names: set[str] = set()
+    for row in payload.rows:
+        name = row.name.strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+        normalized_rows.append(
+            RetailMisLedgerSnapshotIn(
+                name=name,
+                parent=(row.parent or "").strip() or None,
+                primary_group=(row.primary_group or "").strip() or None,
+                is_revenue=bool(row.is_revenue),
+                opening_balance=row.opening_balance,
+                closing_balance=row.closing_balance,
+                fetched_at=row.fetched_at,
+            )
+        )
+
+    db.query(RetailMisLedgerConnectorSnapshot).filter(
+        RetailMisLedgerConnectorSnapshot.company_id == payload.company_id
+    ).delete(synchronize_session=False)
+    if normalized_rows:
+        db.bulk_save_objects(
+            [
+                RetailMisLedgerConnectorSnapshot(
+                    company_id=payload.company_id,
+                    name=row.name,
+                    parent=row.parent,
+                    primary_group=row.primary_group,
+                    is_revenue=row.is_revenue,
+                    opening_balance=row.opening_balance,
+                    closing_balance=row.closing_balance,
+                    fetched_at=row.fetched_at,
+                )
+                for row in normalized_rows
+            ]
+        )
+    db.commit()
+    return {"ok": True, "count": len(normalized_rows)}
 
 
 @router.get("/ledger-mappings")
@@ -1237,6 +2365,15 @@ def _valid_structure_identifiers(db: Session, company_id: int) -> set[str]:
     return {_normalize_key(identifier) for (identifier,) in rows}
 
 
+def _valid_retail_ledger_names(db: Session, company_id: int) -> set[str]:
+    rows = (
+        db.query(RetailMisLedger.name)
+        .filter(RetailMisLedger.company_id == company_id)
+        .all()
+    )
+    return {_normalize_key(name) for (name,) in rows}
+
+
 @router.put("/ledger-mappings/bulk")
 def replace_ledger_mappings_bulk(
     payload: RetailMisLedgerMappingBulkIn,
@@ -1247,10 +2384,14 @@ def replace_ledger_mappings_bulk(
     valid_identifiers = _valid_structure_identifiers(db, payload.company_id)
     if not valid_identifiers:
         raise HTTPException(status_code=400, detail="No MIS structure identifiers available for mapping.")
+    valid_ledgers = _valid_retail_ledger_names(db, payload.company_id)
+    if not valid_ledgers:
+        raise HTTPException(status_code=400, detail="No Retail MIS ledgers available. Fetch ledgers first.")
 
     normalized_rows: list[RetailMisLedgerMappingIn] = []
     seen_ledgers: set[str] = set()
     invalid_identifiers: set[str] = set()
+    invalid_ledgers: set[str] = set()
     for row in payload.rows:
         ledger_name = row.ledger_name.strip()
         identifier = row.identifier.strip()
@@ -1260,6 +2401,9 @@ def replace_ledger_mappings_bulk(
         if ledger_key in seen_ledgers:
             continue
         seen_ledgers.add(ledger_key)
+        if _normalize_key(ledger_name) not in valid_ledgers:
+            invalid_ledgers.add(ledger_name)
+            continue
         if _normalize_key(identifier) not in valid_identifiers:
             invalid_identifiers.add(identifier)
             continue
@@ -1274,6 +2418,11 @@ def replace_ledger_mappings_bulk(
         raise HTTPException(
             status_code=400,
             detail=f"Invalid identifier(s): {sorted(invalid_identifiers)}. Use non-calculated MIS identifiers only.",
+        )
+    if invalid_ledgers:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid ledger(s): {sorted(invalid_ledgers)}. Fetch ledgers into Retail MIS and retry.",
         )
 
     db.query(RetailMisLedgerMapping).filter(RetailMisLedgerMapping.company_id == payload.company_id).delete(
@@ -1313,6 +2462,9 @@ def upsert_ledger_mapping(
     valid_identifiers = _valid_structure_identifiers(db, company_id)
     if _normalize_key(clean_identifier) not in valid_identifiers:
         raise HTTPException(status_code=400, detail="Invalid identifier. Use non-calculated MIS identifiers only.")
+    valid_ledgers = _valid_retail_ledger_names(db, company_id)
+    if _normalize_key(clean_ledger) not in valid_ledgers:
+        raise HTTPException(status_code=400, detail="Invalid ledger. Fetch ledgers into Retail MIS and retry.")
 
     row = (
         db.query(RetailMisLedgerMapping)

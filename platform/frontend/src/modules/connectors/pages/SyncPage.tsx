@@ -587,12 +587,16 @@ export default function SyncPage() {
     try {
       const response = await api.post<SyncRun>(`/sync/history/${runId}/resume`, {
         date_from: dateFrom || null,
-        date_to: dateTo || null
+        date_to: dateTo || null,
+        reuse_current_run: true
       });
       const resumed = response.data;
+      const resumedInPlace = resumed.id === runId;
       setRunActionMessage({
         kind: "success",
-        text: `Resume queued as run #${resumed.id} for ${resumed.date_from || "-"} to ${resumed.date_to || "-"}.`
+        text: resumedInPlace
+          ? `Resume continued on same run #${resumed.id} for ${resumed.date_from || "-"} to ${resumed.date_to || "-"}.`
+          : `Resume queued as run #${resumed.id} for ${resumed.date_from || "-"} to ${resumed.date_to || "-"}.`
       });
       await loadHistory(true);
     } catch (err: unknown) {

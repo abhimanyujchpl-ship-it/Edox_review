@@ -13,7 +13,12 @@ engine = create_engine(
     pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
     pool_use_lifo=True,
 )
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine,
+    expire_on_commit=False,
+)
 Base = declarative_base()
 
 

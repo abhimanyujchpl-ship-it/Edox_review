@@ -9,6 +9,10 @@ from sqlalchemy import func
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.disclosure import DisclosureChecklist, DisclosureItem
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
 
 router = APIRouter(prefix="/api/disclosures", tags=["Disclosures"])
 
@@ -69,6 +73,7 @@ IND_AS_DISCLOSURE_ITEMS = [
 
 class ChecklistCreateRequest(BaseModel):
     company_id: int
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS
     period_id: Optional[int] = None
     name: str
     checklist_type: str = "ind_as"
@@ -84,12 +89,20 @@ class ItemUpdateRequest(BaseModel):
 @router.get("/checklists")
 def list_checklists(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     period_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """List disclosure checklists."""
-    q = db.query(DisclosureChecklist).filter(DisclosureChecklist.company_id == company_id)
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    q = db.query(DisclosureChecklist).filter(
+        DisclosureChecklist.company_id == company_id,
+        DisclosureChecklist.financial_basis == basis_key,
+    )
     if period_id:
         q = q.filter(DisclosureChecklist.period_id == period_id)
     checklists = q.order_by(DisclosureChecklist.created_at.desc()).all()
@@ -97,6 +110,7 @@ def list_checklists(
         {
             "id": c.id,
             "name": c.name,
+            "financial_basis": c.financial_basis,
             "checklist_type": c.checklist_type,
             "description": c.description,
             "total_items": c.total_items,
@@ -116,8 +130,13 @@ def create_checklist(
     current_user=Depends(get_current_user),
 ):
     """Create checklist and seed with standard items."""
+    try:
+        basis_key = normalize_financial_basis(req.financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     checklist = DisclosureChecklist(
         company_id=req.company_id,
+        financial_basis=basis_key,
         period_id=req.period_id,
         name=req.name,
         checklist_type=req.checklist_type,
@@ -144,7 +163,12 @@ def create_checklist(
     db.commit()
     db.refresh(checklist)
 
-    return {"id": checklist.id, "name": checklist.name, "total_items": checklist.total_items}
+    return {
+        "id": checklist.id,
+        "name": checklist.name,
+        "financial_basis": checklist.financial_basis,
+        "total_items": checklist.total_items,
+    }
 
 
 @router.get("/checklists/{checklist_id}")
@@ -185,6 +209,7 @@ def get_checklist(
     return {
         "id": c.id,
         "name": c.name,
+        "financial_basis": c.financial_basis,
         "checklist_type": c.checklist_type,
         "description": c.description,
         "total_items": c.total_items,
@@ -291,12 +316,20 @@ def delete_checklist(
 @router.get("/summary")
 def disclosure_summary(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     period_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """Get overall disclosure compliance summary."""
-    q = db.query(DisclosureChecklist).filter(DisclosureChecklist.company_id == company_id)
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    q = db.query(DisclosureChecklist).filter(
+        DisclosureChecklist.company_id == company_id,
+        DisclosureChecklist.financial_basis == basis_key,
+    )
     if period_id:
         q = q.filter(DisclosureChecklist.period_id == period_id)
     checklists = q.all()
