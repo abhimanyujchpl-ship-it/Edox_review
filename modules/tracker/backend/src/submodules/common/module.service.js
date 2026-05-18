@@ -127,13 +127,13 @@ function decorate(row) {
 
 export function createModuleService(moduleKey, moduleLabel, repository) {
   const uploadBatchRepository = createUploadBatchRepository(moduleKey);
-  async function listModule() {
-    const rows = await repository.listRecords();
+  async function listModule(entityId) {
+    const rows = await repository.listRecords(entityId);
     return rows.map(decorate);
   }
 
-  async function getModuleById(id) {
-    const row = await repository.findRecordById(id);
+  async function getModuleById(id, entityId) {
+    const row = await repository.findRecordById(id, entityId);
     if (!row) {
       const err = new Error(`${moduleLabel} record not found`);
       err.status = 404;
@@ -142,7 +142,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return decorate(row);
   }
 
-  async function createModule(input) {
+  async function createModule(input, entityId) {
     const normalized = normalizeRow(input);
     const validity = validateRow(moduleKey, normalized);
     if (!validity.valid) {
@@ -152,6 +152,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     }
     const rules = MODULE_RULES[moduleKey];
     const created = await repository.createRecord({
+      entityId,
       importKey: rules.importKey(normalized) || randomUUID(),
       startDate: normalized.startDate || "",
       endDate: normalized.endDate || "",
@@ -162,8 +163,8 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return decorate(created);
   }
 
-  async function updateModule(id, patch) {
-    const existing = await repository.findRecordById(id);
+  async function updateModule(id, patch, entityId) {
+    const existing = await repository.findRecordById(id, entityId);
     if (!existing) {
       const err = new Error(`${moduleLabel} record not found`);
       err.status = 404;
@@ -177,7 +178,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
       throw err;
     }
     const rules = MODULE_RULES[moduleKey];
-    const updated = await repository.updateRecord(id, {
+    const updated = await repository.updateRecord(id, entityId, {
       importKey: rules.importKey(next) || existing.id,
       startDate: next.startDate || "",
       endDate: next.endDate || "",
@@ -188,8 +189,8 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return decorate(updated);
   }
 
-  async function deleteModule(id) {
-    const ok = await repository.deleteRecord(id);
+  async function deleteModule(id, entityId) {
+    const ok = await repository.deleteRecord(id, entityId);
     if (!ok) {
       const err = new Error(`${moduleLabel} record not found`);
       err.status = 404;
@@ -198,14 +199,14 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return { message: `${moduleLabel} record deleted` };
   }
 
-  async function previewRows(body = {}) {
+  async function previewRows(body = {}, entityId) {
     const rows = Array.isArray(body.rows) ? body.rows : [];
     if (!rows.length) {
       const err = new Error("rows must be a non-empty array");
       err.status = 400;
       throw err;
     }
-    const existingRows = await repository.listRecords();
+    const existingRows = await repository.listRecords(entityId);
     const rules = MODULE_RULES[moduleKey];
     const existingKeys = new Set(existingRows.map((r) => rules.importKey(r)));
     const output = rows.map((raw, idx) => {
@@ -223,7 +224,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return { total: rows.length, rows: output };
   }
 
-  async function importRows(body = {}) {
+  async function importRows(body = {}, entityId) {
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const mode = String(body.mode || "overwrite_insert");
     const meta = body.meta && typeof body.meta === "object" ? body.meta : {};
@@ -244,7 +245,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
         const validity = validateRow(moduleKey, row);
         if (!validity.valid) throw new Error(validity.reason);
         const key = rules.importKey(row);
-        const existing = await repository.findRecordByImportKey(key);
+        const existing = await repository.findRecordByImportKey(key, entityId);
         if (mode === "insert_only" && existing) {
           skipped += 1;
           duplicateRows += 1;
@@ -255,10 +256,10 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
           continue;
         }
         if (existing) {
-          await updateModule(existing.id, row);
+          await updateModule(existing.id, row, entityId);
           updated += 1;
         } else {
-          await createModule(row);
+          await createModule(row, entityId);
           inserted += 1;
         }
       } catch (error) {
@@ -288,7 +289,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
         sourceRows: rows,
         failedRowDetails: errors,
         resultSummary: { inserted, updated, skipped, duplicateRows, mode }
-      });
+      }, entityId);
       batchId = batch.id;
     } catch {
       // Do not fail imports if batch-history table is not available yet.
@@ -296,12 +297,12 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return { mode, inserted, updated, skipped, duplicateRows, total: rows.length, errors, batchId };
   }
 
-  async function listUploadBatches() {
-    return uploadBatchRepository.listBatches();
+  async function listUploadBatches(entityId) {
+    return uploadBatchRepository.listBatches(entityId);
   }
 
-  async function getUploadBatchById(id) {
-    const batch = await uploadBatchRepository.getBatch(id);
+  async function getUploadBatchById(id, entityId) {
+    const batch = await uploadBatchRepository.getBatch(id, entityId);
     if (!batch) {
       const err = new Error("Upload batch not found");
       err.status = 404;
@@ -310,8 +311,8 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return batch;
   }
 
-  async function deleteUploadBatch(id) {
-    const ok = await uploadBatchRepository.deleteBatch(id);
+  async function deleteUploadBatch(id, entityId) {
+    const ok = await uploadBatchRepository.deleteBatch(id, entityId);
     if (!ok) {
       const err = new Error("Upload batch not found");
       err.status = 404;
@@ -320,8 +321,8 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     return { message: "Upload batch deleted" };
   }
 
-  async function addAttachment(id, body = {}) {
-    const existing = await repository.findRecordById(id);
+  async function addAttachment(id, body = {}, entityId) {
+    const existing = await repository.findRecordById(id, entityId);
     if (!existing) {
       const err = new Error(`${moduleLabel} record not found`);
       err.status = 404;
@@ -336,7 +337,7 @@ export function createModuleService(moduleKey, moduleLabel, repository) {
     const filename = String(body.filename || body.name || "attachment");
     const nextAttachments = Array.isArray(existing.attachments) ? [...existing.attachments] : [];
     nextAttachments.push({ id: randomUUID(), filename, file_url: url });
-    return updateModule(id, { ...existing, attachments: nextAttachments });
+    return updateModule(id, { ...existing, attachments: nextAttachments }, entityId);
   }
 
   return { listModule, getModuleById, createModule, updateModule, deleteModule, previewRows, importRows, addAttachment, listUploadBatches, getUploadBatchById, deleteUploadBatch };

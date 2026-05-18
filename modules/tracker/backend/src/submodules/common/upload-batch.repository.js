@@ -4,6 +4,7 @@ import { pool } from "../../config/db.js";
 function mapRow(row) {
   return {
     id: row.id,
+    entityId: row.entity_id || "",
     moduleKey: row.module_key,
     fileName: row.file_name,
     fileType: row.file_type,
@@ -27,36 +28,46 @@ function mapRow(row) {
 }
 
 export function createUploadBatchRepository(moduleKey) {
-  async function listBatches() {
+  async function listBatches(entityId) {
     const { rows } = await pool.query(
-      `SELECT * FROM tracker_upload_batches WHERE module_key = $1 ORDER BY created_at DESC`,
-      [moduleKey]
+      `SELECT *
+       FROM tracker_upload_batches
+       WHERE module_key = $1
+         AND entity_id = $2
+       ORDER BY created_at DESC`,
+      [moduleKey, entityId]
     );
     return rows.map(mapRow);
   }
 
-  async function getBatch(id) {
+  async function getBatch(id, entityId) {
     const { rows } = await pool.query(
-      `SELECT * FROM tracker_upload_batches WHERE module_key = $1 AND id = $2 LIMIT 1`,
-      [moduleKey, id]
+      `SELECT *
+       FROM tracker_upload_batches
+       WHERE module_key = $1
+         AND id = $2
+         AND entity_id = $3
+       LIMIT 1`,
+      [moduleKey, id, entityId]
     );
     return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  async function createBatch(payload) {
+  async function createBatch(payload, entityId) {
     const id = randomUUID();
     const { rows } = await pool.query(
       `INSERT INTO tracker_upload_batches (
-        id, module_key, file_name, file_type, file_size, module_name, uploaded_by,
+        id, entity_id, module_key, file_name, file_type, file_size, module_name, uploaded_by,
         total_rows, success_rows, failed_rows, duplicate_rows, skipped_rows, status,
         error_summary, validation_status, source_rows, failed_row_details, result_summary, completed_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13,
-        $14, $15, $16::jsonb, $17::jsonb, $18::jsonb, NOW()
+        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14,
+        $15, $16, $17::jsonb, $18::jsonb, $19::jsonb, NOW()
       ) RETURNING *`,
       [
         id,
+        entityId,
         moduleKey,
         payload.fileName || "",
         payload.fileType || "",
@@ -79,8 +90,14 @@ export function createUploadBatchRepository(moduleKey) {
     return mapRow(rows[0]);
   }
 
-  async function deleteBatch(id) {
-    const result = await pool.query(`DELETE FROM tracker_upload_batches WHERE module_key = $1 AND id = $2`, [moduleKey, id]);
+  async function deleteBatch(id, entityId) {
+    const result = await pool.query(
+      `DELETE FROM tracker_upload_batches
+       WHERE module_key = $1
+         AND id = $2
+         AND entity_id = $3`,
+      [moduleKey, id, entityId]
+    );
     return (result.rowCount || 0) > 0;
   }
 

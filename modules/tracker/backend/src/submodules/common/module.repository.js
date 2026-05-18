@@ -14,12 +14,16 @@ function dateToYmd(value) {
 }
 
 function mapRow(row) {
-  const data = row.data && typeof row.data === "object" ? row.data : {};
+  const dataSource =
+    (row.row_data && typeof row.row_data === "object" ? row.row_data : null)
+    || (row.data && typeof row.data === "object" ? row.data : null)
+    || {};
   return {
     id: row.id,
-    ...data,
-    startDate: data.startDate || dateToYmd(row.start_date),
-    endDate: data.endDate || dateToYmd(row.end_date),
+    entity_id: row.entity_id || "",
+    ...dataSource,
+    startDate: dataSource.startDate || dateToYmd(row.start_date),
+    endDate: dataSource.endDate || dateToYmd(row.end_date),
     attachments: Array.isArray(row.attachments) ? row.attachments : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -27,42 +31,71 @@ function mapRow(row) {
 }
 
 export function createModuleRepository(moduleKey) {
-  async function listRecords() {
+  async function listRecords(entityId) {
     const { rows } = await pool.query(
-      `SELECT * FROM tracker_module_records WHERE module_key = $1 ORDER BY updated_at DESC, created_at DESC`,
-      [moduleKey]
+      `SELECT *
+       FROM tracker_module_records
+       WHERE module_key = $1
+         AND entity_id = $2
+       ORDER BY updated_at DESC, created_at DESC`,
+      [moduleKey, entityId]
     );
     return rows.map(mapRow);
   }
 
-  async function findRecordById(id) {
+  async function findRecordById(id, entityId) {
     const { rows } = await pool.query(
-      `SELECT * FROM tracker_module_records WHERE module_key = $1 AND id = $2 LIMIT 1`,
-      [moduleKey, id]
+      `SELECT *
+       FROM tracker_module_records
+       WHERE module_key = $1
+         AND id = $2
+         AND entity_id = $3
+       LIMIT 1`,
+      [moduleKey, id, entityId]
     );
     return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  async function findRecordByImportKey(importKey) {
+  async function findRecordByImportKey(importKey, entityId) {
     const { rows } = await pool.query(
-      `SELECT * FROM tracker_module_records WHERE module_key = $1 AND import_key = $2 LIMIT 1`,
-      [moduleKey, importKey]
+      `SELECT *
+       FROM tracker_module_records
+       WHERE module_key = $1
+         AND import_key = $2
+         AND entity_id = $3
+       LIMIT 1`,
+      [moduleKey, importKey, entityId]
     );
     return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  async function createRecord({ importKey, startDate, endDate, amount, data, attachments }) {
+  async function createRecord({ entityId, importKey, startDate, endDate, amount, data, attachments }) {
     const id = randomUUID();
     const { rows } = await pool.query(
-      `INSERT INTO tracker_module_records (id, module_key, import_key, start_date, end_date, amount, data, attachments)
-       VALUES ($1, $2, $3, NULLIF($4, '')::date, NULLIF($5, '')::date, $6, $7::jsonb, $8::jsonb)
+      `INSERT INTO tracker_module_records (
+         id, entity_id, module_key, import_key, start_date, end_date, amount, data, row_data, attachments
+       )
+       VALUES (
+         $1, $2, $3, $4, NULLIF($5, '')::date, NULLIF($6, '')::date, $7, $8::jsonb, $9::jsonb, $10::jsonb
+       )
        RETURNING *`,
-      [id, moduleKey, importKey, startDate || "", endDate || "", Number(amount || 0), JSON.stringify(data || {}), JSON.stringify(attachments || [])]
+      [
+        id,
+        entityId,
+        moduleKey,
+        importKey,
+        startDate || "",
+        endDate || "",
+        Number(amount || 0),
+        JSON.stringify(data || {}),
+        JSON.stringify(data || {}),
+        JSON.stringify(attachments || [])
+      ]
     );
     return mapRow(rows[0]);
   }
 
-  async function updateRecord(id, { importKey, startDate, endDate, amount, data, attachments }) {
+  async function updateRecord(id, entityId, { importKey, startDate, endDate, amount, data, attachments }) {
     const { rows } = await pool.query(
       `UPDATE tracker_module_records
        SET import_key = $3,
@@ -70,17 +103,37 @@ export function createModuleRepository(moduleKey) {
            end_date = NULLIF($5, '')::date,
            amount = $6,
            data = $7::jsonb,
-           attachments = $8::jsonb,
+           row_data = $8::jsonb,
+           attachments = $9::jsonb,
            updated_at = NOW()
-       WHERE module_key = $1 AND id = $2
+       WHERE module_key = $1
+         AND id = $2
+         AND entity_id = $10
        RETURNING *`,
-      [moduleKey, id, importKey, startDate || "", endDate || "", Number(amount || 0), JSON.stringify(data || {}), JSON.stringify(attachments || [])]
+      [
+        moduleKey,
+        id,
+        importKey,
+        startDate || "",
+        endDate || "",
+        Number(amount || 0),
+        JSON.stringify(data || {}),
+        JSON.stringify(data || {}),
+        JSON.stringify(attachments || []),
+        entityId
+      ]
     );
     return rows[0] ? mapRow(rows[0]) : null;
   }
 
-  async function deleteRecord(id) {
-    const result = await pool.query(`DELETE FROM tracker_module_records WHERE module_key = $1 AND id = $2`, [moduleKey, id]);
+  async function deleteRecord(id, entityId) {
+    const result = await pool.query(
+      `DELETE FROM tracker_module_records
+       WHERE module_key = $1
+         AND id = $2
+         AND entity_id = $3`,
+      [moduleKey, id, entityId]
+    );
     return (result.rowCount || 0) > 0;
   }
 

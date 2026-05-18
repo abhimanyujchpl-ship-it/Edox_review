@@ -1,4 +1,7 @@
 import logging
+import importlib.util
+import re
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -103,6 +106,83 @@ app.include_router(gst_proxy.router)
 app.include_router(tds_bridge.router)
 app.include_router(traces_session_proxy.router)
 
+external_connectors_router_file = Path(__file__).parent / "modules" / "external-connectors" / "api" / "router.py"
+if external_connectors_router_file.exists():
+    spec = importlib.util.spec_from_file_location("app.modules.external_connectors_api_router", external_connectors_router_file)
+    if spec and spec.loader:
+        ext_router_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ext_router_module)
+        router = getattr(ext_router_module, "router", None)
+        if router is not None:
+            app.include_router(router)
+
+
+ADD_COLUMN_IF_NOT_EXISTS_PATTERN = re.compile(
+    r"""^\s*ALTER\s+TABLE\s+
+        (?:IF\s+EXISTS\s+)?
+        (?P<table_name>[a-zA-Z_][a-zA-Z0-9_\."]*)\s+
+        ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+
+        (?P<column_name>[a-zA-Z_][a-zA-Z0-9_"]*)
+    """,
+    re.IGNORECASE | re.VERBOSE | re.DOTALL,
+)
+
+
+def _normalize_identifier(name: str) -> str:
+    return str(name or "").strip().strip('"')
+
+
+def _parse_add_column_if_not_exists(statement: str) -> tuple[str, str] | None:
+    match = ADD_COLUMN_IF_NOT_EXISTS_PATTERN.match(statement or "")
+    if not match:
+        return None
+    table_name = _normalize_identifier(match.group("table_name"))
+    column_name = _normalize_identifier(match.group("column_name"))
+    if not table_name or not column_name:
+        return None
+    return table_name, column_name
+
+
+def _column_exists(connection, table_name: str, column_name: str) -> bool:
+    normalized_table = _normalize_identifier(table_name)
+    normalized_column = _normalize_identifier(column_name)
+    schema_name = "public"
+    relation_name = normalized_table
+    if "." in normalized_table:
+        schema_name, relation_name = normalized_table.split(".", 1)
+        schema_name = _normalize_identifier(schema_name) or "public"
+        relation_name = _normalize_identifier(relation_name)
+
+    result = connection.execute(
+        text(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = :schema_name
+              AND table_name = :table_name
+              AND column_name = :column_name
+            LIMIT 1
+            """
+        ),
+        {
+            "schema_name": schema_name,
+            "table_name": relation_name,
+            "column_name": normalized_column,
+        },
+    ).first()
+    return result is not None
+
+
+def _migration_timeouts_ms(statement: str) -> tuple[int, int]:
+    normalized = " ".join((statement or "").split()).upper()
+    if normalized.startswith("ALTER TABLE"):
+        return 3000, 15000
+    if normalized.startswith("CREATE INDEX"):
+        return 3000, 45000
+    if normalized.startswith("UPDATE"):
+        return 3000, 60000
+    return 3000, 30000
+
 
 @app.on_event("startup")
 def apply_schema_migrations() -> None:
@@ -125,6 +205,17 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_username_ci ON global_users (lower(username))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_global_users_email_ci ON global_users (lower(email))",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS phone VARCHAR(40)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS role VARCHAR(50) NOT NULL DEFAULT 'admin'",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255)",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE global_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE global_users SET full_name = username WHERE full_name IS NULL OR btrim(full_name) = ''",
+        "UPDATE global_users SET role = 'admin' WHERE role IS NULL OR btrim(role) = ''",
+        "UPDATE global_users SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS user_sessions (
             id SERIAL PRIMARY KEY,
@@ -138,6 +229,11 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)",
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_expires_at ON user_sessions (expires_at)",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS token_hash VARCHAR(128)",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
         """
         CREATE TABLE IF NOT EXISTS sync_offline_sources (
             id SERIAL PRIMARY KEY,
@@ -217,6 +313,12 @@ def apply_schema_migrations() -> None:
         )
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_licenses_name_ci ON workspace_licenses (lower(license_name))",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS owner_username VARCHAR(120)",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE workspace_licenses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE workspace_licenses SET license_name = CONCAT('License ', id::text) WHERE license_name IS NULL OR btrim(license_name) = ''",
+        "UPDATE workspace_licenses SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS workspace_user_access (
             id SERIAL PRIMARY KEY,
@@ -229,6 +331,10 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_user_access_user_workspace ON workspace_user_access (user_id, workspace_id)",
         "CREATE INDEX IF NOT EXISTS ix_workspace_user_access_workspace_id ON workspace_user_access (workspace_id)",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()",
+        "ALTER TABLE workspace_user_access ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+        "UPDATE workspace_user_access SET is_active = TRUE WHERE is_active IS NULL",
         """
         CREATE TABLE IF NOT EXISTS admin_financial_years (
             id SERIAL PRIMARY KEY,
@@ -609,13 +715,37 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_updated_not_deleted ON compliance_tds_records (company_id, record_type, updated_at DESC, id DESC) WHERE status <> 'deleted'",
         "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_id_updated ON compliance_tds_records (company_id, record_type, id DESC, updated_at DESC)",
     ]
-    try:
-        with engine.connect() as conn:
-            for stmt in migrations:
+    migration_logger = logging.getLogger(__name__)
+    with engine.connect() as conn:
+        for stmt in migrations:
+            lock_timeout_ms, statement_timeout_ms = _migration_timeouts_ms(stmt)
+            try:
+                parsed_add_column = _parse_add_column_if_not_exists(stmt)
+                if parsed_add_column:
+                    table_name, column_name = parsed_add_column
+                    if _column_exists(conn, table_name, column_name):
+                        migration_logger.info(
+                            "Schema migration skipped (already exists): %s.%s",
+                            table_name,
+                            column_name,
+                        )
+                        conn.rollback()
+                        continue
+
+                conn.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+                conn.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
                 conn.execute(text(stmt))
-            conn.commit()
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Schema migration skipped: %s", exc)
+                conn.commit()
+            except Exception as exc:
+                conn.rollback()
+                compact_stmt = " ".join((stmt or "").split())
+                migration_logger.warning(
+                    "Schema migration statement skipped (lock_timeout=%sms, statement_timeout=%sms): %s | SQL: %s",
+                    lock_timeout_ms,
+                    statement_timeout_ms,
+                    exc,
+                    compact_stmt[:220],
+                )
 
 
 @app.on_event("startup")

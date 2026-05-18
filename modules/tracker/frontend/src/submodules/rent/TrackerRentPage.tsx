@@ -1,10 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileUp, Paperclip, Plus, Save, Trash2, Upload, X, XCircle } from "lucide-react";
+import { Download, FileUp, Plus, Save, Trash2, Upload, X, XCircle } from "lucide-react";
 import * as XLSX from "xlsx";
 import { useLocation } from "react-router-dom";
 import { createPortal } from "react-dom";
 
 import "./tracker-rent.css";
+import {
+  getSelectedTrackerEntityId,
+  subscribeTrackerEntityChange
+} from "../common/trackerEntity.js";
+import ColumnVisibilityDropdown from "../common/components/ColumnVisibilityDropdown.jsx";
+import TrackerPagination from "../common/components/TrackerPagination.jsx";
+import TrackerRowActions from "../common/components/TrackerRowActions.jsx";
+import TrackerToast from "../common/components/TrackerToast.jsx";
+import { openAttachmentFile } from "../common/utils/attachment.js";
+import { useColumnVisibility } from "../common/hooks/useColumnVisibility.js";
 
 type RentRecord = {
   id: number;
@@ -36,15 +46,17 @@ type RentForm = {
 };
 
 const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const RENEWAL_STATUS = {
   PENDING: "Renewal Pending",
   ACTIVE: "Active",
   UPCOMING: "Upcoming"
 } as const;
 const RENEWAL_STATUS_OPTIONS = [RENEWAL_STATUS.PENDING, RENEWAL_STATUS.ACTIVE, RENEWAL_STATUS.UPCOMING];
-const ROWS_PER_PAGE = 8;
+const RECORDS_ROWS_PER_PAGE = 10;
+const UPLOAD_BATCH_ROWS_PER_PAGE = 8;
 const IMPORT_OPTIONS = [
-  { value: "overwrite_insert", label: "Add & Update Data", description: "Update existing records and insert new records." },
+  { value: "overwrite_insert", label: "Add & Update Data", description: "Update existing assets and insert new assets." },
   { value: "insert_only", label: "Add New Only", description: "Insert only new records. Existing records are skipped." },
   { value: "update_only", label: "Update Existing Only", description: "Update only existing records. New records are skipped." }
 ] as const;
@@ -104,6 +116,15 @@ const REVIEW_COLUMNS = [
   "rentPerMonth",
   "incrementPercent",
   "renewalStatus"
+] as const;
+const RENT_TABLE_COLUMNS = [
+  "partyName",
+  "location",
+  "rentPerMonth",
+  "incrementPercent",
+  "renewalStatus",
+  "totalRentAmount",
+  "dateRange"
 ] as const;
 type ReviewColumnKey = (typeof REVIEW_COLUMNS)[number];
 
@@ -202,6 +223,11 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   return (await res.json()) as T;
+}
+
+function addEntityToPath(path: string, entityId: string) {
+  const joiner = path.includes("?") ? "&" : "?";
+  return `${path}${joiner}entity_id=${encodeURIComponent(entityId)}`;
 }
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -316,6 +342,8 @@ export default function TrackerRentPage() {
   const moduleMeta = MODULE_META[moduleKey];
   const routeBase = `/masters/${moduleKey}`;
   const apiBasePath = `/${moduleMeta.apiPath}`;
+  const [selectedEntityId, setSelectedEntityId] = useState(() => getSelectedTrackerEntityId());
+  const isEntityMissing = !selectedEntityId;
   const [records, setRecords] = useState<RentRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -352,6 +380,13 @@ export default function TrackerRentPage() {
   const isViewTableRecordsRoute = location.pathname.endsWith(`${routeBase}/view-table-records`);
   const isExportRecordsRoute = location.pathname.endsWith(`${routeBase}/export-records`);
   const isUploadBatchRoute = location.pathname.endsWith(`${routeBase}/upload-batch`);
+  const { visibleColumns, toggleColumn, setVisibleColumns } = useColumnVisibility(moduleKey, RENT_TABLE_COLUMNS);
+  const activeColumns = useMemo(
+    () => RENT_TABLE_COLUMNS.filter((column) => visibleColumns.includes(column)),
+    [visibleColumns]
+  );
+
+  useEffect(() => subscribeTrackerEntityChange((id) => setSelectedEntityId(id)), []);
 
   const showToast = (type: "success" | "error", messageText: string) => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -372,6 +407,15 @@ export default function TrackerRentPage() {
   }, []);
 
   useEffect(() => {
+    document.body.style.overflow = "";
+    document.body.style.pointerEvents = "";
+    setIsEditModalOpen(false);
+    setIsExportModalOpen(false);
+    setDeleteRecordId(null);
+    setOpenReviewFilter(null);
+  }, [location.pathname]);
+
+  useEffect(() => {
     const onDocClick = (event: MouseEvent) => {
       const node = reviewFilterWrapRef.current;
       if (!node) return;
@@ -382,10 +426,15 @@ export default function TrackerRentPage() {
   }, []);
 
   const loadRent = async () => {
+    if (!selectedEntityId) {
+      setRecords([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
-      const list = await fetchJson<RentRecord[]>(apiBasePath);
+      const list = await fetchJson<RentRecord[]>(addEntityToPath(apiBasePath, selectedEntityId));
       const normalized = (list || []).map((r) => {
         const startDate = toInputDate(r.startDate);
         const endDate = toInputDate(r.endDate);
@@ -400,12 +449,16 @@ export default function TrackerRentPage() {
   };
 
   useEffect(() => {
-    loadRent();
-  }, [apiBasePath]);
+    void loadRent();
+  }, [apiBasePath, selectedEntityId]);
 
   const loadUploadBatches = async () => {
+    if (!selectedEntityId) {
+      setUploadBatches([]);
+      return;
+    }
     try {
-      const rows = await fetchJson<UploadBatch[]>(`${apiBasePath}/upload-batches`);
+      const rows = await fetchJson<UploadBatch[]>(addEntityToPath(`${apiBasePath}/upload-batches`, selectedEntityId));
       setUploadBatches(Array.isArray(rows) ? rows : []);
     } catch {
       setUploadBatches([]);
@@ -413,8 +466,8 @@ export default function TrackerRentPage() {
   };
 
   useEffect(() => {
-    loadUploadBatches();
-  }, [apiBasePath]);
+    void loadUploadBatches();
+  }, [apiBasePath, selectedEntityId]);
 
   const filteredRecords = useMemo(() => {
     const filter = renewalFilter.trim().toLowerCase();
@@ -422,11 +475,11 @@ export default function TrackerRentPage() {
     return records.filter((r) => (r.renewalStatus || "").toLowerCase().includes(filter));
   }, [records, renewalFilter]);
 
-  const totalRecordPages = Math.max(1, Math.ceil(filteredRecords.length / ROWS_PER_PAGE));
+  const totalRecordPages = Math.max(1, Math.ceil(filteredRecords.length / RECORDS_ROWS_PER_PAGE));
   const currentRecordsPage = Math.min(recordsPage, totalRecordPages);
   const paginatedRecords = useMemo(() => {
-    const start = (currentRecordsPage - 1) * ROWS_PER_PAGE;
-    return filteredRecords.slice(start, start + ROWS_PER_PAGE);
+    const start = (currentRecordsPage - 1) * RECORDS_ROWS_PER_PAGE;
+    return filteredRecords.slice(start, start + RECORDS_ROWS_PER_PAGE);
   }, [filteredRecords, currentRecordsPage]);
   const visibleRecordsCount = paginatedRecords.length;
 
@@ -460,23 +513,28 @@ export default function TrackerRentPage() {
 
   const submitForm = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     setMessage("");
     try {
       let recordId: string | number;
       if (editingId) {
-        const updated = await fetchJson<RentRecord>(`${apiBasePath}/${editingId}`, {
+        const updated = await fetchJson<RentRecord>(addEntityToPath(`${apiBasePath}/${editingId}`, selectedEntityId), {
           method: "PUT",
           headers: withAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify(toPayload())
+          body: JSON.stringify({ ...toPayload(), entity_id: selectedEntityId })
         });
         recordId = updated.id;
         setMessage(`${moduleMeta.label} record updated.`);
         showToast("success", `${moduleMeta.label} record updated.`);
       } else {
-        const created = await fetchJson<RentRecord>(apiBasePath, {
+        const created = await fetchJson<RentRecord>(addEntityToPath(apiBasePath, selectedEntityId), {
           method: "POST",
           headers: withAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify(toPayload())
+          body: JSON.stringify({ ...toPayload(), entity_id: selectedEntityId })
         });
         recordId = created.id;
         setMessage(`${moduleMeta.label} record created.`);
@@ -485,10 +543,10 @@ export default function TrackerRentPage() {
 
       if (form.attachment) {
         const fileUrl = await fileToDataUrl(form.attachment);
-        await fetchJson(`${apiBasePath}/${recordId}/attachments`, {
+        await fetchJson(addEntityToPath(`${apiBasePath}/${recordId}/attachments`, selectedEntityId), {
           method: "POST",
           headers: withAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ filename: form.attachment.name, fileUrl })
+          body: JSON.stringify({ filename: form.attachment.name, fileUrl, entity_id: selectedEntityId })
         });
       }
 
@@ -519,8 +577,13 @@ export default function TrackerRentPage() {
   };
 
   const removeRecord = async (id: number) => {
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     try {
-      await fetchJson(`${apiBasePath}/${id}`, { method: "DELETE" });
+      await fetchJson(addEntityToPath(`${apiBasePath}/${id}`, selectedEntityId), { method: "DELETE" });
       setDeleteRecordId(null);
       setMessage(`${moduleMeta.label} record deleted.`);
       showToast("success", `${moduleMeta.label} record deleted.`);
@@ -535,8 +598,7 @@ export default function TrackerRentPage() {
   const openAttachment = (attachments?: RentRecord["attachments"]) => {
     const first = attachments?.[0];
     if (!first) return;
-    const url = first.file_url || first.fileUrl;
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    openAttachmentFile(first);
   };
 
   const applyModeSelection = (mode: ImportMode, rows: ReviewRow[]) =>
@@ -548,6 +610,11 @@ export default function TrackerRentPage() {
     });
 
   const importRows = async (file: File) => {
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     try {
       setUploadItems((prev) => [{ name: file.name, status: "pending" as const }, ...prev].slice(0, 5));
       const rawRows = await getSpreadsheetRows(file);
@@ -556,10 +623,10 @@ export default function TrackerRentPage() {
         showToast("error", "Selected file has no data rows.");
         return;
       }
-      const preview = await fetchJson<{ rows: Array<{ rowNumber: number; status: ReviewStatus; reason?: string; data: Record<string, string> }> }>(`${apiBasePath}/import/preview`, {
+      const preview = await fetchJson<{ rows: Array<{ rowNumber: number; status: ReviewStatus; reason?: string; data: Record<string, string> }> }>(addEntityToPath(`${apiBasePath}/import/preview`, selectedEntityId), {
         method: "POST",
         headers: withAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ rows: rawRows })
+        body: JSON.stringify({ rows: rawRows, entity_id: selectedEntityId })
       });
       const normalized: ReviewRow[] = (preview.rows || []).map((row, idx) => ({
         id: idx + 1,
@@ -681,6 +748,11 @@ export default function TrackerRentPage() {
   };
 
   const confirmImport = async () => {
+    if (!selectedEntityId) {
+      setMessage(ENTITY_REQUIRED_MESSAGE);
+      showToast("error", ENTITY_REQUIRED_MESSAGE);
+      return;
+    }
     const selectedRows = reviewRows.filter((row) => row.selected && row.status !== "invalid").map((row) => row.data);
     if (!selectedRows.length) {
       setMessage("No valid rows selected for import.");
@@ -688,10 +760,11 @@ export default function TrackerRentPage() {
     }
     setIsImporting(true);
     try {
-      const result = await fetchJson<{ inserted?: number; updated?: number; skipped?: number }>(`${apiBasePath}/import`, {
+      const result = await fetchJson<{ inserted?: number; updated?: number; skipped?: number }>(addEntityToPath(`${apiBasePath}/import`, selectedEntityId), {
         method: "POST",
         headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
+          entity_id: selectedEntityId,
           rows: selectedRows,
           mode: importMode,
           meta: {
@@ -915,10 +988,10 @@ export default function TrackerRentPage() {
 
             <div className="form-actions confirm-actions review-footer-actions">
               <div className="left-review-actions">
-                <button type="button" className="primary-btn apply-filter-btn" onClick={() => setAppliedColumnFilters({ ...draftColumnFilters })} disabled={isImporting}>Apply Filters</button>
+                <button type="button" className="primary-btn apply-filter-btn review-static-btn" onClick={() => setAppliedColumnFilters({ ...draftColumnFilters })} disabled={isImporting}>Apply Filters</button>
                 <button
                   type="button"
-                  className="primary-btn remove-filter-btn"
+                  className="primary-btn remove-filter-btn review-static-btn"
                   onClick={() => {
                     setDraftColumnFilters({});
                     setAppliedColumnFilters({});
@@ -929,7 +1002,7 @@ export default function TrackerRentPage() {
                 </button>
               </div>
               <div className="right-review-actions">
-                <button type="button" className="primary-btn import-btn" onClick={confirmImport} disabled={isImporting}>
+                <button type="button" className="primary-btn import-btn review-static-btn" onClick={confirmImport} disabled={isImporting || isEntityMissing}>
                   {isImporting ? "Importing..." : "Import"}
                 </button>
                 <button type="button" className="outline-btn" onClick={() => setIsImportModalOpen(false)} disabled={isImporting}>Cancel</button>
@@ -948,21 +1021,16 @@ export default function TrackerRentPage() {
         type="file"
         accept=".csv,.xlsx,.xls"
         className="hidden-file-input"
+        disabled={isEntityMissing}
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void importRows(f);
           if (e.target) e.target.value = "";
         }}
       />
-      {toast && createPortal(
-        <div className={`tracker-toast tracker-toast-${toast.type} ${toast.visible ? "show" : "hide"}`} key={toast.id}>
-          <span>{toast.message}</span>
-          <button type="button" className="tracker-toast-close" onClick={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))}>
-            <X size={14} />
-          </button>
-        </div>
-      , document.body)}
+      <TrackerToast toast={toast} onClose={() => setToast((prev) => (prev ? { ...prev, visible: false } : prev))} />
       <div className="module-live-grid">
+        {isEntityMissing && <p className="status error">{ENTITY_REQUIRED_MESSAGE}</p>}
         <section className="panel-card" style={{ display: isViewTableRecordsRoute || isUploadBatchRoute ? "none" : undefined }}>
           {isImportRecordsRoute ? (
             <>
@@ -971,13 +1039,13 @@ export default function TrackerRentPage() {
                 <p className="muted">Documents uploaded here will be stored for import processing.</p>
               </div>
               <div className="upload-card">
-                <button type="button" className="upload-drop-area" onClick={() => importInputRef.current?.click()}>
+                <button type="button" className="upload-drop-area" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}>
                   <span className="upload-icon-wrap"><Download size={28} /></span>
                   <span className="upload-main-text"><strong>Click to upload</strong> or drag and drop</span>
                   <span className="upload-sub-text">CSV, XLS, XLSX (max size 400MB)</span>
                 </button>
                 <div className="form-actions">
-                  <button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}>
+                  <button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}>
                     <Download size={16} />
                     Import File
                   </button>
@@ -1058,9 +1126,9 @@ export default function TrackerRentPage() {
             </div>
 
             <div className="form-actions">
-              <button type="submit" className="primary-btn module-submit-btn"><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
+              <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
               {editingId && <button type="button" className="outline-btn" onClick={clearForm}><XCircle size={16} />Cancel</button>}
-              <button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import File</button>
+              <button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}><FileUp size={16} />Import File</button>
             </div>
           </form>
 
@@ -1079,6 +1147,22 @@ export default function TrackerRentPage() {
               </p>
             </div>
             <div className="row-actions">
+              <ColumnVisibilityDropdown
+                columns={RENT_TABLE_COLUMNS}
+                visibleColumns={visibleColumns}
+                onToggleColumn={toggleColumn}
+                onApplyColumns={setVisibleColumns}
+                labelFormatter={(column) => {
+                  if (column === "partyName") return "Party Name";
+                  if (column === "location") return "Location";
+                  if (column === "rentPerMonth") return "Rent per month";
+                  if (column === "incrementPercent") return "Increment %";
+                  if (column === "renewalStatus") return "Renewal Status";
+                  if (column === "totalRentAmount") return "Total Rent Amount";
+                  if (column === "dateRange") return "Date";
+                  return column;
+                }}
+              />
               <button
                 type="button"
                 className="primary-btn rent-export-btn"
@@ -1091,13 +1175,14 @@ export default function TrackerRentPage() {
                 <Download size={16} />
                 Export
               </button>
-              <button type="button" className="primary-btn import-btn" onClick={() => importInputRef.current?.click()}>
+              <button type="button" className="primary-btn import-btn" disabled={isEntityMissing} onClick={() => importInputRef.current?.click()}>
                 <FileUp size={16} />
                 Import
               </button>
               <button
                 type="button"
                 className="primary-btn rent-template-btn"
+                disabled={isEntityMissing}
                 onClick={() => {
                   setExportIntent("template");
                   setExportFormat("");
@@ -1107,7 +1192,7 @@ export default function TrackerRentPage() {
                 <Download size={16} />
                 Download Template
               </button>
-              <button type="button" className="primary-btn" onClick={openCreateModal}>
+              <button type="button" className="primary-btn" disabled={isEntityMissing} onClick={openCreateModal}>
                 <Plus size={16} />
                 Create
               </button>
@@ -1135,56 +1220,60 @@ export default function TrackerRentPage() {
               <thead>
                 <tr>
                   <th>Sl No.</th>
-                  <th>Party Name</th>
-                  <th>Location</th>
-                  <th>Rent per month</th>
-                  <th>Increment %</th>
-                  <th>Renewal Status</th>
-                  <th>Total Rent Amount</th>
-                  <th>Date</th>
-                  <th>Attachment</th>
+                  {activeColumns.map((column) => (
+                    <th key={column}>
+                      {column === "partyName" ? "Party Name" :
+                        column === "location" ? "Location" :
+                          column === "rentPerMonth" ? "Rent per month" :
+                            column === "incrementPercent" ? "Increment %" :
+                              column === "renewalStatus" ? "Renewal Status" :
+                                column === "totalRentAmount" ? "Total Rent Amount" : "Date"}
+                    </th>
+                  ))}
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {paginatedRecords.map((record, index) => (
                   <tr key={record.id} className={`renewal-row renewal-row-${renewalTone(record.renewalStatus)}`}>
-                    <td>{(currentRecordsPage - 1) * ROWS_PER_PAGE + index + 1}</td>
-                    <td>{record.partyName || "-"}</td>
-                    <td>{record.location || "-"}</td>
-                    <td>{money(record.rentPerMonth)}</td>
-                    <td>{Number(record.incrementPercent || 0).toFixed(2)}%</td>
-                    <td><span className={`renewal-chip renewal-chip-${renewalTone(record.renewalStatus)}`}>{record.renewalStatus || RENEWAL_STATUS.PENDING}</span></td>
-                    <td>{money(record.totalRentAmount)}</td>
-                    <td className="date-column-cell">
-                      <span className="date-line">Start: {toDisplayDate(record.startDate)}</span>
-                      <span className="date-line">End: {toDisplayDate(record.endDate)}</span>
-                    </td>
-                    <td className="attachment-cell">
-                      <span className="attachment-icon-wrap">
-                        <button type="button" className={`icon-btn ${record.attachments?.length ? "attachment-active" : "attachment-inactive"}`} title={record.attachments?.length ? `${record.attachments.length} attachment(s)` : "No attachment"} onClick={() => openAttachment(record.attachments)}>
-                          <Paperclip size={16} />
-                        </button>
-                        {!record.attachments?.length && <span className="unavailable-hover-icon">?</span>}
-                      </span>
-                    </td>
+                    <td>{(currentRecordsPage - 1) * RECORDS_ROWS_PER_PAGE + index + 1}</td>
+                    {activeColumns.map((column) => {
+                      if (column === "partyName") return <td key={column}>{record.partyName || "-"}</td>;
+                      if (column === "location") return <td key={column}>{record.location || "-"}</td>;
+                      if (column === "rentPerMonth") return <td key={column}>{money(record.rentPerMonth)}</td>;
+                      if (column === "incrementPercent") return <td key={column}>{Number(record.incrementPercent || 0).toFixed(2)}%</td>;
+                      if (column === "renewalStatus") return <td key={column}><span className={`renewal-chip renewal-chip-${renewalTone(record.renewalStatus)}`}>{record.renewalStatus || RENEWAL_STATUS.PENDING}</span></td>;
+                      if (column === "totalRentAmount") return <td key={column}>{money(record.totalRentAmount)}</td>;
+                      return (
+                        <td key={column} className="date-column-cell">
+                          <span className="date-line">Start: {toDisplayDate(record.startDate)}</span>
+                          <span className="date-line">End: {toDisplayDate(record.endDate)}</span>
+                        </td>
+                      );
+                    })}
                     <td className="row-actions">
-                      <button type="button" className="outline-btn" onClick={() => startEdit(record)}><Plus size={14} />Edit</button>
-                      <button type="button" className="outline-btn danger-btn" onClick={() => setDeleteRecordId(record.id)}><Trash2 size={14} />Delete</button>
+                      <TrackerRowActions
+                        onEdit={() => startEdit(record)}
+                        onDelete={() => setDeleteRecordId(record.id)}
+                        onAttachment={() => openAttachment(record.attachments)}
+                        hasAttachment={Boolean(record.attachments?.length)}
+                      />
                     </td>
                   </tr>
                 ))}
-                {!filteredRecords.length && !loading && (<tr><td colSpan={10} className="muted empty-row">No records match the selected renewal status.</td></tr>)}
+                {!filteredRecords.length && !loading && (<tr><td colSpan={activeColumns.length + 2} className="muted empty-row">No records match the selected renewal status.</td></tr>)}
               </tbody>
             </table>
           </div>
 
           {filteredRecords.length > 0 && (
-            <div className="records-pagination">
-              <button type="button" className="outline-btn" onClick={() => setRecordsPage((p) => Math.max(1, p - 1))} disabled={currentRecordsPage === 1}>Previous</button>
-              <span className="muted">Page {currentRecordsPage} of {totalRecordPages}</span>
-              <button type="button" className="outline-btn" onClick={() => setRecordsPage((p) => Math.min(totalRecordPages, p + 1))} disabled={currentRecordsPage === totalRecordPages}>Next</button>
-            </div>
+            <TrackerPagination
+              currentPage={currentRecordsPage}
+              totalPages={totalRecordPages}
+              totalItems={filteredRecords.length}
+              pageSize={RECORDS_ROWS_PER_PAGE}
+              onPageChange={setRecordsPage}
+            />
           )}
         </section>}
         {isUploadBatchRoute && (
@@ -1203,9 +1292,9 @@ export default function TrackerRentPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {uploadBatches.slice((batchPage - 1) * ROWS_PER_PAGE, batchPage * ROWS_PER_PAGE).map((batch, index) => (
+                  {uploadBatches.slice((batchPage - 1) * UPLOAD_BATCH_ROWS_PER_PAGE, batchPage * UPLOAD_BATCH_ROWS_PER_PAGE).map((batch, index) => (
                     <tr key={batch.id}>
-                      <td>{(batchPage - 1) * ROWS_PER_PAGE + index + 1}</td>
+                      <td>{(batchPage - 1) * UPLOAD_BATCH_ROWS_PER_PAGE + index + 1}</td>
                       <td>{batch.fileName || "-"}</td>
                       <td>{batch.fileType || "-"}</td>
                       <td>{batch.moduleName || moduleMeta.label}</td>
@@ -1217,7 +1306,21 @@ export default function TrackerRentPage() {
                       <td>{batch.skippedRows}</td>
                       <td>{batch.status}</td>
                       <td className="row-actions">
-                        <button type="button" className="outline-btn danger-btn" onClick={async () => { await fetchJson(`${apiBasePath}/upload-batches/${batch.id}`, { method: "DELETE" }); await loadUploadBatches(); }}>Delete</button>
+                        <button
+                          type="button"
+                          className="outline-btn danger-btn"
+                          disabled={isEntityMissing}
+                          onClick={async () => {
+                            if (!selectedEntityId) {
+                              showToast("error", ENTITY_REQUIRED_MESSAGE);
+                              return;
+                            }
+                            await fetchJson(addEntityToPath(`${apiBasePath}/upload-batches/${batch.id}`, selectedEntityId), { method: "DELETE" });
+                            await loadUploadBatches();
+                          }}
+                        >
+                          Delete
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -1226,11 +1329,13 @@ export default function TrackerRentPage() {
               </table>
             </div>
             {uploadBatches.length > 0 && (
-              <div className="records-pagination">
-                <button type="button" className="outline-btn" onClick={() => setBatchPage((p) => Math.max(1, p - 1))} disabled={batchPage === 1}>Previous</button>
-                <span className="muted">Page {batchPage} of {Math.max(1, Math.ceil(uploadBatches.length / ROWS_PER_PAGE))}</span>
-                <button type="button" className="outline-btn" onClick={() => setBatchPage((p) => Math.min(Math.ceil(uploadBatches.length / ROWS_PER_PAGE), p + 1))} disabled={batchPage >= Math.ceil(uploadBatches.length / ROWS_PER_PAGE)}>Next</button>
-              </div>
+              <TrackerPagination
+                currentPage={batchPage}
+                totalPages={Math.max(1, Math.ceil(uploadBatches.length / UPLOAD_BATCH_ROWS_PER_PAGE))}
+                totalItems={uploadBatches.length}
+                pageSize={UPLOAD_BATCH_ROWS_PER_PAGE}
+                onPageChange={setBatchPage}
+              />
             )}
           </section>
         )}
@@ -1262,7 +1367,7 @@ export default function TrackerRentPage() {
                 </label>
               </div>
               <div className="form-actions">
-                <button type="submit" className="primary-btn module-submit-btn"><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
+                <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
                 <button type="button" className="outline-btn" onClick={clearForm}><XCircle size={16} />Cancel</button>
               </div>
             </form>
@@ -1276,7 +1381,7 @@ export default function TrackerRentPage() {
             <h2>Confirm Delete</h2>
             <p className="muted">Are you sure you want to delete this record? This action cannot be undone.</p>
             <div className="form-actions confirm-actions">
-              <button type="button" className="primary-btn delete-profile-btn" onClick={() => void removeRecord(deleteRecordId)}>Delete</button>
+              <button type="button" className="primary-btn delete-profile-btn" disabled={isEntityMissing} onClick={() => void removeRecord(deleteRecordId)}>Delete</button>
               <button type="button" className="outline-btn" onClick={() => setDeleteRecordId(null)}>Cancel</button>
             </div>
           </div>

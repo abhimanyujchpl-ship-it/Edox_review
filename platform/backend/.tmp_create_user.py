@@ -4,7 +4,7 @@ from app.core.auth_utils import hash_password
 from app.models.user import GlobalUser
 
 email = "ranju@gmail.com"
-password = "ranju123"
+password = "Ranju123"
 username = "ranju@gmail.com"
 full_name = "Ranju"
 

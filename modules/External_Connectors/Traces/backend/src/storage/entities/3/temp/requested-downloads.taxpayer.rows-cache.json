@@ -1,0 +1,75 @@
+{
+  "updatedAt": "2026-05-14T09:23:32.436Z",
+  "rows": [
+    {
+      "pageRowIndex": 0,
+      "text": "13-May-2026 193574428 2026-27 Annual Tax Statement - Annual Tax Statement Available - ",
+      "requestNumber": "193574428",
+      "requestDate": "13-May-2026",
+      "assessmentYear": "2026-27",
+      "formType": "Annual Tax Statement",
+      "ackNo": "-",
+      "fileProcessed": "Annual Tax Statement",
+      "status": "Available",
+      "remarks": "-",
+      "rawPayload": {
+        "reqList_reqDate": "13-May-2026",
+        "reqList_reqNo": "193574428",
+        "reqList_finYr": "2026-27",
+        "reqList_frmType": "Annual Tax Statement",
+        "reqList_ackNum": "-",
+        "reqList_dntype": "Annual Tax Statement",
+        "reqList_status": "Available",
+        "reqList_remarks": "-",
+        "reqList_file": ""
+      },
+      "values": {
+        "Request Date": "13-May-2026",
+        "Request Number": "193574428",
+        "Assessment Year": "2026-27",
+        "Form Type": "Annual Tax Statement",
+        "Ack No.": "-",
+        "File Processed": "Annual Tax Statement",
+        "Status": "Available",
+        "Remarks": "-"
+      },
+      "pageNumber": 1,
+      "globalIndex": 0
+    },
+    {
+      "pageRowIndex": 1,
+      "text": "13-May-2026 193562864 2026-27 Annual Tax Statement - Annual Tax Statement Available - ",
+      "requestNumber": "193562864",
+      "requestDate": "13-May-2026",
+      "assessmentYear": "2026-27",
+      "formType": "Annual Tax Statement",
+      "ackNo": "-",
+      "fileProcessed": "Annual Tax Statement",
+      "status": "Available",
+      "remarks": "-",
+      "rawPayload": {
+        "reqList_reqDate": "13-May-2026",
+        "reqList_reqNo": "193562864",
+        "reqList_finYr": "2026-27",
+        "reqList_frmType": "Annual Tax Statement",
+        "reqList_ackNum": "-",
+        "reqList_dntype": "Annual Tax Statement",
+        "reqList_status": "Available",
+        "reqList_remarks": "-",
+        "reqList_file": ""
+      },
+      "values": {
+        "Request Date": "13-May-2026",
+        "Request Number": "193562864",
+        "Assessment Year": "2026-27",
+        "Form Type": "Annual Tax Statement",
+        "Ack No.": "-",
+        "File Processed": "Annual Tax Statement",
+        "Status": "Available",
+        "Remarks": "-"
+      },
+      "pageNumber": 1,
+      "globalIndex": 0
+    }
+  ]
+}

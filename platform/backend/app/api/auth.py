@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, or_
@@ -28,6 +29,7 @@ from app.schemas.auth import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
+logger = logging.getLogger(__name__)
 
 
 def _normalize_identifier(value: str) -> str:
@@ -39,31 +41,43 @@ def _normalize_username(value: str) -> str:
 
 
 def _serialize_user(db: Session, user: GlobalUser, request: Request | None = None) -> AuthUserOut:
-    workspaces = list_user_workspaces(db, user.id)
+    try:
+        workspaces = list_user_workspaces(db, user.id)
+    except Exception as error:
+        logger.warning("License lookup failed while serializing auth user %s: %s", user.id, error)
+        workspaces = []
     workspace_ids = {workspace.id for workspace in workspaces}
     requested_workspace_id = resolve_requested_workspace_id(request) if request else None
     active_license_id = requested_workspace_id if requested_workspace_id in workspace_ids else None
     if active_license_id is None and workspaces:
         active_license_id = workspaces[0].id
 
-    accessible_licenses = [
-        AccessibleLicenseOut(
-            id=workspace.id,
-            license_name=workspace.license_name,
-            owner_username=workspace.owner_username,
+    accessible_licenses = []
+    for workspace in workspaces:
+        license_name = (workspace.license_name or "").strip() or f"License {workspace.id}"
+        accessible_licenses.append(
+            AccessibleLicenseOut(
+                id=workspace.id,
+                license_name=license_name,
+                owner_username=(workspace.owner_username or None),
+            )
         )
-        for workspace in workspaces
-    ]
 
-    base = AuthUserOut.model_validate(user)
-    return base.model_copy(
-        update={
-            "has_license_access": bool(workspaces),
-            "license_count": len(workspaces),
-            "primary_license_name": workspaces[0].license_name if workspaces else None,
-            "active_license_id": active_license_id,
-            "accessible_licenses": accessible_licenses,
-        }
+    primary_license_name = accessible_licenses[0].license_name if accessible_licenses else None
+    return AuthUserOut(
+        id=user.id,
+        username=(user.username or "").strip(),
+        email=(user.email or "").strip(),
+        phone=user.phone,
+        full_name=(user.full_name or user.username or user.email or "User").strip(),
+        role=(user.role or "admin").strip(),
+        is_active=bool(user.is_active),
+        has_license_access=bool(workspaces),
+        license_count=len(workspaces),
+        primary_license_name=primary_license_name,
+        active_license_id=active_license_id,
+        accessible_licenses=accessible_licenses,
+        created_at=user.created_at,
     )
 
 
