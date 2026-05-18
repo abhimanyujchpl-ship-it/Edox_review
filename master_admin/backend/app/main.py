@@ -7,7 +7,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from sqlalchemy import func
 
-from app.api import auth, dashboard, licenses, users, workspaces
+from app.api import auth, dashboard, features, licenses, users, workspaces
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.limiter import limiter
@@ -44,6 +44,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(dashboard.router)
+app.include_router(features.router)
 app.include_router(licenses.router)
 app.include_router(users.router)
 app.include_router(workspaces.router)

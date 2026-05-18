@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
+import { canAccessModule } from "../lib/permissions";
 import { cn } from "../lib/utils";
 
 type Company = {
@@ -140,6 +141,11 @@ export default function ModuleShell({
   const selectedCompany = useMemo(
     () => companies.find((company) => company.id === selectedCompanyId) || null,
     [companies, selectedCompanyId]
+  );
+
+  const visibleModuleOptions = useMemo(
+    () => moduleOptions.filter((option) => canAccessModule(user, option.key)),
+    [moduleOptions, user]
   );
 
   useEffect(() => {
@@ -419,7 +425,7 @@ export default function ModuleShell({
                   >
                     Top-Level Modules
                   </button>
-                  {moduleOptions.map((option) => (
+                  {visibleModuleOptions.map((option) => (
                     <button
                       key={option.key}
                       onClick={() => {

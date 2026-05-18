@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { Grid3X3, LogOut } from "lucide-react";
 
 import { useAuth } from "../../contexts/AuthContext";
+import { canAccessModule } from "../../lib/permissions";
 import { MODULE_OPTIONS } from "./moduleOptions";
 
 export default function ModuleHomePage() {
@@ -40,7 +41,7 @@ export default function ModuleHomePage() {
 
         <section className="mt-6">
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {MODULE_OPTIONS.map((moduleItem) => (
+            {MODULE_OPTIONS.filter((moduleItem) => canAccessModule(user, moduleItem.key)).map((moduleItem) => (
               <button
                 key={moduleItem.key}
                 onClick={() => navigate(moduleItem.to)}

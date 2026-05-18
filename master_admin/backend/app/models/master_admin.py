@@ -77,3 +77,14 @@ class WorkspaceUserLink(Base):
     user_id = Column(Integer, ForeignKey("global_users.id", ondelete="CASCADE"), nullable=False, index=True)
     role = Column(String(40), nullable=False, default="member")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserAllowedFeature(Base):
+    __tablename__ = "user_allowed_features"
+    __table_args__ = (UniqueConstraint("user_id", "feature_key", name="uq_user_feature"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("global_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    feature_key = Column(String(80), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

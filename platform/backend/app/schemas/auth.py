@@ -23,6 +23,8 @@ class AuthUserOut(BaseModel):
     primary_license_name: Optional[str] = None
     active_license_id: Optional[int] = None
     accessible_licenses: list[AccessibleLicenseOut] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    modules: list[str] = Field(default_factory=list)
     created_at: Optional[datetime] = None
 
     class Config:

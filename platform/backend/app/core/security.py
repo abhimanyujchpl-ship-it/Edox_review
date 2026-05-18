@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.auth_utils import hash_session_token
 from app.core.database import get_db
-from app.models.user import UserSession
+from app.core.permissions import get_user_permissions
+from app.models.user import ROLE_MASTER_ADMIN, UserSession
 
 _AUTH_CACHE_TTL_SECONDS = 15
 _AUTH_CACHE_MAX_ITEMS = 2048
@@ -29,6 +30,7 @@ class LocalAuthUser:
     role: str
     is_active: bool
     phone: str | None = None
+    permissions: list[str] | None = None
 
 
 def _normalize_role(value: str | None) -> str:
@@ -124,6 +126,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
         role=_normalize_role(user.role),
         is_active=user.is_active,
         phone=user.phone,
+        permissions=sorted(get_user_permissions(db, user.id)),
     )
     _set_cached_user(token_hash, auth_user, session.expires_at, now_utc)
     return auth_user
@@ -133,6 +136,8 @@ def require_roles(*roles: str) -> Callable:
     normalized_roles = {_normalize_role(role) for role in roles if role.strip()}
 
     def _dependency(user: LocalAuthUser = Depends(get_current_user)) -> LocalAuthUser:
+        if _normalize_role(user.role) == ROLE_MASTER_ADMIN:
+            return user
         if normalized_roles and _normalize_role(user.role) not in normalized_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

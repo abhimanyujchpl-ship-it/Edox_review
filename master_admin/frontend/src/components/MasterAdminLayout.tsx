@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../context/AuthContext";
+import { api } from "../lib/api";
 
 type NavItem = {
   key: string;
@@ -28,9 +29,15 @@ export function MasterAdminLayout() {
     return NAV_ITEMS.find((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`)) || NAV_ITEMS[0];
   }, [location.pathname]);
 
-  const onLogout = () => {
-    setToken(null);
-    navigate("/master-admin/login");
+  const onLogout = async () => {
+    try {
+      await api.post("/master-admin/auth/logout");
+    } catch {
+      // Ignore API logout errors and always clear local session.
+    } finally {
+      setToken(null);
+      navigate("/master-admin/login");
+    }
   };
 
   return (

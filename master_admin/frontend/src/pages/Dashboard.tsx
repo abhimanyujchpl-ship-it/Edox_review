@@ -22,8 +22,10 @@ export function Dashboard() {
         activeLicenses: payload.activeLicenses ?? payload.cards?.active_licenses ?? 0,
         revokedLicenses: payload.revokedLicenses ?? payload.cards?.expired_or_revoked_licenses ?? 0,
         expiredLicenses: payload.expiredLicenses ?? 0,
-        expiringSoon: payload.expiringSoon ?? 0,
+        expiringSoon: payload.expiringSoonLicenses ?? payload.expiringSoon ?? 0,
         totalUsers: payload.totalUsers ?? payload.cards?.total_users ?? 0,
+        activeUsers: payload.activeUsers ?? 0,
+        inactiveUsers: payload.inactiveUsers ?? 0,
         totalWorkspaces: payload.totalWorkspaces ?? payload.cards?.total_workspaces ?? 0,
         recentActivity: payload.recentActivity ?? payload.recent_license_activity ?? [],
       });
@@ -61,12 +63,14 @@ export function Dashboard() {
       <p className="page-subtitle">Overview of licenses, workspaces, and user access activity.</p>
 
       <div className="stats-grid">
+        <MaCard title="Total Users"><p className="stat-value">{data.totalUsers}</p></MaCard>
+        <MaCard title="Active Users"><p className="stat-value">{data.activeUsers}</p></MaCard>
+        <MaCard title="Inactive Users"><p className="stat-value">{data.inactiveUsers}</p></MaCard>
         <MaCard title="Total Licenses"><p className="stat-value">{data.totalLicenses}</p></MaCard>
         <MaCard title="Active Licenses"><p className="stat-value">{data.activeLicenses}</p></MaCard>
         <MaCard title="Revoked Licenses"><p className="stat-value">{data.revokedLicenses}</p></MaCard>
         <MaCard title="Expired Licenses"><p className="stat-value">{data.expiredLicenses}</p></MaCard>
         <MaCard title="Expiring Soon"><p className="stat-value">{data.expiringSoon}</p></MaCard>
-        <MaCard title="Total Users"><p className="stat-value">{data.totalUsers}</p></MaCard>
         <MaCard title="Total Workspaces"><p className="stat-value">{data.totalWorkspaces}</p></MaCard>
       </div>
 

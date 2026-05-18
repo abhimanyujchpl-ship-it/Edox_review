@@ -7,6 +7,7 @@ const API_BASE =
 
 export const api = axios.create({
   baseURL: API_BASE,
+  timeout: 12000,
 });
 
 api.interceptors.request.use((config) => {
@@ -19,10 +20,10 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error?.response?.status;
-    if (status === 401 || status === 403) {
+    if (status === 401) {
       localStorage.removeItem("master_admin_token");
       const path = window.location.pathname;
-      if (!path.startsWith("/master-admin/login")) {
+      if (!path.startsWith("/master-admin/login") && !path.startsWith("/master-admin/forgot-password") && !path.startsWith("/master-admin/verify-otp") && !path.startsWith("/master-admin/reset-password")) {
         window.location.href = "/master-admin/login?reason=session-expired";
       }
     }

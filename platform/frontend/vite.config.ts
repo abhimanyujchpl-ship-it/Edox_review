@@ -1,11 +1,22 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     // Ensure linked module source under ../../modules uses the app's dependency copies.
+    alias: {
+      react: path.resolve(__dirname, "node_modules/react"),
+      "react-dom": path.resolve(__dirname, "node_modules/react-dom"),
+      "react-router-dom": path.resolve(__dirname, "node_modules/react-router-dom"),
+      "lucide-react": path.resolve(__dirname, "node_modules/lucide-react"),
+      xlsx: path.resolve(__dirname, "node_modules/xlsx"),
+    },
     dedupe: ["react", "react-dom", "react-router-dom", "lucide-react", "xlsx"],
   },
   optimizeDeps: {
@@ -21,7 +32,7 @@ export default defineConfig({
     port: 5013,
     strictPort: true,
     fs: {
-      allow: ["..", "../../modules/Compliance_TDS", "../../module/compliance_26AS", "../../modules/tracker"]
+      allow: ["..", "../../modules/Compliance_TDS", "../../modules/compliance_tds", "../../module/compliance_26AS", "../../modules/tracker"]
     },
     proxy: {
       "/api": {

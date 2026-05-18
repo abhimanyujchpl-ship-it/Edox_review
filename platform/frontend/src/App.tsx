@@ -6,25 +6,38 @@ import { ToastProvider } from "./contexts/ToastContext";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import LoginPage from "./pages/LoginPage";
 import NotFoundPage from "./pages/NotFoundPage";
+import NoLicenseAccessPage from "./pages/NoLicenseAccessPage";
+import AccessDeniedPage from "./pages/AccessDeniedPage";
 import SignupPage from "./pages/SignupPage";
+import AdminModuleLayout from "./pages/module/AdminModuleLayout";
 import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
 import ModuleHomePage from "./pages/module/ModuleHomePage";
 import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
 import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
+import AdminFinancialYearsPage from "./modules/admin/pages/AdminFinancialYearsPage";
+import AdminLicenseAccessPage from "./modules/admin/pages/AdminLicenseAccessPage";
 import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import DeducteesPage from "./modules/compliance/pages/DeducteesPage";
-import MasterDataPage from "./modules/compliance/pages/MasterDataPage";
-import TdsAccountingPage from "./modules/compliance/pages/TdsAccountingPage";
-import TdsAdminPage from "./modules/compliance/pages/TdsAdminPage";
-import TdsBooksPage from "./modules/compliance/pages/TdsBooksPage";
-import TdsChallanPage from "./modules/compliance/pages/TdsChallanPage";
-import TdsComputePage from "./modules/compliance/pages/TdsComputePage";
-import TdsDashboardPage from "./modules/compliance/pages/TdsDashboardPage";
-import TdsRecoPage from "./modules/compliance/pages/TdsRecoPage";
-import TdsResultsPage from "./modules/compliance/pages/TdsResultsPage";
-import TdsRulesPage from "./modules/compliance/pages/TdsRulesPage";
-import TdsTracesPage from "./modules/compliance/pages/TdsTracesPage";
+import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
+import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
+import GstPortalModuleLayout from "./modules/gst-portal/layout/GstPortalModuleLayout";
+import GstPortalCompaniesBranchesPage from "./modules/gst-portal/pages/GstPortalCompaniesBranchesPage";
+import GstPortalFinancialYearsPage from "./modules/gst-portal/pages/GstPortalFinancialYearsPage";
+import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPage";
+import {
+  GstBooksPurchasesPage,
+  GstBooksSalesPage,
+  GstEinvoicePage,
+  GstGstr1Page,
+  GstGstr2bPage,
+  GstLedgersPage,
+  GstReconciliationPage,
+  GstReportsPage,
+  GstSettingsPage,
+  GstTab26asPage,
+  GstTaggingPage,
+  GstUploadsPage,
+} from "./modules/gst-portal/pages/GstPages";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -66,14 +79,36 @@ import MasterAdminUsersPage from "./pages/master-admin/MasterAdminUsersPage";
 import ExternalConnectorsModuleLayout from "./modules/external-connectors/layout/ExternalConnectorsModuleLayout";
 import GstPortalPage from "./modules/external-connectors/pages/GstPortalPage";
 import TracesPage from "./modules/external-connectors/pages/TracesPage";
+import TrackerDashboardPage from "./modules/tracker/TrackerDashboardPage";
+import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
+import TrackerInsurancePage from "./modules/tracker/TrackerInsurancePage";
+import TrackerInvestmentsPage from "./modules/tracker/TrackerInvestmentsPage";
+import TrackerLoansPage from "./modules/tracker/TrackerLoansPage";
+import TrackerPrepaidExpensesPage from "./modules/tracker/TrackerPrepaidExpensesPage";
+import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
+import TrackerRentPage from "./modules/tracker/TrackerRentPage";
+import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
+import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
+import { hasPermission } from "./lib/permissions";
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedRoute({ children, allowWithoutLicense = false }: { children: React.ReactNode; allowWithoutLicense?: boolean }) {
   const { user, loading } = useAuth();
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  if (!allowWithoutLicense && user.has_license_access === false) {
+    return <Navigate to="/no-license" replace />;
+  }
+  return <>{children}</>;
+}
+
+function PermissionRoute({ children, permission }: { children: React.ReactNode; permission: string }) {
+  const { user } = useAuth();
+  if (!hasPermission(user, permission)) {
+    return <AccessDeniedPage />;
   }
   return <>{children}</>;
 }
@@ -168,7 +203,9 @@ function AppRoutes() {
         path="/module/admin"
         element={
           <ProtectedRoute>
-            <AdminModuleLayout />
+            <PermissionRoute permission="admin.open">
+              <AdminModuleLayout />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
@@ -181,7 +218,9 @@ function AppRoutes() {
         path="/module/external-connectors"
         element={
           <ProtectedRoute>
-            <ExternalConnectorsModuleLayout />
+            <PermissionRoute permission="external_connectors.open">
+              <ExternalConnectorsModuleLayout />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
@@ -198,7 +237,9 @@ function AppRoutes() {
         path="/module/connectors"
         element={
           <ProtectedRoute>
-            <ConnectorsModuleLayout />
+            <PermissionRoute permission="connectors.open">
+              <ConnectorsModuleLayout />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
@@ -220,30 +261,75 @@ function AppRoutes() {
         path="/module/compliance"
         element={
           <ProtectedRoute>
-            <ComplianceModuleLayout />
+            <PermissionRoute permission="compliance.open">
+              <ComplianceModuleLayout />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="masters/overview" replace />} />
-        <Route path="masters/overview" element={<MasterDataPage />} />
-        <Route path="masters/deductees" element={<DeducteesPage />} />
-        <Route path="tds/dashboard" element={<TdsDashboardPage />} />
-        <Route path="tds/reco" element={<TdsRecoPage />} />
-        <Route path="tds/results" element={<TdsResultsPage />} />
-        <Route path="tds/rules" element={<TdsRulesPage />} />
-        <Route path="tds/compute" element={<TdsComputePage />} />
-        <Route path="tds/traces" element={<TdsTracesPage />} />
-        <Route path="tds/challan" element={<TdsChallanPage />} />
-        <Route path="tds/books" element={<TdsBooksPage />} />
-        <Route path="tds/accounting" element={<TdsAccountingPage />} />
-        <Route path="tds/admin" element={<TdsAdminPage />} />
+        <Route index element={<Navigate to="tds/landing" replace />} />
+        <Route path="tds/:page" element={<TdsModulePage />} />
+        <Route path="26as/:page" element={<TaxLens26ASBridgePage />} />
+      </Route>
+
+      <Route
+        path="/module/gst-portal"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="gst_portal.open">
+              <GstPortalModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="workspace/companies-branches" replace />} />
+        <Route path="workspace/companies-branches" element={<GstPortalCompaniesBranchesPage />} />
+        <Route path="workspace/financial-years" element={<GstPortalFinancialYearsPage />} />
+        <Route path="gstr1" element={<GstGstr1Page />} />
+        <Route path="gstr2b" element={<GstGstr2bPage />} />
+        <Route path="gstr3b" element={<GstPortalReturnsPage />} />
+        <Route path="einvoice" element={<GstEinvoicePage />} />
+        <Route path="books/sales" element={<GstBooksSalesPage />} />
+        <Route path="books/purchases" element={<GstBooksPurchasesPage />} />
+        <Route path="reconciliation" element={<GstReconciliationPage />} />
+        <Route path="reports" element={<GstReportsPage />} />
+        <Route path="tagging" element={<GstTaggingPage />} />
+        <Route path="uploads" element={<GstUploadsPage />} />
+        <Route path="ledgers" element={<GstLedgersPage />} />
+        <Route path="settings" element={<GstSettingsPage />} />
+        <Route path="26as" element={<GstTab26asPage />} />
+      </Route>
+
+      <Route
+        path="/module/tracker"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="tracker.open">
+              <TrackerModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="masters/dashboard" replace />} />
+        <Route path="masters/dashboard" element={<TrackerDashboardPage />} />
+        <Route path="masters/dashboard/overview" element={<TrackerDashboardPage />} />
+        <Route path="masters/rent/*" element={<TrackerRentPage />} />
+        <Route path="masters/insurance/*" element={<TrackerInsurancePage />} />
+        <Route path="masters/prepaid-expenses/*" element={<TrackerPrepaidExpensesPage />} />
+        <Route path="masters/loans/*" element={<TrackerLoansPage />} />
+        <Route path="masters/investments/*" element={<TrackerInvestmentsPage />} />
+        <Route path="masters/deposits/*" element={<TrackerDepositsPage />} />
+        <Route path="masters/share-capital/*" element={<TrackerShareCapitalPage />} />
+        <Route path="masters/provisions/*" element={<TrackerProvisionsPage />} />
       </Route>
 
       <Route
         path="/module/finance-reporting"
         element={
           <ProtectedRoute>
-            <FinanceReportingModuleLayout />
+            <PermissionRoute permission="finance_reporting.open">
+              <FinanceReportingModuleLayout />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
@@ -317,7 +403,9 @@ function AppRoutes() {
         path="/module/books-closure"
         element={
           <ProtectedRoute>
-            <PlaceholderModuleLayout moduleLabel="Books Closure" moduleTo="/module/books-closure" appIcon={closureIcon} />
+            <PermissionRoute permission="books_closure.open">
+              <PlaceholderModuleLayout moduleLabel="Books Closure" moduleTo="/module/books-closure" appIcon={closureIcon} />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >
@@ -328,7 +416,9 @@ function AppRoutes() {
         path="/module/books"
         element={
           <ProtectedRoute>
-            <PlaceholderModuleLayout moduleLabel="Books" moduleTo="/module/books" appIcon={booksIcon} />
+            <PermissionRoute permission="books.open">
+              <PlaceholderModuleLayout moduleLabel="Books" moduleTo="/module/books" appIcon={booksIcon} />
+            </PermissionRoute>
           </ProtectedRoute>
         }
       >

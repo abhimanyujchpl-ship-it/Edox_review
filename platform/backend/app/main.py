@@ -11,8 +11,9 @@ from app.api.router import api_router
 from app.connectors.security import connector_secret_is_configured
 from app.core.auth_utils import hash_password
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import SessionLocal, engine
 from app.core.limiter import limiter
+from app.core.permissions import build_default_permissions
 from app.models import (  # noqa: F401
     adjustment,
     audit,
@@ -24,6 +25,7 @@ from app.models import (  # noqa: F401
     mapping,
     masters,
     raw_xml,
+    permissions,
     stock_cache,
     sync,
     system_setting,
@@ -33,6 +35,7 @@ from app.models import (  # noqa: F401
     voucher,
 )
 from app.models.user import GlobalUser, ROLE_ADMIN, ROLE_MASTER_ADMIN
+from app.models.permissions import Permission, Role, RolePermission, UserPermission, UserRole
 
 settings = get_settings()
 
@@ -40,9 +43,6 @@ logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
-
-# Create tables for extraction + extracted data.
-Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="Tally Data Extractor",
@@ -77,6 +77,18 @@ async def root() -> dict:
 @app.get("/health")
 async def health_check() -> dict:
     return {"status": "healthy"}
+
+
+@app.on_event("startup")
+def log_database_connectivity() -> None:
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        logging.getLogger(__name__).info("Database connectivity check passed.")
+    except Exception as exc:
+        logging.getLogger(__name__).error("Database connectivity check failed on startup: %s", exc)
+    finally:
+        db.close()
 
 
 @app.on_event("startup")
@@ -128,6 +140,66 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_user_id ON user_sessions (user_id)",
         "CREATE INDEX IF NOT EXISTS ix_user_sessions_expires_at ON user_sessions (expires_at)",
+        """
+        CREATE TABLE IF NOT EXISTS permissions (
+            id SERIAL PRIMARY KEY,
+            code VARCHAR(120) NOT NULL UNIQUE,
+            module VARCHAR(80) NOT NULL,
+            action VARCHAR(80) NOT NULL,
+            description VARCHAR(255),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_permissions_code ON permissions (code)",
+        "CREATE INDEX IF NOT EXISTS ix_permissions_module ON permissions (module)",
+        "CREATE INDEX IF NOT EXISTS ix_permissions_action ON permissions (action)",
+        """
+        CREATE TABLE IF NOT EXISTS roles (
+            id SERIAL PRIMARY KEY,
+            code VARCHAR(80) NOT NULL UNIQUE,
+            name VARCHAR(120) NOT NULL,
+            description VARCHAR(255),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_roles_code ON roles (code)",
+        """
+        CREATE TABLE IF NOT EXISTS user_roles (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_roles_user_role UNIQUE (user_id, role_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_user_roles_user_id ON user_roles (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_user_roles_role_id ON user_roles (role_id)",
+        """
+        CREATE TABLE IF NOT EXISTS role_permissions (
+            id SERIAL PRIMARY KEY,
+            role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+            permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_role_permissions_role_permission UNIQUE (role_id, permission_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_role_permissions_role_id ON role_permissions (role_id)",
+        "CREATE INDEX IF NOT EXISTS ix_role_permissions_permission_id ON role_permissions (permission_id)",
+        """
+        CREATE TABLE IF NOT EXISTS user_permissions (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_permissions_user_permission UNIQUE (user_id, permission_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_user_permissions_user_id ON user_permissions (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_user_permissions_permission_id ON user_permissions (permission_id)",
         """
         CREATE TABLE IF NOT EXISTS sync_offline_sources (
             id SERIAL PRIMARY KEY,
@@ -477,11 +549,14 @@ def seed_master_admin_user() -> None:
     db = SessionLocal()
     try:
         existing = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+        if not existing:
+            existing = db.query(GlobalUser).filter(func.lower(GlobalUser.username) == username.lower()).first()
         if existing:
-            if (existing.role or "").strip().upper() != ROLE_MASTER_ADMIN:
-                existing.role = ROLE_MASTER_ADMIN
-                db.add(existing)
-                db.commit()
+            existing.role = ROLE_MASTER_ADMIN
+            existing.is_active = True
+            existing.password_hash = hash_password(password)
+            db.add(existing)
+            db.commit()
             return
 
         db.add(
@@ -499,6 +574,115 @@ def seed_master_admin_user() -> None:
     except Exception as exc:
         db.rollback()
         logging.getLogger(__name__).warning("Master admin seeding skipped: %s", exc)
+    finally:
+        db.close()
+
+
+@app.on_event("startup")
+def seed_permissions_and_roles() -> None:
+    db = SessionLocal()
+    try:
+        role_specs = {
+            "MASTER_ADMIN": ("Master Admin", "Full platform permissions"),
+            "ADMIN": ("Admin", "Operational access to configured modules"),
+            "USER": ("User", "Basic user access"),
+        }
+        roles_by_code: dict[str, Role] = {}
+        for code, (name, description) in role_specs.items():
+            row = db.query(Role).filter(Role.code == code).first()
+            if not row:
+                row = Role(code=code, name=name, description=description, is_active=True)
+                db.add(row)
+                db.flush()
+            roles_by_code[code] = row
+
+        permissions_by_code: dict[str, Permission] = {}
+        for code, module, action in build_default_permissions():
+            row = db.query(Permission).filter(Permission.code == code).first()
+            if not row:
+                row = Permission(
+                    code=code,
+                    module=module,
+                    action=action,
+                    description=f"{module.replace('_', ' ').title()} - {action.replace('_', ' ').title()}",
+                    is_active=True,
+                )
+                db.add(row)
+                db.flush()
+            permissions_by_code[code] = row
+
+        for user in db.query(GlobalUser).all():
+            role_code = (user.role or "USER").strip().upper()
+            mapped_role = roles_by_code.get(role_code) or roles_by_code["USER"]
+            exists = db.query(UserRole.id).filter(UserRole.user_id == user.id, UserRole.role_id == mapped_role.id).first()
+            if not exists:
+                db.add(UserRole(user_id=user.id, role_id=mapped_role.id))
+
+            if role_code == "MASTER_ADMIN":
+                for permission in permissions_by_code.values():
+                    has_direct = (
+                        db.query(UserPermission.id)
+                        .filter(UserPermission.user_id == user.id, UserPermission.permission_id == permission.id)
+                        .first()
+                    )
+                    if not has_direct:
+                        db.add(UserPermission(user_id=user.id, permission_id=permission.id))
+
+        admin_defaults = [
+            "admin.view",
+            "admin.open",
+            "connectors.view",
+            "connectors.open",
+            "external_connectors.view",
+            "external_connectors.open",
+            "compliance.view",
+            "compliance.open",
+            "gst_portal.view",
+            "gst_portal.open",
+            "finance_reporting.view",
+            "finance_reporting.open",
+            "books_closure.view",
+            "books_closure.open",
+            "tracker.view",
+            "tracker.open",
+            "books.view",
+            "books.open",
+        ]
+        # User access must be explicitly assigned by Master Admin via direct user_permissions.
+        user_defaults: list[str] = []
+
+        for code in admin_defaults:
+            permission = permissions_by_code.get(code)
+            if not permission:
+                continue
+            link = (
+                db.query(RolePermission.id)
+                .filter(RolePermission.role_id == roles_by_code["ADMIN"].id, RolePermission.permission_id == permission.id)
+                .first()
+            )
+            if not link:
+                db.add(RolePermission(role_id=roles_by_code["ADMIN"].id, permission_id=permission.id))
+
+        db.query(RolePermission).filter(
+            RolePermission.role_id == roles_by_code["USER"].id
+        ).delete(synchronize_session=False)
+
+        for code in user_defaults:
+            permission = permissions_by_code.get(code)
+            if not permission:
+                continue
+            link = (
+                db.query(RolePermission.id)
+                .filter(RolePermission.role_id == roles_by_code["USER"].id, RolePermission.permission_id == permission.id)
+                .first()
+            )
+            if not link:
+                db.add(RolePermission(role_id=roles_by_code["USER"].id, permission_id=permission.id))
+
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logging.getLogger(__name__).warning("Permission seed skipped: %s", exc)
     finally:
         db.close()
 
@@ -538,13 +722,16 @@ def cleanup_orphaned_sync_runs() -> None:
 
 @app.get("/api/health")
 def health() -> dict:
+    db = None
     try:
         db = SessionLocal()
         db.execute(text("SELECT 1"))
-        db.close()
         db_status = "connected"
     except Exception:
         db_status = "disconnected"
+    finally:
+        if db is not None:
+            db.close()
     return {
         "status": "ok",
         "version": "1.0.0",

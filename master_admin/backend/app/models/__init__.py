@@ -1,4 +1,4 @@
-from app.models.master_admin import License, LicenseActivityLog, MasterAdminOtp, MasterAdminSession, WorkspaceUserLink
+from app.models.master_admin import License, LicenseActivityLog, MasterAdminOtp, MasterAdminSession, UserAllowedFeature, WorkspaceUserLink
 from app.models.tenancy import WorkspaceLicense
 from app.models.user import GlobalUser
 
@@ -10,4 +10,5 @@ __all__ = [
     "License",
     "LicenseActivityLog",
     "WorkspaceUserLink",
+    "UserAllowedFeature",
 ]

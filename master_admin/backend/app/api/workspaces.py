@@ -1,9 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import AdminIdentity, require_admin
 from app.core.database import get_db
+from app.core.features import normalize_feature_keys
 from app.models.master_admin import License, WorkspaceUserLink
 from app.models.tenancy import WorkspaceLicense
 from app.models.user import GlobalUser
@@ -12,43 +17,87 @@ from app.schemas.domain import WorkspaceCreate, WorkspaceUpdate, WorkspaceUserAs
 router = APIRouter(prefix="/master-admin/workspaces", tags=["Master Admin Workspaces"])
 
 
+def _workspace_license_summary(db: Session, workspace_id: int) -> dict | None:
+    row = (
+        db.query(License)
+        .filter(License.workspace_id == workspace_id)
+        .order_by(License.id.desc())
+        .first()
+    )
+    if not row:
+        return None
+    return {
+        "id": row.id,
+        "license_key": row.license_key,
+        "status": row.status,
+        "is_active": row.is_active,
+        "max_collaborators": row.max_collaborators,
+        "expires_at": row.expires_at,
+        "allowed_features": normalize_feature_keys(row.allowed_features),
+    }
+
+
 @router.get("")
-def list_workspaces(q: str | None = None, db: Session = Depends(get_db), _: AdminIdentity = Depends(require_admin)):
-    rows = db.query(WorkspaceLicense).order_by(WorkspaceLicense.id.desc()).all()
+def list_workspaces(
+    q: str | None = Query(default=None),
+    status_value: str | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+    _: AdminIdentity = Depends(require_admin),
+):
+    query = db.query(WorkspaceLicense)
+    if status_value:
+        normalized = status_value.strip().lower()
+        if normalized in {"active", "enabled"}:
+            query = query.filter(WorkspaceLicense.is_active.is_(True))
+        elif normalized in {"inactive", "disabled"}:
+            query = query.filter(WorkspaceLicense.is_active.is_(False))
+        else:
+            raise HTTPException(status_code=400, detail="Invalid workspace status filter")
+
+    rows = query.order_by(WorkspaceLicense.id.desc()).all()
     if q:
-        qq = q.lower()
-        rows = [r for r in rows if qq in r.license_name.lower()]
-    output = []
-    for w in rows:
-        members = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == w.id).count()
+        qq = q.strip().lower()
+        rows = [row for row in rows if qq in row.license_name.lower() or qq in (row.owner_username or "").lower()]
+
+    output: list[dict] = []
+    for row in rows:
+        members = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == row.id).count()
+        linked = _workspace_license_summary(db, row.id)
         output.append(
             {
-                "id": w.id,
-                "workspace_name": w.license_name,
-                "owner_username": w.owner_username,
-                "is_active": w.is_active,
+                "id": row.id,
+                "workspace_name": row.license_name,
+                "owner_username": row.owner_username,
+                "is_active": row.is_active,
                 "member_count": members,
+                "linked_license_id": linked["id"] if linked else None,
+                "linked_license_key": linked["license_key"] if linked else None,
+                "linked_license_status": linked["status"] if linked else None,
+                "collaborator_limit": linked["max_collaborators"] if linked else None,
             }
         )
     return output
 
 
-@router.post("")
+@router.post("", status_code=status.HTTP_201_CREATED)
 def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db), _: AdminIdentity = Depends(require_admin)):
-    existing = db.query(WorkspaceLicense).filter(func.lower(WorkspaceLicense.license_name) == payload.workspace_name.lower()).first()
+    normalized_name = payload.workspace_name.strip()
+    existing = db.query(WorkspaceLicense).filter(func.lower(WorkspaceLicense.license_name) == normalized_name.lower()).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Workspace already exists")
+        raise HTTPException(status_code=409, detail="Workspace already exists")
+
     owner_username = None
     if payload.owner_user_id:
         owner = db.query(GlobalUser).filter(GlobalUser.id == payload.owner_user_id).first()
         if not owner:
             raise HTTPException(status_code=404, detail="Owner user not found")
         owner_username = owner.username
-    row = WorkspaceLicense(license_name=payload.workspace_name, owner_username=owner_username, is_active=payload.is_active)
+
+    row = WorkspaceLicense(license_name=normalized_name, owner_username=owner_username, is_active=payload.is_active)
     db.add(row)
     db.commit()
     db.refresh(row)
-    return {"id": row.id}
+    return {"id": row.id, "workspace_name": row.license_name}
 
 
 @router.get("/{workspace_id}")
@@ -56,15 +105,47 @@ def get_workspace(workspace_id: int, db: Session = Depends(get_db), _: AdminIden
     row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == workspace_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Workspace not found")
+
     links = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == workspace_id).all()
-    licenses = db.query(License).filter(License.workspace_id == workspace_id).all()
+    users = []
+    for link in links:
+        user = db.query(GlobalUser).filter(GlobalUser.id == link.user_id).first()
+        if user:
+            users.append(
+                {
+                    "user_id": user.id,
+                    "username": user.username,
+                    "full_name": user.full_name,
+                    "email": user.email,
+                    "is_active": user.is_active,
+                    "role": link.role,
+                }
+            )
+
+    licenses = db.query(License).filter(License.workspace_id == workspace_id).order_by(License.id.desc()).all()
+    license_rows = [
+        {
+            "id": lic.id,
+            "license_key": lic.license_key,
+            "status": lic.status,
+            "is_active": lic.is_active,
+            "max_collaborators": lic.max_collaborators,
+            "expires_at": lic.expires_at,
+            "allowed_features": normalize_feature_keys(lic.allowed_features),
+        }
+        for lic in licenses
+    ]
+
+    linked_license = license_rows[0] if license_rows else None
     return {
         "id": row.id,
         "workspace_name": row.license_name,
         "owner_username": row.owner_username,
         "is_active": row.is_active,
-        "users": [{"user_id": l.user_id, "role": l.role} for l in links],
-        "licenses": [{"id": lic.id, "status": lic.status, "max_collaborators": lic.max_collaborators} for lic in licenses],
+        "users": users,
+        "licenses": license_rows,
+        "linked_license": linked_license,
+        "collaborator_limit": linked_license["max_collaborators"] if linked_license else None,
     }
 
 
@@ -73,19 +154,33 @@ def update_workspace(workspace_id: int, payload: WorkspaceUpdate, db: Session = 
     row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == workspace_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Workspace not found")
+
     data = payload.model_dump(exclude_unset=True)
-    if "workspace_name" in data:
-        row.license_name = data["workspace_name"]
-    if "is_active" in data:
+    if "workspace_name" in data and data["workspace_name"] is not None:
+        normalized_name = data["workspace_name"].strip()
+        duplicate = (
+            db.query(WorkspaceLicense)
+            .filter(func.lower(WorkspaceLicense.license_name) == normalized_name.lower())
+            .filter(WorkspaceLicense.id != workspace_id)
+            .first()
+        )
+        if duplicate:
+            raise HTTPException(status_code=409, detail="Workspace name already exists")
+        row.license_name = normalized_name
+
+    if "is_active" in data and data["is_active"] is not None:
         row.is_active = data["is_active"]
-    if data.get("owner_user_id"):
+
+    if "owner_user_id" in data and data["owner_user_id"] is not None:
         owner = db.query(GlobalUser).filter(GlobalUser.id == data["owner_user_id"]).first()
         if not owner:
             raise HTTPException(status_code=404, detail="Owner user not found")
         row.owner_username = owner.username
+
     db.add(row)
     db.commit()
-    return {"message": "Workspace updated"}
+    db.refresh(row)
+    return {"id": row.id, "workspace_name": row.license_name, "is_active": row.is_active}
 
 
 @router.delete("/{workspace_id}")
@@ -96,7 +191,7 @@ def delete_workspace(workspace_id: int, db: Session = Depends(get_db), _: AdminI
     row.is_active = False
     db.add(row)
     db.commit()
-    return {"message": "Workspace disabled"}
+    return {"message": "Workspace disabled successfully"}
 
 
 @router.post("/{workspace_id}/users")
@@ -104,31 +199,52 @@ def add_workspace_user(workspace_id: int, payload: WorkspaceUserAssign, db: Sess
     workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == workspace_id).first()
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
+
     user = db.query(GlobalUser).filter(GlobalUser.id == payload.user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    license_row = db.query(License).filter(License.workspace_id == workspace_id).filter(License.is_active.is_(True)).order_by(License.id.desc()).first()
-    if license_row:
+    latest_active_license = (
+        db.query(License)
+        .filter(License.workspace_id == workspace_id)
+        .filter(License.is_active.is_(True))
+        .filter(License.status == "active")
+        .filter(License.expires_at > datetime.now(timezone.utc))
+        .order_by(License.id.desc())
+        .first()
+    )
+
+    existing_link = (
+        db.query(WorkspaceUserLink)
+        .filter(WorkspaceUserLink.workspace_id == workspace_id)
+        .filter(WorkspaceUserLink.user_id == payload.user_id)
+        .first()
+    )
+
+    if latest_active_license and not existing_link:
         current_members = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == workspace_id).count()
-        if current_members >= license_row.max_collaborators:
+        if current_members >= latest_active_license.max_collaborators:
             raise HTTPException(status_code=400, detail="Workspace collaborator limit reached")
 
-    existing = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == workspace_id).filter(WorkspaceUserLink.user_id == payload.user_id).first()
-    if existing:
-        existing.role = payload.role
-        db.add(existing)
+    if existing_link:
+        existing_link.role = payload.role
+        db.add(existing_link)
     else:
         db.add(WorkspaceUserLink(workspace_id=workspace_id, user_id=payload.user_id, role=payload.role))
     db.commit()
-    return {"message": "User assigned to workspace"}
+    return {"message": "User assigned to workspace successfully"}
 
 
 @router.delete("/{workspace_id}/users/{user_id}")
 def remove_workspace_user(workspace_id: int, user_id: int, db: Session = Depends(get_db), _: AdminIdentity = Depends(require_admin)):
-    link = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == workspace_id).filter(WorkspaceUserLink.user_id == user_id).first()
+    link = (
+        db.query(WorkspaceUserLink)
+        .filter(WorkspaceUserLink.workspace_id == workspace_id)
+        .filter(WorkspaceUserLink.user_id == user_id)
+        .first()
+    )
     if not link:
         raise HTTPException(status_code=404, detail="Workspace user link not found")
     db.delete(link)
     db.commit()
-    return {"message": "User removed from workspace"}
+    return {"message": "User removed from workspace successfully"}

@@ -14,8 +14,8 @@ from app.core.auth_utils import (
     verify_password,
 )
 from app.core.database import get_db
-from app.core.limiter import limiter
 from app.core.license_access import list_user_workspaces, resolve_requested_workspace_id
+from app.core.permissions import get_user_permissions
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.user import GlobalUser, ROLE_MASTER_ADMIN, ROLE_USER, UserSession
 from app.schemas.auth import (
@@ -58,6 +58,8 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
     ]
 
     base = AuthUserOut.model_validate(user)
+    permission_codes = sorted(get_user_permissions(db, user.id))
+    modules = sorted({code.split(".", 1)[0] for code in permission_codes if "." in code})
     return base.model_copy(
         update={
             "has_license_access": bool(workspaces),
@@ -65,6 +67,8 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
             "primary_license_name": workspaces[0].license_name if workspaces else None,
             "active_license_id": active_license_id,
             "accessible_licenses": accessible_licenses,
+            "permissions": permission_codes,
+            "modules": modules,
         }
     )
 
@@ -129,7 +133,6 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
 
 
 @router.post("/master-admin/login", response_model=LoginResponse)
-@limiter.limit("5/minute")
 def master_admin_login(
     request: Request,
     payload: MasterAdminLoginRequest,

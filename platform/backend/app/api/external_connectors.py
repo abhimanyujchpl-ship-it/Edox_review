@@ -16,7 +16,7 @@ def list_external_connectors(
     _: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    _get_or_create_traces_connector(db)
+    get_or_create_traces_connector(db)
     items = db.query(ExternalConnector).order_by(ExternalConnector.name.asc()).all()
     return [ExternalConnectorOut(id=i.id, name=i.name, slug=i.slug, status=i.status) for i in items]
 
