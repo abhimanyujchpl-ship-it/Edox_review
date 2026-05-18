@@ -1,0 +1,142 @@
+;; =====================================================================
+;; COA EXPORT EXCEL
+;; Ledger Name | Hierarchy | PAN | GSTIN | TAN
+;; =====================================================================
+
+[Collection: JNBCOACollection]
+    Type    : Ledger
+    Fetch   : Name, Parent, IncomeTaxNumber, GSTRegistrationNumber, TaxDeductionAccountNumber, PartyGSTIN
+
+;; =====================================================================
+;; REPORT
+;; =====================================================================
+
+[Report: JNBCOAExcel]
+    Form    : JNBCOAExcelForm
+    Title   : "COA Export Excel"
+
+[Form: JNBCOAExcelForm]
+    Width   : 100% Screen
+    Height  : 100% Screen
+    Parts   : JNBCOAExcelPart
+
+[Part: JNBCOAExcelPart]
+    Lines   : JNBCompanyName, JNBCOATitle, JNBCOALine
+    Repeat  : JNBCOALine : JNBCOACollection
+    Scroll  : Vertical
+
+;; =====================================================================
+;; COMPANY NAME
+;; =====================================================================
+
+[Line: JNBCompanyName]
+    Fields  : FCompanyName
+    Local   : Field : Default : Style : Large Bold
+
+[Field: FCompanyName]
+    Use     : Name Field
+    Set As  : "Company Name : " + $Name:Company:##SVCurrentCompany
+    Width   : 170
+
+;; =====================================================================
+;; HEADER
+;; =====================================================================
+
+[Line: JNBCOATitle]
+    Fields  : HLedger, HHierarchy, HPAN, HGSTIN, HTAN
+    Local   : Field : Default : Style : Large Bold
+
+[Field: HLedger]
+    Use     : Name Field
+    Set As  : "Ledger Name"
+    Width   : 35
+
+[Field: HHierarchy]
+    Use     : Name Field
+    Set As  : "Hierarchy"
+    Width   : 70
+
+[Field: HPAN]
+    Use     : Name Field
+    Set As  : "PAN"
+    Width   : 20
+
+[Field: HGSTIN]
+    Use     : Name Field
+    Set As  : "GSTIN"
+    Width   : 25
+
+[Field: HTAN]
+    Use     : Name Field
+    Set As  : "TAN"
+    Width   : 20
+
+;; =====================================================================
+;; DATA
+;; =====================================================================
+
+[Line: JNBCOALine]
+    Fields  : FLedger, FHierarchy, FPAN, FGSTIN, FTAN
+
+[Field: FLedger]
+    Use     : Name Field
+    Set As  : $Name
+    Width   : 35
+
+[Field: FHierarchy]
+    Use     : Name Field
+    Set As  : $$COAHierarchy:$Parent
+    Width   : 70
+
+[Field: FPAN]
+    Use     : Name Field
+    Set As  : $IncomeTaxNumber
+    Width   : 20
+
+[Field: FGSTIN]
+    Use     : Name Field
+    Set As  : If $$IsEmpty:$GSTRegistrationNumber Then $PartyGSTIN Else $GSTRegistrationNumber
+    Width   : 25
+
+[Field: FTAN]
+    Use     : Name Field
+    Set As  : $TaxDeductionAccountNumber
+    Width   : 20
+
+;; =====================================================================
+;; HIERARCHY FUNCTION
+;; =====================================================================
+
+[Function: COAHierarchy]
+
+    Parameter : pGroup : String
+
+    Variable  : vGroup  : String
+    Variable  : vParent : String
+    Variable  : vResult : String
+
+    10  : SET : vGroup  : ##pGroup
+    20  : SET : vResult : ##pGroup
+    30  : SET : vParent : $Parent:Group:##vGroup
+
+    40  : WHILE : NOT $$IsEmpty:##vParent
+
+    50  : SET : vResult : ##vResult + " -> " + ##vParent
+
+    60  : IF : ##vParent = "Primary"
+    70  : BREAK
+    80  : END IF
+
+    90  : SET : vGroup  : ##vParent
+    100 : SET : vParent : $Parent:Group:##vGroup
+
+    110 : END WHILE
+
+    120 : RETURN : ##vResult
+
+;; =====================================================================
+;; MENU
+;; =====================================================================
+
+[#Menu: Gateway of Tally]
+    Add : Item : Before : Quit : "COA Export Excel" : Display : JNBCOAExcel

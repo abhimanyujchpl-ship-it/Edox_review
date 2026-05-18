@@ -28,6 +28,19 @@ function toDecimal(value) {
   const num = Number(sanitized);
   return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
 }
+function normalizeFinancialYear(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const text = raw
+    .toUpperCase()
+    .replace(/^F\.?\s*Y\.?\s*:?/, '')
+    .replace(/\s+/g, '');
+  const fullMatch = text.match(/(20\d{2})[-/:](20\d{2})/);
+  if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
+  const shortMatch = text.match(/(20\d{2})[-/:](\d{2})/);
+  if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
+  return raw;
+}
 async function run7z(args) {
   return execFileAsync(PATH_7ZA, args, { windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
 }
@@ -343,8 +356,8 @@ function parse26AS(rawText) {
   const caretHeader = parseCaretHeaderRow(lines);
   const header = {
     pan: caretHeader?.pan || extractHeader(lines, 'PAN'),
-    financial_year: caretHeader?.financial_year || extractHeader(lines, 'FINANCIAL YEAR'),
-    assessment_year: caretHeader?.assessment_year || extractHeader(lines, 'ASSESSMENT YEAR'),
+    financial_year: normalizeFinancialYear(caretHeader?.financial_year || extractHeader(lines, 'FINANCIAL YEAR')),
+    assessment_year: normalizeFinancialYear(caretHeader?.assessment_year || extractHeader(lines, 'ASSESSMENT YEAR')),
     name_of_assessee: caretHeader?.name_of_assessee || extractHeader(lines, 'NAME OF ASSESSEE'),
     file_creation_date: caretHeader?.file_creation_date || normDate(extractHeader(lines, 'FILE CREATION DATE')),
     address: caretHeader?.address || extractAddress(lines)
@@ -396,56 +409,178 @@ function parse26AS(rawText) {
     }
   }
   const normalized = { tds: [], tcs: [], defaults: [] };
+  const numericTokenRe = /^-?\d[\d,]*(\.\d+)?$/;
+  const sectionCodeRe = /^[0-9]{3}[A-Z]{0,2}$/i;
+  const yearTokenRe = /20\d{2}[-/:](?:20\d{2}|\d{2})/;
+  let partIContext = { tan: '', name: '' };
+  let partVIContext = { tan: '', name: '' };
+  const tokenizeRow = (row) => {
+    const raw = String(row.raw_row || '').trim();
+    if (raw.includes('^')) {
+      return raw.split('^').map((value) => String(value || '').trim()).filter((value) => value !== '');
+    }
+    return Object.entries(row)
+      .filter(([key]) => key !== 'raw_row')
+      .map(([, value]) => String(value || '').trim())
+      .filter((value) => value !== '');
+  };
+
   for (const part of parts) {
     for (const table of part.tables) {
       for (const row of table.rows) {
-        const values = Object.values(row).map((value) => String(value || '').trim());
-        if (part.part_name === 'PART-I' && (table.table_name === 'Details' || table.table_name === 'Table 1')) {
-          normalized.tds.push({
-            deductor_name: values.find((value) => /[A-Za-z]/.test(value)) || '',
-            tan: values.find((value) => TAN_RE.test(value.toUpperCase())) || '',
-            section_code: values[1] || '',
-            transaction_date: normDate(values.find((value) => DATE_RE.test(value)) || ''),
-            booking_status: values[3] || '',
-            booking_date: normDate(values.filter((value) => DATE_RE.test(value))[1] || ''),
-            remarks: values[5] || '',
-            amount_paid_or_credited: toDecimal(values[6] || 0),
-            tds_deducted: toDecimal(values[7] || 0),
-            tds_deposited: toDecimal(values[8] || 0),
-            raw_row: row.raw_row || ''
-          });
+        const tokens = tokenizeRow(row);
+        if (!tokens.length) continue;
+        if (part.part_name === 'PART-I' || part.part_name === 'PART-VI') {
+          const context = part.part_name === 'PART-I' ? partIContext : partVIContext;
+          const tanToken = tokens.find((value) => TAN_RE.test(value.toUpperCase())) || '';
+          const sectionCode = tokens.find((value) => sectionCodeRe.test(value)) || '';
+          const firstDateIndex = tokens.findIndex((value) => DATE_RE.test(value));
+          const secondDate = firstDateIndex >= 0
+            ? tokens.slice(firstDateIndex + 1).find((value) => DATE_RE.test(value))
+            : '';
+          const numericTokens = tokens.filter((value) => numericTokenRe.test(String(value || '').replace(/,/g, '')));
+          const firstNumericIndex = tokens.findIndex((value) => numericTokenRe.test(String(value || '').replace(/,/g, '')));
+
+          if (tanToken && !sectionCode && firstDateIndex < 0 && numericTokens.length === 0) {
+            const nameToken = tokens.find((value) => /[A-Za-z]/.test(value) && !TAN_RE.test(value.toUpperCase())) || '';
+            context.tan = tanToken.toUpperCase();
+            if (nameToken) context.name = nameToken;
+            continue;
+          }
+
+          if (!sectionCode && firstDateIndex < 0 && numericTokens.length < 2) continue;
+
+          const textTokens = tokens.filter((value) => /[A-Za-z]/.test(value));
+          const mappedTan = (tanToken || context.tan || '').toUpperCase();
+          const mappedName = context.name
+            || textTokens.find((value) => !TAN_RE.test(value.toUpperCase()) && !sectionCodeRe.test(value) && value.length > 1 && value !== 'F' && value !== 'U')
+            || '';
+          const amount = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex]) : 0;
+          const taxValue = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex + 1] || 0) : 0;
+          const deposited = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex + 2] || 0) : 0;
+          const bookingStatus = firstDateIndex >= 0 ? String(tokens[firstDateIndex + 1] || '') : '';
+          const remarks = firstNumericIndex > 0 ? String(tokens[firstNumericIndex - 1] || '') : '';
+
+          if (part.part_name === 'PART-I') {
+            normalized.tds.push({
+              deductor_name: mappedName,
+              tan: mappedTan,
+              section_code: sectionCode,
+              transaction_date: normDate(tokens[firstDateIndex] || ''),
+              booking_status: bookingStatus,
+              booking_date: normDate(secondDate || ''),
+              remarks,
+              amount_paid_or_credited: amount,
+              tds_deducted: taxValue,
+              tds_deposited: deposited,
+              raw_row: row.raw_row || ''
+            });
+          } else {
+            normalized.tcs.push({
+              collector_name: mappedName,
+              tan: mappedTan,
+              section_code: sectionCode,
+              transaction_date: normDate(tokens[firstDateIndex] || ''),
+              booking_status: bookingStatus,
+              booking_date: normDate(secondDate || ''),
+              remarks,
+              amount_paid_or_debited: amount,
+              tax_collected: taxValue,
+              tcs_deposited: deposited,
+              raw_row: row.raw_row || ''
+            });
+          }
+          continue;
         }
-        if (part.part_name === 'PART-VI' && (table.table_name === 'Details' || table.table_name === 'Table 1')) {
-          normalized.tcs.push({
-            collector_name: values.find((value) => /[A-Za-z]/.test(value)) || '',
-            tan: values.find((value) => TAN_RE.test(value.toUpperCase())) || '',
-            section_code: values[1] || '',
-            transaction_date: normDate(values.find((value) => DATE_RE.test(value)) || ''),
-            booking_status: values[3] || '',
-            booking_date: normDate(values.filter((value) => DATE_RE.test(value))[1] || ''),
-            remarks: values[5] || '',
-            amount_paid_or_debited: toDecimal(values[6] || 0),
-            tax_collected: toDecimal(values[7] || 0),
-            tcs_deposited: toDecimal(values[8] || 0),
-            raw_row: row.raw_row || ''
-          });
-        }
+
         if (part.part_name === 'PART-X') {
+          const numericTokens = tokens.filter((value) => numericTokenRe.test(String(value || '').replace(/,/g, '')));
+          if (!numericTokens.length && !tokens.some((value) => TAN_RE.test(value.toUpperCase()))) continue;
+          const fyToken = tokens.find((value) => yearTokenRe.test(value)) || tokens[1] || header.financial_year || '';
           normalized.defaults.push({
-            financial_year: values[1] || '',
-            tan: values.find((value) => TAN_RE.test(value.toUpperCase())) || '',
-            short_payment: toDecimal(values[2] || 0),
-            short_deduction_or_collection: toDecimal(values[3] || 0),
-            interest_payment_default: toDecimal(values[4] || 0),
-            interest_deduction_collection_default: toDecimal(values[5] || 0),
-            late_filing_fee_234e: toDecimal(values[6] || 0),
-            interest_220_2: toDecimal(values[7] || 0),
-            total_default: toDecimal(values[8] || 0),
+            financial_year: normalizeFinancialYear(fyToken),
+            tan: tokens.find((value) => TAN_RE.test(value.toUpperCase())) || '',
+            short_payment: toDecimal(numericTokens[0] || 0),
+            short_deduction_or_collection: toDecimal(numericTokens[1] || 0),
+            interest_payment_default: toDecimal(numericTokens[2] || 0),
+            interest_deduction_collection_default: toDecimal(numericTokens[3] || 0),
+            late_filing_fee_234e: toDecimal(numericTokens[4] || 0),
+            interest_220_2: toDecimal(numericTokens[5] || 0),
+            total_default: toDecimal(numericTokens[6] || 0),
             raw_row: row.raw_row || ''
           });
         }
       }
     }
+  }
+  const parseMissingTransactionsFromSection = (partName, linesInPart = []) => {
+    const parsedRows = [];
+    const context = { tan: '', name: '' };
+    for (const line of linesInPart) {
+      if (!String(line || '').includes('^') && !String(line || '').includes('|')) continue;
+      const tokens = String(line || '')
+        .split(String(line || '').includes('^') ? '^' : '|')
+        .map((value) => String(value || '').trim())
+        .filter((value) => value !== '');
+      if (!tokens.length) continue;
+      const tanToken = tokens.find((value) => TAN_RE.test(value.toUpperCase())) || '';
+      const sectionCode = tokens.find((value) => sectionCodeRe.test(value)) || '';
+      const firstDateIndex = tokens.findIndex((value) => DATE_RE.test(value));
+      const secondDate = firstDateIndex >= 0
+        ? tokens.slice(firstDateIndex + 1).find((value) => DATE_RE.test(value))
+        : '';
+      const numericTokens = tokens.filter((value) => numericTokenRe.test(String(value || '').replace(/,/g, '')));
+      const firstNumericIndex = tokens.findIndex((value) => numericTokenRe.test(String(value || '').replace(/,/g, '')));
+      if (tanToken && !sectionCode && firstDateIndex < 0 && numericTokens.length === 0) {
+        const nameToken = tokens.find((value) => /[A-Za-z]/.test(value) && !TAN_RE.test(value.toUpperCase())) || '';
+        context.tan = tanToken.toUpperCase();
+        if (nameToken) context.name = nameToken;
+        continue;
+      }
+      if (!sectionCode && firstDateIndex < 0 && numericTokens.length < 2) continue;
+      const mappedTan = (tanToken || context.tan || '').toUpperCase();
+      const amount = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex]) : 0;
+      const taxValue = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex + 1] || 0) : 0;
+      const deposited = firstNumericIndex >= 0 ? toDecimal(tokens[firstNumericIndex + 2] || 0) : 0;
+      const bookingStatus = firstDateIndex >= 0 ? String(tokens[firstDateIndex + 1] || '') : '';
+      const remarks = firstNumericIndex > 0 ? String(tokens[firstNumericIndex - 1] || '') : '';
+      if (partName === 'PART-I') {
+        parsedRows.push({
+          deductor_name: context.name || '',
+          tan: mappedTan,
+          section_code: sectionCode,
+          transaction_date: normDate(tokens[firstDateIndex] || ''),
+          booking_status: bookingStatus,
+          booking_date: normDate(secondDate || ''),
+          remarks,
+          amount_paid_or_credited: amount,
+          tds_deducted: taxValue,
+          tds_deposited: deposited,
+          raw_row: line
+        });
+      } else {
+        parsedRows.push({
+          collector_name: context.name || '',
+          tan: mappedTan,
+          section_code: sectionCode,
+          transaction_date: normDate(tokens[firstDateIndex] || ''),
+          booking_status: bookingStatus,
+          booking_date: normDate(secondDate || ''),
+          remarks,
+          amount_paid_or_debited: amount,
+          tax_collected: taxValue,
+          tcs_deposited: deposited,
+          raw_row: line
+        });
+      }
+    }
+    return parsedRows;
+  };
+  if (!normalized.tds.length && sections['PART-I']?.lines?.length) {
+    normalized.tds = parseMissingTransactionsFromSection('PART-I', sections['PART-I'].lines);
+  }
+  if (!normalized.tcs.length && sections['PART-VI']?.lines?.length) {
+    normalized.tcs = parseMissingTransactionsFromSection('PART-VI', sections['PART-VI'].lines);
   }
   const summary = parts.map((part) => ({
     part_name: part.part_name,
@@ -461,6 +596,22 @@ function duplicateKey(record, batch) {
     batch.pan, batch.financial_year, record.tan, record.section_code, record.transaction_date,
     String(record.amount), String(record.tax_value), record.booking_date
   ].join('|');
+}
+function shouldReparseParsedDocument(parsed) {
+  if (!parsed || typeof parsed !== 'object') return true;
+  const parts = Array.isArray(parsed.parts) ? parsed.parts : [];
+  const normalized = parsed.normalized || {};
+  const partIRecords = Number(parts.find((part) => part.part_name === 'PART-I')?.summary_record_count
+    || parts.find((part) => part.part_name === 'PART-I')?.record_count
+    || parts.find((part) => part.part_name === 'PART-I')?.tables?.reduce?.((count, table) => count + ((table.rows || []).length), 0)
+    || 0);
+  const partVIRecords = Number(parts.find((part) => part.part_name === 'PART-VI')?.summary_record_count
+    || parts.find((part) => part.part_name === 'PART-VI')?.record_count
+    || parts.find((part) => part.part_name === 'PART-VI')?.tables?.reduce?.((count, table) => count + ((table.rows || []).length), 0)
+    || 0);
+  const normalizedTdsCount = Array.isArray(normalized.tds) ? normalized.tds.length : 0;
+  const normalizedTcsCount = Array.isArray(normalized.tcs) ? normalized.tcs.length : 0;
+  return (partIRecords > 0 && normalizedTdsCount === 0) || (partVIRecords > 0 && normalizedTcsCount === 0);
 }
 
 export const form26asZipService = {
@@ -505,9 +656,10 @@ export const form26asZipService = {
       entity_id: payload.entity_id || '',
       entity_name: payload.entity_name || parsed.header.name_of_assessee || '',
       client_id: payload.client_id || '',
+      client_year_id: payload.client_year_id || '',
       pan: payload.pan || parsed.header.pan || '',
-      financial_year: payload.financial_year || parsed.header.financial_year || '',
-      assessment_year: payload.assessment_year || parsed.header.assessment_year || '',
+      financial_year: normalizeFinancialYear(parsed.header.financial_year || payload.financial_year || ''),
+      assessment_year: normalizeFinancialYear(parsed.header.assessment_year || payload.assessment_year || ''),
       uploaded_file_name: file.originalname,
       extracted_file_name: selected,
       upload_status: 'Uploaded',
@@ -522,16 +674,45 @@ export const form26asZipService = {
     });
     db.form26ASImportBatch = db.form26ASImportBatch.filter((x) => x.import_batch_id !== importBatchId);
     db.form26ASImportBatch.push(batch);
-    db.form26ASDocument.push(createEntity({ import_batch_id: importBatchId, source_file_name: file.originalname, extracted_file_name: selected, raw_text: rawText }));
+    db.form26ASDocument.push(createEntity({
+      import_batch_id: importBatchId,
+      source_file_name: file.originalname,
+      extracted_file_name: selected,
+      raw_text: rawText,
+      parsed_json: parsed
+    }));
     pushAudit(actorId, 'FORM26AS_FILE_PARSED', 'Form26ASImportBatch', importBatchId, null, { records: parsed.summary.reduce((count, part) => count + part.record_count, 0) });
     return { import_batch_id: importBatchId, header: parsed.header, candidates, selected_file: selected, parts: parsed.parts, summary: parsed.summary, preview_rows: [...parsed.normalized.tds, ...parsed.normalized.tcs, ...parsed.normalized.defaults] };
   },
-  savePreview({ import_batch_id, duplicate_action }, actorId = 'system') {
+  savePreview({
+    import_batch_id,
+    duplicate_action,
+    entity_id,
+    entity_name,
+    client_id,
+    client_year_id,
+    financial_year,
+    assessment_year
+  }, actorId = 'system') {
     const batch = db.form26ASImportBatch.find((x) => x.import_batch_id === import_batch_id);
     if (!batch) throw new Error('Import batch not found');
+    if (entity_id !== undefined) batch.entity_id = entity_id;
+    if (entity_name !== undefined) batch.entity_name = entity_name;
+    if (client_id !== undefined) batch.client_id = client_id;
+    if (client_year_id !== undefined) batch.client_year_id = client_year_id;
+    if (financial_year !== undefined) batch.financial_year = normalizeFinancialYear(financial_year);
+    if (assessment_year !== undefined) batch.assessment_year = normalizeFinancialYear(assessment_year);
     const docs = db.form26ASDocument.find((x) => x.import_batch_id === import_batch_id);
     if (!docs) throw new Error('Parsed document not found');
-    const parsed = parse26AS(docs.raw_text);
+    let parsed = docs.parsed_json;
+    if (shouldReparseParsedDocument(parsed)) {
+      parsed = parse26AS(docs.raw_text);
+      docs.parsed_json = parsed;
+    }
+    const parsedFinancialYear = normalizeFinancialYear(parsed?.header?.financial_year);
+    const parsedAssessmentYear = normalizeFinancialYear(parsed?.header?.assessment_year);
+    if (parsedFinancialYear) batch.financial_year = parsedFinancialYear;
+    if (parsedAssessmentYear) batch.assessment_year = parsedAssessmentYear;
     db.form26ASPart = db.form26ASPart.filter((part) => part.import_batch_id !== import_batch_id);
     db.form26ASTable = db.form26ASTable.filter((table) => table.import_batch_id !== import_batch_id);
     db.form26ASRow = db.form26ASRow.filter((row) => row.import_batch_id !== import_batch_id);
@@ -568,10 +749,36 @@ export const form26asZipService = {
         });
       }
     }
+    const inScope = (record) =>
+      String(record.pan || '') === String(batch.pan || '')
+      && String(record.financial_year || '') === String(batch.financial_year || '');
     const existingKeys = new Set(
-      [...db.form26ASData, ...db.form26ASTCSData].map((record) => duplicateKey({
-        tan: record.tan, section_code: record.section_code, transaction_date: record.transaction_date, amount: record.amount_paid_or_credited || record.amount_paid_or_debited, tax_value: record.tds_deducted ?? record.tax_collected, booking_date: record.booking_date
-      }, batch))
+      [
+        ...db.form26ASData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: record.section_code,
+          transaction_date: record.transaction_date,
+          amount: record.amount_paid_or_credited || record.amount_paid_or_debited,
+          tax_value: record.tds_deducted ?? record.tax_collected,
+          booking_date: record.booking_date
+        }, batch)),
+        ...db.form26ASTCSData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: record.section_code,
+          transaction_date: record.transaction_date,
+          amount: record.amount_paid_or_credited || record.amount_paid_or_debited,
+          tax_value: record.tds_deducted ?? record.tax_collected,
+          booking_date: record.booking_date
+        }, batch)),
+        ...db.form26ASDefaultData.filter(inScope).map((record) => duplicateKey({
+          tan: record.tan,
+          section_code: '',
+          transaction_date: '',
+          amount: record.short_payment,
+          tax_value: record.short_deduction_or_collection,
+          booking_date: ''
+        }, batch))
+      ]
     );
     const normalizedRows = [
       ...parsed.normalized.tds.map((row) => ({ ...row, part: 'PART-I', amount: row.amount_paid_or_credited, tax_value: row.tds_deducted, booking_date: row.booking_date })),
@@ -580,12 +787,12 @@ export const form26asZipService = {
     ];
     const duplicates = normalizedRows.filter((row) => existingKeys.has(duplicateKey(row, batch)));
     if (duplicates.length && !duplicate_action) {
-      return { duplicate_warning: true, duplicate_count: duplicates.length, options: ['skip', 'replace', 'new_version'] };
+      return { duplicate_warning: true, duplicate_count: duplicates.length, options: ['skip', 'overwrite_all', 'append', 'replace', 'new_version'] };
     }
-    if (duplicate_action === 'replace') {
-      db.form26ASData = db.form26ASData.filter((x) => x.import_batch_id !== import_batch_id);
-      db.form26ASTCSData = db.form26ASTCSData.filter((x) => x.import_batch_id !== import_batch_id);
-      db.form26ASDefaultData = db.form26ASDefaultData.filter((x) => x.import_batch_id !== import_batch_id);
+    if (duplicate_action === 'replace' || duplicate_action === 'overwrite_all') {
+      db.form26ASData = db.form26ASData.filter((x) => !inScope(x));
+      db.form26ASTCSData = db.form26ASTCSData.filter((x) => !inScope(x));
+      db.form26ASDefaultData = db.form26ASDefaultData.filter((x) => !inScope(x));
     }
     let skipSet = new Set();
     if (duplicate_action === 'skip') {
@@ -594,7 +801,7 @@ export const form26asZipService = {
     for (const row of parsed.normalized.tds) {
       if (skipSet.has(duplicateKey(row, batch))) continue;
       db.form26ASData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_type: 'ZIP Upload', source_file_name: batch.uploaded_file_name, import_batch_id, deductor_name: row.deductor_name, tan: row.tan, section_code: row.section_code,
         transaction_date: row.transaction_date, booking_status: row.booking_status, booking_date: row.booking_date, remarks: row.remarks,
         amount_paid_or_credited: row.amount_paid_or_credited, tds_deducted: row.tds_deducted, tds_deposited: row.tds_deposited, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
@@ -603,7 +810,7 @@ export const form26asZipService = {
     for (const row of parsed.normalized.tcs) {
       if (skipSet.has(duplicateKey({ ...row, amount: row.amount_paid_or_debited, tax_value: row.tax_collected }, batch))) continue;
       db.form26ASTCSData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_type: 'ZIP Upload', source_file_name: batch.uploaded_file_name, import_batch_id, collector_name: row.collector_name, tan: row.tan, section_code: row.section_code,
         transaction_date: row.transaction_date, booking_status: row.booking_status, booking_date: row.booking_date, remarks: row.remarks,
         amount_paid_or_debited: row.amount_paid_or_debited, tax_collected: row.tax_collected, tcs_deposited: row.tcs_deposited, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
@@ -611,7 +818,7 @@ export const form26asZipService = {
     }
     for (const row of parsed.normalized.defaults) {
       db.form26ASDefaultData.push(createEntity({
-        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
+        entity_id: batch.entity_id, entity_name: batch.entity_name, client_id: batch.client_id, client_year_id: batch.client_year_id || '', pan: batch.pan, financial_year: batch.financial_year, assessment_year: batch.assessment_year,
         source_file_name: batch.uploaded_file_name, import_batch_id, tan: row.tan, ...row, raw_row: row.raw_row, status: 'Saved', created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       }));
     }
@@ -625,6 +832,11 @@ export const form26asZipService = {
     if (!batch) throw new Error('Import batch not found');
     const doc = db.form26ASDocument.find((x) => x.import_batch_id === import_batch_id);
     if (!doc) throw new Error('Document not found');
-    return parse26AS(doc.raw_text);
+    let parsed = doc.parsed_json;
+    if (shouldReparseParsedDocument(parsed)) {
+      parsed = parse26AS(doc.raw_text);
+      doc.parsed_json = parsed;
+    }
+    return parsed;
   }
 };

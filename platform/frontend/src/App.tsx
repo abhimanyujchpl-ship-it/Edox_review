@@ -48,6 +48,8 @@ import GstPortalFinancialYearsPage from "./modules/gst-portal/pages/GstPortalFin
 import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPage";
 import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
 import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
+import { VendorMasterPage } from "./modules/compliance/pages/MasterPages";
+import { CustomerMasterPage } from "./modules/compliance/pages/CustomerMasterPage";
 import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
 import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
 import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
@@ -80,6 +82,16 @@ import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
 import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
+import BuilderToPortalModuleLayout from "./modules/builder-to-portal/BuilderToPortalModuleLayout";
+import BuilderDashboardPage from "./modules/builder-to-portal/pages/BuilderDashboardPage";
+import PortalSetupPage from "./modules/builder-to-portal/pages/PortalSetupPage";
+import SelectorBuilderPage from "./modules/builder-to-portal/pages/SelectorBuilderPage";
+import WorkflowBuilderPage from "./modules/builder-to-portal/pages/WorkflowBuilderPage";
+import TestRunPage from "./modules/builder-to-portal/pages/TestRunPage";
+import SessionsPage from "./modules/builder-to-portal/pages/SessionsPage";
+import ExecutionHistoryPage from "./modules/builder-to-portal/pages/ExecutionHistoryPage";
+import DownloadsPage from "./modules/builder-to-portal/pages/DownloadsPage";
+import BuilderSettingsPage from "./modules/builder-to-portal/pages/BuilderSettingsPage";
 
 function ProtectedRoute({
   children,
@@ -191,6 +203,10 @@ function AppRoutes() {
         <Route path="tds" element={<Navigate to="landing" replace />} />
         <Route path="tds/workbench" element={<Navigate to="/module/compliance/tds/landing" replace />} />
         <Route path="tds/*" element={<TdsModulePage />} />
+        <Route path="master" element={<Navigate to="vendor" replace />} />
+        <Route path="master/vendor" element={<VendorMasterPage />} />
+        <Route path="master/customer" element={<CustomerMasterPage />} />
+        <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
         <Route index element={<Navigate to="tds/landing" replace />} />
         <Route path="26as" element={<Navigate to="tax-hub" replace />} />
         <Route path="26as/tax-hub" element={<TaxLens26ASBridgePage />} />
@@ -382,6 +398,26 @@ function AppRoutes() {
         <Route path="masters/provisions/import-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/export-records" element={<TrackerProvisionsPage />} />
         <Route path="masters/provisions/upload-batch" element={<TrackerProvisionsPage />} />
+      </Route>
+
+      <Route
+        path="/module/builder-to-portal"
+        element={
+          <ProtectedRoute>
+            <BuilderToPortalModuleLayout />
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<Navigate to="dashboard" replace />} />
+        <Route path="dashboard" element={<BuilderDashboardPage />} />
+        <Route path="portals" element={<PortalSetupPage />} />
+        <Route path="selectors" element={<SelectorBuilderPage />} />
+        <Route path="workflows" element={<WorkflowBuilderPage />} />
+        <Route path="test-run" element={<TestRunPage />} />
+        <Route path="sessions" element={<SessionsPage />} />
+        <Route path="execution-history" element={<ExecutionHistoryPage />} />
+        <Route path="downloads" element={<DownloadsPage />} />
+        <Route path="settings" element={<BuilderSettingsPage />} />
       </Route>
 
       <Route

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import type { TdsApprovalResponse, TdsApprovalRow } from "../lib/types";
+import { formatInr } from "../lib/currency";
 
 type ApprovalLevel = "transaction" | "pan" | "section";
 type FilterStatus = "all" | "pending" | "approved" | "overridden" | "locked";
@@ -128,8 +129,8 @@ export default function ApprovalFinalizationPage() {
         subtitle="Select reportable TDS, capture manual overrides, approve at transaction/PAN/section level, and lock final values"
         actions={<StatusPill label={loading || busy ? "Processing" : "Ready"} tone={loading || busy ? "amber" : "emerald"} />}
       >
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
 
         <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 transition-all duration-300">
@@ -150,7 +151,7 @@ export default function ApprovalFinalizationPage() {
           </div>
           <div className="rounded-xl border border-violet-200 bg-violet-50 p-3 transition-all duration-300">
             <p className="text-xs text-violet-700">Total Reportable TDS</p>
-            <p className="text-lg font-semibold text-violet-900">{Number(data?.summary?.total_reportable_tds || 0).toFixed(2)}</p>
+            <p className="text-lg font-semibold text-violet-900">{formatInr(data?.summary?.total_reportable_tds || 0)}</p>
           </div>
         </div>
 
@@ -222,11 +223,11 @@ export default function ApprovalFinalizationPage() {
                     <td className="px-2 py-2">{row.vendor || "-"}</td>
                     <td className="px-2 py-2">{row.pan || "-"}</td>
                     <td className="px-2 py-2">{row.section || "-"}</td>
-                    <td className="px-2 py-2">{Number(row.books_tds || 0).toFixed(2)}</td>
-                    <td className="px-2 py-2">{Number(row.applicable_tds || 0).toFixed(2)}</td>
+                    <td className="px-2 py-2">{formatInr(row.books_tds || 0)}</td>
+                    <td className="px-2 py-2">{formatInr(row.applicable_tds || 0)}</td>
                     <td className="px-2 py-2">
-                      <div className="font-medium">{Number(row.selected_reportable_value || 0).toFixed(2)}</div>
-                      <div className="text-[11px] text-slate-500">Default: {Number(row.default_reportable_value || 0).toFixed(2)}</div>
+                      <div className="font-medium">{formatInr(row.selected_reportable_value || 0)}</div>
+                      <div className="text-[11px] text-slate-500">Default: {formatInr(row.default_reportable_value || 0)}</div>
                     </td>
                     <td className="px-2 py-2">{row.approval_level || "-"}</td>
                     <td className="px-2 py-2">
@@ -274,3 +275,5 @@ export default function ApprovalFinalizationPage() {
     </div>
   );
 }
+
+

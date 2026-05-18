@@ -81,9 +81,9 @@ export default function ValidationSystemControlsPage() {
 
   return (
     <div className="space-y-4 animate-fade-up">
-      <PageCard title="Validation & System Controls" subtitle="Validation engine, alerts, audit trail, exclusions, and performance controls" actions={<StatusPill label={loading || running ? "Busy" : "Live"} tone={loading || running ? "amber" : "emerald"} />}>
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
-        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{message}</div> : null}
+      <PageCard showAmountToggle={false} title="Validation & System Controls" subtitle="Validation engine, alerts, audit trail, exclusions, and performance controls" actions={<StatusPill label={loading || running ? "Busy" : "Live"} tone={loading || running ? "amber" : "emerald"} />}>
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
+        {message ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{typeof message === "string" ? message : JSON.stringify(message)}</div> : null}
         <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-7">
           <input value={module} onChange={(e) => setModule(e.target.value)} placeholder="Module" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <input value={pan} onChange={(e) => setPan(e.target.value.toUpperCase())} placeholder="PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -100,22 +100,22 @@ export default function ValidationSystemControlsPage() {
         </div>
       </PageCard>
 
-      <PageCard title="Alert Dashboard" subtitle="Mismatch and validation alert monitoring">
+      <PageCard showAmountToggle={false} title="Alert Dashboard" subtitle="Mismatch and validation alert monitoring">
         {!alerts.length ? <EmptyState text="No alerts for current filters." /> : <div className="overflow-auto rounded-xl border border-slate-200"><table className="min-w-full text-xs"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">Type</th><th className="px-2 py-2">Severity</th><th className="px-2 py-2">PAN</th><th className="px-2 py-2">Vendor</th><th className="px-2 py-2">Section</th><th className="px-2 py-2">Message</th><th className="px-2 py-2">Status</th></tr></thead><tbody>{alerts.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-2 py-2">{row.alert_type}</td><td className="px-2 py-2">{row.severity}</td><td className="px-2 py-2">{row.pan || "-"}</td><td className="px-2 py-2">{row.vendor || "-"}</td><td className="px-2 py-2">{row.section || "-"}</td><td className="px-2 py-2">{row.message}</td><td className="px-2 py-2">{row.status}</td></tr>)}</tbody></table></div>}
       </PageCard>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <PageCard title="Validation Error Logs" subtitle="Missing PAN, section tagging, duplicates, challan mismatch and related issues">
+        <PageCard showAmountToggle={false} title="Validation Error Logs" subtitle="Missing PAN, section tagging, duplicates, challan mismatch and related issues">
           {!validations.length ? <EmptyState text="No validation errors found." /> : <div className="overflow-auto rounded-xl border border-slate-200"><table className="min-w-full text-xs"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">Issue</th><th className="px-2 py-2">Record</th><th className="px-2 py-2">PAN</th><th className="px-2 py-2">Vendor</th><th className="px-2 py-2">Section</th><th className="px-2 py-2">Status</th></tr></thead><tbody>{validations.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-2 py-2">{row.issue_type}</td><td className="px-2 py-2">{row.record_key}</td><td className="px-2 py-2">{row.pan || "-"}</td><td className="px-2 py-2">{row.vendor || "-"}</td><td className="px-2 py-2">{row.section || "-"}</td><td className="px-2 py-2">{row.status}</td></tr>)}</tbody></table></div>}
         </PageCard>
 
-        <PageCard title="Audit Logs" subtitle="Uploads, manual overrides, approvals, and master data changes">
+        <PageCard showAmountToggle={false} title="Audit Logs" subtitle="Uploads, manual overrides, approvals, and master data changes">
           {!audits.length ? <EmptyState text="No audit events available." /> : <div className="overflow-auto rounded-xl border border-slate-200"><table className="min-w-full text-xs"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">Event</th><th className="px-2 py-2">Module</th><th className="px-2 py-2">Actor</th><th className="px-2 py-2">Entity</th><th className="px-2 py-2">Status</th><th className="px-2 py-2">Time</th></tr></thead><tbody>{audits.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-2 py-2">{row.event_type}</td><td className="px-2 py-2">{row.module}</td><td className="px-2 py-2">{row.actor}</td><td className="px-2 py-2">{row.entity_key}</td><td className="px-2 py-2">{row.status}</td><td className="px-2 py-2">{row.created_at || "-"}</td></tr>)}</tbody></table></div>}
         </PageCard>
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <PageCard title="Exclusion Controls" subtitle="Default non-TDS exclusion rules with manual override support">
+        <PageCard showAmountToggle={false} title="Exclusion Controls" subtitle="Default non-TDS exclusion rules with manual override support">
           <div className="mb-2 grid gap-2 sm:grid-cols-3">
             <input value={ruleKey} onChange={(e) => setRuleKey(e.target.value)} placeholder="Rule key" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
             <input value={ledgerKeyword} onChange={(e) => setLedgerKeyword(e.target.value)} placeholder="Ledger keyword" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -124,7 +124,7 @@ export default function ValidationSystemControlsPage() {
           {!rules.length ? <EmptyState text="No exclusion rules configured yet." /> : <div className="overflow-auto rounded-xl border border-slate-200"><table className="min-w-full text-xs"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-2 py-2">Rule</th><th className="px-2 py-2">Keyword</th><th className="px-2 py-2">Default Excluded</th><th className="px-2 py-2">Allow Override</th><th className="px-2 py-2">Status</th></tr></thead><tbody>{rules.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-2 py-2">{row.rule_key}</td><td className="px-2 py-2">{row.ledger_keyword}</td><td className="px-2 py-2">{row.default_excluded ? "Yes" : "No"}</td><td className="px-2 py-2">{row.allow_override ? "Yes" : "No"}</td><td className="px-2 py-2">{row.status}</td></tr>)}</tbody></table></div>}
         </PageCard>
 
-        <PageCard title="Override Controls & Performance" subtitle="Manual include of excluded records and batch/system indicators">
+        <PageCard showAmountToggle={false} title="Override Controls & Performance" subtitle="Manual include of excluded records and batch/system indicators">
           <div className="mb-2 grid gap-2 sm:grid-cols-3">
             <input value={recordKey} onChange={(e) => setRecordKey(e.target.value)} placeholder="Record key" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
             <input value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} placeholder="Override reason" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
@@ -141,3 +141,5 @@ export default function ValidationSystemControlsPage() {
     </div>
   );
 }
+
+

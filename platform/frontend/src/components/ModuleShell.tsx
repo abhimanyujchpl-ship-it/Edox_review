@@ -15,7 +15,7 @@ type Company = {
 };
 
 export type SecondaryNavItem = {
-  to: string;
+  to?: string;
   label: string;
   icon: LucideIcon;
   children?: SecondaryNavItem[];
@@ -46,6 +46,7 @@ type ModuleShellProps = {
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_COMPANY_NAME_KEY = "selected_company_name";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const ENTITIES_UPDATED_EVENT = "entities-updated";
 const SECONDARY_NAV_MODE_PREFIX = "secondary-nav-mode";
@@ -57,11 +58,13 @@ function getStoredCompanyId(): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function pathMatches(pathname: string, to: string) {
+function pathMatches(pathname: string, to?: string) {
+  if (!to) return false;
   return pathname === to || pathname.startsWith(`${to}/`);
 }
 
-function pathEquals(pathname: string, to: string) {
+function pathEquals(pathname: string, to?: string) {
+  if (!to) return false;
   const norm = (value: string) => (value.length > 1 ? value.replace(/\/+$/, "") : value);
   return norm(pathname) === norm(to);
 }
@@ -72,6 +75,7 @@ function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]
 
   for (const primary of primaryItems) {
     for (const item of primary.items) {
+      if (!item.to) continue;
       if (!pathMatches(pathname, item.to)) continue;
       const score = item.to.length;
       if (score > bestScore) {
@@ -276,19 +280,27 @@ export default function ModuleShell({
   useEffect(() => {
     if (!showCompanySelector) return;
     if (selectedCompanyId) {
+      const selectedCompanyName = String(selectedCompany?.display_name || selectedCompany?.tally_company_name || "").trim();
       localStorage.setItem(SELECTED_COMPANY_KEY, String(selectedCompanyId));
-      window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: selectedCompanyId } }));
+      if (selectedCompanyName) {
+        localStorage.setItem(SELECTED_COMPANY_NAME_KEY, selectedCompanyName);
+      } else {
+        localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
+      }
+      window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: selectedCompanyId, companyName: selectedCompanyName || null } }));
       return;
     }
     localStorage.removeItem(SELECTED_COMPANY_KEY);
-    window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null } }));
-  }, [selectedCompanyId, showCompanySelector]);
+    localStorage.removeItem(SELECTED_COMPANY_NAME_KEY);
+    window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null, companyName: null } }));
+  }, [selectedCompany, selectedCompanyId, showCompanySelector]);
 
   function handlePrimaryClick(item: PrimaryNavItem) {
     setActivePrimaryKey(item.key);
     const currentInPrimary = item.items.some((sub) => pathMatches(location.pathname, sub.to));
-    if (!currentInPrimary && item.items[0]) {
-      navigate(item.items[0].to);
+    const firstNavigable = item.items.find((sub) => sub.to)?.to;
+    if (!currentInPrimary && firstNavigable) {
+      navigate(firstNavigable);
     }
   }
 
@@ -307,26 +319,43 @@ export default function ModuleShell({
   function renderSecondaryNav(items: SecondaryNavItem[], compact = false, level = 0) {
     return items.map((item) => {
       const isActive = pathEquals(location.pathname, item.to);
-      const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
+      const hasChildren = Array.isArray(item.children) && item.children.length > 0;
+      const showChildren = hasChildren && (item.to ? pathMatches(location.pathname, item.to) : true);
+      const rowClasses = cn(
+        "mb-1.5 transition-colors flex items-center",
+        compact ? "h-8 px-2.5 gap-2 rounded-full" : "h-9 px-2.5 gap-2.5 rounded-lg",
+        level > 0 && (compact ? "ml-3" : "ml-4"),
+        compact && isActive && "bg-slate-200 text-slate-900",
+        compact && !isActive && "text-slate-700 hover:bg-slate-200/70 hover:text-slate-900",
+        !compact && isActive && "bg-slate-900 text-white",
+        !compact && !isActive && "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+      );
+      const itemKey = `${item.label}-${item.to || `level-${level}`}`;
+
+      const itemContent = (
+        <div
+          className={cn(
+            rowClasses,
+            !item.to && "cursor-default opacity-70",
+            !item.to && !compact && "hover:bg-transparent hover:text-slate-600",
+            !item.to && compact && "hover:bg-transparent hover:text-slate-700"
+          )}
+          title={item.to ? item.label : `${item.label} (No route)`}
+        >
+          <item.icon className="w-4 h-4 flex-shrink-0" />
+          <span className={cn("text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
+        </div>
+      );
+
       return (
-        <div key={item.to}>
-          <NavLink to={item.to} onClick={() => setHoverPrimaryKey(null)}>
-            <div
-              className={cn(
-                "mb-1.5 transition-colors flex items-center",
-                compact ? "h-8 px-2.5 gap-2 rounded-full" : "h-9 px-2.5 gap-2.5 rounded-lg",
-                level > 0 && (compact ? "ml-3" : "ml-4"),
-                compact && isActive && "bg-slate-200 text-slate-900",
-                compact && !isActive && "text-slate-700 hover:bg-slate-200/70 hover:text-slate-900",
-                !compact && isActive && "bg-slate-900 text-white",
-                !compact && !isActive && "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              )}
-              title={item.label}
-            >
-              <item.icon className="w-4 h-4 flex-shrink-0" />
-              <span className={cn("text-xs font-medium whitespace-nowrap", compact && "text-[11px]")}>{item.label}</span>
-            </div>
-          </NavLink>
+        <div key={itemKey}>
+          {item.to ? (
+            <NavLink to={item.to} onClick={() => setHoverPrimaryKey(null)}>
+              {itemContent}
+            </NavLink>
+          ) : (
+            itemContent
+          )}
           {showChildren ? renderSecondaryNav(item.children || [], compact, level + 1) : null}
         </div>
       );

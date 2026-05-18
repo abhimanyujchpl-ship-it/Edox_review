@@ -24,6 +24,10 @@ export default defineConfig({
       allow: ["..", "../../modules/Compliance_TDS", "../../module/compliance_26AS", "../../modules/tracker"]
     },
     proxy: {
+      "/api/builder": {
+        target: "http://127.0.0.1:5201",
+        changeOrigin: true
+      },
       "/api": {
         target: "http://127.0.0.1:8016",
         changeOrigin: true

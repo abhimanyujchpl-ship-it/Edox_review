@@ -66,8 +66,8 @@ if ($StopExisting) {
   Wait-ForPortFree -Port 5013
 }
 
-# Start existing platform/TDS/GST backends
-powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1')
+# Start platform/TDS/GST backends (26AS is started explicitly below).
+powershell -ExecutionPolicy Bypass -File (Join-Path $root 'start-backends.ps1') -StartCompliance26As $false
 
 # Start 26AS backend in background
 Start-Process -FilePath 'npm.cmd' -ArgumentList @('run', 'dev') -WorkingDirectory $backendDir -WindowStyle Hidden

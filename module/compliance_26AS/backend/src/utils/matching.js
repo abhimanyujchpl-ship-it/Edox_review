@@ -188,6 +188,59 @@ export function normalizeDate(value) {
   return d.toISOString().slice(0, 10);
 }
 
+function parseRaw26ASTransactionRow(rawRow) {
+  const raw = String(rawRow || '').trim();
+  if (!raw) return null;
+  const tokens = raw
+    .split('^')
+    .map((token) => String(token || '').trim())
+    .filter((token, index) => !(index === 0 && token === ''));
+  if (tokens.length < 9) return null;
+  const isSectionCode = (value) => /^[0-9]{3}[A-Z0-9]{0,4}$/.test(String(value || '').trim().toUpperCase());
+  let sectionIndex = -1;
+  if (/^\d+$/.test(tokens[0]) && isSectionCode(tokens[1])) {
+    sectionIndex = 1;
+  } else if (isSectionCode(tokens[0])) {
+    sectionIndex = 0;
+  } else if (isSectionCode(tokens[1])) {
+    sectionIndex = 1;
+  }
+  if (sectionIndex < 0) return null;
+
+  const section = tokens[sectionIndex] || '';
+  const transactionDate = tokens[sectionIndex + 1] || '';
+  const bookingStatus = tokens[sectionIndex + 2] || '';
+  const bookingDate = tokens[sectionIndex + 3] || '';
+  const remarks = tokens[sectionIndex + 4] || '';
+  const amountPaidCredited = tokens[sectionIndex + 5] || '';
+  const tdsDeducted = tokens[sectionIndex + 6] || '';
+  const tdsDeposited = tokens[sectionIndex + 7] || '';
+  return {
+    section_code: section,
+    transaction_date: transactionDate,
+    booking_status: bookingStatus,
+    booking_date: bookingDate,
+    remarks,
+    amount_paid_or_credited: amountPaidCredited,
+    tds_deducted: tdsDeducted,
+    tds_deposited: tdsDeposited
+  };
+}
+
+function pickNumeric(primary, fallback) {
+  const a = normalizeAmount(primary);
+  const b = normalizeAmount(fallback);
+  if (Math.abs(a) > 0 && Math.abs(b) > 0) {
+    const aAbs = Math.abs(a);
+    const bAbs = Math.abs(b);
+    if (aAbs <= 500 && bAbs >= 5000) return b;
+    if (aAbs > 0 && bAbs / aAbs >= 25) return b;
+    return a;
+  }
+  if (Math.abs(a) > 0) return a;
+  return b;
+}
+
 export function normalizeFY(value) {
   const v = String(value || '').trim();
   const match = v.match(/^(\d{4})-(\d{2,4})$/);
@@ -214,6 +267,8 @@ export function normalizeNarration(value) {
 }
 
 export function normalize26ASForMatch(row, config, fallbackYearMeta = {}) {
+  const rawFallback = parseRaw26ASTransactionRow(row.raw_row);
+  const preferredName = String(row.deductor_name || row.collector_name || row.deductorName || '').trim();
   return {
     id: row.id,
     sourceType: '26AS',
@@ -223,20 +278,22 @@ export function normalize26ASForMatch(row, config, fallbackYearMeta = {}) {
     assessmentYear: normalizeAY(row.assessment_year || row.assessmentYear || fallbackYearMeta.assessmentYear || ''),
     pan: normalizePAN(row.pan),
     tan: normalizeTAN(row.tan),
-    section: normalizeSection(row.section_code || row.section || '', config.sectionMappingDictionary),
-    name: normalizeName(row.deductor_name || row.collector_name || row.deductorName || ''),
-    grossAmount: normalizeAmount(row.amount_paid_or_credited ?? row.amount_paid_or_debited ?? row.amount),
-    tdsAmount: normalizeAmount(row.tds_deducted ?? row.tax_collected ?? row.tax),
-    depositedAmount: normalizeAmount(row.tds_deposited ?? row.tcs_deposited ?? row.deposited),
-    date: normalizeDate(row.transaction_date || row.date),
+    section: normalizeSection(row.section_code || row.section || rawFallback?.section_code || '', config.sectionMappingDictionary),
+    name: normalizeName(preferredName || ''),
+    grossAmount: pickNumeric(row.amount_paid_or_credited ?? row.amount_paid_or_debited ?? row.amount, rawFallback?.amount_paid_or_credited),
+    tdsAmount: pickNumeric(row.tds_deducted ?? row.tax_collected ?? row.tax, rawFallback?.tds_deducted),
+    depositedAmount: pickNumeric(row.tds_deposited ?? row.tcs_deposited ?? row.deposited, rawFallback?.tds_deposited),
+    date: normalizeDate(row.transaction_date || row.date || rawFallback?.transaction_date || rawFallback?.booking_date),
     invoiceNo: normalizeInvoiceNo(row.invoice_no || ''),
     voucherNo: normalizeVoucherNo(row.voucher_no || ''),
-    narration: normalizeNarration(row.narration || row.remarks || ''),
+    narration: normalizeNarration(row.narration || row.remarks || rawFallback?.remarks || ''),
     raw: row
   };
 }
 
 export function normalizeBooksForMatch(row, config, fallbackYearMeta = {}) {
+  const payableTds = normalizeAmount(row.tds_payable_amount ?? row.tds_deducted ?? row.tdsAmount);
+  const receivableTds = normalizeAmount(row.tds_receivable_amount ?? row.tds_deposited);
   return {
     id: row.id,
     sourceType: 'Books',
@@ -249,8 +306,8 @@ export function normalizeBooksForMatch(row, config, fallbackYearMeta = {}) {
     section: normalizeSection(row.section || row.section_code || row.classification || '', config.sectionMappingDictionary),
     name: normalizeName(row.party_name || row.deductorName || row.deductor_name || ''),
     grossAmount: normalizeAmount(row.total_invoice_amount ?? row.amount_paid_or_credited ?? row.amount),
-    tdsAmount: normalizeAmount(row.tds_payable_amount ?? row.tds_deducted ?? row.tdsAmount),
-    depositedAmount: normalizeAmount(row.tds_receivable_amount ?? row.tds_deposited),
+    tdsAmount: Math.abs(payableTds) > 0 ? payableTds : receivableTds,
+    depositedAmount: receivableTds,
     date: normalizeDate(row.accounting_date || row.invoice_date || row.date),
     invoiceNo: normalizeInvoiceNo(row.invoice_no || ''),
     voucherNo: normalizeVoucherNo(row.voucher_no || ''),
@@ -460,15 +517,20 @@ export function compareCandidates(a, b) {
 
 export function classifyStatus(scoreResult, a, b, config = createRuleConfig()) {
   const score = scoreResult?.confidence ?? Number(scoreResult || 0);
-  if (score >= config.matchThreshold) return 'Matched';
-  if (score >= config.partialThreshold) return 'Partial';
   if (!b) return 'Missing Books';
   if (!a) return 'Missing 26AS';
-  if (a.tan !== b.tan) return 'TAN Gap';
-  if (a.pan !== b.pan) return 'PAN Gap';
-  if (a.section !== b.section) return 'Section Gap';
-  if (Math.abs((a.grossAmount || 0) - (b.grossAmount || 0)) > config.amountTolerance) return 'Amount Gap';
-  if (Math.abs((a.tdsAmount || 0) - (b.tdsAmount || 0)) > config.tdsTolerance) return 'TDS Gap';
+  const amountDelta = Math.abs((a.grossAmount || 0) - (b.grossAmount || 0));
+  const tdsDelta = Math.abs((a.tdsAmount || 0) - (b.tdsAmount || 0));
+  const tanMismatch = Boolean((a.tan || b.tan) && a.tan !== b.tan);
+  const panMismatch = Boolean((a.pan || b.pan) && a.pan !== b.pan);
+  const sectionMismatch = Boolean(a.section && b.section && a.section !== b.section);
+  if (tanMismatch) return 'TAN Gap';
+  if (panMismatch) return 'PAN Gap';
+  if (sectionMismatch) return 'Section Gap';
+  if (amountDelta > config.amountTolerance) return 'Amount Gap';
+  if (tdsDelta > config.tdsTolerance) return 'TDS Gap';
+  if (score >= config.matchThreshold) return 'Matched';
+  if (score >= config.partialThreshold) return 'Partial';
   return 'Needs Review';
 }
 
@@ -489,8 +551,8 @@ export function blockCandidates(record26, booksRows, config = createRuleConfig()
 
   let candidates = [];
   if (tan) candidates = booksRows.filter((b) => b.tan && b.tan === tan);
-  if (!candidates.length && pan) candidates = booksRows.filter((b) => b.pan && b.pan === pan);
   if (!candidates.length && section) candidates = booksRows.filter((b) => b.section && b.section === section);
+  if (!candidates.length && pan) candidates = booksRows.filter((b) => b.pan && b.pan === pan);
   if (!candidates.length) candidates = booksRows;
 
   candidates = candidates.filter((b) => {

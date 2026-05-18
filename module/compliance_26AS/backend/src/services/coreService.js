@@ -35,6 +35,53 @@ function assessmentYearFromFY(financialYear) {
   return `${ayStart}-${String((ayStart + 1) % 100).padStart(2, '0')}`;
 }
 
+function normalizeFinancialYear(value) {
+  const text = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^F\.?\s*Y\.?\s*:?/, '')
+    .replace(/\s+/g, '');
+  const fullMatch = text.match(/(20\d{2})[-/:](20\d{2})/);
+  if (fullMatch) return `${fullMatch[1]}-${fullMatch[2].slice(-2)}`;
+  const shortMatch = text.match(/(20\d{2})[-/:](\d{2})/);
+  if (shortMatch) return `${shortMatch[1]}-${shortMatch[2]}`;
+  return '';
+}
+
+function resolveClientYearScope(clientId, clientYearId) {
+  const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(clientYearId || ''));
+  const scopedClientId = String(clientId || selectedYear?.clientId || '');
+  const scopedFinancialYear = normalizeFinancialYear(selectedYear?.financialYear || '');
+  const yearIds = new Set();
+  if (clientYearId) yearIds.add(String(clientYearId));
+  if (scopedClientId && scopedFinancialYear) {
+    db.clientYears.forEach((row) => {
+      if (String(row.clientId || '') !== scopedClientId) return;
+      if (normalizeFinancialYear(row.financialYear) !== scopedFinancialYear) return;
+      yearIds.add(String(row.id || ''));
+    });
+  }
+  return {
+    scopedClientId,
+    scopedFinancialYear,
+    yearIds,
+    hasClientYearFilter: Boolean(clientYearId)
+  };
+}
+
+function inClientYearScope(scope, row) {
+  const rowClientId = String(row.clientId || row.client_id || '');
+  if (scope.scopedClientId && rowClientId !== scope.scopedClientId) return false;
+  if (!scope.hasClientYearFilter) return true;
+
+  const rowClientYearId = String(row.clientYearId || row.client_year_id || '');
+  if (rowClientYearId && scope.yearIds.has(rowClientYearId)) return true;
+
+  const rowFinancialYear = normalizeFinancialYear(row.financialYear || row.financial_year || '');
+  if (scope.scopedFinancialYear && rowFinancialYear && rowFinancialYear === scope.scopedFinancialYear) return true;
+  return false;
+}
+
 function parseForm26ASRawText(rawText) {
   const lines = String(rawText || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   if (!lines.length) return [];
@@ -60,24 +107,38 @@ function parseForm26ASRawText(rawText) {
 }
 
 function getReconciliationSets(clientId, clientYearId, config) {
-  const byScope = (item) => {
-    const sameClient = String(item.clientId || '') === String(clientId || '');
-    if (!clientYearId) return sameClient;
-    return sameClient && String(item.clientYearId || '') === String(clientYearId || '');
-  };
+  const scope = resolveClientYearScope(clientId, clientYearId);
 
   const set26Modern = db.form26ASData.filter((x) => {
-    const sameClient = String(x.client_id || x.clientId || '') === String(clientId || '');
-    if (!clientYearId) return sameClient;
-    return sameClient && String(x.client_year_id || x.clientYearId || '') === String(clientYearId || '');
+    return inClientYearScope(scope, {
+      clientId: x.client_id || x.clientId,
+      clientYearId: x.client_year_id || x.clientYearId,
+      financialYear: x.financial_year || x.financialYear
+    });
   }).map((row) => normalize26ASForMatch(row, config));
 
   const setBooksModern = db.booksDataEntries
-    .filter((x) => byScope({ clientId: x.clientId, clientYearId: x.clientYearId }))
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financial_year || x.financialYear
+    }))
     .map((row) => normalizeBooksForMatch(row, config));
 
-  const set26Legacy = db.form26asRecords.filter((x) => byScope(x)).map((row) => normalize26ASForMatch(row, config));
-  const setBooksLegacy = db.booksRecords.filter((x) => byScope(x)).map((row) => normalizeBooksForMatch(row, config));
+  const set26Legacy = db.form26asRecords
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financialYear || x.financial_year
+    }))
+    .map((row) => normalize26ASForMatch(row, config));
+  const setBooksLegacy = db.booksRecords
+    .filter((x) => inClientYearScope(scope, {
+      clientId: x.clientId,
+      clientYearId: x.clientYearId,
+      financialYear: x.financialYear || x.financial_year
+    }))
+    .map((row) => normalizeBooksForMatch(row, config));
 
   const set26 = set26Modern.length ? set26Modern : set26Legacy;
   const setBooks = setBooksModern.length ? setBooksModern : setBooksLegacy;
@@ -122,6 +183,337 @@ function detectPossibleDuplicate(rows) {
   return duplicates;
 }
 
+const DEMO_SCENARIOS = [
+  'exact_match',
+  'books_less_than_26as',
+  'books_more_than_26as',
+  'tds_receivable_gap',
+  'pan_gap',
+  'tan_gap',
+  'name_gap',
+  'section_gap',
+  'duplicate_books',
+  'one_to_many',
+  'many_to_one',
+  'missing_in_books'
+];
+
+const DEMO_PROFILE_PRESETS = {
+  showcase: {
+    profile: 'showcase',
+    coverageRatio: 0.82,
+    minBaseRows: 220,
+    maxBaseRows: 620,
+    missingIn26Ratio: 0.07,
+    missingIn26Min: 8,
+    missingIn26Max: 42,
+    scenarioPool: [
+      'exact_match', 'exact_match', 'exact_match', 'exact_match',
+      'books_less_than_26as', 'books_more_than_26as',
+      'tds_receivable_gap', 'pan_gap', 'tan_gap', 'section_gap', 'name_gap',
+      'one_to_many', 'many_to_one', 'duplicate_books',
+      'missing_in_books', 'exact_match', 'books_less_than_26as'
+    ]
+  },
+  high_match: {
+    profile: 'high_match',
+    coverageRatio: 0.92,
+    minBaseRows: 260,
+    maxBaseRows: 700,
+    missingIn26Ratio: 0.03,
+    missingIn26Min: 4,
+    missingIn26Max: 20,
+    scenarioPool: [
+      'exact_match', 'exact_match', 'exact_match', 'exact_match', 'exact_match',
+      'one_to_many', 'many_to_one',
+      'books_less_than_26as', 'books_more_than_26as', 'tds_receivable_gap',
+      'pan_gap', 'section_gap'
+    ]
+  },
+  high_variance: {
+    profile: 'high_variance',
+    coverageRatio: 0.62,
+    minBaseRows: 160,
+    maxBaseRows: 520,
+    missingIn26Ratio: 0.14,
+    missingIn26Min: 12,
+    missingIn26Max: 56,
+    scenarioPool: [
+      'books_less_than_26as', 'books_more_than_26as', 'tds_receivable_gap',
+      'pan_gap', 'tan_gap', 'section_gap', 'name_gap',
+      'duplicate_books', 'one_to_many', 'many_to_one', 'missing_in_books'
+    ]
+  }
+};
+
+const VOUCHER_TYPES = ['Journal', 'Purchase', 'Credit Note', 'Debit Note', 'Payment', 'Receipt'];
+const PARTY_ACCOUNT_CLASSES = ['Sundry Creditors', 'Sundry Debtors', 'Trade Payables', 'Trade Receivables', 'Vendors'];
+const PARTY_HEAD_CLASSES = ['Revenue', 'Expenses', 'Operations', 'Admin', 'Logistics'];
+const EXPENSE_ACCOUNT_CLASSES = ['Direct Expense', 'Professional Fees', 'Sales Promotion', 'Commission Expense', 'Interest Expense'];
+
+function parseNumber(value) {
+  const clean = String(value ?? '').replace(/,/g, '').trim();
+  const parsed = Number(clean);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function toIsoDate(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+  const ddMmYyyy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (ddMmYyyy) {
+    const day = Number(ddMmYyyy[1]);
+    const month = Number(ddMmYyyy[2]);
+    const year = Number(ddMmYyyy[3]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+function createSeededRandom(seedInput = Date.now()) {
+  let seed = Math.abs(Math.floor(Number(seedInput))) % 2147483647;
+  if (!Number.isFinite(seed) || seed <= 0) seed = 1357911;
+  return () => {
+    seed = (seed * 48271) % 2147483647;
+    return seed / 2147483647;
+  };
+}
+
+function pickFrom(random, list, fallback = '') {
+  if (!Array.isArray(list) || list.length === 0) return fallback;
+  const index = Math.floor(random() * list.length);
+  return list[Math.max(0, Math.min(list.length - 1, index))];
+}
+
+function randomDateInFinancialYear(financialYear, random) {
+  const normalized = normalizeFinancialYear(financialYear);
+  const startYear = Number(String(normalized || '').slice(0, 4));
+  if (!Number.isFinite(startYear)) return new Date().toISOString().slice(0, 10);
+  const start = new Date(Date.UTC(startYear, 3, 1));
+  const end = new Date(Date.UTC(startYear + 1, 2, 31));
+  const spanDays = Math.max(1, Math.floor((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
+  const offset = Math.floor(random() * spanDays);
+  const d = new Date(start.getTime() + offset * 1000 * 60 * 60 * 24);
+  return d.toISOString().slice(0, 10);
+}
+
+function mutatePan(basePan, random) {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const safe = /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(String(basePan || '').trim().toUpperCase())
+    ? String(basePan || '').trim().toUpperCase()
+    : 'AAAAA0000A';
+  const replaceIndex = Math.min(4, Math.floor(random() * 5));
+  let nextChar = letters[Math.floor(random() * letters.length)];
+  if (nextChar === safe[replaceIndex]) {
+    nextChar = letters[(letters.indexOf(nextChar) + 5) % letters.length];
+  }
+  return `${safe.slice(0, replaceIndex)}${nextChar}${safe.slice(replaceIndex + 1)}`;
+}
+
+function generateTan(index, random) {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const prefix = Array.from({ length: 4 }, () => letters[Math.floor(random() * letters.length)]).join('');
+  const digits = String(10000 + ((index + Math.floor(random() * 70000)) % 90000));
+  const suffix = letters[Math.floor(random() * letters.length)];
+  return `${prefix}${digits}${suffix}`;
+}
+
+function resolveDemoProfile(profileInput) {
+  const key = String(profileInput || '').trim().toLowerCase();
+  if (key && DEMO_PROFILE_PRESETS[key]) return DEMO_PROFILE_PRESETS[key];
+  return DEMO_PROFILE_PRESETS.showcase;
+}
+
+function inScopeForDemo(scope, row) {
+  const rowClientId = String(row.clientId || row.client_id || '');
+  const rowClientYearId = String(row.clientYearId || row.client_year_id || '');
+  const rowEntityId = String(row.entity_id || '');
+  const rowFinancialYear = normalizeFinancialYear(row.financialYear || row.financial_year || '');
+
+  if (scope.clientId && scope.entityId) {
+    if (rowClientId !== scope.clientId && rowEntityId !== scope.entityId) return false;
+  } else if (scope.clientId) {
+    if (rowClientId !== scope.clientId) return false;
+  } else if (scope.entityId) {
+    if (rowEntityId !== scope.entityId) return false;
+  }
+
+  if (scope.clientYearId && rowClientYearId && rowClientYearId !== scope.clientYearId) {
+    if (!(scope.financialYear && rowFinancialYear && rowFinancialYear === scope.financialYear)) return false;
+  }
+  if (scope.financialYear && rowFinancialYear && rowFinancialYear !== scope.financialYear) return false;
+  return true;
+}
+
+function resolveDemoScope(input = {}) {
+  const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(input.clientYearId || input.client_year_id || ''));
+  const normalizedInputFY = normalizeFinancialYear(input.financialYear || input.financial_year || '');
+  let clientId = String(input.clientId || input.client_id || selectedYear?.clientId || '');
+  let clientYearId = String(input.clientYearId || input.client_year_id || selectedYear?.id || '');
+  let financialYear = normalizeFinancialYear(input.financialYear || input.financial_year || selectedYear?.financialYear || '');
+  let assessmentYear = String(input.assessmentYear || input.assessment_year || selectedYear?.assessmentYear || assessmentYearFromFY(financialYear));
+  let entityId = String(input.entityId || input.entity_id || '').trim();
+  let entityName = String(input.entityName || input.entity_name || '').trim();
+  let pan = String(input.pan || '').trim().toUpperCase();
+
+  if (!financialYear && normalizedInputFY) financialYear = normalizedInputFY;
+
+  const scoped26Rows = db.form26ASData.filter((row) => {
+    if (entityId && String(row.entity_id || '') !== entityId) return false;
+    if (clientId && String(row.client_id || row.clientId || '') !== clientId) return false;
+    if (financialYear && normalizeFinancialYear(row.financial_year || row.financialYear || '') !== financialYear) return false;
+    return true;
+  });
+  const sampleRow = scoped26Rows[0] || null;
+
+  if (!clientId && sampleRow) clientId = String(sampleRow.client_id || sampleRow.clientId || '');
+  if (!clientYearId && sampleRow) clientYearId = String(sampleRow.client_year_id || sampleRow.clientYearId || '');
+  if (!financialYear && sampleRow) financialYear = normalizeFinancialYear(sampleRow.financial_year || sampleRow.financialYear || '');
+  if (!assessmentYear && sampleRow) assessmentYear = String(sampleRow.assessment_year || sampleRow.assessmentYear || assessmentYearFromFY(financialYear));
+  if (!entityId && sampleRow) entityId = String(sampleRow.entity_id || '');
+  if (!entityName && sampleRow) entityName = String(sampleRow.entity_name || '').trim();
+  if (!pan && sampleRow) pan = String(sampleRow.pan || '').trim().toUpperCase();
+
+  if (!clientId && entityId) {
+    const byEntity = db.clients.find((row) => String(row.externalEntityId || '') === entityId);
+    if (byEntity) {
+      clientId = String(byEntity.id || '');
+      if (!entityName) entityName = String(byEntity.name || '').trim();
+      if (!pan) pan = String(byEntity.pan || '').trim().toUpperCase();
+    }
+  }
+
+  if (clientId && !clientYearId && financialYear) {
+    const mappedYear = db.clientYears.find((row) =>
+      String(row.clientId || '') === clientId && normalizeFinancialYear(row.financialYear) === financialYear);
+    if (mappedYear) {
+      clientYearId = String(mappedYear.id || '');
+      if (!assessmentYear) assessmentYear = String(mappedYear.assessmentYear || '');
+    }
+  }
+
+  if (!assessmentYear && financialYear) assessmentYear = assessmentYearFromFY(financialYear);
+  return { clientId, clientYearId, entityId, entityName, financialYear, assessmentYear, pan };
+}
+
+function buildBooksDemoRow(base26, options) {
+  const { random, scenario, index, financialYear, fallbackPan } = options;
+  const date = toIsoDate(base26.date) || randomDateInFinancialYear(financialYear, random);
+  const dateShift = Math.floor((random() - 0.5) * 12);
+  const shiftedDate = new Date(`${date}T00:00:00.000Z`);
+  if (!Number.isNaN(shiftedDate.getTime())) shiftedDate.setUTCDate(shiftedDate.getUTCDate() + dateShift);
+  const accountingDate = !Number.isNaN(shiftedDate.getTime()) ? shiftedDate.toISOString().slice(0, 10) : date;
+
+  const baseGross = Math.max(2000, Math.abs(parseNumber(base26.grossAmount || 0)));
+  const baselineTds = Math.abs(parseNumber(base26.tdsAmount || base26.depositedAmount || 0));
+  const guessedRate = base26.section && String(base26.section).startsWith('206') ? 0.01 : 0.02;
+  const baseTds = baselineTds > 0 ? baselineTds : Math.max(100, Number((baseGross * guessedRate).toFixed(2)));
+
+  let gross = baseGross;
+  let tdsPayable = baseTds;
+  let tdsReceivable = baseTds;
+  const sourceTan = String(base26.tan || '').trim().toUpperCase();
+  let partyPan = String(base26.pan || '').toUpperCase();
+  let partyName = String(base26.name || '').trim() || `Deductor ${index + 1}`;
+  let section = String(base26.section || '').trim() || '194C';
+  let narration = 'Auto generated from uploaded 26AS data';
+
+  if (scenario === 'books_less_than_26as') {
+    gross = Number((baseGross * (0.74 + random() * 0.16)).toFixed(2));
+    tdsPayable = Number((baseTds * (0.7 + random() * 0.2)).toFixed(2));
+    tdsReceivable = tdsPayable;
+    narration = 'Scenario: 26AS amount/TDS higher than books';
+  } else if (scenario === 'books_more_than_26as') {
+    gross = Number((baseGross * (1.1 + random() * 0.24)).toFixed(2));
+    tdsPayable = Number((baseTds * (1.08 + random() * 0.18)).toFixed(2));
+    tdsReceivable = tdsPayable;
+    narration = 'Scenario: Books amount/TDS higher than 26AS';
+  } else if (scenario === 'tds_receivable_gap') {
+    const grossDrift = (random() - 0.5) * 12;
+    gross = Number(Math.max(500, baseGross + grossDrift).toFixed(2));
+    const tdsDirectionMultiplier = random() < 0.5
+      ? (0.55 + random() * 0.22)
+      : (1.22 + random() * 0.26);
+    tdsPayable = Number((baseTds * tdsDirectionMultiplier).toFixed(2));
+    tdsReceivable = Number((tdsPayable * (0.35 + random() * 0.45)).toFixed(2));
+    narration = 'Scenario: TDS payable/receivable mismatch in books vs 26AS';
+  } else if (scenario === 'pan_gap') {
+    partyPan = mutatePan(partyPan || fallbackPan || 'AAAAA0000A', random);
+    narration = 'Scenario: PAN present in books but not matching 26AS';
+  } else if (scenario === 'tan_gap') {
+    const generated = generateTan(index + 2000, random);
+    partyName = `${partyName} PARTNER`;
+    narration = 'Scenario: TAN mismatch between books and 26AS';
+    return {
+      accounting_date: accountingDate,
+      voucher_type: pickFrom(random, VOUCHER_TYPES, 'Journal'),
+      voucher_no: `JV-${String(index + 1).padStart(4, '0')}`,
+      invoice_date: accountingDate,
+      invoice_no: `INV-${String(index + 1).padStart(5, '0')}`,
+      party_name: partyName,
+      party_pan: partyPan,
+      party_tan: generated === sourceTan ? generateTan(index + 3000, random) : generated,
+      party_accounts_classification: pickFrom(random, PARTY_ACCOUNT_CLASSES, 'Trade Payables'),
+      party_head_classification: pickFrom(random, PARTY_HEAD_CLASSES, 'Operations'),
+      books_ledger_name: `${partyName} Ledger`,
+      expense_accounts_classification: pickFrom(random, EXPENSE_ACCOUNT_CLASSES, 'Direct Expense'),
+      expense_head_classification: section,
+      taxable_value: Number((gross * 0.82).toFixed(2)),
+      gst_amount: Number((gross * 0.08).toFixed(2)),
+      other: Number((gross - Number((gross * 0.82).toFixed(2)) - Number((gross * 0.08).toFixed(2))).toFixed(2)),
+      total_invoice_amount: Number(gross.toFixed(2)),
+      tds_payable_amount: Number(tdsPayable.toFixed(2)),
+      tds_receivable_amount: Number(tdsReceivable.toFixed(2)),
+      narration,
+      section,
+      demo_scenario: scenario
+    };
+  } else if (scenario === 'name_gap') {
+    partyName = `${partyName} DISTRIBUTORS`;
+    narration = 'Scenario: Party name variant in books';
+  } else if (scenario === 'section_gap') {
+    section = `${section}X`;
+    narration = 'Scenario: Section mismatch between books and 26AS';
+  } else {
+    narration = 'Scenario: Exact/near exact books entry';
+  }
+
+  const taxableValue = Number((gross * (0.77 + random() * 0.12)).toFixed(2));
+  const gstAmount = Number((gross * (0.05 + random() * 0.11)).toFixed(2));
+  const other = Number((gross - taxableValue - gstAmount).toFixed(2));
+  const safeOther = Number.isFinite(other) ? other : 0;
+
+  return {
+    accounting_date: accountingDate,
+    voucher_type: pickFrom(random, VOUCHER_TYPES, 'Journal'),
+    voucher_no: `JV-${String(index + 1).padStart(4, '0')}`,
+    invoice_date: accountingDate,
+    invoice_no: `INV-${String(index + 1).padStart(5, '0')}`,
+    party_name: partyName,
+    party_pan: partyPan,
+    party_tan: sourceTan,
+    party_accounts_classification: pickFrom(random, PARTY_ACCOUNT_CLASSES, 'Trade Payables'),
+    party_head_classification: pickFrom(random, PARTY_HEAD_CLASSES, 'Operations'),
+    books_ledger_name: `${partyName} Ledger`,
+    expense_accounts_classification: pickFrom(random, EXPENSE_ACCOUNT_CLASSES, 'Direct Expense'),
+    expense_head_classification: section,
+    taxable_value: taxableValue,
+    gst_amount: gstAmount,
+    other: safeOther,
+    total_invoice_amount: Number(gross.toFixed(2)),
+    tds_payable_amount: Number(tdsPayable.toFixed(2)),
+    tds_receivable_amount: Number(tdsReceivable.toFixed(2)),
+    narration,
+    section,
+    demo_scenario: scenario
+  };
+}
+
 export const service = {
   listClients: () => db.clients,
   addClient: (input, actorId = 'system') => {
@@ -139,7 +531,23 @@ export const service = {
     return found;
   },
   addYear: (input, actorId = 'system') => {
-    const year = createEntity({ locked: false, ...input });
+    const clientId = String(input.clientId || '');
+    const financialYear = normalizeFinancialYear(input.financialYear || input.financial_year) || String(input.financialYear || input.financial_year || '');
+    const assessmentYear = String(input.assessmentYear || input.assessment_year || assessmentYearFromFY(financialYear) || '');
+    const existing = db.clientYears.find((row) =>
+      String(row.clientId || '') === clientId
+        && normalizeFinancialYear(row.financialYear) === normalizeFinancialYear(financialYear)
+    );
+    if (existing) {
+      return existing;
+    }
+    const year = createEntity({
+      locked: false,
+      ...input,
+      clientId,
+      financialYear,
+      assessmentYear
+    });
     db.clientYears.push(year);
     pushAudit(actorId, 'ADD_YEAR', 'ClientYear', year.id, null, year);
     return year;
@@ -210,6 +618,329 @@ export const service = {
 
     pushAudit(actorId, 'IMPORT_DATA', 'ImportBatch', 'bulk', null, { count26AS: made26.length, countBooks: madeBooks.length, errors });
     return { made26, madeBooks, errors, batch };
+  },
+  generateDemoBooksData: ({
+    clientId,
+    clientYearId,
+    entityId,
+    entityName,
+    financialYear,
+    assessmentYear,
+    seed,
+    maxRows,
+    overwrite = true,
+    autoRunReconciliation = true,
+    initiatedBy = 'system',
+    preset = 'Balanced',
+    demoProfile
+  } = {}) => {
+    const actorId = initiatedBy || 'system';
+    const profile = resolveDemoProfile(demoProfile);
+    const resolved = resolveDemoScope({
+      clientId,
+      clientYearId,
+      entityId,
+      entityName,
+      financialYear,
+      assessmentYear
+    });
+    let scope = { ...resolved };
+
+    if (!scope.clientId) throw new Error('Unable to resolve client scope for demo generation');
+    if (!scope.financialYear) throw new Error('Unable to resolve financial year for demo generation');
+
+    if (!scope.clientYearId) {
+      const year = service.addYear({
+        clientId: scope.clientId,
+        financialYear: scope.financialYear,
+        assessmentYear: scope.assessmentYear || assessmentYearFromFY(scope.financialYear),
+        status: 'Not Started'
+      }, actorId);
+      scope = {
+        ...scope,
+        clientYearId: String(year.id || ''),
+        assessmentYear: String(year.assessmentYear || scope.assessmentYear || assessmentYearFromFY(scope.financialYear))
+      };
+    }
+
+    const ruleConfig = resolveRuleConfig(scope.clientId, scope.clientYearId, { preset });
+    const source26 = db.form26ASData.filter((row) => inScopeForDemo(scope, row));
+    if (!source26.length) throw new Error('No saved 26AS rows found for selected scope');
+
+    const normalizedRows = source26
+      .map((row) => normalize26ASForMatch(row, ruleConfig))
+      .filter((row) => Math.abs(Number(row.grossAmount || 0)) > 0 || Math.abs(Number(row.tdsAmount || 0)) > 0);
+
+    if (!normalizedRows.length) throw new Error('No usable 26AS amount rows found for selected scope');
+
+    const seen = new Set();
+    const deduped = [];
+    normalizedRows.forEach((row) => {
+      const key = [
+        String(row.section || ''),
+        String(row.date || ''),
+        Number(Math.abs(Number(row.grossAmount || 0)).toFixed(2)),
+        Number(Math.abs(Number(row.tdsAmount || 0)).toFixed(2))
+      ].join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      deduped.push(row);
+    });
+
+    const parsedMaxRows = Number(maxRows);
+    const hasUserMaxRows = Number.isFinite(parsedMaxRows) && parsedMaxRows > 0;
+    const inferredMaxRows = Math.max(profile.minBaseRows, Math.round(deduped.length * profile.coverageRatio));
+    const targetBaseRows = hasUserMaxRows ? parsedMaxRows : inferredMaxRows;
+    const cappedMaxRows = Math.max(24, Math.min(profile.maxBaseRows, targetBaseRows));
+    const baseRows = deduped.slice(0, Math.max(1, Math.min(cappedMaxRows, deduped.length)));
+    const random = createSeededRandom(seed || Date.now());
+    const fallbackPan = scope.pan || normalizedRows.find((row) => row.pan)?.pan || 'AAAAA0000A';
+    const scenarioPool = Array.isArray(profile.scenarioPool) && profile.scenarioPool.length
+      ? profile.scenarioPool
+      : DEMO_SCENARIOS;
+    const scenarioCounts = {};
+    const booksDraftRows = [];
+
+    const addScenarioCount = (scenario, count = 1) => {
+      scenarioCounts[scenario] = Number(scenarioCounts[scenario] || 0) + Number(count || 0);
+    };
+
+    const recalcBreakup = (gross) => {
+      const taxableValue = Number((gross * (0.78 + random() * 0.11)).toFixed(2));
+      const gstAmount = Number((gross * (0.06 + random() * 0.1)).toFixed(2));
+      const other = Number((gross - taxableValue - gstAmount).toFixed(2));
+      return {
+        taxable_value: taxableValue,
+        gst_amount: gstAmount,
+        other: Number.isFinite(other) ? other : 0
+      };
+    };
+
+    for (let index = 0; index < baseRows.length; index += 1) {
+      const source = baseRows[index];
+      const scenario = scenarioPool[index % scenarioPool.length];
+
+      if (scenario === 'missing_in_books') {
+        addScenarioCount('missing_in_books', 1);
+        continue;
+      }
+
+      if (scenario === 'many_to_one' && index + 1 < baseRows.length) {
+        const next = baseRows[index + 1];
+        const combined = {
+          ...source,
+          grossAmount: Number((Math.abs(Number(source.grossAmount || 0)) + Math.abs(Number(next.grossAmount || 0))).toFixed(2)),
+          tdsAmount: Number((Math.abs(Number(source.tdsAmount || 0)) + Math.abs(Number(next.tdsAmount || 0))).toFixed(2)),
+          depositedAmount: Number((Math.abs(Number(source.depositedAmount || 0)) + Math.abs(Number(next.depositedAmount || 0))).toFixed(2)),
+          date: source.date || next.date,
+          section: source.section || next.section,
+          name: source.name || next.name
+        };
+        const row = buildBooksDemoRow(combined, {
+          random,
+          scenario: 'exact_match',
+          index,
+          financialYear: scope.financialYear,
+          fallbackPan
+        });
+        row.demo_scenario = 'many_to_one';
+        row.narration = 'Scenario: multiple 26AS rows combined into single books row';
+        booksDraftRows.push(row);
+        addScenarioCount('many_to_one', 1);
+        index += 1;
+        continue;
+      }
+
+      if (scenario === 'one_to_many') {
+        const base = buildBooksDemoRow(source, {
+          random,
+          scenario: 'exact_match',
+          index,
+          financialYear: scope.financialYear,
+          fallbackPan
+        });
+        const share = 0.56 + random() * 0.2;
+        const grossA = Number((base.total_invoice_amount * share).toFixed(2));
+        const grossB = Number((base.total_invoice_amount - grossA).toFixed(2));
+        const tdsA = Number((base.tds_payable_amount * share).toFixed(2));
+        const tdsB = Number((base.tds_payable_amount - tdsA).toFixed(2));
+        const recA = Number((base.tds_receivable_amount * share).toFixed(2));
+        const recB = Number((base.tds_receivable_amount - recA).toFixed(2));
+
+        const rowA = {
+          ...base,
+          voucher_no: `${base.voucher_no}-A`,
+          invoice_no: `${base.invoice_no}-A`,
+          total_invoice_amount: grossA,
+          tds_payable_amount: tdsA,
+          tds_receivable_amount: recA,
+          demo_scenario: 'one_to_many',
+          narration: 'Scenario: one 26AS entry split across multiple books invoices',
+          ...recalcBreakup(grossA)
+        };
+        const rowB = {
+          ...base,
+          voucher_no: `${base.voucher_no}-B`,
+          invoice_no: `${base.invoice_no}-B`,
+          total_invoice_amount: grossB,
+          tds_payable_amount: tdsB,
+          tds_receivable_amount: recB,
+          demo_scenario: 'one_to_many',
+          narration: 'Scenario: one 26AS entry split across multiple books invoices',
+          ...recalcBreakup(grossB)
+        };
+        booksDraftRows.push(rowA, rowB);
+        addScenarioCount('one_to_many', 2);
+        continue;
+      }
+
+      if (scenario === 'duplicate_books') {
+        const base = buildBooksDemoRow(source, {
+          random,
+          scenario: 'exact_match',
+          index,
+          financialYear: scope.financialYear,
+          fallbackPan
+        });
+        const duplicateA = {
+          ...base,
+          demo_scenario: 'duplicate_books',
+          narration: 'Scenario: duplicate books entry candidate'
+        };
+        const duplicateB = {
+          ...base,
+          voucher_no: `${base.voucher_no}-D`,
+          invoice_no: `${base.invoice_no}-D`,
+          demo_scenario: 'duplicate_books',
+          narration: 'Scenario: duplicate books entry candidate'
+        };
+        booksDraftRows.push(duplicateA, duplicateB);
+        addScenarioCount('duplicate_books', 2);
+        continue;
+      }
+
+      const row = buildBooksDemoRow(source, {
+        random,
+        scenario,
+        index,
+        financialYear: scope.financialYear,
+        fallbackPan
+      });
+      booksDraftRows.push(row);
+      addScenarioCount(scenario, 1);
+    }
+
+    if (!scenarioCounts.duplicate_books && baseRows.length) {
+      const source = baseRows[0];
+      const base = buildBooksDemoRow(source, {
+        random,
+        scenario: 'exact_match',
+        index: 8100,
+        financialYear: scope.financialYear,
+        fallbackPan
+      });
+      const duplicateA = {
+        ...base,
+        demo_scenario: 'duplicate_books',
+        narration: 'Scenario: forced duplicate books entry candidate'
+      };
+      const duplicateB = {
+        ...base,
+        voucher_no: `${base.voucher_no}-FORCE`,
+        invoice_no: `${base.invoice_no}-FORCE`,
+        demo_scenario: 'duplicate_books',
+        narration: 'Scenario: forced duplicate books entry candidate'
+      };
+      booksDraftRows.push(duplicateA, duplicateB);
+      addScenarioCount('duplicate_books', 2);
+    }
+
+    const missingIn26Count = Math.max(
+      profile.missingIn26Min,
+      Math.min(profile.missingIn26Max, Math.floor(baseRows.length * profile.missingIn26Ratio))
+    );
+    for (let i = 0; i < missingIn26Count; i += 1) {
+      const base = baseRows[i % baseRows.length] || normalizedRows[i % normalizedRows.length];
+      const row = buildBooksDemoRow(base, {
+        random,
+        scenario: 'books_more_than_26as',
+        index: 9000 + i,
+        financialYear: scope.financialYear,
+        fallbackPan
+      });
+      row.party_pan = mutatePan(row.party_pan || fallbackPan, random);
+      row.party_tan = generateTan(6000 + i, random);
+      row.section = `${String(base?.section || '194C')}M${(i % 3) + 1}`;
+      row.expense_head_classification = row.section;
+      row.voucher_no = `XJV-${String(i + 1).padStart(4, '0')}`;
+      row.invoice_no = `XINV-${String(i + 1).padStart(4, '0')}`;
+      row.demo_scenario = 'missing_in_26as';
+      row.narration = 'Scenario: present in books but not present in 26AS';
+      booksDraftRows.push(row);
+    }
+    addScenarioCount('missing_in_26as', missingIn26Count);
+
+    let removedExisting = 0;
+    if (overwrite) {
+      const before = db.booksDataEntries.length;
+      db.booksDataEntries = db.booksDataEntries.filter((row) => !inScopeForDemo(scope, row));
+      removedExisting = before - db.booksDataEntries.length;
+    }
+
+    const createdRows = booksDraftRows.map((row, index) => createEntity({
+      clientId: scope.clientId,
+      clientYearId: scope.clientYearId,
+      entity_id: scope.entityId,
+      entity_name: scope.entityName,
+      financial_year: scope.financialYear,
+      assessment_year: scope.assessmentYear || assessmentYearFromFY(scope.financialYear),
+      source_tag: 'AUTO_DEMO_GENERATOR',
+      scenario_index: index + 1,
+      ...row
+    }));
+    db.booksDataEntries.push(...createdRows);
+
+    const selectedYear = db.clientYears.find((row) => String(row.id || '') === String(scope.clientYearId || ''));
+    if (selectedYear) {
+      selectedYear.status = 'Matching';
+      selectedYear.updatedAt = new Date().toISOString();
+    }
+
+    const outcome = {
+      demoProfile: profile.profile,
+      scope,
+      source26Rows: source26.length,
+      normalized26Rows: normalizedRows.length,
+      targetBaseRows: Math.min(cappedMaxRows, deduped.length),
+      usedBaseRows: baseRows.length,
+      createdBooksRows: createdRows.length,
+      removedExistingBooksRows: removedExisting,
+      scenarioCounts
+    };
+
+    pushAudit(actorId, 'BOOKS_DEMO_DATA_GENERATED', 'BooksData', `${scope.clientId}::${scope.clientYearId}`, null, outcome, {
+      clientId: scope.clientId,
+      clientYearId: scope.clientYearId
+    });
+
+    if (!autoRunReconciliation) {
+      return {
+        ...outcome,
+        reconciliationRun: null
+      };
+    }
+
+    const reconciliationRun = service.runReconciliation({
+      clientId: scope.clientId,
+      clientYearId: scope.clientYearId,
+      initiatedBy: actorId,
+      preset
+    });
+
+    return {
+      ...outcome,
+      reconciliationRun
+    };
   },
   runReconciliation: ({ clientId, clientYearId, initiatedBy, config = {}, preset }) => {
     const ruleConfig = resolveRuleConfig(clientId, clientYearId, { ...(config || {}), ...(preset ? { preset } : {}) });
@@ -651,9 +1382,23 @@ export const service = {
     return item;
   },
   listReconciliationRuns: ({ clientId, clientYearId } = {}) => {
+    const scope = resolveClientYearScope(clientId, clientYearId);
+    const hasYearFilter = Boolean(clientYearId);
+    const runYearIdToFinancialYear = new Map();
+    if (hasYearFilter) {
+      db.clientYears.forEach((row) => {
+        runYearIdToFinancialYear.set(String(row.id || ''), normalizeFinancialYear(row.financialYear));
+      });
+    }
     return [...db.reconciliationRuns]
-      .filter((run) => !clientId || String(run.clientId || '') === String(clientId))
-      .filter((run) => !clientYearId || String(run.clientYearId || '') === String(clientYearId))
+      .filter((run) => !scope.scopedClientId || String(run.clientId || '') === scope.scopedClientId)
+      .filter((run) => {
+        if (!hasYearFilter) return true;
+        const runClientYearId = String(run.clientYearId || '');
+        if (scope.yearIds.has(runClientYearId)) return true;
+        const runFinancialYear = runYearIdToFinancialYear.get(runClientYearId) || '';
+        return Boolean(scope.scopedFinancialYear && runFinancialYear === scope.scopedFinancialYear);
+      })
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   },
   getReconciliationResults: (runId) => {

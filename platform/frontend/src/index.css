@@ -62,3 +62,68 @@ body {
 .animate-indeterminate {
   animation: indeterminate 1.5s ease-in-out infinite;
 }
+
+@keyframes orbFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -14px, 0) scale(1.05);
+  }
+}
+
+.animate-orb-float {
+  animation: orbFloat 8.5s ease-in-out infinite;
+}
+
+.animate-orb-float-delayed {
+  animation: orbFloat 12s ease-in-out infinite;
+  animation-delay: -2s;
+}
+
+.animate-orb-float-slow {
+  animation: orbFloat 15s ease-in-out infinite;
+  animation-delay: -4s;
+}
+
+@keyframes sectionIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-section-in {
+  animation: sectionIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sheenSweep {
+  from {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  to {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+.card-sheen {
+  position: relative;
+  isolation: isolate;
+}
+
+.card-sheen::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: -45%;
+  width: 38%;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, rgba(255, 255, 255, 0.8), transparent);
+  opacity: 0.4;
+  animation: sheenSweep 3s ease-in-out infinite;
+}

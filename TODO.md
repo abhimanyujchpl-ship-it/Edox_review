@@ -1,0 +1,8 @@
+- [ ] Update UI: merge lower_deduction + no_deduction into one combined tab in MastersConfigPage.tsx
+- [ ] Combined table columns: Deductee Name, PAN, Type of Deductions (Lower/No), FY, Certificate Number, Validity Status
+- [ ] Add Export template: Excel download containing Deductee Name & PAN (from deductee master) and blank FY/Certificate Number
+- [ ] Add Upload: read excel/csv, map PAN->Deductee master (name/pan) and show preview in table
+- [ ] Add Save button: split rows by Type and commit to backend masters (lower_deduction/no_deduction)
+- [ ] Add Bulk Validate button: open TRACES login in browser; then commit only rows having FY + Certificate Number
+- [ ] Backend: add endpoint(s) to support combined export template (and any needed download helper)
+- [ ] Test end-to-end in UI (export->upload->save->validate)

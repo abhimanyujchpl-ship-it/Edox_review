@@ -107,9 +107,16 @@ const REVIEW_COLUMNS = [
 ] as const;
 type ReviewColumnKey = (typeof REVIEW_COLUMNS)[number];
 
-function authHeaders() {
+function authHeaders(): Record<string, string> {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
   return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function withAuthHeaders(extra: Record<string, string> = {}, initHeaders?: HeadersInit): HeadersInit {
+  const headers = new Headers(initHeaders || undefined);
+  Object.entries(authHeaders()).forEach(([key, value]) => headers.set(key, value));
+  Object.entries(extra).forEach(([key, value]) => headers.set(key, value));
+  return headers;
 }
 
 function money(value: unknown) {
@@ -183,10 +190,7 @@ function emptyForm(): RentForm {
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: {
-      ...(init?.headers || {}),
-      ...authHeaders()
-    }
+    headers: withAuthHeaders({}, init?.headers)
   });
   if (!res.ok) {
     const raw = await res.text();
@@ -462,7 +466,7 @@ export default function TrackerRentPage() {
       if (editingId) {
         const updated = await fetchJson<RentRecord>(`${apiBasePath}/${editingId}`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(toPayload())
         });
         recordId = updated.id;
@@ -471,7 +475,7 @@ export default function TrackerRentPage() {
       } else {
         const created = await fetchJson<RentRecord>(apiBasePath, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(toPayload())
         });
         recordId = created.id;
@@ -483,7 +487,7 @@ export default function TrackerRentPage() {
         const fileUrl = await fileToDataUrl(form.attachment);
         await fetchJson(`${apiBasePath}/${recordId}/attachments`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
+          headers: withAuthHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ filename: form.attachment.name, fileUrl })
         });
       }
@@ -545,7 +549,7 @@ export default function TrackerRentPage() {
 
   const importRows = async (file: File) => {
     try {
-      setUploadItems((prev) => [{ name: file.name, status: "pending" }, ...prev].slice(0, 5));
+      setUploadItems((prev) => [{ name: file.name, status: "pending" as const }, ...prev].slice(0, 5));
       const rawRows = await getSpreadsheetRows(file);
       if (!rawRows.length) {
         setMessage("Selected file has no data rows.");
@@ -554,7 +558,7 @@ export default function TrackerRentPage() {
       }
       const preview = await fetchJson<{ rows: Array<{ rowNumber: number; status: ReviewStatus; reason?: string; data: Record<string, string> }> }>(`${apiBasePath}/import/preview`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ rows: rawRows })
       });
       const normalized: ReviewRow[] = (preview.rows || []).map((row, idx) => ({
@@ -640,7 +644,7 @@ export default function TrackerRentPage() {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, moduleMeta.label);
-    XLSX.writeFile(wb, `${moduleMeta.apiPath.replace(/-/g, "_")}_records.xls`, { bookType: "biff8" });
+    XLSX.writeFile(wb, `${moduleMeta.apiPath.replace(/-/g, "_")}_records.xlsx`, { bookType: "xlsx" });
   };
 
   const exportTemplateCsv = () => {
@@ -673,7 +677,7 @@ export default function TrackerRentPage() {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, moduleMeta.label);
-    XLSX.writeFile(wb, `${moduleMeta.apiPath.replace(/-/g, "_")}_template.xls`, { bookType: "biff8" });
+    XLSX.writeFile(wb, `${moduleMeta.apiPath.replace(/-/g, "_")}_template.xlsx`, { bookType: "xlsx" });
   };
 
   const confirmImport = async () => {
@@ -686,7 +690,7 @@ export default function TrackerRentPage() {
     try {
       const result = await fetchJson<{ inserted?: number; updated?: number; skipped?: number }>(`${apiBasePath}/import`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
+        headers: withAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           rows: selectedRows,
           mode: importMode,
@@ -1285,7 +1289,7 @@ export default function TrackerRentPage() {
             <h2>{exportIntent === "template" ? "Download Template" : "Export File"}</h2>
             <p className="muted">Choose file format for download.</p>
             <div className="import-options-list">
-              {EXPORT_OPTIONS.map((option) => (
+              {(exportIntent === "template" ? EXPORT_OPTIONS.filter((option) => option.value !== "csv") : EXPORT_OPTIONS).map((option) => (
                 <label key={option.value} className={`import-option ${exportFormat === option.value ? "selected" : ""}`}>
                   <input type="radio" name="export-format-rent" value={option.value} checked={exportFormat === option.value} onChange={() => setExportFormat(option.value)} />
                   <div><strong>{option.label}</strong></div>

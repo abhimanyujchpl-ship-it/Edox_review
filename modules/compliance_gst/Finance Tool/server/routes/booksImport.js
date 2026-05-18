@@ -2457,7 +2457,7 @@ router.get('/template/:module', async (req, res) => {
       sheet.dataValidations.add(`${letter}2:${letter}1000`, {
         type: 'list',
         allowBlank: true,
-        formulae: [`_Lists!$${col.listCol}$1:$${col.listCol}$${col.listLen}`],
+        formulae: [`=_Lists!$${col.listCol}$1:$${col.listCol}$${col.listLen}`],
         showErrorMessage: true,
         errorStyle: 'information',
         errorTitle: 'Select a valid value',
@@ -2466,10 +2466,11 @@ router.get('/template/:module', async (req, res) => {
     });
 
     // ── Stream response ───────────────────────────────────────────────────
+    const buffer = await workbook.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="books_${module}_template.xlsx"`);
-    await workbook.xlsx.write(res);
-    res.end();
+    res.setHeader('Content-Length', buffer.length);
+    res.status(200).send(Buffer.from(buffer));
   } catch (err) {
     console.error('Template generation error:', err);
     res.status(500).json({ success: false, message: 'Failed to generate template' });

@@ -2,6 +2,7 @@ import axios from "axios";
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_WORKSPACE_KEY = "selected_workspace_id";
 
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -12,6 +13,13 @@ function getSelectedCompanyId(): number | null {
 
 function getSelectedLicenseId(): number | null {
   const raw = localStorage.getItem(SELECTED_LICENSE_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSelectedWorkspaceId(): number | null {
+  const raw = localStorage.getItem(SELECTED_WORKSPACE_KEY);
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -47,6 +55,7 @@ api.interceptors.request.use((config) => {
   }
 
   const selectedCompanyId = getSelectedCompanyId();
+  const selectedWorkspaceId = getSelectedWorkspaceId();
   const url = config.url || "";
   const method = (config.method || "get").toLowerCase();
   const clean = url.replace(/^\//, "");
@@ -70,6 +79,13 @@ api.interceptors.request.use((config) => {
         company_id: (config.data as Record<string, unknown>).company_id ?? selectedCompanyId
       };
     }
+  }
+
+  if (selectedWorkspaceId && clean.startsWith("companies")) {
+    config.params = {
+      ...(config.params || {}),
+      workspace_id: (config.params as Record<string, unknown> | undefined)?.workspace_id ?? selectedWorkspaceId
+    };
   }
 
   return config;

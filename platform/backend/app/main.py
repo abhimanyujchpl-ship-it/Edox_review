@@ -47,8 +47,10 @@ from app.modules.finance_reporting.api import (
     trial_balance as trial_balance_api,
     validation_api,
 )
+from app.modules.compliance.api import form26as_proxy
+from app.modules.compliance.api import gst_proxy
 from app.modules.compliance.api import tds_bridge
-from app.modules.gst_portal.api import gst_proxy
+from app.modules.compliance.api import traces_session_proxy
 
 settings = get_settings()
 
@@ -96,8 +98,10 @@ app.include_router(analytics_api.router)
 app.include_router(search_api.router)
 app.include_router(export_api.router)
 app.include_router(cost_centres.router)
+app.include_router(form26as_proxy.router)
 app.include_router(gst_proxy.router)
 app.include_router(tds_bridge.router)
+app.include_router(traces_session_proxy.router)
 
 
 @app.on_event("startup")
@@ -581,6 +585,29 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_date ON daily_stock_movements (company_id, movement_date)",
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
+        """
+        CREATE TABLE IF NOT EXISTS lower_no_deduction (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL,
+            deductee_id INTEGER NOT NULL,
+            pan VARCHAR(16) NOT NULL,
+            financial_year VARCHAR(16) NOT NULL,
+            certificate_number VARCHAR(128) NOT NULL,
+            validation_status VARCHAR(32) NOT NULL DEFAULT 'pending',
+            validity_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
+            remarks TEXT NOT NULL DEFAULT '',
+            created_by VARCHAR(120) NOT NULL DEFAULT 'system',
+            updated_by VARCHAR(120) NOT NULL DEFAULT 'system',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_lower_no_deduction_entity_pan_fy_cert ON lower_no_deduction (entity_id, pan, financial_year, certificate_number)",
+        "CREATE INDEX IF NOT EXISTS ix_lower_no_deduction_entity_pan_fy ON lower_no_deduction (entity_id, pan, financial_year)",
+        # Performance indexes for TDS ingestion saved-data load paths.
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_record_key_not_deleted ON compliance_tds_records (company_id, record_type, record_key) WHERE status <> 'deleted'",
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_updated_not_deleted ON compliance_tds_records (company_id, record_type, updated_at DESC, id DESC) WHERE status <> 'deleted'",
+        "CREATE INDEX IF NOT EXISTS ix_tds_records_company_type_id_updated ON compliance_tds_records (company_id, record_type, id DESC, updated_at DESC)",
     ]
     try:
         with engine.connect() as conn:

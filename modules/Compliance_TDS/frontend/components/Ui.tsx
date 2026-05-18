@@ -1,4 +1,5 @@
-import { ReactNode } from "react";
+import { ReactNode, useEffect, useState } from "react";
+import { getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
 
 export function StatusPill({ label, tone = "slate" }: { label: string; tone?: "slate" | "emerald" | "amber" | "rose" }) {
   const map = {
@@ -7,13 +8,63 @@ export function StatusPill({ label, tone = "slate" }: { label: string; tone?: "s
     amber: "bg-amber-100 text-amber-700",
     rose: "bg-rose-100 text-rose-700",
   };
-  return <span className={`rounded-full px-2 py-1 text-[11px] font-medium ${map[tone]}`}>{label}</span>;
+  return <span role="status" aria-label={label} className={`rounded-full px-2 py-1 text-[11px] font-medium ${map[tone]}`}>{label}</span>;
 }
 
-export function PageCard({ title, subtitle, actions, children }: { title: string; subtitle: string; actions?: ReactNode; children: ReactNode }) {
+function AmountViewToggle({ showDecimals, onToggle }: { showDecimals: boolean; onToggle: (show: boolean) => void }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-100 p-4">
+    <label className="flex items-center gap-2 text-xs text-slate-600">
+      <input
+        type="checkbox"
+        checked={showDecimals}
+        onChange={(event) => onToggle(event.target.checked)}
+      />
+      Show decimals
+    </label>
+  );
+}
+
+export function PageCard({
+  title,
+  subtitle,
+  actions,
+  children,
+  showAmountToggle = true,
+  unstyled = false,
+  className = "",
+  headerClassName = "",
+  contentClassName = "",
+}: {
+  title: string;
+  subtitle: string;
+  actions?: ReactNode;
+  children: ReactNode;
+  showAmountToggle?: boolean;
+  unstyled?: boolean;
+  className?: string;
+  headerClassName?: string;
+  contentClassName?: string;
+}) {
+  const [showDecimals, setShowDecimalsLocal] = useState(getShowAmountDecimals());
+
+  useEffect(() => onAmountDecimalPreferenceChange(setShowDecimalsLocal), []);
+
+  const onToggleAmountView = (show: boolean) => {
+    setShowAmountDecimals(show);
+  };
+  const sectionClasses = unstyled
+    ? className
+    : `rounded-2xl border border-slate-200 bg-white shadow-sm ${className}`.trim();
+  const headerClasses = unstyled
+    ? headerClassName
+    : `border-b border-slate-100 p-4 ${headerClassName}`.trim();
+  const contentClasses = unstyled
+    ? contentClassName
+    : `p-4 ${contentClassName}`.trim();
+
+  return (
+    <section className={sectionClasses}>
+      <div className={headerClasses}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">{title}</h2>
@@ -22,7 +73,14 @@ export function PageCard({ title, subtitle, actions, children }: { title: string
           <div>{actions}</div>
         </div>
       </div>
-      <div className="p-4">{children}</div>
+      <div className={contentClasses}>
+        {showAmountToggle ? (
+          <div className="mb-3 flex justify-end">
+            <AmountViewToggle showDecimals={showDecimals} onToggle={onToggleAmountView} />
+          </div>
+        ) : null}
+        {children}
+      </div>
     </section>
   );
 }

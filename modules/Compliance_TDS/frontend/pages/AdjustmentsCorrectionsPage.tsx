@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { EmptyState, PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import { useAsyncData } from "../lib/useAsyncData";
+import { formatInr } from "../lib/currency";
 
 type FormState = {
   quarter: string;
@@ -109,13 +110,13 @@ export default function AdjustmentsCorrectionsPage() {
     <div className="space-y-4 animate-fade-up">
       <PageCard title="Adjustments & Corrections" subtitle="Quarter-wise manual entries with zero-balance validation and audit-safe actions" actions={<StatusPill label={loading ? "Loading" : "Ready"} tone={loading ? "amber" : "emerald"} />}>
         {loadError ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{loadError}</div> : null}
-        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{error}</div> : null}
+        {error ? <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{typeof error === "string" ? error : JSON.stringify(error)}</div> : null}
         {msg ? <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{msg}</div> : null}
 
         <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-5">
-          <Metric label="Debit" value={summary?.total_debit_adjustment ?? 0} />
-          <Metric label="Credit" value={summary?.total_credit_adjustment ?? 0} />
-          <Metric label="Net" value={summary?.net_adjustment ?? 0} />
+          <Metric label="Debit" value={formatInr(summary?.total_debit_adjustment ?? 0)} />
+          <Metric label="Credit" value={formatInr(summary?.total_credit_adjustment ?? 0)} />
+          <Metric label="Net" value={formatInr(summary?.net_adjustment ?? 0)} />
           <Metric label="Balanced" value={summary?.balanced ? "Yes" : "No"} tone={summary?.balanced ? "emerald" : "rose"} />
           <Metric label="Pending" value={summary?.pending_adjustments ?? 0} />
         </div>
@@ -146,7 +147,7 @@ export default function AdjustmentsCorrectionsPage() {
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button className="rounded-lg bg-slate-900 px-3 py-1 text-xs text-white" onClick={addDraftRow}>Add line</button>
-            <span className={`text-xs font-medium ${runningBalanced ? "text-emerald-600" : "text-rose-600"}`}>Running Total: {runningTotal.toFixed(2)} ({runningBalanced ? "Balanced" : "Unbalanced"})</span>
+            <span className={`text-xs font-medium ${runningBalanced ? "text-emerald-600" : "text-rose-600"}`}>Running Total: {formatInr(runningTotal)} ({runningBalanced ? "Balanced" : "Unbalanced"})</span>
           </div>
         </div>
 
@@ -154,7 +155,7 @@ export default function AdjustmentsCorrectionsPage() {
           <div className="mb-3 overflow-x-auto rounded-lg border border-slate-200">
             <table className="min-w-full text-xs">
               <thead className="bg-slate-100"><tr><th className="px-2 py-1 text-left">Quarter</th><th className="px-2 py-1 text-left">PAN</th><th className="px-2 py-1 text-left">Vendor</th><th className="px-2 py-1 text-left">Section</th><th className="px-2 py-1 text-left">Amount</th><th className="px-2 py-1 text-left">Reason</th></tr></thead>
-              <tbody>{draftRows.map((row, idx) => <tr key={idx} className="border-t border-slate-100"><td className="px-2 py-1">{row.quarter}</td><td className="px-2 py-1">{row.pan}</td><td className="px-2 py-1">{row.vendor}</td><td className="px-2 py-1">{row.section}</td><td className="px-2 py-1">{Number(row.adjustment_amount).toFixed(2)}</td><td className="px-2 py-1">{row.reason}</td></tr>)}</tbody>
+              <tbody>{draftRows.map((row, idx) => <tr key={idx} className="border-t border-slate-100"><td className="px-2 py-1">{row.quarter}</td><td className="px-2 py-1">{row.pan}</td><td className="px-2 py-1">{row.vendor}</td><td className="px-2 py-1">{row.section}</td><td className="px-2 py-1">{formatInr(row.adjustment_amount)}</td><td className="px-2 py-1">{row.reason}</td></tr>)}</tbody>
             </table>
           </div>
         )}
@@ -163,7 +164,7 @@ export default function AdjustmentsCorrectionsPage() {
           <button disabled={busy || !runningBalanced} onClick={saveAdjustments} className="rounded-lg bg-cyan-600 px-3 py-2 text-xs text-white disabled:opacity-50">{busy ? "Saving..." : "Save adjustments"}</button>
           <button disabled={busy || !quarterBalanced} onClick={() => doQuarterAction("approve")} className="rounded-lg bg-amber-600 px-3 py-2 text-xs text-white disabled:opacity-50">Approve quarter</button>
           <button disabled={busy || !quarterBalanced} onClick={() => doQuarterAction("finalize")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs text-white disabled:opacity-50">Finalize quarter</button>
-          <span className={`self-center text-xs ${quarterBalanced ? "text-emerald-700" : "text-rose-700"}`}>Selected quarter {selectedQuarter || "-"} net: {quarterNet.toFixed(2)}</span>
+          <span className={`self-center text-xs ${quarterBalanced ? "text-emerald-700" : "text-rose-700"}`}>Selected quarter {selectedQuarter || "-"} net: {formatInr(quarterNet)}</span>
         </div>
       </PageCard>
 
@@ -174,7 +175,7 @@ export default function AdjustmentsCorrectionsPage() {
           <div className="overflow-x-auto rounded-lg border border-slate-200">
             <table className="min-w-full text-xs">
               <thead className="bg-slate-100"><tr><th className="px-2 py-1 text-left">Quarter</th><th className="px-2 py-1 text-left">PAN</th><th className="px-2 py-1 text-left">Vendor</th><th className="px-2 py-1 text-left">Section</th><th className="px-2 py-1 text-left">Amount</th><th className="px-2 py-1 text-left">Status</th><th className="px-2 py-1 text-left">Type</th><th className="px-2 py-1 text-left">Reason</th><th className="px-2 py-1 text-left">Remarks</th></tr></thead>
-              <tbody>{data.rows.map((row) => <tr key={row.record_key} className="border-t border-slate-100 transition-colors hover:bg-slate-50"><td className="px-2 py-1">{row.quarter}</td><td className="px-2 py-1">{row.pan}</td><td className="px-2 py-1">{row.vendor}</td><td className="px-2 py-1">{row.section}</td><td className="px-2 py-1">{Number(row.adjustment_amount).toFixed(2)}</td><td className="px-2 py-1">{row.status}</td><td className="px-2 py-1">{row.adjustment_type}</td><td className="px-2 py-1">{row.reason}</td><td className="px-2 py-1">{row.remarks}</td></tr>)}</tbody>
+              <tbody>{data.rows.map((row) => <tr key={row.record_key} className="border-t border-slate-100 transition-colors hover:bg-slate-50"><td className="px-2 py-1">{row.quarter}</td><td className="px-2 py-1">{row.pan}</td><td className="px-2 py-1">{row.vendor}</td><td className="px-2 py-1">{row.section}</td><td className="px-2 py-1">{formatInr(row.adjustment_amount)}</td><td className="px-2 py-1">{row.status}</td><td className="px-2 py-1">{row.adjustment_type}</td><td className="px-2 py-1">{row.reason}</td><td className="px-2 py-1">{row.remarks}</td></tr>)}</tbody>
             </table>
           </div>
         )}
@@ -187,3 +188,4 @@ function Metric({ label, value, tone = "slate" }: { label: string; value: string
   const color = tone === "emerald" ? "text-emerald-700" : tone === "rose" ? "text-rose-700" : "text-slate-800";
   return <div className="rounded-lg border border-slate-200 bg-white p-2"><div className="text-[11px] text-slate-500">{label}</div><div className={`text-sm font-semibold ${color}`}>{value}</div></div>;
 }
+

@@ -2,27 +2,70 @@ from __future__ import annotations
 
 from collections import defaultdict
 from csv import DictReader, writer as csv_writer
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha1
 from io import BytesIO, StringIO
+import json
 import logging
+import os
+from pathlib import Path
 import re
+import subprocess
+import tempfile
+import threading
+from types import SimpleNamespace
+from uuid import uuid4
 import zipfile
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Boolean, DateTime, Integer, JSON, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, JSON, Numeric, String, Text, Index, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from openpyxl import Workbook, load_workbook
 
 from app.core.database import Base, get_db
 from app.core.security import LocalAuthUser, get_current_user
+from .threshold_engine import (
+    AggregateThresholdState,
+    build_aggregate_threshold_key,
+    evaluate_threshold_decision,
+    is_aggregate_tracking_excluded_transaction,
+    resolve_taxable_base_amount,
+    sync_taxable_to_amount_fields,
+)
 
 router = APIRouter(prefix="/api/compliance/tds", tags=["Compliance - TDS"])
 logger = logging.getLogger(__name__)
+
+ComputeSourceMode = Literal["transaction", "ledger"]
+
+COMPUTED_ROWS_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_COMPUTED_ROWS_CACHE_TTL_SECONDS", "30")))
+COMPUTED_ROWS_CACHE_MAX_ENTRIES = max(4, int(os.getenv("TDS_COMPUTED_ROWS_CACHE_MAX_ENTRIES", "16")))
+COMPUTED_ROWS_CACHE_LOCK = threading.Lock()
+COMPUTED_ROWS_CACHE: dict[tuple[int, str, bool], dict[str, Any]] = {}
+
+ACCOUNTED_SNAPSHOT_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_ACCOUNTED_SNAPSHOT_CACHE_TTL_SECONDS", "300")))
+ACCOUNTED_SNAPSHOT_CACHE_MAX_ENTRIES = max(4, int(os.getenv("TDS_ACCOUNTED_SNAPSHOT_CACHE_MAX_ENTRIES", "16")))
+ACCOUNTED_SNAPSHOT_CACHE_LOCK = threading.Lock()
+ACCOUNTED_SNAPSHOT_CACHE: dict[tuple[int, bool], dict[str, Any]] = {}
+
+OPENING_CLOSING_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_OPENING_CLOSING_CACHE_TTL_SECONDS", "300")))
+OPENING_CLOSING_CACHE_LOCK = threading.Lock()
+OPENING_CLOSING_CACHE: dict[int, dict[str, Any]] = {}
+
+FIND_RECORDS_BY_KEYS_CHUNK_SIZE = max(200, int(os.getenv("TDS_FIND_RECORDS_BY_KEYS_CHUNK_SIZE", "1200")))
+LEDGER_VALIDATE_DEEP_DUP_SCAN_LIMIT = max(0, int(os.getenv("TDS_LEDGER_VALIDATE_DEEP_DUP_SCAN_LIMIT", "2500")))
+INGESTION_SAVED_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_INGESTION_SAVED_CACHE_TTL_SECONDS", "45")))
+INGESTION_SAVED_CACHE_MAX_ENTRIES = max(8, int(os.getenv("TDS_INGESTION_SAVED_CACHE_MAX_ENTRIES", "32")))
+INGESTION_SAVED_CACHE_LOCK = threading.Lock()
+INGESTION_SAVED_CACHE: dict[tuple[int, str, str, str], dict[str, Any]] = {}
+LEDGER_VOUCHER_DEFAULTS_CACHE_TTL_SECONDS = max(5, int(os.getenv("TDS_LEDGER_VOUCHER_DEFAULTS_CACHE_TTL_SECONDS", "120")))
+LEDGER_VOUCHER_DEFAULTS_CACHE_MAX_ENTRIES = max(8, int(os.getenv("TDS_LEDGER_VOUCHER_DEFAULTS_CACHE_MAX_ENTRIES", "32")))
+LEDGER_VOUCHER_DEFAULTS_CACHE_LOCK = threading.Lock()
+LEDGER_VOUCHER_DEFAULTS_CACHE: dict[int, dict[str, Any]] = {}
 
 
 class TdsRecord(Base):
@@ -209,6 +252,34 @@ class TdsProcessingBatch(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class LowerNoDeduction(Base):
+    __tablename__ = "lower_no_deduction"
+    __table_args__ = (
+        UniqueConstraint(
+            "entity_id",
+            "pan",
+            "financial_year",
+            "certificate_number",
+            name="uq_lower_no_deduction_entity_pan_fy_cert",
+        ),
+        Index("ix_lower_no_deduction_entity_pan_fy", "entity_id", "pan", "financial_year"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    entity_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    deductee_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    pan: Mapped[str] = mapped_column(String(16), nullable=False)
+    financial_year: Mapped[str] = mapped_column(String(16), nullable=False)
+    certificate_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    validation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    validity_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+    remarks: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(120), nullable=False, default="system")
+    updated_by: Mapped[str] = mapped_column(String(120), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class TdsUpsert(BaseModel):
     record_type: str = Field(min_length=2, max_length=64)
     record_key: str = Field(min_length=1, max_length=128)
@@ -216,6 +287,23 @@ class TdsUpsert(BaseModel):
     amount: float | None = None
     notes: str | None = None
     status: str = "active"
+
+
+class ReconciliationWorkflowActionRequest(BaseModel):
+    transaction_key: str = Field(min_length=1, max_length=128)
+    action: Literal["mark_reviewed", "resolve_variance", "approve", "close", "status_update", "assign", "comment"] = "status_update"
+    workflow_status: Literal["Pending Review", "In Progress", "Resolved", "Approved", "Closed"] | None = None
+    assignee: str | None = Field(default=None, max_length=120)
+    comment: str | None = Field(default=None, max_length=1000)
+    actor: str | None = Field(default=None, max_length=120)
+
+    @field_validator("transaction_key")
+    @classmethod
+    def _validate_transaction_key(cls, value: str) -> str:
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            raise ValueError("transaction_key is required")
+        return cleaned
 
 
 class BulkUploadRequest(BaseModel):
@@ -227,6 +315,17 @@ class ComputeRequest(BaseModel):
     tolerance: float = 1.0
     round_off: float = 0.0
     transaction_keys: list[str] = Field(default_factory=list)
+    source_mode: ComputeSourceMode = "transaction"
+
+
+class ComputeTransactionActionRequest(BaseModel):
+    action: Literal["edit", "override", "recompute", "approve", "reject", "delete", "restore"]
+    transaction_keys: list[str] = Field(default_factory=list)
+    remarks: str = Field(default="", max_length=500)
+    override: dict[str, Any] = Field(default_factory=dict)
+    tolerance: float = Field(default=1.0, ge=0)
+    round_off: float = 0.0
+    source_mode: ComputeSourceMode = "transaction"
 
 
 class VarianceToleranceRequest(BaseModel):
@@ -236,10 +335,12 @@ class VarianceToleranceRequest(BaseModel):
 
 
 class VarianceRoundOffApplyRequest(BaseModel):
-    comparison_type: Literal["books_vs_traces", "traces_vs_applicable", "books_vs_applicable"] = "books_vs_traces"
+    comparison_type: Literal["books_vs_traces", "traces_vs_applicable", "books_vs_applicable", "traces_vs_tds_working"] = "books_vs_traces"
     amount_tolerance: float | None = Field(default=None, ge=0)
     percentage_tolerance: float | None = Field(default=None, ge=0)
     round_off_limit: float | None = Field(default=None, ge=0)
+    financial_year: str | None = None
+    tax_year: str | None = None
     pan: str | None = None
     vendor: str | None = None
     section: str | None = None
@@ -353,6 +454,67 @@ class TransactionDeleteRequest(BaseModel):
     record_keys: list[str] = Field(default_factory=list)
 
 
+class TransactionSaveSummaryRequest(BaseModel):
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ChartOfAccountsMappingRowInput(BaseModel):
+    primary_group: str = Field(min_length=1, max_length=255)
+    category: Literal["Capital", "Liabilities", "Asset", "Income", "Expense"] = "Expense"
+    mapping_update: Literal["auto", "manual"] = "auto"
+    secondary_group: str | None = Field(default="", max_length=255)
+
+
+class ChartOfAccountsMappingSaveRequest(BaseModel):
+    rows: list[ChartOfAccountsMappingRowInput] = Field(default_factory=list)
+
+
+class TdsPayableLedgerMappingRowInput(BaseModel):
+    ledger_name: str = Field(min_length=1, max_length=255)
+    hierarchy: str = Field(default="", max_length=1024)
+    primary_group: str = Field(default="", max_length=255)
+    secondary_group: str = Field(default="", max_length=255)
+    branch: str = Field(default="", max_length=255)
+    ledger_mapping_category: Literal[
+        "unmapped",
+        "tds_payable",
+        "salary_expense",
+        "salary_payable",
+        "salary_expense_ledger",
+        "salary_payable_ledger",
+        "fixed_asset_ledger",
+        "depreciation_ledger",
+        "goods_purchase_ledgers",
+        "goods_sales_ledgers",
+        "branch_control_ledger",
+        "investments_ledgers",
+        "shareholders_ledger",
+        "loan_ledgers",
+        "gst_input",
+        "gst_output",
+        "other_gst",
+        "tds_receivable",
+        "cash_bank",
+    ] = "unmapped"
+    treat_as_tds_payable: bool = False
+    mapping_update: Literal["auto", "manual"] = "auto"
+
+
+class TdsPayableLedgerMappingSaveRequest(BaseModel):
+    rows: list[TdsPayableLedgerMappingRowInput] = Field(default_factory=list)
+
+
+class LedgerVoucherMappingRowInput(BaseModel):
+    branch: str = Field(default="", max_length=255)
+    voucher_type: str = Field(min_length=1, max_length=255)
+    tds_computation_status: Literal["include", "exclude"] = "include"
+    mapping_update: Literal["auto", "manual"] = "auto"
+
+
+class LedgerVoucherMappingSaveRequest(BaseModel):
+    rows: list[LedgerVoucherMappingRowInput] = Field(default_factory=list)
+
+
 class ChallanMergeRequest(BaseModel):
     primary_challan: str = Field(min_length=1, max_length=128)
     duplicate_challan: str = Field(min_length=1, max_length=128)
@@ -362,6 +524,23 @@ class ChallanMapRequest(BaseModel):
     challan_no: str = Field(min_length=1, max_length=128)
     transaction_keys: list[str] = Field(default_factory=list)
     override: bool = False
+
+
+class ChallanManualUploadRequest(BaseModel):
+    challan_no: str = Field(min_length=1, max_length=128)
+    bsr_code: str = Field(default="", max_length=32)
+    deposit_date: str = Field(default="", max_length=32)
+    amount_paid: float = Field(default=0.0, ge=0)
+    remarks: str = Field(default="", max_length=500)
+
+
+class ChallanBooksPaymentActionRequest(BaseModel):
+    action: Literal["manual_challan", "mark_misclassified"]
+    challan_no: str = Field(default="", max_length=128)
+    bsr_code: str = Field(default="", max_length=32)
+    deposit_date: str = Field(default="", max_length=32)
+    amount_paid: float | None = Field(default=None, ge=0)
+    remarks: str = Field(default="", max_length=500)
 
 
 class LedgerClassificationOverrideRequest(BaseModel):
@@ -374,6 +553,7 @@ class MasterSaveRequest(BaseModel):
     record_key: str = Field(min_length=1, max_length=128)
     payload: dict[str, Any] = Field(default_factory=dict)
     status: str = "active"
+    entity_id: int | None = None
 
 
 class MasterUploadRequest(BaseModel):
@@ -412,6 +592,7 @@ class DeducteeRowInput(BaseModel):
     pan: str = Field(min_length=10, max_length=16)
     residential_status: str = Field(default="Resident", min_length=1, max_length=64)
     person_status: str = Field(default="Individual", min_length=1, max_length=64)
+    employee: str = Field(default="No", min_length=1, max_length=16)
     pan_validity_status: str = Field(default="pending", min_length=1, max_length=32)
     last_pan_validation_date: str | None = Field(default=None, max_length=32)
 
@@ -433,15 +614,184 @@ class DeducteeBatchSaveRequest(BaseModel):
     delete: list[dict[str, Any]] = Field(default_factory=list)
     client_version: str | None = None
 
+
+class TracesPlaywrightStartRequest(BaseModel):
+    entity_id: int
+    user_id: str = Field(min_length=4, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class TracesPlaywrightSessionRequest(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
+
+
+class LowerNoDeductionSaveRow(BaseModel):
+    id: int | None = None
+    deductee_id: int | None = None
+    deductee_name: str = Field(default="", max_length=180)
+    pan: str = Field(default="", max_length=16)
+    financial_year: str = Field(default="", max_length=16)
+    certificate_number: str = Field(default="", max_length=128)
+    validation_status: str = Field(default="pending", max_length=32)
+    remarks: str | None = Field(default="", max_length=500)
+
+
+class LowerNoDeductionSaveRequest(BaseModel):
+    entity_id: int
+    rows: list[LowerNoDeductionSaveRow] = Field(default_factory=list)
+    certificates: list[LowerNoDeductionSaveRow] = Field(default_factory=list)
+    selected_financial_year: str | None = Field(default=None, max_length=16)
+
+
+class LowerNoDeductionBulkValidateRequest(BaseModel):
+    entity_id: int
+    row_ids: list[int] = Field(default_factory=list)
+
 PAN_REGEX = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+GSTIN_REGEX = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+TAN_REGEX = re.compile(r"^[A-Z]{4}[0-9]{5}[A-Z]$")
+EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+FINANCIAL_YEAR_REGEX = re.compile(r"^\d{4}-\d{2}$")
+LOWER_NO_DEDUCTION_TEMPLATE_HEADERS = ["Deductee Name", "PAN", "Financial Year", "Certificate Number"]
+LOWER_NO_DEDUCTION_WRITE_ROLES = {"super_admin", "admin", "accountant", "finance", "manager", "operator"}
+COMPUTATION_WRITE_ROLES = {"super_admin", "admin", "accountant", "finance", "manager", "operator"}
+COMPUTATION_APPROVAL_ROLES = {"super_admin", "admin", "finance", "manager"}
 MASTER_TYPES: dict[str, str] = {
+    "deductor": "deductor_master",
+    "upload_config": "upload_config_master",
     "vendor": "vendor_master",
+    "customer": "customer_master",
     "deductee": "deductee_master",
     "applicability": "applicability_master",
     "lower_deduction": "lower_deduction_master",
     "exclusion": "exclusion_master",
     "no_deduction": "no_deduction_master",
+    "person": "person_master",
+    "keyword": "keyword_master",
 }
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+TRACES_PLAYWRIGHT_HELPER = Path(__file__).resolve().parent / "scripts" / "traces_playwright_login_helper.cjs"
+TRACES_PLAYWRIGHT_MODULE = PROJECT_ROOT / "module" / "compliance_26AS" / "backend" / "node_modules" / "playwright"
+TRACES_PLAYWRIGHT_SESSION_ROOT = Path(tempfile.gettempdir()) / "edox_traces_playwright_sessions"
+TRACES_PLAYWRIGHT_SESSION_ROOT.mkdir(parents=True, exist_ok=True)
+TRACES_PLAYWRIGHT_LOCK = threading.Lock()
+TRACES_PLAYWRIGHT_SESSIONS: dict[str, dict[str, Any]] = {}
+
+
+def _now_iso() -> str:
+    return datetime.utcnow().isoformat()
+
+
+def _read_json_file(path_obj: Path) -> dict[str, Any]:
+    try:
+        if not path_obj.exists():
+            return {}
+        raw = path_obj.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json_file(path_obj: Path, data: dict[str, Any]) -> None:
+    path_obj.parent.mkdir(parents=True, exist_ok=True)
+    path_obj.write_text(json.dumps(data, ensure_ascii=True, indent=2), encoding="utf-8")
+
+
+def _set_traces_session_command(command_file: Path, command: str) -> None:
+    _write_json_file(
+        command_file,
+        {
+            "command": command,
+            "issued_at": _now_iso(),
+        },
+    )
+
+
+def _session_is_terminal(state: str) -> bool:
+    return state in {
+        "failed",
+        "stopped",
+        "closed_by_user",
+        "permission_denied",
+        "session_expired",
+        "authenticated_session_ready",
+    }
+
+
+def _collect_traces_session_status(session: dict[str, Any]) -> dict[str, Any]:
+    status_file = Path(session["status_file"])
+    process = session.get("process")
+    persisted = _read_json_file(status_file)
+    state = str(persisted.get("state") or session.get("state") or "starting")
+    message = str(persisted.get("message") or session.get("message") or "")
+    current_url = str(persisted.get("current_url") or "")
+
+    if process and process.poll() is not None and not _session_is_terminal(state):
+        state = "process_exited"
+        message = message or "Playwright helper process exited."
+
+    session["state"] = state
+    session["message"] = message
+    session["current_url"] = current_url
+    session["updated_at"] = str(persisted.get("updated_at") or _now_iso())
+    session["filled_result"] = persisted.get("filled_result")
+
+    return {
+        "session_id": session["session_id"],
+        "state": state,
+        "message": message,
+        "current_url": current_url,
+        "started_at": session.get("started_at"),
+        "updated_at": session.get("updated_at"),
+        "pid": session.get("pid"),
+        "traces_url": session.get("traces_url"),
+        "filled_result": session.get("filled_result"),
+    }
+
+
+def _stop_traces_session_process(session: dict[str, Any], reason: str) -> None:
+    command_file = Path(session["command_file"])
+    process = session.get("process")
+    try:
+        _set_traces_session_command(command_file, "stop")
+    except Exception:
+        pass
+    if process and process.poll() is None:
+        try:
+            process.terminate()
+            process.wait(timeout=5)
+        except Exception:
+            try:
+                process.kill()
+            except Exception:
+                pass
+    session["state"] = "stopped"
+    session["message"] = reason
+    session["updated_at"] = _now_iso()
+    _write_json_file(
+        Path(session["status_file"]),
+        {
+            "session_id": session["session_id"],
+            "state": "stopped",
+            "message": reason,
+            "updated_at": session["updated_at"],
+            "current_url": session.get("current_url", ""),
+        },
+    )
+
+
+def _get_scoped_traces_session(session_id: str, company_id: int, actor: str) -> dict[str, Any]:
+    with TRACES_PLAYWRIGHT_LOCK:
+        session = TRACES_PLAYWRIGHT_SESSIONS.get(session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="TRACES Playwright session not found")
+        if int(session.get("company_id") or 0) != int(company_id):
+            raise HTTPException(status_code=403, detail="Session is out of current company scope")
+        if str(session.get("actor") or "") != str(actor):
+            raise HTTPException(status_code=403, detail="Session belongs to another user")
+        return session
 
 
 def _company_scope(company_id: int | None) -> int:
@@ -473,13 +823,19 @@ def _serialize_record(row: TdsRecord) -> dict[str, Any]:
     }
 
 
-def _list_records(db: Session, company_id: int, record_type: str) -> list[TdsRecord]:
-    return (
-        db.query(TdsRecord)
-        .filter(TdsRecord.company_id == company_id, TdsRecord.record_type == record_type)
-        .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
-        .all()
-    )
+def _list_records(db: Session, company_id: int, record_type: str, order_desc: bool = True) -> list[TdsRecord]:
+    query = db.query(TdsRecord).filter(TdsRecord.company_id == company_id, TdsRecord.record_type == record_type)
+    if order_desc:
+        query = query.order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+    return query.all()
+
+
+def _clear_accounted_caches(company_id: int) -> None:
+    with ACCOUNTED_SNAPSHOT_CACHE_LOCK:
+        ACCOUNTED_SNAPSHOT_CACHE.pop((company_id, False), None)
+        ACCOUNTED_SNAPSHOT_CACHE.pop((company_id, True), None)
+    with OPENING_CLOSING_CACHE_LOCK:
+        OPENING_CLOSING_CACHE.pop(company_id, None)
 
 
 def _find_record(db: Session, company_id: int, record_type: str, record_key: str) -> TdsRecord | None:
@@ -494,7 +850,33 @@ def _find_record(db: Session, company_id: int, record_type: str, record_key: str
     )
 
 
+def _find_records_by_keys(db: Session, company_id: int, record_type: str, record_keys: list[str]) -> dict[str, TdsRecord]:
+    cleaned_keys = [str(key).strip() for key in record_keys if str(key).strip()]
+    if not cleaned_keys:
+        return {}
+    unique_keys = list(dict.fromkeys(cleaned_keys))
+    mapped: dict[str, TdsRecord] = {}
+    for start in range(0, len(unique_keys), FIND_RECORDS_BY_KEYS_CHUNK_SIZE):
+        chunk = unique_keys[start:start + FIND_RECORDS_BY_KEYS_CHUNK_SIZE]
+        rows = (
+            db.query(TdsRecord)
+            .filter(
+                TdsRecord.company_id == company_id,
+                TdsRecord.record_type == record_type,
+                TdsRecord.record_key.in_(chunk),
+            )
+            .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+            .all()
+        )
+        for row in rows:
+            key = str(row.record_key or "").strip()
+            if key and key not in mapped:
+                mapped[key] = row
+    return mapped
+
+
 def _upsert_record(db: Session, company_id: int, data: TdsUpsert) -> TdsRecord:
+    cache_sensitive_record_types = {"ledger_entry", "transaction", "tds_working", "chart_of_accounts", "tds_payable_ledger_mapping"}
     existing = _find_record(db, company_id, data.record_type, data.record_key)
     if existing:
         if existing.locked:
@@ -504,6 +886,8 @@ def _upsert_record(db: Session, company_id: int, data: TdsUpsert) -> TdsRecord:
         existing.notes = data.notes
         existing.status = data.status
         existing.updated_at = datetime.utcnow()
+        if data.record_type in cache_sensitive_record_types:
+            _clear_accounted_caches(company_id)
         return existing
 
     row = TdsRecord(
@@ -516,14 +900,72 @@ def _upsert_record(db: Session, company_id: int, data: TdsUpsert) -> TdsRecord:
         status=data.status,
     )
     db.add(row)
+    if data.record_type in cache_sensitive_record_types:
+        _clear_accounted_caches(company_id)
     return row
 
 
 def _safe_float(value: Any, fallback: float = 0.0) -> float:
+    if value is None:
+        return fallback
+    if isinstance(value, (int, float, Decimal)):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return fallback
+    text = str(value).strip()
+    if not text:
+        return fallback
+    negative = False
+    if text.startswith("(") and text.endswith(")"):
+        negative = True
+        text = text[1:-1].strip()
+    text = text.replace(",", "")
+    text = re.sub(r"[\u20B9\s]", "", text)
+    text = re.sub(r"(?i)\b(rs\.?|inr)\b", "", text)
+    if text.endswith("-"):
+        negative = True
+        text = text[:-1]
+    if text.startswith("-"):
+        negative = True
+        text = text[1:]
+    text = text.strip()
+    if not text:
+        return fallback
     try:
-        return float(value)
+        parsed = float(text)
     except (TypeError, ValueError):
         return fallback
+    return -parsed if negative else parsed
+
+
+def _payload_as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+            return dict(parsed) if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 def _normalize_key(value: Any) -> str:
@@ -536,6 +978,334 @@ def _normalize_pan(value: Any) -> str:
 
 def _is_valid_pan(value: str) -> bool:
     return bool(PAN_REGEX.match(value))
+
+
+def _has_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
+
+
+def _canonical_field_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def _payload_find_value(payload: dict[str, Any], aliases: list[str], fallback: Any = None) -> Any:
+    if not isinstance(payload, dict):
+        return fallback
+    if not aliases:
+        return fallback
+    # Exact key match first.
+    for alias in aliases:
+        if alias in payload and _has_value(payload.get(alias)):
+            return payload.get(alias)
+
+    lower_lookup: dict[str, Any] = {}
+    canonical_lookup: dict[str, Any] = {}
+    for key, value in payload.items():
+        if not _has_value(value):
+            continue
+        key_text = str(key or "").strip()
+        if not key_text:
+            continue
+        lower_lookup.setdefault(key_text.lower(), value)
+        canonical_lookup.setdefault(_canonical_field_key(key_text), value)
+
+    for alias in aliases:
+        alias_text = str(alias or "").strip()
+        if not alias_text:
+            continue
+        lower_alias = alias_text.lower()
+        if lower_alias in lower_lookup:
+            return lower_lookup[lower_alias]
+        canonical_alias = _canonical_field_key(alias_text)
+        if canonical_alias and canonical_alias in canonical_lookup:
+            return canonical_lookup[canonical_alias]
+
+    # Last resort: fuzzy token containment to support unknown book column variants.
+    for alias in aliases:
+        canonical_alias = _canonical_field_key(alias)
+        if not canonical_alias:
+            continue
+        for key, value in payload.items():
+            if not _has_value(value):
+                continue
+            canonical_key = _canonical_field_key(key)
+            if not canonical_key:
+                continue
+            if canonical_alias in canonical_key or canonical_key in canonical_alias:
+                return value
+
+    return fallback
+
+
+def _payload_find_value_strict(payload: dict[str, Any], aliases: list[str], fallback: Any = None) -> Any:
+    if not isinstance(payload, dict):
+        return fallback
+    if not aliases:
+        return fallback
+    for alias in aliases:
+        if alias in payload and _has_value(payload.get(alias)):
+            return payload.get(alias)
+
+    lower_lookup: dict[str, Any] = {}
+    canonical_lookup: dict[str, Any] = {}
+    for key, value in payload.items():
+        if not _has_value(value):
+            continue
+        key_text = str(key or "").strip()
+        if not key_text:
+            continue
+        lower_lookup.setdefault(key_text.lower(), value)
+        canonical_lookup.setdefault(_canonical_field_key(key_text), value)
+
+    for alias in aliases:
+        alias_text = str(alias or "").strip()
+        if not alias_text:
+            continue
+        lower_alias = alias_text.lower()
+        if lower_alias in lower_lookup:
+            return lower_lookup[lower_alias]
+        canonical_alias = _canonical_field_key(alias_text)
+        if canonical_alias and canonical_alias in canonical_lookup:
+            return canonical_lookup[canonical_alias]
+    return fallback
+
+
+def _payload_all_text(payload: dict[str, Any]) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    fragments: list[str] = []
+    for key, value in payload.items():
+        if value is None:
+            continue
+        if isinstance(value, (dict, list, tuple, set)):
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        # Skip obvious numeric-only values to reduce false positives in keyword matching.
+        if re.fullmatch(r"[0-9.,\-]+", text):
+            continue
+        fragments.append(f"{key}:{text}")
+    return " ".join(fragments).lower()
+
+
+def _is_valid_financial_year(value: str) -> bool:
+    if not FINANCIAL_YEAR_REGEX.match(value):
+        return False
+    try:
+        start_year = int(value[:4])
+        end_two_digits = int(value[-2:])
+    except Exception:
+        return False
+    return end_two_digits == ((start_year + 1) % 100)
+
+
+def _normalize_lnd_validation_status(value: Any) -> str:
+    candidate = str(value or "").strip().lower()
+    if candidate not in {"pending", "valid", "invalid", "processing"}:
+        return "pending"
+    return candidate
+
+
+def _require_lower_no_deduction_write_access(user: LocalAuthUser) -> None:
+    role = str(getattr(user, "role", "") or "").strip().lower()
+    if role in LOWER_NO_DEDUCTION_WRITE_ROLES:
+        return
+    raise HTTPException(status_code=403, detail="Insufficient permissions for lower/no deduction write actions")
+
+
+def _require_computation_action_access(user: LocalAuthUser, action: str) -> None:
+    role = str(getattr(user, "role", "") or "").strip().lower()
+    if not role:
+        return
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action in {"approve", "reject"}:
+        if role in COMPUTATION_APPROVAL_ROLES:
+            return
+        raise HTTPException(status_code=403, detail="Insufficient permissions to approve/reject computed transactions")
+    if role in COMPUTATION_WRITE_ROLES:
+        return
+    raise HTTPException(status_code=403, detail="Insufficient permissions for computation actions")
+
+
+def _derive_lnd_validity_status(financial_year: str) -> str:
+    try:
+        fy_start = int(str(financial_year).split("-", 1)[0])
+    except Exception:
+        return "unknown"
+    now = datetime.utcnow()
+    current_fy_start = now.year if now.month >= 4 else now.year - 1
+    if fy_start == current_fy_start:
+        return "active"
+    if fy_start < current_fy_start:
+        return "expired"
+    return "unknown"
+
+
+def _build_deductee_lookup(db: Session, entity_id: int) -> dict[str, Any]:
+    rows = _list_records(db, entity_id, "deductee_master")
+    by_id: dict[int, dict[str, Any]] = {}
+    by_pan: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = _payload_as_dict(row.payload)
+        name = str(payload.get("name") or payload.get("deductee_name") or "").strip()
+        pan = _normalize_pan(payload.get("pan"))
+        if not name or not pan:
+            continue
+        entry = {"id": int(row.id), "name": name, "pan": pan}
+        by_id[int(row.id)] = entry
+        by_pan[pan] = entry
+        by_name.setdefault(_normalize_key(name), []).append(entry)
+    return {"by_id": by_id, "by_pan": by_pan, "by_name": by_name}
+
+
+def _resolve_deductee_for_lnd(
+    deductee_lookup: dict[str, Any],
+    deductee_id: Any,
+    name: Any,
+    pan: Any,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    normalized_name = str(name or "").strip()
+    normalized_pan = _normalize_pan(pan)
+    candidate_id = int(deductee_id) if str(deductee_id or "").isdigit() else None
+
+    by_id = deductee_lookup.get("by_id") or {}
+    by_pan = deductee_lookup.get("by_pan") or {}
+    by_name = deductee_lookup.get("by_name") or {}
+
+    if candidate_id:
+        matched = by_id.get(candidate_id)
+        if not matched:
+            return None, ["Deductee not found in master"]
+        if normalized_pan and normalized_pan != matched["pan"]:
+            errors.append("PAN does not match selected deductee")
+        if normalized_name and _normalize_key(normalized_name) != _normalize_key(matched["name"]):
+            errors.append("Deductee name does not match selected deductee")
+        return matched, errors
+
+    if normalized_pan:
+        matched = by_pan.get(normalized_pan)
+        if not matched:
+            return None, ["Deductee not found in master"]
+        if normalized_name and _normalize_key(normalized_name) != _normalize_key(matched["name"]):
+            errors.append("Deductee name does not match PAN in master")
+        return matched, errors
+
+    if normalized_name:
+        candidates = by_name.get(_normalize_key(normalized_name), [])
+        if not candidates:
+            return None, ["Deductee not found in master"]
+        if len(candidates) > 1:
+            return None, ["Multiple deductees found for name. Provide PAN or deductee ID"]
+        return candidates[0], errors
+
+    return None, ["Deductee name/PAN is required"]
+
+
+def _serialize_lnd_row(row: LowerNoDeduction, deductee_lookup: dict[str, Any] | None = None) -> dict[str, Any]:
+    name = ""
+    pan = str(row.pan or "")
+    if deductee_lookup:
+        by_id = deductee_lookup.get("by_id") or {}
+        if row.deductee_id in by_id:
+            name = str((by_id[row.deductee_id] or {}).get("name") or "")
+            pan = str((by_id[row.deductee_id] or {}).get("pan") or pan)
+    return {
+        "id": row.id,
+        "entity_id": row.entity_id,
+        "deductee_id": row.deductee_id,
+        "deductee_name": name,
+        "pan": pan,
+        "financial_year": row.financial_year,
+        "certificate_number": row.certificate_number,
+        "validation_status": row.validation_status,
+        "validity_status": row.validity_status,
+        "remarks": row.remarks or "",
+        "created_by": row.created_by,
+        "updated_by": row.updated_by,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _lnd_audit_values(
+    *,
+    row_id: int | None,
+    entity_id: int,
+    deductee_id: int,
+    deductee_name: str,
+    pan: str,
+    financial_year: str,
+    certificate_number: str,
+    validation_status: str,
+    validity_status: str,
+    remarks: str,
+) -> dict[str, Any]:
+    return {
+        "id": int(row_id or 0),
+        "entity_id": int(entity_id),
+        "deductee_id": int(deductee_id or 0),
+        "deductee_name": str(deductee_name or ""),
+        "pan": str(pan or ""),
+        "financial_year": str(financial_year or ""),
+        "certificate_number": str(certificate_number or ""),
+        "validation_status": str(validation_status or "pending"),
+        "validity_status": str(validity_status or "unknown"),
+        "remarks": str(remarks or ""),
+    }
+
+
+def _normalize_lnd_row_payload(
+    source: dict[str, Any],
+    deductee_lookup: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    normalized: dict[str, Any] = {}
+    errors: list[str] = []
+
+    matched_deductee, deductee_errors = _resolve_deductee_for_lnd(
+        deductee_lookup=deductee_lookup,
+        deductee_id=source.get("deductee_id"),
+        name=source.get("deductee_name") or source.get("Deductee Name"),
+        pan=source.get("pan") or source.get("PAN"),
+    )
+    errors.extend(deductee_errors)
+    if matched_deductee:
+        normalized["deductee_id"] = int(matched_deductee["id"])
+        normalized["deductee_name"] = str(matched_deductee["name"])
+        normalized["pan"] = str(matched_deductee["pan"])
+    else:
+        normalized["deductee_id"] = 0
+        normalized["deductee_name"] = str(source.get("deductee_name") or source.get("Deductee Name") or "").strip()
+        normalized["pan"] = _normalize_pan(source.get("pan") or source.get("PAN"))
+
+    financial_year = str(source.get("financial_year") or source.get("Financial Year") or "").strip()
+    certificate_number = str(source.get("certificate_number") or source.get("Certificate Number") or "").strip()
+    validation_status = _normalize_lnd_validation_status(source.get("validation_status"))
+    remarks = str(source.get("remarks") or "").strip()
+
+    if not normalized["pan"] or not _is_valid_pan(normalized["pan"]):
+        errors.append("Invalid PAN format")
+    if not financial_year or not _is_valid_financial_year(financial_year):
+        errors.append("Financial year must be in YYYY-YY format")
+    if not certificate_number:
+        errors.append("Certificate number is required")
+
+    normalized["financial_year"] = financial_year
+    normalized["certificate_number"] = certificate_number
+    normalized["validation_status"] = validation_status if not errors else "invalid"
+    normalized["validity_status"] = _derive_lnd_validity_status(financial_year)
+    normalized["remarks"] = remarks if not errors else "; ".join(errors)
+    return normalized, errors
 
 
 def _user_actor(user: LocalAuthUser) -> str:
@@ -623,6 +1393,31 @@ def _approval_row(tx: TdsRecord) -> dict[str, Any]:
 def _normalize_quarter(value: Any) -> str:
     q = str(value or "").strip().upper()
     return q.replace(" ", "")
+
+
+def _fiscal_quarter_from_month(month: int) -> str:
+    if 4 <= month <= 6:
+        return "Q1"
+    if 7 <= month <= 9:
+        return "Q2"
+    if 10 <= month <= 12:
+        return "Q3"
+    if 1 <= month <= 3:
+        return "Q4"
+    return ""
+
+
+def _accounting_quarter(value: Any, month_bucket: Any = "") -> str:
+    parsed = _parse_flexible_date(value)
+    if parsed:
+        return _fiscal_quarter_from_month(parsed.month)
+    bucket = str(month_bucket or "").strip()
+    if re.match(r"^\d{4}-\d{2}$", bucket):
+        try:
+            return _fiscal_quarter_from_month(int(bucket[5:7]))
+        except ValueError:
+            return ""
+    return ""
 
 
 def _append_adjustment_audit(payload: dict[str, Any], event: str, actor: str, details: dict[str, Any]) -> dict[str, Any]:
@@ -829,6 +1624,1644 @@ def _sync_challan_from_traces(db: Session, company_id: int, row: dict[str, Any],
     return "created"
 
 
+def _is_active_record(row: TdsRecord) -> bool:
+    return _normalize_key(row.status) != "deleted"
+
+
+def _canonical_challan_key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def _first_non_empty(*values: Any) -> str:
+    for value in values:
+        text = str(value or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _extract_books_payment_challan_candidates(payload: dict[str, Any]) -> list[str]:
+    candidates = [
+        payload.get("challan_no"),
+        payload.get("reference"),
+        payload.get("ref_no"),
+        payload.get("voucher_no"),
+    ]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        canonical = _canonical_challan_key(text)
+        if not canonical or canonical in seen:
+            continue
+        seen.add(canonical)
+        cleaned.append(text)
+    return cleaned
+
+
+def _tds_payable_mapping_index(db: Session, company_id: int) -> dict[str, set[str]]:
+    mapped_ledgers: dict[str, set[str]] = {}
+    mappings = _list_records(db, company_id, "tds_payable_ledger_mapping", order_desc=False)
+    for row in mappings:
+        if not _is_active_record(row):
+            continue
+        normalized = _normalize_tds_payable_ledger_mapping_payload(_payload_as_dict(row.payload))
+        if not normalized.get("treat_as_tds_payable"):
+            continue
+        ledger_key = _normalize_key(normalized.get("ledger_name"))
+        if not ledger_key:
+            continue
+        branch_key = _normalize_key(normalized.get("branch"))
+        bucket = mapped_ledgers.setdefault(ledger_key, set())
+        bucket.add(branch_key)
+    return mapped_ledgers
+
+
+def _is_tds_payable_ledger_row(payload: dict[str, Any], mapped_ledgers: dict[str, set[str]]) -> bool:
+    if not mapped_ledgers:
+        return True
+    ledger_key = _normalize_key(payload.get("ledger_name") or payload.get("books_ledger_name"))
+    if not ledger_key:
+        return False
+    branches = mapped_ledgers.get(ledger_key)
+    if not branches:
+        return False
+    if "" in branches:
+        return True
+    branch_key = _normalize_key(payload.get("branch"))
+    return branch_key in branches
+
+
+def _build_traces_challan_snapshot(db: Session, company_id: int) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+    seen_row_fingerprints: set[str] = set()
+
+    def ingest_row(
+        challan_no: Any,
+        booking_date: Any,
+        bsr_code: Any,
+        deduction_amount: Any,
+        traces_tds: Any,
+        source: str,
+        pan: Any = "",
+        section: Any = "",
+        transaction_date: Any = "",
+    ) -> None:
+        challan_text = str(challan_no or "").strip()
+        canonical_key = _canonical_challan_key(challan_text)
+        if not canonical_key:
+            return
+        row_fingerprint = _row_hash(
+            [
+                canonical_key,
+                _normalize_pan(pan),
+                _normalize_key(section),
+                _normalize_ymd_date(transaction_date),
+                round(_safe_float(deduction_amount), 2),
+                round(_safe_float(traces_tds), 2),
+            ]
+        )
+        if row_fingerprint in seen_row_fingerprints:
+            return
+        seen_row_fingerprints.add(row_fingerprint)
+        bucket = grouped.setdefault(
+            canonical_key,
+            {
+                "_canonical_key": canonical_key,
+                "challan_no": challan_text,
+                "booking_date": "",
+                "bsr_code": "",
+                "deductee_count": 0,
+                "deduction_total": 0.0,
+                "traces_tds_total": 0.0,
+                "sources": set(),
+            },
+        )
+        if not bucket["challan_no"]:
+            bucket["challan_no"] = challan_text
+        resolved_booking_date = _first_non_empty(booking_date)
+        if resolved_booking_date and not bucket["booking_date"]:
+            bucket["booking_date"] = resolved_booking_date
+        resolved_bsr_code = _first_non_empty(bsr_code)
+        if resolved_bsr_code and not bucket["bsr_code"]:
+            bucket["bsr_code"] = resolved_bsr_code
+        bucket["deductee_count"] += 1
+        bucket["deduction_total"] += _safe_float(deduction_amount)
+        bucket["traces_tds_total"] += _safe_float(traces_tds)
+        bucket["sources"].add(source)
+
+    traces_rows = _list_records(db, company_id, "traces")
+    for row in traces_rows:
+        if not _is_active_record(row):
+            continue
+        payload = _payload_as_dict(row.payload)
+        ingest_row(
+            payload.get("challan_no") or payload.get("voucher_no"),
+            payload.get("booking_date") or payload.get("challan_date") or payload.get("deposit_date"),
+            payload.get("bsr_code"),
+            payload.get("deduction_amount") or payload.get("amount"),
+            payload.get("traces_tds"),
+            "traces_ingestion",
+            payload.get("pan"),
+            payload.get("section"),
+            payload.get("transaction_date"),
+        )
+
+    stored_traces = (
+        db.query(ComplianceTracesDeductee)
+        .filter(ComplianceTracesDeductee.client_id == company_id)
+        .order_by(ComplianceTracesDeductee.id.desc())
+        .all()
+    )
+    for row in stored_traces:
+        payload_json = row.payload_json or {}
+        ingest_row(
+            row.challan_no or payload_json.get("challan_no"),
+            row.booking_date or payload_json.get("booking_date") or payload_json.get("challan_date"),
+            payload_json.get("bsr_code"),
+            row.deduction_amount if row.deduction_amount is not None else payload_json.get("deduction_amount"),
+            row.traces_tds if row.traces_tds is not None else payload_json.get("traces_tds"),
+            "traces_saved",
+            row.pan or payload_json.get("pan"),
+            row.section or payload_json.get("section"),
+            row.transaction_date or payload_json.get("transaction_date"),
+        )
+
+    out: list[dict[str, Any]] = []
+    for item in grouped.values():
+        sources = sorted(item.pop("sources"))
+        item["source"] = ", ".join(sources) if sources else "traces_ingestion"
+        item["deduction_total"] = round(_safe_float(item.get("deduction_total")), 2)
+        item["traces_tds_total"] = round(_safe_float(item.get("traces_tds_total")), 2)
+        out.append(item)
+
+    out.sort(
+        key=lambda item: (
+            _parse_ledger_date(item.get("booking_date")) or datetime.min,
+            _natural_sort_key(item.get("challan_no")),
+        ),
+        reverse=True,
+    )
+    return out
+
+
+def _build_books_vs_nsdl_snapshot(
+    db: Session,
+    company_id: int,
+    traces_challan_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    nsdl_by_key = {
+        str(row.get("_canonical_key") or ""): row
+        for row in traces_challan_rows
+        if str(row.get("_canonical_key") or "")
+    }
+    mapped_ledgers = _tds_payable_mapping_index(db, company_id)
+    books_not_in_nsdl: list[dict[str, Any]] = []
+    books_matched_nsdl_keys: set[str] = set()
+
+    ledger_rows = _list_records(db, company_id, "ledger_entry")
+    for row in ledger_rows:
+        if not _is_active_record(row):
+            continue
+        payload = _payload_as_dict(row.payload)
+        if _normalize_key(payload.get("status")) == "ignored":
+            continue
+        if not _is_tds_payable_ledger_row(payload, mapped_ledgers):
+            continue
+        manual_class = _normalize_key(payload.get("manual_classification"))
+        auto_class = _normalize_key(_classify_ledger_entry(payload))
+        final_class = manual_class or auto_class
+        if final_class != "payment":
+            continue
+        reco_status = _normalize_key(payload.get("challan_reco_status"))
+        candidate_refs = _extract_books_payment_challan_candidates(payload)
+        matched_key = ""
+        for candidate in candidate_refs:
+            canonical = _canonical_challan_key(candidate)
+            if canonical and canonical in nsdl_by_key:
+                matched_key = canonical
+                books_matched_nsdl_keys.add(canonical)
+                break
+        if matched_key:
+            continue
+        if reco_status in {"manual_challan_added", "marked_misclassified"}:
+            continue
+        amount = round(abs(_safe_float(payload.get("amount", row.amount))), 2)
+        books_not_in_nsdl.append(
+            {
+                "record_key": row.record_key,
+                "voucher_no": _first_non_empty(payload.get("voucher_no"), payload.get("reference"), row.record_key),
+                "voucher_date": _first_non_empty(payload.get("voucher_date"), payload.get("date"), payload.get("accounting_date")),
+                "branch": str(payload.get("branch") or "").strip(),
+                "ledger_name": _first_non_empty(payload.get("ledger_name"), payload.get("books_ledger_name")),
+                "amount": amount,
+                "reference": _first_non_empty(payload.get("reference"), payload.get("ref_no")),
+                "challan_no": str(payload.get("challan_no") or "").strip(),
+                "inferred_challan": candidate_refs[0] if candidate_refs else "",
+                "status": "pending_manual_review",
+            }
+        )
+
+    books_not_in_nsdl.sort(
+        key=lambda item: (
+            _parse_ledger_date(item.get("voucher_date")) or datetime.min,
+            _natural_sort_key(item.get("voucher_no")),
+        ),
+        reverse=True,
+    )
+    nsdl_not_in_books: list[dict[str, Any]] = []
+    traces_conso_challans: list[dict[str, Any]] = []
+    for row in traces_challan_rows:
+        item = dict(row)
+        canonical_key = str(item.pop("_canonical_key", "") or "")
+        traces_conso_challans.append(item)
+        if canonical_key and canonical_key not in books_matched_nsdl_keys:
+            nsdl_not_in_books.append({**item, "status": "missing_in_books"})
+
+    return {
+        "traces_conso_challans": traces_conso_challans,
+        "books_not_in_nsdl": books_not_in_nsdl,
+        "nsdl_not_in_books": nsdl_not_in_books,
+        "tds_payable_mapping_count": sum(len(branches) for branches in mapped_ledgers.values()),
+    }
+
+
+def _build_tds_payable_balance_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+    for index, row in enumerate(entries):
+        branch = str(row.get("branch") or "").strip()
+        ledger_name = str(row.get("ledger_name") or "").strip()
+        if not ledger_name:
+            continue
+        group_key = f"{_normalize_key(branch)}::{_normalize_key(ledger_name)}"
+        bucket = grouped.setdefault(
+            group_key,
+            {
+                "branch": branch,
+                "ledger_name": ledger_name,
+                "entries": [],
+                "period_start": "",
+                "period_end": "",
+            },
+        )
+        voucher_date = str(row.get("voucher_date") or "").strip()
+        sort_value_dt = _parse_ledger_date(voucher_date)
+        bucket["entries"].append(
+            {
+                "date": voucher_date,
+                "sort_value": sort_value_dt or datetime.min,
+                "index": index,
+                "delta": _safe_float(row.get("amount")),
+            }
+        )
+        period_start = str(row.get("ledger_period_start") or row.get("opening_date") or "").strip()
+        period_end = str(row.get("ledger_period_end") or row.get("closing_date") or "").strip()
+        if period_start and not bucket["period_start"]:
+            bucket["period_start"] = period_start
+        if period_end and not bucket["period_end"]:
+            bucket["period_end"] = period_end
+
+    out: list[dict[str, Any]] = []
+    for bucket in grouped.values():
+        sorted_entries = sorted(bucket["entries"], key=lambda item: (item["sort_value"], item["index"]))
+        if not sorted_entries:
+            continue
+        opening_date = bucket["period_start"] or str(sorted_entries[0].get("date") or "")
+        closing_date = bucket["period_end"] or str(sorted_entries[-1].get("date") or "")
+        opening_balance = round(
+            sum(_safe_float(item.get("delta")) for item in sorted_entries if str(item.get("date") or "") == opening_date),
+            2,
+        )
+        closing_balance = round(sum(_safe_float(item.get("delta")) for item in sorted_entries), 2)
+        out.append(
+            {
+                "branch": bucket["branch"],
+                "ledger_name": bucket["ledger_name"],
+                "opening_date": opening_date,
+                "opening_balance": opening_balance,
+                "closing_date": closing_date,
+                "closing_balance": closing_balance,
+            }
+        )
+    out.sort(key=lambda item: (_normalize_key(item.get("branch")), _normalize_key(item.get("ledger_name"))))
+    return out
+
+
+def _build_opening_closing_reconciliation(db: Session, company_id: int) -> dict[str, Any]:
+    with OPENING_CLOSING_CACHE_LOCK:
+        cached_entry = OPENING_CLOSING_CACHE.get(company_id)
+        if cached_entry:
+            cached_at = cached_entry.get("cached_at")
+            if isinstance(cached_at, datetime):
+                age_seconds = (datetime.utcnow() - cached_at).total_seconds()
+                if age_seconds <= OPENING_CLOSING_CACHE_TTL_SECONDS:
+                    return dict(cached_entry.get("data") or {})
+            OPENING_CLOSING_CACHE.pop(company_id, None)
+
+    mapped_ledgers = _tds_payable_mapping_index(db, company_id)
+    ledger_entries = _list_records(db, company_id, "ledger_entry", order_desc=False)
+    scoped_rows: list[dict[str, Any]] = []
+    opening_rows: list[dict[str, Any]] = []
+    deduction_rows: list[dict[str, Any]] = []
+    payment_rows: list[dict[str, Any]] = []
+    transfer_rows: list[dict[str, Any]] = []
+    adjustment_rows: list[dict[str, Any]] = []
+    movement = {"opening": 0.0, "deduction": 0.0, "payment": 0.0, "transfer": 0.0, "adjustment": 0.0, "others": 0.0}
+
+    for row in ledger_entries:
+        if not _is_active_record(row):
+            continue
+        payload = _payload_as_dict(row.payload)
+        if _normalize_key(payload.get("status")) == "ignored":
+            continue
+        if not _is_tds_payable_ledger_row(payload, mapped_ledgers):
+            continue
+        manual_class = _normalize_key(payload.get("manual_classification"))
+        auto_class = _normalize_key(_classify_ledger_entry(payload))
+        final_class = manual_class or auto_class
+        if final_class not in movement:
+            final_class = "others"
+        amount = round(_safe_float(payload.get("amount", row.amount)), 2)
+        movement[final_class] += amount
+        item = {
+            "record_key": row.record_key,
+            "voucher_no": _first_non_empty(payload.get("voucher_no"), payload.get("reference"), row.record_key),
+            "voucher_date": _first_non_empty(payload.get("voucher_date"), payload.get("date"), payload.get("accounting_date")),
+            "branch": str(payload.get("branch") or "").strip(),
+            "ledger_name": _first_non_empty(payload.get("ledger_name"), payload.get("books_ledger_name")),
+            "narration": str(payload.get("narration") or "").strip(),
+            "reference": _first_non_empty(payload.get("reference"), payload.get("ref_no")),
+            "amount": amount,
+            "classification": final_class,
+            "opening_date": str(payload.get("opening_date") or "").strip(),
+            "closing_date": str(payload.get("closing_date") or "").strip(),
+            "ledger_period_start": str(payload.get("ledger_period_start") or "").strip(),
+            "ledger_period_end": str(payload.get("ledger_period_end") or "").strip(),
+        }
+        scoped_rows.append(item)
+        if final_class == "opening":
+            opening_rows.append(item)
+        elif final_class == "deduction":
+            deduction_rows.append(item)
+        elif final_class == "payment":
+            payment_rows.append(item)
+        elif final_class == "transfer":
+            transfer_rows.append(item)
+        elif final_class == "adjustment":
+            adjustment_rows.append(item)
+
+    opening_amount = round(sum(_safe_float(row.get("amount")) for row in opening_rows), 2)
+    opening_adjustment_rows = [*adjustment_rows, *transfer_rows]
+    opening_adjustments = round(sum(_safe_float(row.get("amount")) for row in opening_adjustment_rows), 2)
+    balance_carried_forward = round(opening_amount + opening_adjustments, 2)
+
+    deduction_amount = round(sum(_safe_float(row.get("amount")) for row in deduction_rows), 2)
+    payment_amount = round(sum(_safe_float(row.get("amount")) for row in payment_rows), 2)
+    transfer_amount = round(sum(_safe_float(row.get("amount")) for row in transfer_rows), 2)
+    adjustment_amount = round(sum(_safe_float(row.get("amount")) for row in adjustment_rows), 2)
+    final_ledger_balance = round(opening_amount + deduction_amount - payment_amount + transfer_amount + adjustment_amount, 2)
+
+    balance_rows = _build_tds_payable_balance_rows(scoped_rows)
+    books_opening_balance = round(sum(_safe_float(row.get("opening_balance")) for row in balance_rows), 2)
+    books_closing_balance = round(sum(_safe_float(row.get("closing_balance")) for row in balance_rows), 2)
+
+    result = {
+        "tds_payable_ledger_mappings": [
+            {"ledger_name": ledger_name, "branches": sorted(list(branches))}
+            for ledger_name, branches in sorted(mapped_ledgers.items(), key=lambda item: item[0])
+        ],
+        "ledger_entry_count": len(scoped_rows),
+        "opening": {
+            "combined_opening_entries": {
+                "count": len(opening_rows),
+                "amount": opening_amount,
+                "rows": opening_rows,
+            },
+            "adjustments": {
+                "count": len(opening_adjustment_rows),
+                "amount": opening_adjustments,
+                "rows": opening_adjustment_rows,
+            },
+            "balance_carried_forward": balance_carried_forward,
+            "books_opening_balance": books_opening_balance,
+            "difference_vs_books": round(balance_carried_forward - books_opening_balance, 2),
+        },
+        "closing": {
+            "tds_deducted_for_period": {
+                "count": len(deduction_rows),
+                "amount": deduction_amount,
+                "rows": deduction_rows,
+            },
+            "tds_paid": {
+                "count": len(payment_rows),
+                "amount": payment_amount,
+                "rows": payment_rows,
+            },
+            "transfers": {
+                "count": len(transfer_rows),
+                "amount": transfer_amount,
+                "rows": transfer_rows,
+            },
+            "adjustments": {
+                "count": len(adjustment_rows),
+                "amount": adjustment_amount,
+                "rows": adjustment_rows,
+            },
+            "final_ledger_balance": final_ledger_balance,
+            "books_closing_balance": books_closing_balance,
+            "difference_vs_books": round(final_ledger_balance - books_closing_balance, 2),
+        },
+        "balance_validation": {
+            "rows": balance_rows,
+            "books_opening_balance": books_opening_balance,
+            "books_closing_balance": books_closing_balance,
+        },
+    }
+    with OPENING_CLOSING_CACHE_LOCK:
+        OPENING_CLOSING_CACHE[company_id] = {"cached_at": datetime.utcnow(), "data": result}
+    return result
+
+
+def _fy_start_year(value: Any) -> int | None:
+    fy = _normalize_financial_year_label(value)
+    match = re.match(r"^(\d{4})-(\d{2})$", fy)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
+def _month_bucket(value: Any) -> str:
+    parsed = _parse_flexible_date(value)
+    if parsed:
+        return parsed.strftime("%Y-%m")
+    text = str(value or "").strip()
+    return text[:7] if re.match(r"^\d{4}-\d{2}", text) else ""
+
+
+def _month_label(bucket: str) -> str:
+    if not re.match(r"^\d{4}-\d{2}$", str(bucket or "").strip()):
+        return str(bucket or "").strip()
+    try:
+        parsed = datetime.strptime(bucket, "%Y-%m")
+        return parsed.strftime("%b %Y")
+    except ValueError:
+        return bucket
+
+
+def _month_sort_key(bucket: str) -> tuple[int, int]:
+    if not re.match(r"^\d{4}-\d{2}$", str(bucket or "").strip()):
+        return (9999, 99)
+    return (int(bucket[:4]), int(bucket[5:7]))
+
+
+def _ledger_scope_key(ledger_name: Any, branch: Any) -> str:
+    return f"{_normalize_key(ledger_name)}::{_normalize_key(branch)}"
+
+
+def _build_coa_scope_lookup(db: Session, company_id: int) -> dict[str, dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    for row in _list_records(db, company_id, "chart_of_accounts", order_desc=False):
+        if not _is_active_record(row):
+            continue
+        payload = _normalize_coa_row_payload(_payload_as_dict(row.payload))
+        ledger_name = str(payload.get("ledger_name") or "").strip()
+        if not ledger_name:
+            continue
+        branch = str(payload.get("branch") or "").strip()
+        scoped_key = _ledger_scope_key(ledger_name, branch)
+        generic_key = _ledger_scope_key(ledger_name, "")
+        if scoped_key not in lookup:
+            lookup[scoped_key] = payload
+        if generic_key not in lookup:
+            lookup[generic_key] = payload
+    return lookup
+
+
+def _build_coa_ledger_identity_lookup(db: Session, company_id: int) -> dict[str, dict[str, str]]:
+    lookup: dict[str, dict[str, str]] = {}
+    for row in _list_records(db, company_id, "chart_of_accounts", order_desc=False):
+        if not _is_active_record(row):
+            continue
+        payload = _normalize_coa_row_payload(_payload_as_dict(row.payload))
+        ledger_name = str(
+            payload.get("ledger_name")
+            or payload.get("books_ledger_name")
+            or payload.get("party_name")
+            or ""
+        ).strip()
+        normalized_ledger_name = _normalize_key(ledger_name)
+        if not normalized_ledger_name:
+            continue
+
+        candidate = {
+            "ledger_name": ledger_name,
+            "pan": _normalize_pan(payload.get("pan") or payload.get("party_pan")),
+            "gstin": str(payload.get("gstin") or payload.get("party_gstin") or "").strip().upper(),
+            "tan": str(payload.get("tan") or payload.get("party_tan") or "").strip().upper(),
+        }
+        candidate_score = int(bool(candidate["pan"])) + int(bool(candidate["gstin"])) + int(bool(candidate["tan"]))
+        existing = lookup.get(normalized_ledger_name)
+        existing_score = (
+            int(bool(existing.get("pan")))
+            + int(bool(existing.get("gstin")))
+            + int(bool(existing.get("tan")))
+            if existing
+            else -1
+        )
+        if not existing or candidate_score > existing_score:
+            lookup[normalized_ledger_name] = candidate
+    return lookup
+
+
+def _build_tds_mapping_scope_lookup(db: Session, company_id: int) -> dict[str, dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    for row in _list_records(db, company_id, "tds_payable_ledger_mapping", order_desc=False):
+        if not _is_active_record(row):
+            continue
+        payload = _normalize_tds_payable_ledger_mapping_payload(_payload_as_dict(row.payload))
+        ledger_name = str(payload.get("ledger_name") or "").strip()
+        if not ledger_name:
+            continue
+        branch = str(payload.get("branch") or "").strip()
+        scoped_key = _ledger_scope_key(ledger_name, branch)
+        generic_key = _ledger_scope_key(ledger_name, "")
+        if scoped_key not in lookup:
+            lookup[scoped_key] = payload
+        if generic_key not in lookup:
+            lookup[generic_key] = payload
+    return lookup
+
+
+def _lookup_by_scope(lookup: dict[str, dict[str, Any]], ledger_name: Any, branch: Any) -> dict[str, Any]:
+    scoped_key = _ledger_scope_key(ledger_name, branch)
+    if scoped_key in lookup:
+        return lookup[scoped_key]
+    return lookup.get(_ledger_scope_key(ledger_name, ""), {})
+
+
+def _normalize_accounted_transaction_effect(value: Any) -> str:
+    canonical = str(value or "").strip().lower()
+    canonical = canonical.replace("_", " ").replace("-", " ")
+    canonical = re.sub(r"\s+", " ", canonical).strip()
+    if canonical in {"actual entry", "actual"}:
+        return "actual entry"
+    if canonical in {"transfer entry", "transfer", "pass on entry", "passon entry", "passon"}:
+        return "transfer entry"
+    if canonical in {"reclassification entry", "reclassification"}:
+        return "reclassification entry"
+    return canonical
+
+
+def _is_probable_tds_payable_ledger_without_mapping(
+    *,
+    ledger_name: str,
+    final_classification: str,
+    transaction_map: str,
+    narration: str,
+    voucher_type: str,
+    entry_type: str,
+) -> bool:
+    ledger_key = _normalize_key(ledger_name)
+    if not ledger_key:
+        return False
+    if not re.search(r"\btds\b", ledger_key):
+        return False
+    if re.search(r"\b(receivable|gst|cgst|sgst|igst|utgst|cash|bank)\b", ledger_key):
+        return False
+    combined_key = " ".join(
+        [
+            ledger_key,
+            _normalize_key(transaction_map),
+            _normalize_key(narration),
+            _normalize_key(voucher_type),
+            _normalize_key(entry_type),
+        ]
+    ).strip()
+    if "tds payable" in combined_key:
+        return True
+    if "payable" in ledger_key:
+        return True
+    return final_classification in {"deduction", "payment", "opening", "transfer", "adjustment"}
+
+
+def _normalize_accounted_ledger_entry(
+    row: TdsRecord,
+    coa_lookup: dict[str, dict[str, Any]],
+    tds_mapping_lookup: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    payload = _payload_as_dict(row.payload)
+    ledger_name = str(
+        _payload_find_value(
+            payload,
+            ["books_ledger_name", "TDS Ledger name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name", "Ledger Name"],
+            "",
+        )
+        or ""
+    ).strip()
+    branch = str(
+        _payload_find_value(
+            payload,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch code", "location", "Location"],
+            "",
+        )
+        or ""
+    ).strip()
+    accounting_date = _normalize_ymd_date(
+        _payload_find_value(payload, ["accounting_date", "Accounting date", "acounting date", "date", "voucher_date", "accounted_date"], "")
+    )
+    voucher_type = str(_payload_find_value(payload, ["voucher_type", "Voucher type", "vch_typ", "vch typ", "Vch Type"], "") or "").strip()
+    voucher_no = str(
+        _payload_find_value(
+            payload,
+            [
+                "voucher_no",
+                "Voucher Number",
+                "voucher number",
+                "vch no",
+                "Vch No",
+                "Vch No.",
+                "ref_no",
+                "Ref No",
+                "ref no",
+                "reference",
+                "reference no",
+                "reference number",
+            ],
+            row.record_key,
+        )
+        or row.record_key
+    ).strip()
+    ref_type = str(
+        _payload_find_value(payload, ["ref_type", "Ref Type", "ref type", "reference_type", "reference type", "bill_ref_type", "bill ref type"], "")
+        or ""
+    ).strip()
+    ref_no = str(
+        _payload_find_value(payload, ["ref_no", "Ref No", "ref no", "reference_no", "reference no", "reference number", "ref number", "bill ref no"], voucher_no)
+        or voucher_no
+    ).strip()
+    narration = str(_payload_find_value(payload, ["narration", "Narration", "description", "remarks"], "") or "").strip()
+    party_name = str(
+        _payload_find_value(
+            payload,
+            [
+                "party_name",
+                "partname/A/c name",
+                "Party name",
+                "party name",
+                "a/c name",
+                "vendor_name",
+                "deductee_name",
+                "against_ledger",
+                "Against Ledger",
+                "against ledger",
+                "particulars",
+                "Particulars",
+            ],
+            "",
+        )
+        or ""
+    ).strip()
+    debit_amount = _safe_float(
+        _payload_find_value(
+            payload,
+            [
+                "debit_amount",
+                "Debit Amount",
+                "Debit amount",
+                "debit amount",
+                "Debit amt",
+                "debit amt",
+                "dr_amount",
+                "Dr Amount",
+                "dr amount",
+                "debit",
+                "Dr",
+                "dr",
+            ],
+            0,
+        )
+    )
+    credit_amount = _safe_float(
+        _payload_find_value(
+            payload,
+            [
+                "credit_amount",
+                "Credit Amount",
+                "Credit amount",
+                "credit amount",
+                "Credit amt",
+                "credit amt",
+                "cr_amount",
+                "Cr Amount",
+                "cr amount",
+                "credit",
+                "Cr",
+                "cr",
+            ],
+            0,
+        )
+    )
+    amount = _safe_float(_payload_find_value(payload, ["amount", "Amount", "net_amount", "Net Amount"], debit_amount - credit_amount))
+    if abs(amount) < 1e-9:
+        if abs(debit_amount) > 1e-9 and abs(credit_amount) < 1e-9:
+            amount = debit_amount
+        elif abs(credit_amount) > 1e-9 and abs(debit_amount) < 1e-9:
+            amount = -credit_amount
+    manual_class = _normalize_key(payload.get("manual_classification") or payload.get("entry_type") or payload.get("tagging"))
+    auto_class = _normalize_key(_classify_ledger_entry(payload))
+    final_class = manual_class or auto_class
+    if final_class not in {"opening", "deduction", "payment", "transfer", "adjustment", "others"}:
+        final_class = "others"
+    coa_payload = _lookup_by_scope(coa_lookup, ledger_name, branch)
+    tds_mapping_payload = _lookup_by_scope(tds_mapping_lookup, ledger_name, branch)
+    coa_category = _normalize_key(coa_payload.get("category"))
+    ledger_mapping_category = _normalize_ledger_mapping_category(tds_mapping_payload.get("ledger_mapping_category"))
+    treat_as_tds_payable = bool(tds_mapping_payload.get("treat_as_tds_payable"))
+    payload_mapping_category = _normalize_ledger_mapping_category(
+        _payload_find_value(payload, ["ledger_mapping_category", "ledger mapping category"], "")
+    )
+    if not ledger_mapping_category and payload_mapping_category:
+        ledger_mapping_category = payload_mapping_category
+    if ledger_mapping_category in {"tds_payable", "salary_payable_ledger"}:
+        treat_as_tds_payable = True
+    if not ledger_mapping_category and treat_as_tds_payable:
+        ledger_mapping_category = "tds_payable"
+    transaction_map = str(_payload_find_value(payload, ["transaction_map", "Transaction Map", "transaction map", "transaction_mapping"], "") or "").strip()
+    fallback_tds_payable = False
+    if not tds_mapping_payload:
+        fallback_tds_payable = _is_probable_tds_payable_ledger_without_mapping(
+            ledger_name=ledger_name,
+            final_classification=final_class,
+            transaction_map=transaction_map,
+            narration=narration,
+            voucher_type=voucher_type,
+            entry_type=str(payload.get("entry_type") or payload.get("tagging") or ""),
+        )
+    transaction_effect = _normalize_accounted_transaction_effect(
+        _payload_find_value(
+            payload,
+            ["transaction_effect", "Transaction Effect", "transaction effect", "transaction_effect_type", "transaction_effect_classification"],
+            "",
+        )
+    )
+    month_value = _month_bucket(accounting_date)
+    fy_value = _normalize_financial_year_label(payload.get("financial_year") or _fy_from_date(accounting_date))
+    return {
+        "record_key": str(row.record_key or ""),
+        "payload": payload,
+        "branch": branch,
+        "accounting_date": accounting_date,
+        "voucher_type": voucher_type,
+        "voucher_no": voucher_no,
+        "ref_type": ref_type,
+        "ref_no": ref_no,
+        "narration": narration,
+        "party_name": party_name,
+        "ledger_name": ledger_name,
+        "debit_amount": round(debit_amount, 2),
+        "credit_amount": round(credit_amount, 2),
+        "amount": round(amount, 2),
+        "final_classification": final_class,
+        "coa_category": coa_category,
+        "ledger_mapping_category": ledger_mapping_category,
+        "is_tds_payable": treat_as_tds_payable or ledger_mapping_category == "tds_payable" or fallback_tds_payable,
+        "transaction_map": transaction_map,
+        "transaction_effect": transaction_effect,
+        "financial_year": fy_value,
+        "month_bucket": month_value,
+        "month_label": _month_label(month_value) if month_value else "",
+    }
+
+
+def _accounted_tx_compose_key(*parts: Any) -> str:
+    cleaned = [_normalize_key(part) for part in parts]
+    if not any(cleaned):
+        return ""
+    return " | ".join(cleaned)
+
+
+def _normalize_accounted_transaction_entry(row: TdsRecord) -> dict[str, Any]:
+    payload = _payload_as_dict(row.payload)
+    branch = str(
+        _payload_find_value(
+            payload,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch code", "location", "Location"],
+            "",
+        )
+        or ""
+    ).strip()
+    accounting_date = _normalize_ymd_date(
+        _payload_find_value(
+            payload,
+            ["accounting_date", "Accounting date", "acounting date", "Accounted Date", "date", "voucher_date", "invoice_date", "Invoice date"],
+            "",
+        )
+    )
+    voucher_type = str(_payload_find_value(payload, ["vch_typ", "vch typ", "voucher_type", "voucher type", "Vch Type"], "") or "").strip()
+    voucher_no = str(
+        _payload_find_value(
+            payload,
+            ["voucher_no", "voucher no", "voucher ref no", "vch no", "Voucher Number", "invoice_no", "invoice no", "invoice number"],
+            row.record_key,
+        )
+        or row.record_key
+    ).strip()
+    ref_type = str(
+        _payload_find_value(payload, ["ref_type", "Ref Type", "ref type", "reference_type", "reference type", "bill_ref_type", "bill ref type"], "")
+        or ""
+    ).strip()
+    ref_no = str(
+        _payload_find_value(payload, ["ref_no", "Ref No", "ref no", "reference_no", "reference no", "reference number", "bill ref no"], voucher_no)
+        or voucher_no
+    ).strip()
+    party_name = str(
+        _payload_find_value(
+            payload,
+            [
+                "party_name",
+                "party name",
+                "vendor_name",
+                "vendor name",
+                "deductee_name",
+                "Deductee name",
+                "against_ledger",
+                "Against Ledger",
+                "a/c name",
+                "partname/A/c name",
+            ],
+            "",
+        )
+        or ""
+    ).strip()
+    party_pan = _normalize_pan(
+        _payload_find_value(
+            payload,
+            [
+                "party_pan",
+                "Party PAN",
+                "vendor_pan",
+                "Vendor PAN",
+                "pan",
+                "PAN",
+                "deductee_pan",
+                "Deductee PAN",
+            ],
+            "",
+        )
+    )
+    narration = str(_payload_find_value(payload, ["narration", "Narration", "description", "remarks"], "") or "").strip()
+    nature_name = str(
+        _payload_find_value(
+            payload,
+            [
+                "books_ledger_name",
+                "Books Ledger Name",
+                "ledger_name",
+                "ledger name",
+                "expense_head_classification",
+                "expense_acs_classification",
+                "nature_of_transaction",
+                "nature",
+            ],
+            "",
+        )
+        or ""
+    ).strip()
+    taxable_value = _safe_float(
+        _payload_find_value(
+            payload,
+            ["taxable_value", "taxable value", "taxable amount", "computed_amount", "taxable_amount", "amount"],
+            0,
+        )
+    )
+    gst_amount = _safe_float(_payload_find_value(payload, ["gst_amount", "gst amount", "GST"], 0))
+    invoice_value = _safe_float(
+        _payload_find_value(
+            payload,
+            ["total_invoice_amount", "Total invoice amount", "Total Invoice value", "invoice_value", "Invoice value"],
+            0,
+        )
+    )
+    if abs(invoice_value) <= 1e-9 and (abs(taxable_value) > 1e-9 or abs(gst_amount) > 1e-9):
+        invoice_value = taxable_value + gst_amount
+    tds_payable_amount = _safe_float(
+        _payload_find_value(
+            payload,
+            ["tds_payable_amount", "TDS Payable amount", "books_tds", "TDS Amount", "tds_amount"],
+            0,
+        )
+    )
+    debit_amount = _safe_float(
+        _payload_find_value(
+            payload,
+            [
+                "debit_amount",
+                "Debit Amount",
+                "Debit amount",
+                "debit amount",
+                "Debit amt",
+                "debit amt",
+                "dr_amount",
+                "Dr Amount",
+                "dr amount",
+                "debit",
+                "Dr",
+                "dr",
+            ],
+            0,
+        )
+    )
+    credit_amount = _safe_float(
+        _payload_find_value(
+            payload,
+            [
+                "credit_amount",
+                "Credit Amount",
+                "Credit amount",
+                "credit amount",
+                "Credit amt",
+                "credit amt",
+                "cr_amount",
+                "Cr Amount",
+                "cr amount",
+                "credit",
+                "Cr",
+                "cr",
+            ],
+            0,
+        )
+    )
+    txn_amount = _safe_float(_payload_find_value(payload, ["amount", "Amount", "net_amount", "Net Amount"], debit_amount - credit_amount))
+    if abs(txn_amount) <= 1e-9:
+        if abs(debit_amount) > 1e-9 and abs(credit_amount) <= 1e-9:
+            txn_amount = debit_amount
+        elif abs(credit_amount) > 1e-9 and abs(debit_amount) <= 1e-9:
+            txn_amount = -credit_amount
+    party_amount = _payload_find_value(
+        payload,
+        ["party_amount", "party amount", "party ledger amount", "party_amount_actual", "net_payable_amount"],
+        None,
+    )
+    party_amount_value = None if party_amount is None or str(party_amount).strip() == "" else _safe_float(party_amount)
+    fy_value = _normalize_financial_year_label(payload.get("financial_year") or _fy_from_date(accounting_date))
+    month_value = _month_bucket(accounting_date)
+    return {
+        "record_key": str(row.record_key or ""),
+        "branch": branch,
+        "accounting_date": accounting_date,
+        "voucher_type": voucher_type,
+        "voucher_no": voucher_no,
+        "ref_type": ref_type,
+        "ref_no": ref_no,
+        "party_name": party_name,
+        "pan": party_pan,
+        "narration": narration,
+        "nature_name": nature_name,
+        "taxable_value": round(taxable_value, 2),
+        "gst_amount": round(gst_amount, 2),
+        "invoice_value": round(invoice_value, 2),
+        "tds_payable_amount": round(tds_payable_amount, 2),
+        "debit_amount": round(debit_amount, 2),
+        "credit_amount": round(credit_amount, 2),
+        "amount": round(txn_amount, 2),
+        "party_amount": None if party_amount_value is None else round(party_amount_value, 2),
+        "financial_year": fy_value,
+        "month_bucket": month_value,
+        "month_label": _month_label(month_value) if month_value else "",
+    }
+
+
+def _build_accounted_transaction_index(db: Session, company_id: int) -> dict[str, list[dict[str, Any]]]:
+    rows = [
+        *_list_records(db, company_id, "transaction", order_desc=False),
+        *_list_records(db, company_id, "tds_working", order_desc=False),
+    ]
+    index: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if not _is_active_record(row):
+            continue
+        item = _normalize_accounted_transaction_entry(row)
+        voucher_no = str(item.get("voucher_no") or "").strip()
+        voucher_type = str(item.get("voucher_type") or "").strip()
+        accounting_date = str(item.get("accounting_date") or "").strip()
+        branch = str(item.get("branch") or "").strip()
+        ref_type = str(item.get("ref_type") or "").strip()
+        ref_no = str(item.get("ref_no") or "").strip()
+        candidate_keys = [
+            _accounted_tx_compose_key(branch, accounting_date, voucher_type, voucher_no, ref_type, ref_no),
+            _accounted_tx_compose_key(accounting_date, voucher_type, voucher_no, ref_type, ref_no),
+            _accounted_tx_compose_key(voucher_type, voucher_no, ref_type, ref_no),
+            _accounted_tx_compose_key(branch, accounting_date, voucher_type, voucher_no),
+            _accounted_tx_compose_key(accounting_date, voucher_type, voucher_no),
+            _accounted_tx_compose_key(voucher_type, voucher_no),
+            _accounted_tx_compose_key(accounting_date, voucher_no),
+            _accounted_tx_compose_key(voucher_no),
+        ]
+        for key in candidate_keys:
+            if not key:
+                continue
+            bucket = index.setdefault(key, [])
+            bucket.append(item)
+    return index
+
+
+def _find_accounted_transactions_for_voucher(
+    index: dict[str, list[dict[str, Any]]],
+    voucher: dict[str, Any],
+) -> list[dict[str, Any]]:
+    branch = str(voucher.get("branch") or "").strip()
+    accounting_date = str(voucher.get("accounting_date") or "").strip()
+    voucher_type = str(voucher.get("voucher_type") or "").strip()
+    voucher_no = str(voucher.get("voucher_no") or "").strip()
+    ref_type = str(voucher.get("ref_type") or "").strip()
+    ref_no = str(voucher.get("ref_no") or "").strip()
+    candidate_keys = [
+        _accounted_tx_compose_key(branch, accounting_date, voucher_type, voucher_no, ref_type, ref_no),
+        _accounted_tx_compose_key(accounting_date, voucher_type, voucher_no, ref_type, ref_no),
+        _accounted_tx_compose_key(voucher_type, voucher_no, ref_type, ref_no),
+        _accounted_tx_compose_key(branch, accounting_date, voucher_type, voucher_no),
+        _accounted_tx_compose_key(accounting_date, voucher_type, voucher_no),
+        _accounted_tx_compose_key(voucher_type, voucher_no),
+        _accounted_tx_compose_key(accounting_date, voucher_no),
+        _accounted_tx_compose_key(voucher_no),
+    ]
+    for key in candidate_keys:
+        if not key:
+            continue
+        rows = index.get(key) or []
+        if not rows:
+            continue
+        seen_keys: set[str] = set()
+        deduped: list[dict[str, Any]] = []
+        for row in rows:
+            row_key = str(row.get("record_key") or "").strip()
+            if row_key and row_key in seen_keys:
+                continue
+            if row_key:
+                seen_keys.add(row_key)
+            deduped.append(row)
+        if deduped:
+            return deduped
+    return []
+
+
+def _is_party_coa_category(value: Any) -> bool:
+    category = _normalize_key(value)
+    if not category:
+        return False
+    if "liabilit" in category:
+        return True
+    if "asset" in category:
+        return True
+    return category in {"asset", "assets", "liability", "liabilities"}
+
+
+def _is_expense_coa_category(value: Any) -> bool:
+    category = _normalize_key(value)
+    if not category:
+        return False
+    if "expense" in category:
+        return True
+    return category in {"expense", "expenses"}
+
+
+def _is_cash_equivalent_accounted_row(item: dict[str, Any]) -> bool:
+    mapping_category = _normalize_ledger_mapping_category(item.get("ledger_mapping_category"))
+    if mapping_category == "cash_bank":
+        return True
+    ledger_name = str(item.get("ledger_name") or "")
+    if re.search(r"\b(cash|bank|cash\s*&\s*cash\s*equivalent|cash\s*equivalent)\b", ledger_name, flags=re.IGNORECASE):
+        return True
+    transaction_map = str(item.get("transaction_map") or "")
+    if re.search(r"(cash[_\s]*equiv|cash[_\s]*equivalent|cash|bank)", transaction_map, flags=re.IGNORECASE):
+        return True
+    return False
+
+
+def _accounted_row_line_amount(item: dict[str, Any]) -> float:
+    debit_value = abs(_safe_float(item.get("debit_amount")))
+    credit_value = abs(_safe_float(item.get("credit_amount")))
+    if debit_value > 1e-9 and credit_value <= 1e-9:
+        return debit_value
+    if credit_value > 1e-9 and debit_value <= 1e-9:
+        return credit_value
+    amount_value = abs(_safe_float(item.get("amount")))
+    if amount_value > 1e-9:
+        return amount_value
+    return max(debit_value, credit_value)
+
+
+def _build_tds_accounted_snapshot(db: Session, company_id: int, fast_mode: bool = False) -> dict[str, Any]:
+    cache_key = (company_id, bool(fast_mode))
+    with ACCOUNTED_SNAPSHOT_CACHE_LOCK:
+        cached_entry = ACCOUNTED_SNAPSHOT_CACHE.get(cache_key)
+        if cached_entry:
+            cached_at = cached_entry.get("cached_at")
+            if isinstance(cached_at, datetime):
+                age_seconds = (datetime.utcnow() - cached_at).total_seconds()
+                if age_seconds <= ACCOUNTED_SNAPSHOT_CACHE_TTL_SECONDS:
+                    return dict(cached_entry.get("data") or {})
+            ACCOUNTED_SNAPSHOT_CACHE.pop(cache_key, None)
+
+    coa_lookup = _build_coa_scope_lookup(db, company_id)
+    tds_mapping_lookup = _build_tds_mapping_scope_lookup(db, company_id)
+    transaction_index = {} if fast_mode else _build_accounted_transaction_index(db, company_id)
+    ledger_entries = _list_records(db, company_id, "ledger_entry", order_desc=False)
+    vouchers: dict[str, dict[str, Any]] = {}
+
+    for row in ledger_entries:
+        if not _is_active_record(row):
+            continue
+        normalized = _normalize_accounted_ledger_entry(row, coa_lookup, tds_mapping_lookup)
+        voucher_key = " | ".join(
+            [
+                str(normalized.get("branch") or ""),
+                str(normalized.get("accounting_date") or ""),
+                str(normalized.get("voucher_type") or ""),
+                str(normalized.get("voucher_no") or ""),
+            ]
+        )
+        if not voucher_key.strip():
+            continue
+        bucket = vouchers.setdefault(
+            voucher_key,
+            {
+                "voucher_key": voucher_key,
+                "branch": normalized["branch"],
+                "accounting_date": normalized["accounting_date"],
+                "voucher_type": normalized["voucher_type"],
+                "voucher_no": normalized["voucher_no"],
+                "ref_type": "",
+                "ref_no": "",
+                "narration": normalized["narration"],
+                "financial_year": normalized["financial_year"],
+                "month_bucket": normalized["month_bucket"],
+                "month_label": normalized["month_label"],
+                "rows": [],
+            },
+        )
+        bucket["rows"].append(normalized)
+        if not str(bucket.get("ref_type") or "").strip() and str(normalized.get("ref_type") or "").strip():
+            bucket["ref_type"] = str(normalized.get("ref_type") or "").strip()
+        if not str(bucket.get("ref_no") or "").strip() and str(normalized.get("ref_no") or "").strip():
+            bucket["ref_no"] = str(normalized.get("ref_no") or "").strip()
+        if not str(bucket.get("narration") or "").strip() and str(normalized.get("narration") or "").strip():
+            bucket["narration"] = normalized["narration"]
+        if not str(bucket.get("financial_year") or "").strip() and str(normalized.get("financial_year") or "").strip():
+            bucket["financial_year"] = normalized["financial_year"]
+        if not str(bucket.get("month_bucket") or "").strip() and str(normalized.get("month_bucket") or "").strip():
+            bucket["month_bucket"] = normalized["month_bucket"]
+            bucket["month_label"] = normalized["month_label"]
+
+    deducted_rows: list[dict[str, Any]] = []
+    paid_rows: list[dict[str, Any]] = []
+    tds_ledger_names_all: set[str] = set()
+    branch_values: set[str] = set()
+    month_values: set[str] = set()
+    fy_values_set: set[str] = set()
+    deductee_by_name: dict[str, list[dict[str, Any]]] = (_build_deductee_lookup(db, company_id).get("by_name") or {})
+
+    for voucher in vouchers.values():
+        rows = voucher.get("rows") or []
+        payable_rows = [item for item in rows if item.get("is_tds_payable")]
+        if not payable_rows:
+            continue
+        branch_values.add(str(voucher.get("branch") or "").strip())
+        if str(voucher.get("month_bucket") or "").strip():
+            month_values.add(str(voucher.get("month_bucket") or "").strip())
+        if str(voucher.get("financial_year") or "").strip():
+            fy_values_set.add(_normalize_financial_year_label(voucher.get("financial_year")))
+
+        tds_ledger_names = sorted(
+            {
+                str(item.get("ledger_name") or "").strip()
+                for item in payable_rows
+                if str(item.get("ledger_name") or "").strip()
+            }
+        )
+        tds_ledger_names_all.update(tds_ledger_names)
+        voucher_type_key = _normalize_key(voucher.get("voucher_type"))
+        is_payment_or_receipt = voucher_type_key in {"payment", "receipt"}
+        non_tds_non_cash_rows = [
+            item
+            for item in rows
+            if not item.get("is_tds_payable")
+            and not _is_cash_equivalent_accounted_row(item)
+        ]
+        skip_deducted_for_payment_receipt = is_payment_or_receipt and not non_tds_non_cash_rows
+        display_ref_type = _first_non_empty(*[item.get("ref_type") for item in payable_rows], voucher.get("ref_type"))
+        display_ref_no = _first_non_empty(*[item.get("ref_no") for item in payable_rows], voucher.get("ref_no"), voucher.get("voucher_no"))
+        matched_transactions = [] if fast_mode else _find_accounted_transactions_for_voucher(transaction_index, voucher)
+        tx_party_names = [
+            str(item.get("party_name") or "").strip()
+            for item in matched_transactions
+            if str(item.get("party_name") or "").strip()
+        ]
+        tx_nature_names = sorted(
+            {
+                str(item.get("nature_name") or "").strip()
+                for item in matched_transactions
+                if str(item.get("nature_name") or "").strip()
+            }
+        )
+        tx_taxable_value = round(sum(_safe_float(item.get("taxable_value")) for item in matched_transactions), 2)
+        tx_gst_total = round(sum(_safe_float(item.get("gst_amount")) for item in matched_transactions), 2)
+        tx_invoice_value = round(sum(_safe_float(item.get("invoice_value")) for item in matched_transactions), 2)
+        if abs(tx_invoice_value) <= 1e-9 and (abs(tx_taxable_value) > 1e-9 or abs(tx_gst_total) > 1e-9):
+            tx_invoice_value = round(tx_taxable_value + tx_gst_total, 2)
+        tx_tds_deducted = round(sum(abs(_safe_float(item.get("tds_payable_amount"))) for item in matched_transactions), 2)
+
+        def _tx_party_amount_value(item: dict[str, Any]) -> float:
+            explicit_party_amount = item.get("party_amount")
+            if explicit_party_amount is not None and str(explicit_party_amount).strip() != "":
+                return _safe_float(explicit_party_amount)
+            debit_value = _safe_float(item.get("debit_amount"))
+            credit_value = _safe_float(item.get("credit_amount"))
+            if abs(debit_value) > 1e-9 and abs(credit_value) <= 1e-9:
+                return debit_value
+            if abs(credit_value) > 1e-9 and abs(debit_value) <= 1e-9:
+                return -credit_value
+            return _safe_float(item.get("amount"))
+
+
+        # Strict party rule: only Asset or Liabilities category.
+        # Exclude mapped GST/Cash/TDS ledgers from party resolution.
+        strict_party_rows = [
+            item for item in rows
+            if _is_party_coa_category(item.get("coa_category"))
+            and not item.get("is_tds_payable")
+            and item.get("ledger_mapping_category") not in {"gst_input", "gst_output", "other_gst", "cash_bank"}
+            and not re.search(r"\b(cgst|sgst|igst|utgst|gst|cash|bank)\b", str(item.get("ledger_name") or ""), flags=re.IGNORECASE)
+        ]
+        unmapped_party_rows = [
+            item for item in strict_party_rows
+            if _normalize_ledger_mapping_category(item.get("ledger_mapping_category")) in {"", "unmapped"}
+        ]
+        party_rows_for_selection = unmapped_party_rows if unmapped_party_rows else strict_party_rows
+        party_credit_rows = [item for item in party_rows_for_selection if _safe_float(item.get("credit_amount")) > 0]
+        party_actual_credit_rows = [item for item in party_credit_rows if item.get("transaction_effect") == "actual entry"]
+        if party_actual_credit_rows:
+            party_source_rows = party_actual_credit_rows
+        elif party_credit_rows:
+            party_source_rows = party_credit_rows
+        else:
+            party_source_rows = party_rows_for_selection
+        primary_party_row = max(party_source_rows, key=lambda item: abs(_safe_float(item.get("amount"))), default=None)
+        party_name = str(
+            (primary_party_row or {}).get("ledger_name")
+            or (primary_party_row or {}).get("party_name")
+            or ""
+        ).strip()
+
+        # Strict nature rule: only Expense OR mapped Fixed Asset OR mapped Goods Purchase.
+        strict_nature_rows = [
+            item for item in rows
+            if _is_expense_coa_category(item.get("coa_category"))
+            or item.get("ledger_mapping_category") in {"fixed_asset_ledger", "goods_purchase_ledgers"}
+        ]
+        nature_actual_rows = [item for item in strict_nature_rows if item.get("transaction_effect") == "actual entry"]
+        if nature_actual_rows:
+            strict_nature_rows = nature_actual_rows
+        nature_ledger_names = sorted(
+            {
+                str(item.get("ledger_name") or "").strip()
+                for item in strict_nature_rows
+                if str(item.get("ledger_name") or "").strip()
+            }
+        )
+        taxable_value = round(sum(_safe_float(item.get("amount")) for item in strict_nature_rows), 2)
+
+        gst_rows = [
+            item for item in rows
+            if item.get("ledger_mapping_category") in {"gst_input", "gst_output", "other_gst"}
+            or re.search(r"\b(cgst|sgst|igst|utgst|gst)\b", str(item.get("ledger_name") or ""), flags=re.IGNORECASE)
+        ]
+        gst_input_rows = [item for item in gst_rows if item.get("ledger_mapping_category") == "gst_input"]
+        gst_output_rows = [item for item in gst_rows if item.get("ledger_mapping_category") == "gst_output"]
+        gst_input_debit_total = round(
+            sum(abs(_safe_float(item.get("debit_amount"))) for item in gst_input_rows if abs(_safe_float(item.get("debit_amount"))) > 1e-9),
+            2,
+        )
+        gst_output_total = round(sum(_accounted_row_line_amount(item) for item in gst_output_rows), 2)
+        gst_rcm_yes = gst_input_debit_total > 1e-9 and gst_output_total > 1e-9
+        if gst_rcm_yes:
+            gst_total = round(gst_input_debit_total - gst_output_total, 2)
+        elif gst_input_rows:
+            gst_total = round(sum(abs(_safe_float(item.get("amount"))) for item in gst_input_rows), 2)
+        else:
+            gst_total = round(
+                sum(abs(_safe_float(item.get("amount"))) for item in gst_rows),
+                2,
+            )
+        gst_rcm = f"Yes - {round(gst_input_debit_total, 2)}" if gst_rcm_yes else "No"
+
+        tds_credit_rows = [item for item in payable_rows if _safe_float(item.get("credit_amount")) > 0 or _safe_float(item.get("amount")) < 0]
+        tds_source_rows = tds_credit_rows if tds_credit_rows else payable_rows
+        tds_deducted = round(sum(abs(_safe_float(item.get("amount"))) for item in tds_source_rows), 2)
+
+        fallback_remarks: list[str] = []
+        if not party_name and tx_party_names:
+            party_name = tx_party_names[0]
+            fallback_remarks.append("Party derived from transaction upload fallback")
+        normalized_party_name = _normalize_key(party_name)
+        tx_party_rows_named = [
+            item
+            for item in matched_transactions
+            if normalized_party_name
+            and _normalize_key(item.get("party_name")) == normalized_party_name
+        ]
+        tx_party_rows_by_ledger = [
+            item
+            for item in matched_transactions
+            if normalized_party_name
+            and _normalize_key(item.get("nature_name")) == normalized_party_name
+        ]
+        tx_party_rows_selected = tx_party_rows_by_ledger if tx_party_rows_by_ledger else tx_party_rows_named
+        pan_source_rows = tx_party_rows_selected if tx_party_rows_selected else matched_transactions
+        party_pan = next((_normalize_pan(item.get("pan")) for item in pan_source_rows if _normalize_pan(item.get("pan"))), "")
+        if not party_pan and normalized_party_name:
+            candidates = deductee_by_name.get(normalized_party_name, [])
+            if len(candidates) == 1:
+                party_pan = _normalize_pan((candidates[0] or {}).get("pan"))
+        tx_party_amount_actual = 0.0
+        if tx_party_rows_selected:
+            explicit_values = [
+                abs(_safe_float(item.get("party_amount")))
+                for item in tx_party_rows_selected
+                if item.get("party_amount") is not None and str(item.get("party_amount")).strip() != ""
+            ]
+            if explicit_values:
+                tx_party_amount_actual = round(max(explicit_values), 2)
+                fallback_remarks.append("Party amount taken from transaction section explicit party_amount")
+            else:
+                line_values = [abs(_tx_party_amount_value(item)) for item in tx_party_rows_selected]
+                non_zero_values = [value for value in line_values if abs(value) > 1e-9]
+                tx_party_amount_actual = round(max(non_zero_values) if non_zero_values else 0.0, 2)
+                fallback_remarks.append("Party amount taken from transaction section party-ledger line debit/credit")
+        if not nature_ledger_names and tx_nature_names:
+            nature_ledger_names = tx_nature_names
+            fallback_remarks.append("Nature derived from transaction upload fallback")
+        if not strict_nature_rows and abs(tx_taxable_value) > 1e-9:
+            taxable_value = tx_taxable_value
+            fallback_remarks.append("Taxable value derived from transaction upload fallback")
+        if not gst_rows and abs(tx_gst_total) > 1e-9:
+            gst_total = tx_gst_total
+            fallback_remarks.append("GST derived from transaction upload fallback")
+        if abs(tds_deducted) <= 1e-9 and abs(tx_tds_deducted) > 1e-9:
+            tds_deducted = tx_tds_deducted
+            fallback_remarks.append("TDS deducted derived from transaction upload fallback")
+
+        invoice_value = round(taxable_value + gst_total, 2)
+        if abs(invoice_value) <= 1e-9 and abs(tx_invoice_value) > 1e-9:
+            invoice_value = tx_invoice_value
+            fallback_remarks.append("Invoice value derived from transaction upload fallback")
+        party_amount_calculated = round(invoice_value - tds_deducted, 2)
+        selected_party_rows = [
+            item for item in party_source_rows
+            if _normalize_key(item.get("ledger_name") or item.get("party_name")) == _normalize_key(party_name)
+        ]
+        party_amount_actual = round(
+            max((_accounted_row_line_amount(item) for item in selected_party_rows), default=0.0),
+            2,
+        )
+        selected_party_mapping_category = _normalize_ledger_mapping_category((primary_party_row or {}).get("ledger_mapping_category"))
+        party_from_unmapped_asset_liability = selected_party_mapping_category in {"", "unmapped"}
+        if party_amount_actual <= 1e-9 and party_source_rows:
+            party_amount_actual = round(max((_accounted_row_line_amount(item) for item in party_source_rows), default=0.0), 2)
+        if not party_from_unmapped_asset_liability and abs(tx_party_amount_actual) > 1e-9:
+            party_amount_actual = tx_party_amount_actual
+        elif party_from_unmapped_asset_liability and party_amount_actual > 1e-9:
+            fallback_remarks.append("Party amount taken from unmapped Asset/Liabilities ledger row")
+        party_diff = round(party_amount_calculated - party_amount_actual, 2)
+        remarks_parts: list[str] = []
+        if not party_source_rows:
+            remarks_parts.append("Party not found in Asset/Liabilities category rows")
+        if not strict_nature_rows:
+            remarks_parts.append("Nature not found in Expense/Fixed Asset/Goods Purchase rows")
+        if not gst_rows:
+            remarks_parts.append("GST rows not found")
+        if fast_mode:
+            remarks_parts.append("Fast load: transaction upload cross-match skipped")
+        elif matched_transactions:
+            remarks_parts.append("Voucher matched with transaction upload")
+        else:
+            remarks_parts.append("No matched transaction upload rows")
+        remarks_parts.extend(fallback_remarks)
+        if abs(party_diff) <= 1:
+            remarks_parts.append("Party amount matched")
+        else:
+            remarks_parts.append(f"Party amount mismatch {round(abs(party_diff), 2)}")
+        if not skip_deducted_for_payment_receipt:
+            deducted_rows.append(
+                {
+                    "voucher_key": voucher["voucher_key"],
+                    "branch": voucher["branch"],
+                    "accounting_date": voucher["accounting_date"],
+                    "voucher_type": voucher["voucher_type"],
+                    "voucher_no": voucher["voucher_no"],
+                    "ref_type": display_ref_type,
+                    "ref_no": display_ref_no,
+                    "narration": voucher.get("narration") or "",
+                    "party_name": party_name,
+                    "party_pan": party_pan,
+                    "nature_of_transaction_ledger_name": ", ".join(nature_ledger_names),
+                    "taxable_value": taxable_value,
+                    "gst_total": gst_total,
+                    "invoice_value": invoice_value,
+                    "tds_deducted": tds_deducted,
+                    "tds_ledger_name": ", ".join(tds_ledger_names),
+                    "tds_ledger_names": tds_ledger_names,
+                    "party_amount_calculated": party_amount_calculated,
+                    "party_amount_actual": party_amount_actual,
+                    "party_amount_difference": party_diff,
+                    "match_status": "Matched" if abs(party_diff) <= 1 else "Mismatch",
+                    "gst_rcm": gst_rcm,
+                    "remarks": "; ".join([part for part in remarks_parts if part]) or "Computed from ledger mapping",
+                    "financial_year": voucher.get("financial_year") or "",
+                    "month_bucket": voucher.get("month_bucket") or "",
+                    "month_label": voucher.get("month_label") or "",
+                }
+            )
+
+        tds_payable_debit_rows = [
+            item for item in payable_rows
+            if _safe_float(item.get("debit_amount")) > 0 or _safe_float(item.get("amount")) > 0
+        ]
+        bank_cash_rows = [
+            item for item in rows
+            if (
+                item.get("ledger_mapping_category") == "cash_bank"
+                or re.search(r"\b(cash|bank)\b", str(item.get("ledger_name") or ""), flags=re.IGNORECASE)
+            )
+            and (_safe_float(item.get("credit_amount")) > 0 or _safe_float(item.get("amount")) < 0)
+        ]
+        if tds_payable_debit_rows and bank_cash_rows:
+            tds_paid_amount = round(
+                sum(
+                    _safe_float(item.get("debit_amount"))
+                    if _safe_float(item.get("debit_amount")) > 0
+                    else abs(_safe_float(item.get("amount")))
+                    for item in tds_payable_debit_rows
+                ),
+                2,
+            )
+            bank_cash_total = round(
+                sum(
+                    _safe_float(item.get("credit_amount"))
+                    if _safe_float(item.get("credit_amount")) > 0
+                    else abs(_safe_float(item.get("amount")))
+                    for item in bank_cash_rows
+                ),
+                2,
+            )
+            bank_cash_ledger_names = sorted(
+                {
+                    str(item.get("ledger_name") or "").strip()
+                    for item in bank_cash_rows
+                    if str(item.get("ledger_name") or "").strip()
+                }
+            )
+            remarks = "TDS payable debit matched with Bank/Cash credit"
+            if abs(tds_paid_amount - bank_cash_total) > 1:
+                remarks = f"TDS payable debit and Bank/Cash credit mismatch by {round(abs(tds_paid_amount - bank_cash_total), 2)}"
+            challan_no = _first_non_empty(
+                *[
+                    item.get("payload", {}).get("challan_no")
+                    for item in tds_payable_debit_rows
+                ],
+                display_ref_no,
+                voucher.get("voucher_no"),
+            )
+            paid_rows.append(
+                {
+                    "voucher_key": voucher["voucher_key"],
+                    "branch": voucher["branch"],
+                    "accounting_date": voucher["accounting_date"],
+                    "voucher_type": voucher["voucher_type"],
+                    "voucher_no": voucher["voucher_no"],
+                    "ref_type": display_ref_type,
+                    "ref_no": display_ref_no,
+                    "narration": voucher.get("narration") or "",
+                    "tds_ledger_name": ", ".join(tds_ledger_names),
+                    "tds_ledger_names": tds_ledger_names,
+                    "amount_paid": tds_paid_amount,
+                    "tds_paid_amount": tds_paid_amount,
+                    "bank_cash_ledger_name": ", ".join(bank_cash_ledger_names),
+                    "bank_cash_amount": bank_cash_total,
+                    "challan_no": challan_no,
+                    "remarks": remarks,
+                    "financial_year": voucher.get("financial_year") or "",
+                    "month_bucket": voucher.get("month_bucket") or "",
+                    "month_label": voucher.get("month_label") or "",
+                }
+            )
+
+    deducted_rows.sort(
+        key=lambda item: (
+            _parse_ledger_date(item.get("accounting_date")) or datetime.min,
+            _natural_sort_key(item.get("voucher_no")),
+            _natural_sort_key(item.get("voucher_type")),
+        )
+    )
+    paid_rows.sort(
+        key=lambda item: (
+            _parse_ledger_date(item.get("accounting_date")) or datetime.min,
+            _natural_sort_key(item.get("voucher_no")),
+            _natural_sort_key(item.get("voucher_type")),
+        )
+    )
+    if fast_mode:
+        opening_closing = {
+            "balance_validation": {
+                "rows": [],
+                "books_opening_balance": 0.0,
+                "books_closing_balance": 0.0,
+            }
+        }
+        balance_rows_raw: list[dict[str, Any]] = []
+    else:
+        opening_closing = _build_opening_closing_reconciliation(db, company_id)
+        balance_rows_raw = (((opening_closing.get("balance_validation") or {}).get("rows")) or [])
+    balance_rows: list[dict[str, Any]] = []
+    for row in balance_rows_raw:
+        branch = str(row.get("branch") or "").strip()
+        ledger_name = str(row.get("ledger_name") or "").strip()
+        if not ledger_name:
+            continue
+        opening_date = str(row.get("opening_date") or "").strip()
+        closing_date = str(row.get("closing_date") or "").strip()
+        fy = _normalize_financial_year_label(_fy_from_date(closing_date) or _fy_from_date(opening_date))
+        month_bucket = _month_bucket(closing_date or opening_date)
+        if fy:
+            fy_values_set.add(fy)
+        if month_bucket:
+            month_values.add(month_bucket)
+        if branch:
+            branch_values.add(branch)
+        tds_ledger_names_all.add(ledger_name)
+        balance_rows.append(
+            {
+                "branch": branch,
+                "tds_ledger_name": ledger_name,
+                "opening_date": opening_date,
+                "opening_balance": round(_safe_float(row.get("opening_balance")), 2),
+                "closing_date": closing_date,
+                "uploaded_closing_balance": round(_safe_float(row.get("closing_balance")), 2),
+                "financial_year": fy,
+                "month_bucket": month_bucket,
+            }
+        )
+    fy_values = sorted(
+        {value for value in fy_values_set if value},
+        key=lambda fy: (_fy_start_year(fy) if _fy_start_year(fy) is not None else -1),
+        reverse=True,
+    )
+    month_values_sorted = sorted({value for value in month_values if value}, key=_month_sort_key)
+    result = {
+        "deducted_rows": deducted_rows,
+        "paid_rows": paid_rows,
+        "balance_rows": balance_rows,
+        "financial_years": fy_values,
+        "months": month_values_sorted,
+        "branches": sorted({value for value in branch_values if value}),
+        "tds_ledger_names": sorted({value for value in tds_ledger_names_all if value}),
+        "opening_closing_reconciliation": opening_closing,
+    }
+    with ACCOUNTED_SNAPSHOT_CACHE_LOCK:
+        ACCOUNTED_SNAPSHOT_CACHE[cache_key] = {"cached_at": datetime.utcnow(), "data": result}
+        if len(ACCOUNTED_SNAPSHOT_CACHE) > ACCOUNTED_SNAPSHOT_CACHE_MAX_ENTRIES:
+            oldest_key = min(
+                ACCOUNTED_SNAPSHOT_CACHE.keys(),
+                key=lambda key: ACCOUNTED_SNAPSHOT_CACHE.get(key, {}).get("cached_at") or datetime.min,
+            )
+            ACCOUNTED_SNAPSHOT_CACHE.pop(oldest_key, None)
+    return result
+
+
+def _build_challan_management_extended_snapshot(
+    db: Session,
+    company_id: int,
+    filters: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    base_snapshot = _challan_management_snapshot(db, company_id, filters)
+    traces_challan_rows = _build_traces_challan_snapshot(db, company_id)
+    comparison_snapshot = _build_books_vs_nsdl_snapshot(db, company_id, traces_challan_rows)
+    opening_closing = _build_opening_closing_reconciliation(db, company_id)
+    return {
+        **base_snapshot,
+        "traces_conso_challans": comparison_snapshot["traces_conso_challans"],
+        "books_not_in_nsdl": comparison_snapshot["books_not_in_nsdl"],
+        "nsdl_not_in_books": comparison_snapshot["nsdl_not_in_books"],
+        "opening_closing_reconciliation": opening_closing,
+        "tds_payable_mapping_count": comparison_snapshot["tds_payable_mapping_count"],
+    }
+
+
 def _build_section_rule_index(
     applicability: list[TdsRecord],
 ) -> tuple[dict[str, list[str]], set[str]]:
@@ -986,25 +3419,202 @@ def _validate_master_payload(
 ) -> dict[str, Any]:
     normalized = dict(payload)
 
-    if area == "vendor":
-        name = str(normalized.get("vendor_name") or normalized.get("name") or "").strip()
+    if area == "deductor":
+        tan = str(normalized.get("tan") or "").strip().upper()
+        name = str(normalized.get("name") or "").strip()
+        deductor_type = str(normalized.get("deductor_type") or normalized.get("deductorType") or "").strip()
+        if not tan:
+            raise HTTPException(status_code=400, detail="TAN is required")
+        if not name:
+            raise HTTPException(status_code=400, detail="Deductor name is required")
+        if not deductor_type:
+            raise HTTPException(status_code=400, detail="Deductor type is required")
+        normalized.update(
+            {
+                "tan": tan,
+                "name": name,
+                "deductor_type": deductor_type,
+            }
+        )
+
+    elif area == "upload_config":
+        source = str(normalized.get("source") or normalized.get("data_source") or "").strip().lower()
+        allowed_sources = {"edox_connector", "edox_books", "tally", "zoho"}
+        if source not in allowed_sources:
+            raise HTTPException(status_code=400, detail="Source must be one of: Edox Connector, Edox Books, Tally, Zoho")
+
+        has_multiple_raw = normalized.get("has_multiple_branches")
+        if has_multiple_raw is None:
+            has_multiple_raw = normalized.get("multiple_branches")
+        if has_multiple_raw is None:
+            has_multiple_raw = normalized.get("is_multiple_branch")
+        has_multiple_branches = str(has_multiple_raw).strip().lower() in {"yes", "y", "true", "1"}
+
+        tally_branch_mode = str(
+            normalized.get("tally_branch_mode") or normalized.get("branch_mode") or normalized.get("tally_mode") or ""
+        ).strip().lower()
+        branch_name = str(normalized.get("branch_name") or normalized.get("branch") or "").strip()
+        tally_name = str(normalized.get("tally_name") or normalized.get("tally") or "").strip()
+
+        if source != "tally":
+            has_multiple_branches = False
+            tally_branch_mode = ""
+            branch_name = ""
+            tally_name = ""
+        else:
+            if not tally_name:
+                raise HTTPException(status_code=400, detail="Tally name is required")
+            if has_multiple_branches:
+                allowed_modes = {"single_tally_multiple_branches", "multiple_tally_per_branch"}
+                if tally_branch_mode not in allowed_modes:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Branch mode must be either single_tally_multiple_branches or multiple_tally_per_branch",
+                    )
+                if tally_branch_mode == "single_tally_multiple_branches":
+                    branch_name = ""
+                elif not branch_name:
+                    raise HTTPException(status_code=400, detail="Branch name is required for multiple_tally_per_branch mode")
+            else:
+                tally_branch_mode = ""
+                branch_name = ""
+
+        normalized.update(
+            {
+                "source": source,
+                "data_source": source,
+                "has_multiple_branches": has_multiple_branches,
+                "tally_branch_mode": tally_branch_mode,
+                "branch_name": branch_name,
+                "tally_name": tally_name,
+            }
+        )
+
+    elif area == "person":
+        person_types = normalized.get("person_types_by_residential_status", {})
+        company_config = normalized.get("company_config", {})
+        if not isinstance(person_types, dict):
+            raise HTTPException(status_code=400, detail="person_types_by_residential_status must be an object")
+        if not isinstance(company_config, dict):
+            raise HTTPException(status_code=400, detail="company_config must be an object")
+        cleaned_person_types: dict[str, list[str]] = {}
+        for key, values in person_types.items():
+            if isinstance(values, list):
+                cleaned_person_types[str(key)] = [str(x).strip() for x in values if str(x).strip()]
+        cleaned_company_config: dict[str, list[str]] = {}
+        for key, values in company_config.items():
+            if isinstance(values, list):
+                cleaned_company_config[str(key)] = [str(x).strip() for x in values if str(x).strip()]
+        normalized.update(
+            {
+                "person_types_by_residential_status": cleaned_person_types,
+                "company_config": cleaned_company_config,
+            }
+        )
+
+    elif area == "keyword":
+        nature = str(
+            normalized.get("nature_of_transaction")
+            or normalized.get("nature")
+            or normalized.get("transaction_nature")
+            or ""
+        ).strip()
+        financial_year = str(normalized.get("financial_year") or normalized.get("financialYear") or "").strip()
+        keyword_source = normalized.get("keywords") or normalized.get("keyword_set") or normalized.get("nature_keywords") or normalized.get("keyword") or ""
+        if isinstance(keyword_source, list):
+            keyword_list = [str(x).strip() for x in keyword_source if str(x).strip()]
+        else:
+            keyword_list = [x.strip() for x in re.split(r"[,\n;|]+", str(keyword_source)) if x.strip()]
+        deduped_keywords: list[str] = []
+        seen_keywords: set[str] = set()
+        for item in keyword_list:
+            normalized_item = item.strip()
+            if not normalized_item:
+                continue
+            lowered = normalized_item.lower()
+            if lowered in seen_keywords:
+                continue
+            seen_keywords.add(lowered)
+            deduped_keywords.append(normalized_item)
+        keyword_list = deduped_keywords
+
+        if nature and financial_year:
+            keyword_rows = _list_records(db, company_id, "keyword_master")
+            for row in keyword_rows:
+                if existing and row.id == existing.id:
+                    continue
+                if str(row.status or "").strip().lower() == "deleted":
+                    continue
+                row_payload = row.payload or {}
+                row_fy = str(row_payload.get("financial_year") or row_payload.get("financialYear") or "").strip()
+                row_nature = str(
+                    row_payload.get("nature_of_transaction")
+                    or row_payload.get("nature")
+                    or row_payload.get("natureOfTransaction")
+                    or row_payload.get("transaction_nature")
+                    or ""
+                ).strip()
+                if row_fy == financial_year and row_nature.casefold() == nature.casefold():
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f'Keyword mapping already exists for nature "{nature}" in {financial_year}',
+                    )
+
+        normalized.update(
+            {
+                "nature_of_transaction": nature,
+                "financial_year": financial_year,
+                "keywords": ", ".join(keyword_list),
+                "keyword_list": keyword_list,
+            }
+        )
+
+    elif area in {"vendor", "customer"}:
+        entity_label = "Vendor" if area == "vendor" else "Customer"
+        entity_lower = entity_label.lower()
+        name_field = "vendor_name" if area == "vendor" else "customer_name"
+        email_field = "vendor_email" if area == "vendor" else "customer_email"
+        phone_field = "vendor_phone" if area == "vendor" else "customer_phone"
+        address_field = "vendor_address" if area == "vendor" else "customer_address"
+        import_field = "is_import_vendor" if area == "vendor" else "is_import_customer"
+        manual_rate_field = "manual_tds_rate" if area == "vendor" else "manual_customer_tds_rate"
+        record_type = "vendor_master" if area == "vendor" else "customer_master"
+
+        name = str(normalized.get(name_field) or normalized.get("name") or "").strip()
         pan = _normalize_pan(normalized.get("pan"))
-        is_import = bool(normalized.get("is_import_vendor", False))
-        manual_rate = _safe_float(normalized.get("manual_tds_rate"), _safe_float(normalized.get("manual_rate")))
+        gstin = str(normalized.get("gstin") or normalized.get(f"{entity_lower}_gstin") or "").strip().upper()
+        tan = str(normalized.get("tan") or normalized.get(f"{entity_lower}_tan") or "").strip().upper()
+        email = str(normalized.get("email") or normalized.get(email_field) or "").strip().lower()
+        phone_number = str(normalized.get("phone_number") or normalized.get("phone") or normalized.get(phone_field) or "").strip()
+        address = str(normalized.get("address") or normalized.get(address_field) or "").strip()
+        is_import = bool(normalized.get(import_field, False))
+        manual_rate = _safe_float(normalized.get(manual_rate_field), _safe_float(normalized.get("manual_tds_rate"), _safe_float(normalized.get("manual_rate"))))
         pan_status = str(normalized.get("pan_status") or ("validated" if normalized.get("pan_validated") else "pending")).strip().lower()
         if not name:
-            raise HTTPException(status_code=400, detail="Vendor name is required")
+            raise HTTPException(status_code=400, detail=f"{entity_label} name is required")
         if not pan:
             raise HTTPException(status_code=400, detail="PAN is required")
         if not _is_valid_pan(pan):
             raise HTTPException(status_code=400, detail="Invalid PAN format")
+        if not email:
+            raise HTTPException(status_code=400, detail="Email is required")
+        if not EMAIL_REGEX.match(email):
+            raise HTTPException(status_code=400, detail="Invalid email format")
+        if gstin and not GSTIN_REGEX.match(gstin):
+            raise HTTPException(status_code=400, detail="Invalid GSTIN format")
+        if tan and not TAN_REGEX.match(tan):
+            raise HTTPException(status_code=400, detail="Invalid TAN format")
+        if phone_number:
+            digit_count = len(re.sub(r"\D", "", phone_number))
+            if digit_count < 7 or digit_count > 15:
+                raise HTTPException(status_code=400, detail="Phone number must be between 7 and 15 digits")
         if pan_status not in {"validated", "invalid", "pending"}:
             raise HTTPException(status_code=400, detail="PAN status must be validated, invalid, or pending")
         if is_import and manual_rate > 0:
             _validate_rate(manual_rate, "Manual TDS rate")
         existing_pan = (
             db.query(TdsRecord)
-            .filter(TdsRecord.company_id == company_id, TdsRecord.record_type == "vendor_master")
+            .filter(TdsRecord.company_id == company_id, TdsRecord.record_type == record_type)
             .all()
         )
         for row in existing_pan:
@@ -1012,26 +3622,81 @@ def _validate_master_payload(
                 continue
             row_pan = _normalize_pan((row.payload or {}).get("pan"))
             if row_pan and row_pan == pan:
-                raise HTTPException(status_code=409, detail="PAN already mapped to another vendor")
+                raise HTTPException(status_code=409, detail=f"PAN already mapped to another {entity_lower}")
         normalized.update(
             {
-                "vendor_name": name,
+                name_field: name,
+                "name": name,
                 "pan": pan,
+                "gstin": gstin,
+                "tan": tan,
+                "email": email,
+                "phone_number": phone_number,
+                "address": address,
                 "pan_status": pan_status,
                 "pan_validated": pan_status == "validated",
-                "is_import_vendor": is_import,
+                import_field: is_import,
                 "manual_tds_rate": manual_rate if is_import else 0.0,
+                manual_rate_field: manual_rate if is_import else 0.0,
             }
         )
 
     elif area == "deductee":
         deductee_id = str(normalized.get("deductee_id") or "").strip()
-        deductee_name = str(normalized.get("deductee_name") or normalized.get("name") or "").strip()
-        pan = _normalize_pan(normalized.get("pan"))
-        residential_status = str(normalized.get("residential_status") or "Resident").strip()
-        person_status = str(normalized.get("person_status") or "").strip()
-        pan_status = str(normalized.get("pan_status") or normalized.get("pan_validity_status") or "pending").strip().lower()
-        pan_validation_date_raw = normalized.get("pan_validation_date") or normalized.get("last_pan_validation_date") or ""
+        deductee_name = str(
+            _payload_find_value(
+                normalized,
+                ["deductee_name", "name", "Name", "deductee name", "Deductee Name"],
+                "",
+            )
+            or ""
+        ).strip()
+        pan = _normalize_pan(_payload_find_value(normalized, ["pan", "PAN"], ""))
+        residential_status = str(
+            _payload_find_value(
+                normalized,
+                ["residential_status", "Residential", "residential status", "Residential Status"],
+                "Resident",
+            )
+            or "Resident"
+        ).strip()
+        person_status = str(
+            _payload_find_value(
+                normalized,
+                ["person_status", "Person", "person status", "Person Status"],
+                "",
+            )
+            or ""
+        ).strip()
+        employee = _normalize_employee_value(
+            _payload_find_value(normalized, ["employee", "Employee", "is_employee", "is employee"], ""),
+            strict=True,
+        )
+        pan_status = str(
+            _payload_find_value(
+                normalized,
+                [
+                    "pan_status",
+                    "pan_validity_status",
+                    "pan validity status",
+                    "PAN Validity Status",
+                    "PAN Status",
+                ],
+                "pending",
+            )
+            or "pending"
+        ).strip().lower()
+        pan_validation_date_raw = _payload_find_value(
+            normalized,
+            [
+                "pan_validation_date",
+                "last_pan_validation_date",
+                "validation date",
+                "Validation Date",
+                "Last PAN Validation Date",
+            ],
+            "",
+        )
         pan_validation_date = str(pan_validation_date_raw).strip()
         vendor_key = str(normalized.get("vendor_key") or normalized.get("vendor_code") or "").strip()
 
@@ -1071,6 +3736,7 @@ def _validate_master_payload(
                 "pan": pan,
                 "residential_status": residential_status,
                 "person_status": person_status,
+                "employee": employee,
                 "pan_status": pan_status,
                 "pan_validity_status": pan_status,
                 "pan_validation_date": pan_validation_date,
@@ -1159,28 +3825,97 @@ def _validate_master_payload(
 
 
 def _deductee_record_key_from_payload(payload: dict[str, Any], fallback: str = "") -> str:
-    pan = _normalize_pan(payload.get("pan"))
+    pan = _normalize_pan(_payload_find_value(payload, ["pan", "PAN"], ""))
     if pan and _is_valid_pan(pan):
         return f"DED-{pan}"
     return str(fallback or "").strip()
 
 
+def _normalize_employee_value(value: Any, *, strict: bool = False) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "No"
+    normalized = raw.lower()
+    if normalized in {"yes", "y", "true", "1", "employee"}:
+        return "Yes"
+    if normalized in {"no", "n", "false", "0", "non-employee", "non employee", "na", "n/a", "not applicable"}:
+        return "No"
+    if strict:
+        raise HTTPException(status_code=400, detail="Employee must be Yes or No")
+    return "No"
+
+
 def _normalize_deductee_payload(payload: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(payload or {})
-    pan = _normalize_pan(normalized.get("pan"))
-    name = str(normalized.get("name") or normalized.get("deductee_name") or "").strip()
+    pan = _normalize_pan(_payload_find_value(normalized, ["pan", "PAN"], ""))
+    name = str(
+        _payload_find_value(
+            normalized,
+            ["name", "Name", "deductee_name", "deductee name", "Deductee Name"],
+            "",
+        )
+        or ""
+    ).strip()
     if not name:
         raise HTTPException(status_code=400, detail="Name is required")
     if not pan or not _is_valid_pan(pan):
         raise HTTPException(status_code=400, detail="Valid PAN is required")
-    pan_status = str(normalized.get("pan_validity_status") or normalized.get("pan_status") or "pending").strip().lower()
+    pan_status = str(
+        _payload_find_value(
+            normalized,
+            [
+                "pan_validity_status",
+                "pan_status",
+                "pan validity status",
+                "PAN Validity Status",
+                "PAN Status",
+            ],
+            "pending",
+        )
+        or "pending"
+    ).strip().lower()
     if pan_status not in {"validated", "invalid", "pending"}:
         raise HTTPException(status_code=400, detail="PAN validity status must be validated, invalid, or pending")
-    last_pan_validation_date = str(normalized.get("last_pan_validation_date") or normalized.get("pan_validation_date") or "").strip()
+    last_pan_validation_date = str(
+        _payload_find_value(
+            normalized,
+            [
+                "last_pan_validation_date",
+                "pan_validation_date",
+                "validation date",
+                "Validation Date",
+                "Last PAN Validation Date",
+            ],
+            "",
+        )
+        or ""
+    ).strip()
     if last_pan_validation_date:
         _parse_date(last_pan_validation_date, "Last PAN validation date")
-    residential_status = str(normalized.get("residential_status") or "Resident").strip()
-    person_status = str(normalized.get("person_status") or "Individual").strip()
+    residential_status = str(
+        _payload_find_value(
+            normalized,
+            ["residential_status", "Residential", "residential status", "Residential Status"],
+            "Resident",
+        )
+        or "Resident"
+    ).strip()
+    person_status = str(
+        _payload_find_value(
+            normalized,
+            ["person_status", "Person", "person status", "Person Status"],
+            "Individual",
+        )
+        or "Individual"
+    ).strip()
+    employee = _normalize_employee_value(
+        _payload_find_value(
+            normalized,
+            ["employee", "Employee", "is_employee", "is employee"],
+            "",
+        ),
+        strict=True,
+    )
     deductee_id = f"DED-{pan}"
     return {
         "deductee_id": deductee_id,
@@ -1189,6 +3924,7 @@ def _normalize_deductee_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "pan": pan,
         "residential_status": residential_status,
         "person_status": person_status,
+        "employee": employee,
         "pan_validity_status": pan_status,
         "pan_status": pan_status,
         "last_pan_validation_date": last_pan_validation_date,
@@ -1206,6 +3942,7 @@ def _serialize_deductee_row(row: TdsRecord) -> dict[str, Any]:
         "pan": _normalize_pan(payload.get("pan")),
         "residential_status": str(payload.get("residential_status") or ""),
         "person_status": str(payload.get("person_status") or ""),
+        "employee": _normalize_employee_value(payload.get("employee") or payload.get("is_employee")),
         "pan_validity_status": str(payload.get("pan_validity_status") or payload.get("pan_status") or ""),
         "last_pan_validation_date": str(payload.get("last_pan_validation_date") or payload.get("pan_validation_date") or ""),
         "status": row.status,
@@ -1216,7 +3953,546 @@ def _serialize_deductee_row(row: TdsRecord) -> dict[str, Any]:
     }
 
 
-def _parse_file_rows(file_name: str, raw: bytes) -> list[dict[str, Any]]:
+def _stringify_cell(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
+    return str(value or "").replace("\xa0", " ").strip()
+
+
+def _coerce_amount(value: Any) -> float:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = _stringify_cell(value)
+    if not text:
+        return 0.0
+    negative = False
+    if text.startswith("(") and text.endswith(")"):
+        negative = True
+        text = text[1:-1]
+    cleaned = text.replace(",", "")
+    cleaned = re.sub(r"[^0-9.\-]", "", cleaned)
+    if not cleaned:
+        return 0.0
+    try:
+        parsed = float(cleaned)
+    except ValueError:
+        return 0.0
+    return -parsed if negative else parsed
+
+
+def _extract_ledger_name_from_sheet_row(values: list[Any]) -> str:
+    for index, value in enumerate(values):
+        text = _stringify_cell(value)
+        if not text:
+            continue
+        # Accept "Ledger: Name", "Ledger : Name", and "Ledger-Name" styles.
+        explicit_match = re.match(r"^ledger\s*[:\-]\s*(.+)$", text, flags=re.IGNORECASE)
+        if explicit_match:
+            explicit = explicit_match.group(1).strip()
+            if explicit:
+                return explicit
+            for next_value in values[index + 1 :]:
+                candidate = _stringify_cell(next_value)
+                if candidate:
+                    return candidate
+        # Accept label-only rows such as "Ledger" / "Ledger:" with value in next cell.
+        if re.fullmatch(r"ledger\s*[:\-]?", text, flags=re.IGNORECASE):
+            for next_value in values[index + 1 :]:
+                candidate = _stringify_cell(next_value)
+                if candidate:
+                    return candidate
+    return ""
+
+
+def _is_ledger_account_marker_row(values: list[Any]) -> bool:
+    keys = [_canonical_field_key(_stringify_cell(value)) for value in values if _stringify_cell(value)]
+    if not keys:
+        return False
+    return any(key in {"ledgeraccount", "ledgerac"} for key in keys)
+
+
+def _extract_ledger_period_range_from_sheet_row(values: list[Any]) -> tuple[str, str] | None:
+    parts: list[str] = []
+    for value in values:
+        text = _stringify_cell(value)
+        if text:
+            parts.append(text)
+    if not parts:
+        return None
+    row_text = " ".join(parts)
+    match = re.search(
+        r"(\d{1,2}[-/\s](?:[A-Za-z]{3}|\d{1,2})[-/\s]\d{2,4})\s*(?:to|TO|To)\s*(\d{1,2}[-/\s](?:[A-Za-z]{3}|\d{1,2})[-/\s]\d{2,4})",
+        row_text,
+    )
+    if not match:
+        return None
+    start = _normalize_ymd_date(match.group(1))
+    end = _normalize_ymd_date(match.group(2))
+    if not start and not end:
+        return None
+    return start, end
+
+
+def _find_tally_ledger_header_indexes(values: list[Any]) -> dict[str, int] | None:
+    keys = [_canonical_field_key(_stringify_cell(v)) for v in values]
+    if not any(keys):
+        return None
+
+    def _find_idx(candidates: set[str]) -> int:
+        for idx, key in enumerate(keys):
+            if key in candidates:
+                return idx
+        return -1
+
+    indexes = {
+        "date": _find_idx({"date"}),
+        "particulars": _find_idx({"particulars"}),
+        "voucher_type": _find_idx({"vchtype", "vouchertype", "vchtyp"}),
+        "voucher_no": _find_idx({"vchno", "vchno", "voucherno", "vouchernumber"}),
+        "debit": _find_idx({"debit", "debitamount"}),
+        "credit": _find_idx({"credit", "creditamount"}),
+        "ref_type": _find_idx({"reftype", "referencetype", "billreftype"}),
+        "ref_no": _find_idx({"refno", "referenceno", "billrefno", "refnumber"}),
+        "narration": _find_idx({"narration", "description", "remarks", "remark"}),
+    }
+    required = ("date", "particulars", "voucher_type", "voucher_no", "debit", "credit")
+    if all(indexes[name] >= 0 for name in required):
+        return indexes
+    return None
+
+
+def _extract_tally_against_ledger(values: list[Any], header_indexes: dict[str, int]) -> str:
+    particulars_idx = header_indexes["particulars"]
+    voucher_type_idx = header_indexes["voucher_type"]
+
+    candidates: list[str] = []
+    particulars = _stringify_cell(values[particulars_idx]) if particulars_idx < len(values) else ""
+    particulars_key = _canonical_field_key(particulars)
+    if particulars and particulars_key not in {"by", "to"}:
+        candidates.append(particulars)
+
+    span_start = particulars_idx + 1
+    span_end = voucher_type_idx if voucher_type_idx > span_start else len(values)
+    for idx in range(span_start, min(span_end, len(values))):
+        candidate = _stringify_cell(values[idx])
+        if candidate:
+            candidates.append(candidate)
+
+    if not candidates and particulars and particulars_key in {"by", "to"}:
+        candidates.append(particulars)
+    return " ".join(candidates).strip()
+
+
+def _is_tally_ledger_noise_row(against_ledger: str, voucher_type: str, voucher_no: str) -> bool:
+    joined_key = _canonical_field_key(" ".join([against_ledger, voucher_type, voucher_no]))
+    if not joined_key:
+        return False
+    if "openingbalance" in joined_key or "closingbalance" in joined_key:
+        return True
+    if joined_key in {"total", "totals"}:
+        return True
+    return False
+
+
+_TALLY_REF_TYPE_ALIASES: dict[str, str] = {
+    "newref": "New Ref",
+    "agstref": "Agst Ref",
+    "agsref": "Ags Ref",
+    "againstref": "Agst Ref",
+    "againstreference": "Agst Ref",
+    "oldref": "Old Ref",
+    "onaccount": "On Account",
+    "advance": "Advance",
+}
+
+
+def _normalize_tally_ref_type(value: Any) -> str:
+    text = _stringify_cell(value)
+    if not text:
+        return ""
+    key = _canonical_field_key(text)
+    return _TALLY_REF_TYPE_ALIASES.get(key, text)
+
+
+def _extract_tally_pre_voucher_values(values: list[Any], header_indexes: dict[str, int]) -> list[str]:
+    particulars_idx = header_indexes["particulars"]
+    voucher_type_idx = header_indexes["voucher_type"]
+    span_start = particulars_idx + 1
+    span_end = voucher_type_idx if voucher_type_idx > span_start else len(values)
+    extracted: list[str] = []
+    for idx in range(span_start, min(span_end, len(values))):
+        text = _stringify_cell(values[idx])
+        if text:
+            extracted.append(text)
+    return extracted
+
+
+def _extract_tally_ref_amount_and_side(values: list[Any], header_indexes: dict[str, int]) -> tuple[float, str]:
+    voucher_no_idx = header_indexes["voucher_no"]
+    debit_idx = header_indexes["debit"]
+    credit_idx = header_indexes["credit"]
+
+    voucher_cell = values[voucher_no_idx] if voucher_no_idx < len(values) else None
+    debit_cell = values[debit_idx] if debit_idx < len(values) else None
+    credit_cell = values[credit_idx] if credit_idx < len(values) else None
+
+    amount = _coerce_amount(voucher_cell)
+    if abs(amount) < 1e-9:
+        amount = _coerce_amount(debit_cell)
+    if abs(amount) < 1e-9:
+        amount = _coerce_amount(credit_cell)
+
+    side = ""
+    for cell in (debit_cell, credit_cell):
+        token = _canonical_field_key(_stringify_cell(cell))
+        if token in {"dr", "cr"}:
+            side = token
+            break
+    return round(abs(amount), 2), side
+
+
+def _extract_branch_hint(*values: Any) -> str:
+    for value in values:
+        text = _stringify_cell(value)
+        if not text:
+            continue
+        if re.search(r"\bbranch\b", text, flags=re.IGNORECASE):
+            return text
+    return ""
+
+
+def _parse_tally_ledger_excel_rows(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    parsed_rows: list[dict[str, Any]] = []
+    current_ledger_name = ""
+    current_period_start = ""
+    current_period_end = ""
+    header_indexes: dict[str, int] | None = None
+    detected_header = False
+    current_voucher_base: dict[str, Any] | None = None
+    current_voucher_refs: list[dict[str, Any]] = []
+    current_voucher_narration_parts: list[str] = []
+    last_single_cell_text = ""
+
+    def _flush_current_voucher() -> None:
+        nonlocal current_voucher_base, current_voucher_refs, current_voucher_narration_parts
+        if not current_voucher_base:
+            return
+        narration = " ".join([part for part in current_voucher_narration_parts if str(part).strip()]).strip()
+        if current_voucher_refs:
+            for ref in current_voucher_refs:
+                row_payload = {**current_voucher_base, **ref}
+                if narration and not _stringify_cell(row_payload.get("narration", "")):
+                    row_payload["Narration"] = narration
+                    row_payload["narration"] = narration
+                parsed_rows.append(row_payload)
+        else:
+            row_payload = dict(current_voucher_base)
+            if narration and not _stringify_cell(row_payload.get("narration", "")):
+                row_payload["Narration"] = narration
+                row_payload["narration"] = narration
+            parsed_rows.append(row_payload)
+        current_voucher_base = None
+        current_voucher_refs = []
+        current_voucher_narration_parts = []
+
+    for source_row in rows:
+        values = list(source_row or [])
+        if not values:
+            continue
+
+        non_empty_cells = [_stringify_cell(value) for value in values if _stringify_cell(value)]
+        ledger_account_marker = _is_ledger_account_marker_row(values)
+        if not ledger_account_marker and len(non_empty_cells) == 1:
+            last_single_cell_text = non_empty_cells[0]
+
+        detected_period = _extract_ledger_period_range_from_sheet_row(values)
+        if detected_period:
+            current_period_start, current_period_end = detected_period
+
+        detected_ledger = _extract_ledger_name_from_sheet_row(values)
+        if detected_ledger:
+            _flush_current_voucher()
+            current_ledger_name = detected_ledger
+            if not detected_period:
+                current_period_start = ""
+                current_period_end = ""
+            continue
+
+        if ledger_account_marker:
+            candidate_ledger = str(last_single_cell_text or "").strip()
+            candidate_key = _canonical_field_key(candidate_ledger)
+            if candidate_ledger and candidate_key not in {"ledger", "ledgeraccount", "ledgerac"}:
+                _flush_current_voucher()
+                current_ledger_name = candidate_ledger
+                if not detected_period:
+                    current_period_start = ""
+                    current_period_end = ""
+            continue
+
+        maybe_header = _find_tally_ledger_header_indexes(values)
+        if maybe_header:
+            _flush_current_voucher()
+            header_indexes = maybe_header
+            detected_header = True
+            continue
+
+        if not header_indexes:
+            continue
+
+        date_text = _stringify_cell(values[header_indexes["date"]]) if header_indexes["date"] < len(values) else ""
+        voucher_type = _stringify_cell(values[header_indexes["voucher_type"]]) if header_indexes["voucher_type"] < len(values) else ""
+        voucher_no = _stringify_cell(values[header_indexes["voucher_no"]]) if header_indexes["voucher_no"] < len(values) else ""
+        debit_amount = _coerce_amount(values[header_indexes["debit"]]) if header_indexes["debit"] < len(values) else 0.0
+        credit_amount = _coerce_amount(values[header_indexes["credit"]]) if header_indexes["credit"] < len(values) else 0.0
+        against_ledger = _extract_tally_against_ledger(values, header_indexes)
+        pre_voucher_values = _extract_tally_pre_voucher_values(values, header_indexes)
+        date_is_valid = bool(_parse_flexible_date(values[header_indexes["date"]]) if header_indexes["date"] < len(values) else None)
+
+        ref_type_idx = header_indexes.get("ref_type", -1)
+        ref_no_idx = header_indexes.get("ref_no", -1)
+        narration_idx = header_indexes.get("narration", -1)
+        ref_type = _normalize_tally_ref_type(values[ref_type_idx]) if 0 <= ref_type_idx < len(values) else ""
+        ref_no = _stringify_cell(values[ref_no_idx]) if 0 <= ref_no_idx < len(values) else ""
+        narration = _stringify_cell(values[narration_idx]) if 0 <= narration_idx < len(values) else ""
+        particulars_value = _stringify_cell(values[header_indexes["particulars"]]) if header_indexes["particulars"] < len(values) else ""
+        particulars_key = _canonical_field_key(particulars_value)
+        particulars_ref_type = _TALLY_REF_TYPE_ALIASES.get(particulars_key, "")
+        first_pre_voucher = pre_voucher_values[0] if pre_voucher_values else ""
+        first_pre_key = _canonical_field_key(first_pre_voucher)
+
+        if current_voucher_base and not date_is_valid:
+            if not ref_type and first_pre_key in _TALLY_REF_TYPE_ALIASES:
+                ref_type = _normalize_tally_ref_type(first_pre_voucher)
+            if not ref_type and particulars_ref_type:
+                ref_type = particulars_ref_type
+            if ref_type:
+                if not ref_no:
+                    if particulars_ref_type and pre_voucher_values:
+                        ref_no = pre_voucher_values[0]
+                    else:
+                        ref_no = pre_voucher_values[1] if len(pre_voucher_values) > 1 else ""
+                if not ref_no and pre_voucher_values and first_pre_key not in _TALLY_REF_TYPE_ALIASES:
+                    ref_no = pre_voucher_values[0]
+                if not ref_no:
+                    voucher_cell_value = _stringify_cell(values[header_indexes["voucher_no"]]) if header_indexes["voucher_no"] < len(values) else ""
+                    if _canonical_field_key(voucher_cell_value) not in {"dr", "cr"}:
+                        ref_no = voucher_cell_value
+                ref_amount, ref_side = _extract_tally_ref_amount_and_side(values, header_indexes)
+                base_debit = _coerce_amount(current_voucher_base.get("Debit Amount", current_voucher_base.get("debit_amount", 0)))
+                base_credit = _coerce_amount(current_voucher_base.get("Credit Amount", current_voucher_base.get("credit_amount", 0)))
+                if not ref_side:
+                    if abs(base_debit) > 1e-9 and abs(base_credit) < 1e-9:
+                        ref_side = "dr"
+                    elif abs(base_credit) > 1e-9 and abs(base_debit) < 1e-9:
+                        ref_side = "cr"
+                ref_debit = round(ref_amount if ref_side == "dr" else 0.0, 2)
+                ref_credit = round(ref_amount if ref_side == "cr" else 0.0, 2)
+                ref_payload: dict[str, Any] = {
+                    "Ref Type": ref_type,
+                    "Ref No": ref_no,
+                    "ref_type": ref_type,
+                    "ref_no": ref_no,
+                    "reference": ref_no or str(current_voucher_base.get("reference", "") or ""),
+                }
+                if ref_amount > 0:
+                    ref_payload["Debit Amount"] = ref_debit
+                    ref_payload["Credit Amount"] = ref_credit
+                    ref_payload["debit_amount"] = ref_debit
+                    ref_payload["credit_amount"] = ref_credit
+                current_voucher_refs.append(ref_payload)
+                continue
+
+            if not narration:
+                maybe_narration = " ".join(pre_voucher_values).strip()
+                if maybe_narration:
+                    narration = maybe_narration
+            if narration and first_pre_key not in {"openingbalance", "closingbalance", "total", "totals"}:
+                current_voucher_narration_parts.append(narration)
+                continue
+
+        if _is_tally_ledger_noise_row(against_ledger, voucher_type, voucher_no):
+            _flush_current_voucher()
+            continue
+        if not date_is_valid:
+            continue
+        if abs(debit_amount) < 1e-9 and abs(credit_amount) < 1e-9:
+            continue
+        if not (voucher_type or voucher_no):
+            continue
+
+        _flush_current_voucher()
+        branch = _extract_branch_hint(current_ledger_name, against_ledger)
+        current_voucher_base = {
+            "Accounting date": _normalize_ymd_date(date_text),
+            "Branch": branch,
+            "Ledger name": current_ledger_name,
+            "Against Ledger": against_ledger,
+            "Voucher type": voucher_type,
+            "Voucher Number": voucher_no,
+            "Debit Amount": round(debit_amount, 2),
+            "Credit Amount": round(credit_amount, 2),
+            "Ref Type": ref_type,
+            "Ref No": ref_no,
+            "Narration": narration,
+            "ledger_period_start": current_period_start,
+            "ledger_period_end": current_period_end,
+            # Keep legacy aliases for downstream compatibility.
+            "partname/A/c name": against_ledger,
+            "party_name": against_ledger,
+            "branch": branch,
+            "ref_type": ref_type,
+            "ref_no": ref_no,
+            "narration": narration,
+            "reference": ref_no or voucher_no,
+        }
+        current_voucher_refs = []
+        current_voucher_narration_parts = []
+        if narration:
+            current_voucher_narration_parts.append(narration)
+
+    _flush_current_voucher()
+    if not detected_header:
+        return []
+    return parsed_rows
+
+
+def _parse_tabular_excel_rows(rows: list[tuple[Any, ...]], header_row_index: int = 0) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    safe_index = max(0, min(header_row_index, len(rows) - 1))
+    headers = [_stringify_cell(h) for h in rows[safe_index]]
+    header_keys = [_canonical_field_key(h) for h in headers if _canonical_field_key(h)]
+    out: list[dict[str, Any]] = []
+    for r in rows[safe_index + 1 :]:
+        row_texts = [_stringify_cell(v) for v in r]
+        if not any(row_texts):
+            continue
+        row_keys = [_canonical_field_key(text) for text in row_texts if _canonical_field_key(text)]
+        if header_keys and row_keys:
+            overlap = sum(1 for key in row_keys if key in header_keys)
+            if overlap >= max(2, len(row_keys) // 2):
+                # Skip repeated header rows inside the sheet body.
+                continue
+        item: dict[str, Any] = {}
+        has_value = False
+        for idx, header in enumerate(headers):
+            if not header:
+                continue
+            value = _json_safe(r[idx] if idx < len(r) else None)
+            item[header] = value
+            if _has_value(value):
+                has_value = True
+        if has_value:
+            out.append(item)
+    return out
+
+
+def _parse_tabular_excel_rows_iter(rows_iter: Iterable[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    iterator = iter(rows_iter)
+    try:
+        first_row = next(iterator)
+    except StopIteration:
+        return []
+
+    headers = [_stringify_cell(h) for h in first_row]
+    header_keys = [_canonical_field_key(h) for h in headers if _canonical_field_key(h)]
+    out: list[dict[str, Any]] = []
+
+    for r in iterator:
+        row_texts = [_stringify_cell(v) for v in r]
+        if not any(row_texts):
+            continue
+        row_keys = [_canonical_field_key(text) for text in row_texts if _canonical_field_key(text)]
+        if header_keys and row_keys:
+            overlap = sum(1 for key in row_keys if key in header_keys)
+            if overlap >= max(2, len(row_keys) // 2):
+                continue
+        item: dict[str, Any] = {}
+        has_value = False
+        for idx, header in enumerate(headers):
+            if not header:
+                continue
+            value = _json_safe(r[idx] if idx < len(r) else None)
+            item[header] = value
+            if _has_value(value):
+                has_value = True
+        if has_value:
+            out.append(item)
+    return out
+
+
+def _find_chart_of_accounts_header_row_index(rows: list[tuple[Any, ...]]) -> int:
+    if not rows:
+        return 0
+    required_groups = [
+        {"ledgername", "booksledgername", "tdsledgername"},
+        {"hierarchy", "groupname", "parentgroup"},
+    ]
+    optional_groups = [
+        {"pan"},
+        {"gstin"},
+        {"tan"},
+        {"branch", "branchname", "tallybranch"},
+    ]
+    best_index = 0
+    best_required = -1
+    best_optional = -1
+    scan_limit = min(len(rows), 30)
+    for row_index in range(scan_limit):
+        keys = {
+            _canonical_field_key(_stringify_cell(value))
+            for value in rows[row_index]
+            if _canonical_field_key(_stringify_cell(value))
+        }
+        if not keys:
+            continue
+        required_hits = sum(1 for group in required_groups if any(alias in keys for alias in group))
+        optional_hits = sum(1 for group in optional_groups if any(alias in keys for alias in group))
+        if required_hits > best_required or (required_hits == best_required and optional_hits > best_optional):
+            best_index = row_index
+            best_required = required_hits
+            best_optional = optional_hits
+    if best_required <= 0:
+        return 0
+    return best_index
+
+
+def _apply_default_branch_to_rows(
+    rows: list[dict[str, Any]],
+    branch_name: str | None = None,
+    overwrite_existing: bool = False,
+) -> list[dict[str, Any]]:
+    default_branch = str(branch_name or "").strip()
+    if not default_branch:
+        return rows
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row or {})
+        existing_branch = str(
+            _payload_find_value(
+                item,
+                ["branch", "Branch", "branch_name", "Branch Name", "branch name", "tally_branch", "Tally Branch"],
+                "",
+            )
+            or ""
+        ).strip()
+        if overwrite_existing or not existing_branch:
+            item["branch"] = default_branch
+            item["Branch Name"] = default_branch
+        out.append(item)
+    return out
+
+
+def _parse_file_rows(
+    file_name: str,
+    raw: bytes,
+    ingestion_type: str | None = None,
+    branch_name: str | None = None,
+) -> list[dict[str, Any]]:
     lower_name = file_name.lower()
     if lower_name.endswith(".zip"):
         try:
@@ -1248,23 +4524,28 @@ def _parse_file_rows(file_name: str, raw: bytes) -> list[dict[str, Any]]:
         sample = text.splitlines()[0] if text.splitlines() else ""
         delimiter = "|" if sample.count("|") > sample.count(",") else ","
         reader = DictReader(StringIO(text), delimiter=delimiter)
-        return [dict(row) for row in reader]
+        parsed_rows = [dict(row) for row in reader]
+        if ingestion_type == "ledger":
+            return _apply_default_branch_to_rows(parsed_rows, branch_name, overwrite_existing=True)
+        if ingestion_type == "chart_of_accounts":
+            return _apply_default_branch_to_rows(parsed_rows, branch_name)
+        return parsed_rows
     if lower_name.endswith(".xlsx") or lower_name.endswith(".xlsm") or lower_name.endswith(".xls"):
         wb = load_workbook(filename=BytesIO(raw), read_only=True, data_only=True)
         ws = wb.active
-        rows = list(ws.iter_rows(values_only=True))
-        if not rows:
-            return []
-        headers = [str(h or "").strip() for h in rows[0]]
-        out: list[dict[str, Any]] = []
-        for r in rows[1:]:
-            item: dict[str, Any] = {}
-            for idx, header in enumerate(headers):
-                if not header:
-                    continue
-                item[header] = r[idx] if idx < len(r) else None
-            out.append(item)
-        return out
+        if ingestion_type == "ledger":
+            rows = list(ws.iter_rows(values_only=True))
+            parsed_tally = _parse_tally_ledger_excel_rows(rows)
+            if parsed_tally:
+                return _apply_default_branch_to_rows(parsed_tally, branch_name, overwrite_existing=True)
+            parsed_rows = _parse_tabular_excel_rows(rows)
+            return _apply_default_branch_to_rows(parsed_rows, branch_name, overwrite_existing=True)
+        if ingestion_type == "chart_of_accounts":
+            rows = list(ws.iter_rows(values_only=True))
+            header_row_index = _find_chart_of_accounts_header_row_index(rows)
+            parsed_rows = _parse_tabular_excel_rows(rows, header_row_index=header_row_index)
+            return _apply_default_branch_to_rows(parsed_rows, branch_name)
+        return _parse_tabular_excel_rows_iter(ws.iter_rows(values_only=True))
     raise HTTPException(status_code=400, detail="Unsupported file type. Use CSV, Excel, or .tds")
 
 
@@ -1311,6 +4592,221 @@ def _parse_traces_payload(file_name: str, raw: bytes) -> tuple[list[dict[str, An
 def _row_hash(parts: list[Any]) -> str:
     raw = "|".join(str(x or "").strip().lower() for x in parts)
     return sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _normalize_identity_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+def _transaction_identity_fields(payload: dict[str, Any]) -> dict[str, str]:
+    source = payload if isinstance(payload, dict) else {}
+    accounting_date = _normalize_ymd_date(
+        _payload_find_value(source, ["accounting_date", "Accounting date", "acounting date", "Accounted Date", "accounted_date"])
+    )
+    vch_typ = _normalize_identity_text(
+        _payload_find_value(source, ["vch_typ", "vch typ", "voucher_type", "voucher type"], "")
+    )
+    voucher_no = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["voucher_no", "voucher no", "voucher ref no", "vch no", "invoice_no", "invoice no", "invoice number"],
+            "",
+        )
+    )
+    party_name = _normalize_identity_text(
+        _payload_find_value(source, ["party_name", "party name", "vendor_name", "vendor name", "deductee_name", "Deductee name"], "")
+    )
+    party_pan = _normalize_pan(
+        _payload_find_value(source, ["party_pan", "party pan", "Party PAN", "vendor_pan", "pan", "PAN"], "")
+    )
+    return {
+        "accounting_date": accounting_date,
+        "vch_typ": vch_typ,
+        "voucher_no": voucher_no,
+        "party_name": party_name,
+        "party_pan": party_pan,
+    }
+
+
+def _truncate_record_key(value: Any, max_length: int = 128) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) <= max_length:
+        return text
+    digest = sha1(text.encode("utf-8")).hexdigest()[:12]
+    keep = max(0, max_length - len(digest) - 1)
+    head = text[:keep].rstrip()
+    return f"{head}-{digest}" if head else digest
+
+
+def _compose_transaction_identity(payload: dict[str, Any], fallback: str = "") -> tuple[str, dict[str, str]]:
+    identity = _transaction_identity_fields(payload)
+    ordered = [
+        identity["accounting_date"],
+        identity["vch_typ"],
+        identity["voucher_no"],
+        identity["party_name"],
+        identity["party_pan"],
+    ]
+    transaction_id = " | ".join([part for part in ordered if part]).strip()
+    if not transaction_id:
+        transaction_id = _normalize_identity_text(fallback)
+    return transaction_id, identity
+
+
+def _ledger_identity_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    source = payload if isinstance(payload, dict) else {}
+    accounting_date = _normalize_ymd_date(
+        _payload_find_value(source, ["accounting_date", "Accounting date", "acounting date", "date", "voucher_date", "accounted_date"])
+    )
+    voucher_type = _normalize_identity_text(
+        _payload_find_value(source, ["voucher_type", "Voucher type", "vch_typ", "vch typ", "Vch Type"], "")
+    )
+    voucher_no = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            [
+                "voucher_no",
+                "Voucher Number",
+                "voucher number",
+                "vch no",
+                "Vch No",
+                "Vch No.",
+                "ref_no",
+                "Ref No",
+                "ref no",
+                "reference no",
+                "reference number",
+                "reference",
+                "id",
+            ],
+            "",
+        )
+    )
+    ref_type = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["ref_type", "Ref Type", "ref type", "reference_type", "reference type", "bill_ref_type", "bill ref type"],
+            "",
+        )
+    )
+    ref_no = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["ref_no", "Ref No", "ref no", "reference_no", "reference no", "reference number", "ref number", "bill ref no"],
+            "",
+        )
+    )
+    branch = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch code", "location", "Location"],
+            "",
+        )
+    )
+    if not branch:
+        branch = _normalize_identity_text(
+            _extract_branch_hint(
+                _payload_find_value(
+                    source,
+                    ["books_ledger_name", "TDS Ledger name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name", "Ledger Name"],
+                    "",
+                ),
+                _payload_find_value(
+                    source,
+                    ["against_ledger", "Against Ledger", "against ledger", "particulars", "Particulars", "party_name", "partname/A/c name"],
+                    "",
+                ),
+            )
+        )
+    ledger_name = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["books_ledger_name", "TDS Ledger name", "tds ledger name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name", "Ledger Name"],
+            "",
+        )
+    )
+    against_ledger = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["against_ledger", "Against Ledger", "against ledger", "particulars", "Particulars", "party_name", "partname/A/c name"],
+            "",
+        )
+    )
+    party_pan = _normalize_pan(_payload_find_value(source, ["party_pan", "Party PAN", "pan", "PAN"], ""))
+    debit_amount = round(_safe_float(_payload_find_value(source, ["debit_amount", "Debit Amount", "debit"], 0)), 2)
+    credit_amount = round(_safe_float(_payload_find_value(source, ["credit_amount", "Credit Amount", "credit"], 0)), 2)
+    amount = _safe_float(_payload_find_value(source, ["amount", "Amount"], debit_amount - credit_amount))
+    if abs(amount) < 1e-9:
+        if abs(debit_amount) > 1e-9 and abs(credit_amount) < 1e-9:
+            amount = debit_amount
+        elif abs(credit_amount) > 1e-9 and abs(debit_amount) < 1e-9:
+            amount = -credit_amount
+    amount = round(amount, 2)
+    against_invoice_no = _normalize_identity_text(
+        _payload_find_value(
+            source,
+            ["against_invoice_no", "against INvoice no", "against Invoice no", "against invoice number", "invoice_no", "Invoice no"],
+            "",
+        )
+    )
+    against_invoice_date = _normalize_ymd_date(
+        _payload_find_value(source, ["against_invoice_date", "against Invoice date", "invoice_date", "Invoice date"], "")
+    )
+    entry_type = _normalize_identity_text(_payload_find_value(source, ["entry_type", "manual_classification", "tagging", "Tagging"], ""))
+    return {
+        "accounting_date": accounting_date,
+        "voucher_type": voucher_type,
+        "voucher_no": voucher_no,
+        "ref_type": ref_type,
+        "ref_no": ref_no,
+        "branch": branch,
+        "ledger_name": ledger_name,
+        "against_ledger": against_ledger,
+        "party_pan": party_pan,
+        "debit_amount": debit_amount,
+        "credit_amount": credit_amount,
+        "amount": amount,
+        "against_invoice_no": against_invoice_no,
+        "against_invoice_date": against_invoice_date,
+        "entry_type": entry_type,
+    }
+
+
+def _compose_ledger_identity(payload: dict[str, Any], fallback: str = "") -> tuple[str, dict[str, Any]]:
+    identity = _ledger_identity_fields(payload)
+    ordered = [
+        identity["accounting_date"],
+        identity["voucher_type"],
+        identity["voucher_no"],
+        identity["ref_type"],
+        identity["ref_no"],
+        identity["branch"],
+        identity["ledger_name"],
+        identity["against_ledger"],
+        f"{identity['debit_amount']:.2f}",
+        f"{identity['credit_amount']:.2f}",
+        identity["party_pan"],
+        identity["against_invoice_no"],
+        identity["against_invoice_date"],
+    ]
+    ledger_id = " | ".join([str(part).strip() for part in ordered if str(part).strip()]).strip()
+    if not ledger_id:
+        ledger_id = _normalize_identity_text(fallback)
+    return ledger_id, identity
+
+
+def _resolve_ledger_record_key(payload: dict[str, Any], fallback: str = "") -> tuple[str, dict[str, Any]]:
+    source = dict(payload or {})
+    explicit_key = str(source.get("record_key") or "").strip()
+    if explicit_key:
+        key = _truncate_record_key(explicit_key, max_length=128)
+        _, identity = _compose_ledger_identity(source, fallback=key or fallback)
+        return key or _truncate_record_key(fallback, max_length=128), identity
+    ledger_id, identity = _compose_ledger_identity(source, fallback=fallback)
+    key = _truncate_record_key(ledger_id, max_length=128) or _truncate_record_key(fallback, max_length=128)
+    return key, identity
 
 
 def clean_value(value: Any) -> str | None:
@@ -1581,15 +5077,114 @@ def _classify_ledger_entry(payload: dict[str, Any]) -> str:
 
 
 def _parse_flexible_date(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time())
     raw = str(value or "").strip()
     if not raw:
         return None
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d%m%Y"):
+    cleaned = raw.replace("T", " ").replace("Z", "")
+    try:
+        return datetime.fromisoformat(cleaned)
+    except ValueError:
+        pass
+    for fmt in (
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d-%m-%y",
+        "%d/%m/%Y",
+        "%d/%m/%y",
+        "%Y/%m/%d",
+        "%y-%m-%d",
+        "%y/%m/%d",
+        "%d%m%Y",
+        "%d%m%y",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%d-%b-%y",
+        "%d-%b-%Y",
+        "%d/%b/%y",
+        "%d/%b/%Y",
+        "%d %b %y",
+        "%d %b %Y",
+    ):
         try:
-            return datetime.strptime(raw, fmt)
+            return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
     return None
+
+
+def _natural_sort_key(value: Any) -> tuple[tuple[int, int | str], ...]:
+    text = str(value or "").strip().casefold()
+    if not text:
+        return ((2, ""),)
+    parts = [part for part in re.split(r"(\d+)", text) if part]
+    if not parts:
+        return ((2, ""),)
+    key: list[tuple[int, int | str]] = []
+    for part in parts:
+        if part.isdigit():
+            key.append((0, int(part)))
+        else:
+            key.append((1, part))
+    return tuple(key)
+
+
+def _transaction_cumulative_sort_key(row: "TdsRecord") -> tuple[datetime, tuple[tuple[int, int | str], ...], tuple[tuple[int, int | str], ...]]:
+    payload = row.payload or {}
+    accounting_date_value = _payload_find_value(
+        payload,
+        [
+            "accounting_date",
+            "accounting date",
+            "Accounting date",
+            "acounting date",
+            "accounted_date",
+            "Accounted Date",
+            "voucher_date",
+            "date",
+        ],
+        None,
+    )
+    fallback_invoice_date_value = _payload_find_value(
+        payload,
+        [
+            "invoice_date",
+            "invoice date",
+            "bill_date",
+            "bill date",
+        ],
+        None,
+    )
+    accounting_date = (
+        _parse_flexible_date(accounting_date_value)
+        or _parse_flexible_date(fallback_invoice_date_value)
+        or row.updated_at
+        or row.created_at
+        or datetime.min
+    )
+    invoice_no_value = _payload_find_value(
+        payload,
+        [
+            "invoice_no",
+            "invoice no",
+            "invoice number",
+            "voucher_no",
+            "voucher no",
+            "voucher ref no",
+            "vch no",
+            "reference",
+        ],
+        row.record_key,
+    )
+    transaction_ref = _payload_find_value(payload, ["record_key", "transaction_id"], row.record_key)
+    return (
+        accounting_date,
+        _natural_sort_key(invoice_no_value),
+        _natural_sort_key(transaction_ref),
+    )
 
 
 def _fy_from_date(value: Any) -> str:
@@ -1600,16 +5195,56 @@ def _fy_from_date(value: Any) -> str:
     return f"{start}-{str(start + 1)[-2:]}"
 
 
+def _coerce_financial_year_label(value: Any) -> str:
+    fy = _normalize_financial_year_label(value)
+    match = re.match(r"^(\d{4})-(\d{2})$", fy)
+    if not match:
+        return ""
+    start_year = int(match.group(1))
+    end_two_digits = int(match.group(2))
+    if ((start_year + 1) % 100) != end_two_digits:
+        return ""
+    return fy
+
+
+def _resolve_payload_financial_year(payload: dict[str, Any]) -> str:
+    source = payload if isinstance(payload, dict) else {}
+    explicit_candidates = (
+        source.get("financial_year"),
+        source.get("accounting_fy"),
+        source.get("invoice_fy"),
+        source.get("fy"),
+    )
+    for candidate in explicit_candidates:
+        fy = _coerce_financial_year_label(candidate)
+        if fy:
+            return fy
+    date_candidates = (
+        source.get("accounting_date"),
+        source.get("invoice_date"),
+        source.get("voucher_date"),
+        source.get("date"),
+        source.get("ledger_period_start"),
+        source.get("ledger_period_end"),
+        source.get("opening_date"),
+        source.get("closing_date"),
+    )
+    for candidate in date_candidates:
+        fy = _coerce_financial_year_label(_fy_from_date(candidate))
+        if fy:
+            return fy
+    return ""
+
+
+def _normalize_ymd_date(value: Any) -> str:
+    d = _parse_flexible_date(value)
+    if d:
+        return d.strftime("%Y-%m-%d")
+    return str(value or "").strip()
+
+
 def _parse_ledger_date(raw: Any) -> datetime | None:
-    value = str(raw or "").strip()
-    if not value:
-        return None
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-    return None
+    return _parse_flexible_date(raw)
 
 
 def _log_upload(db: Session, company_id: int, upload_id: str, ingestion_type: str, file_name: str, status: str, summary: dict[str, Any]) -> None:
@@ -1650,9 +5285,502 @@ def _replace_error_logs(db: Session, company_id: int, upload_id: str, ingestion_
                 row_number=int(err.get("row_number") or 0),
                 error_code=str(err.get("error_code") or "VALIDATION"),
                 message=str(err.get("message") or "Validation error"),
-                row_data=err.get("row_data") or {},
+                row_data=_json_safe(err.get("row_data") or {}),
             )
         )
+
+
+def _normalize_financial_year_label(value: Any) -> str:
+    raw = str(value or "").strip().upper()
+    if not raw:
+        return ""
+    raw = re.sub(r"^FY\s*", "", raw)
+    raw = raw.replace("/", "-").replace(" ", "")
+    compact_match = re.match(r"^(\d{4})(\d{2}|\d{4})$", raw)
+    if compact_match:
+        start = compact_match.group(1)
+        end2 = compact_match.group(2)[-2:]
+        return f"{start}-{end2}"
+    match = re.match(r"^(\d{4})-(\d{2}|\d{4})$", raw)
+    if not match:
+        return raw
+    start = match.group(1)
+    end = match.group(2)
+    end2 = end[-2:]
+    return f"{start}-{end2}"
+
+
+def _assessment_year_from_financial_year(value: Any) -> str:
+    fy = _normalize_financial_year_label(value)
+    match = re.match(r"^(\d{4})-(\d{2})$", fy)
+    if not match:
+        return ""
+    start = int(match.group(1)) + 1
+    end = (int(match.group(2)) + 1) % 100
+    return f"{start}-{str(end).zfill(2)}"
+
+
+def _pick_payload_value(payload: dict[str, Any], keys: list[str], fallback: Any = "") -> Any:
+    value = _payload_find_value(payload, keys, None)
+    if value is None:
+        return fallback
+    if isinstance(value, str) and not value.strip():
+        return fallback
+    return value
+
+
+def _coerce_keyword_list(payload: dict[str, Any]) -> list[str]:
+    def _split_keywords(raw: Any) -> list[str]:
+        return [x.strip() for x in re.split(r"[,\n;|]+", str(raw or "")) if x.strip()]
+
+    source = payload.get("keyword_list")
+    if isinstance(source, list):
+        items = [str(x).strip() for x in source if str(x).strip()]
+    else:
+        merged = payload.get("keywords") or payload.get("keyword_set") or payload.get("nature_keywords") or payload.get("keyword") or ""
+        items = _split_keywords(merged)
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in items:
+        lowered = item.casefold()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        unique.append(item)
+    return unique
+
+
+def _resolve_transaction_nature(
+    keyword_rows: list[TdsRecord],
+    payload: dict[str, Any],
+    fy: str,
+    applicability_rows: list[TdsRecord] | None = None,
+) -> tuple[str, str, str]:
+    expense_classification_aliases = [
+        "expense_acs_classification",
+        "expense a/cs classification",
+        "expense acs classification",
+        "expense_a_cs_classification",
+        "expense account classification",
+        "expense_head_classification",
+        "expense - head classification",
+        "expense head classification",
+        "expense_category",
+        "books_ledger_name",
+        "books ledger name",
+        "ledger_name",
+        "ledger name",
+        "narration",
+        "description",
+        "nature_of_transaction_uploaded",
+        "uploaded_nature_of_transaction",
+        "transaction_nature",
+    ]
+
+    text_parts: list[str] = []
+    seen_text_parts: set[str] = set()
+    for alias in expense_classification_aliases:
+        val = _payload_find_value(payload, [alias], "")
+        text_value = ""
+        if isinstance(val, str) and val.strip():
+            text_value = val.strip()
+        elif val is not None and not isinstance(val, (dict, list, tuple, set)):
+            text_value = str(val).strip()
+        if not text_value:
+            continue
+        lowered_value = text_value.casefold()
+        if lowered_value in seen_text_parts:
+            continue
+        seen_text_parts.add(lowered_value)
+        text_parts.append(text_value)
+
+    text = " ".join(text_parts).strip().lower()
+    if not text:
+        return "", "", ""
+
+    fy_key = _normalize_financial_year_label(fy)
+    keyword_candidates: list[tuple[int, int, int, str, str, str]] = []
+    seen_candidates: set[tuple[int, str, str, str]] = set()
+    candidate_sources: list[tuple[int, list[TdsRecord]]] = [(0, keyword_rows)]
+    if applicability_rows:
+        candidate_sources.append((1, applicability_rows))
+
+    for source_rank, source_rows in candidate_sources:
+        for row in source_rows:
+            if str(row.status or "").strip().lower() == "deleted":
+                continue
+            kw_payload = row.payload or {}
+            row_fy = str(_pick_payload_value(kw_payload, ["financial_year", "financialYear"], "")).strip()
+            fy_rank = 0
+            if fy_key and row_fy and _normalize_financial_year_label(row_fy) != fy_key:
+                fy_rank = 1
+
+            nature = str(
+                _pick_payload_value(
+                    kw_payload,
+                    ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"],
+                    "",
+                )
+            ).strip()
+            if not nature:
+                continue
+
+            keywords = _coerce_keyword_list(kw_payload)
+            # Allow direct nature matching when keyword list is not maintained for a mapped nature.
+            if not keywords:
+                if source_rank == 0:
+                    keywords = [nature]
+                else:
+                    continue
+
+            for keyword in keywords:
+                keyword_norm = keyword.strip().lower()
+                if not keyword_norm:
+                    continue
+                record_key = str(row.record_key or "").strip()
+                dedupe_key = (source_rank, keyword_norm, nature.casefold(), record_key)
+                if dedupe_key in seen_candidates:
+                    continue
+                seen_candidates.add(dedupe_key)
+                keyword_candidates.append((source_rank, fy_rank, -len(keyword_norm), keyword_norm, nature, record_key))
+
+    keyword_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    padded = f" {text} "
+    for _, _, _, keyword, nature, record_key in keyword_candidates:
+        if f" {keyword} " in padded or keyword in text:
+            return nature, keyword, record_key
+    return "", "", ""
+
+
+def _fallback_tds_rule_for_nature(nature: str, deductee_type: str) -> dict[str, Any]:
+    nature_key = _normalize_key(nature)
+    nature_compact = re.sub(r"[^a-z0-9]+", "_", nature_key).strip("_")
+    nature_tokens = {token for token in nature_compact.split("_") if token}
+    person_key = _normalize_person_bucket(deductee_type)
+    if not nature_key:
+        return {}
+
+    if "work_contract" in nature_compact or ({"work", "contract"} <= nature_tokens):
+        rate = 1.0 if person_key == "individual" else 2.0
+        return {
+            "section_code": "194C",
+            "tds_rate": rate,
+            "default_rate": rate,
+            "higher_rate": 20.0,
+            "missing_pan_rate": 20.0,
+            "transaction_threshold": 30000.0,
+            "pan_threshold": 100000.0,
+            "computation_type": "from_zero",
+        }
+    if "commission" in nature_compact or "brokerage" in nature_compact:
+        return {
+            "section_code": "194H",
+            "tds_rate": 2.0,
+            "default_rate": 2.0,
+            "higher_rate": 20.0,
+            "missing_pan_rate": 20.0,
+            "transaction_threshold": 20000.0,
+            "pan_threshold": 20000.0,
+            "computation_type": "from_zero",
+        }
+    if (
+        "profession_fee" in nature_compact
+        or "professional_fee" in nature_compact
+        or ("technical_service" in nature_compact)
+        or (("profession" in nature_tokens or "professional" in nature_tokens or "consultancy" in nature_tokens or "consulting" in nature_tokens) and ("fee" in nature_tokens or "fees" in nature_tokens or "service" in nature_tokens or "services" in nature_tokens))
+    ):
+        return {
+            "section_code": "194J",
+            "tds_rate": 10.0,
+            "default_rate": 10.0,
+            "higher_rate": 20.0,
+            "missing_pan_rate": 20.0,
+            "transaction_threshold": 50000.0,
+            "pan_threshold": 50000.0,
+            "computation_type": "from_zero",
+        }
+    return {}
+
+
+def _build_tds_rules_from_keyword_master(keyword_rows: list[TdsRecord]) -> list[Any]:
+    rules: list[Any] = []
+    for row in keyword_rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        source_payload = dict(row.payload or {})
+        nature = str(
+            source_payload.get("nature_of_transaction")
+            or source_payload.get("nature")
+            or source_payload.get("natureOfTransaction")
+            or source_payload.get("transaction_nature")
+            or ""
+        ).strip()
+        if not nature:
+            continue
+
+        fallback_rule = _fallback_tds_rule_for_nature(nature, str(source_payload.get("deductee_type") or ""))
+        has_explicit_rule = any(
+            _has_value(source_payload.get(key))
+            for key in [
+                "tds_rate",
+                "default_rate",
+                "rate",
+                "tdsRate",
+                "higher_rate",
+                "missing_pan_rate",
+                "transaction_threshold",
+                "threshold_single_transaction",
+                "single_transaction_threshold",
+                "pan_threshold",
+                "threshold_aggregate_transaction",
+                "aggregate_transaction_threshold",
+                "aggregate_threshold",
+            ]
+        )
+        if not fallback_rule and not has_explicit_rule:
+            continue
+
+        merged_payload = {**fallback_rule, **source_payload}
+        merged_payload["nature_of_transaction"] = nature
+        merged_payload.setdefault("transaction_nature", nature)
+        merged_payload.setdefault("natureOfTransaction", nature)
+        merged_payload.setdefault("pan_required", True)
+        merged_payload.setdefault("deductee_type", str(source_payload.get("deductee_type") or "Any"))
+        merged_payload.setdefault(
+            "deductee_residential_status",
+            str(source_payload.get("deductee_residential_status") or "Any"),
+        )
+        merged_payload["_tds_rule_source"] = "fallback" if fallback_rule and not has_explicit_rule else "keyword"
+
+        rules.append(
+            SimpleNamespace(
+                record_key=str(row.record_key or "").strip() or f"KW-RULE-{_normalize_key(nature)}",
+                status=str(row.status or "active"),
+                payload=merged_payload,
+            )
+        )
+    return rules
+
+
+def _normalize_person_bucket(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if "company" in text:
+        return "company"
+    if "individual" in text:
+        return "individual"
+    if "huf" in text:
+        return "huf"
+    if "firm" in text:
+        return "firm"
+    if "trust" in text:
+        return "trust"
+    if "government" in text:
+        return "government"
+    return text
+
+
+def _normalize_residential_bucket(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if "non" in text and "resident" in text:
+        return "non-resident"
+    if "resident" in text:
+        return "resident"
+    return text
+
+
+def _resolve_applicability_rule(
+    applicability_rows: list[Any],
+    section: str,
+    nature: str,
+    deductee_type: str,
+    deductee_residential: str,
+) -> tuple[Any | None, str]:
+    section_norm = str(section or "").strip().upper()
+    nature_norm = str(nature or "").strip().casefold()
+    person_norm = _normalize_person_bucket(deductee_type)
+    residential_norm = _normalize_residential_bucket(deductee_residential)
+    if not section_norm and not nature_norm:
+        return None, ""
+
+    candidates: list[tuple[int, Any, str]] = []
+    for row in applicability_rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        row_section_payload = str(
+            _pick_payload_value(payload, ["section_code", "section_number", "sectionNumber"], "")
+        ).strip().upper()
+        row_section = row_section_payload or str(row.record_key or "").strip().upper()
+        row_nature = str(
+            _pick_payload_value(payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"], "")
+        ).strip()
+        row_type = _normalize_person_bucket(_pick_payload_value(payload, ["deductee_type", "deducteeType"], ""))
+        row_residential = _normalize_residential_bucket(
+            _pick_payload_value(payload, ["deductee_residential_status", "deducteeResidentialStatus"], "")
+        )
+
+        if section_norm and row_section_payload:
+            if row_section != section_norm and not str(row.record_key or "").strip().upper().startswith(section_norm):
+                continue
+
+        score = 0
+        if nature_norm and row_nature:
+            row_nature_norm = row_nature.casefold()
+            if row_nature_norm == nature_norm:
+                score += 8
+            elif nature_norm in row_nature_norm or row_nature_norm in nature_norm:
+                score += 4
+        elif not row_nature:
+            score += 1
+
+        if person_norm:
+            if not row_type or row_type in {"any", "all", "unmapped person"}:
+                score += 1
+            elif row_type == person_norm:
+                score += 4
+            else:
+                score -= 2
+        elif not row_type:
+            score += 1
+
+        if residential_norm:
+            if not row_residential or row_residential in {"any", "all"}:
+                score += 1
+            elif row_residential == residential_norm:
+                score += 3
+            else:
+                score -= 1
+        elif not row_residential:
+            score += 1
+
+        candidates.append((score, row, row_section_payload))
+
+    if not candidates and nature_norm:
+        for row in applicability_rows:
+            if str(row.status or "").strip().lower() == "deleted":
+                continue
+            payload = row.payload or {}
+            row_nature = str(
+                _pick_payload_value(payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"], "")
+            ).strip()
+            if row_nature and row_nature.casefold() == nature_norm:
+                row_section = str(
+                    _pick_payload_value(payload, ["section_code", "section_number", "sectionNumber"], "")
+                ).strip().upper()
+                candidates.append((5, row, row_section))
+
+    if not candidates:
+        return None, section_norm
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    best = candidates[0]
+    return best[1], best[2]
+
+
+def _is_any_bucket_value(value: Any) -> bool:
+    return _normalize_key(value) in {"", "any", "all", "n/a", "na", "unmapped person"}
+
+
+def _bucket_value_matches(expected: Any, actual: Any, normalizer: Any) -> bool:
+    if _is_any_bucket_value(expected):
+        return True
+    return normalizer(expected) == normalizer(actual)
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"true", "1", "yes", "y"}:
+        return True
+    if text in {"false", "0", "no", "n"}:
+        return False
+    return default
+
+
+def _resolve_condition_value(source: dict[str, Any], field: str) -> Any:
+    if field in source:
+        return source.get(field)
+    current: Any = source
+    for part in [x for x in str(field or "").split(".") if x]:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(part)
+    return current
+
+
+def _evaluate_additional_conditions(
+    rule_payload: dict[str, Any],
+    context: dict[str, Any],
+) -> tuple[bool, list[dict[str, Any]]]:
+    raw_conditions = (
+        rule_payload.get("additional_conditions")
+        or rule_payload.get("rule_conditions")
+        or rule_payload.get("applicability_conditions")
+        or []
+    )
+    if not isinstance(raw_conditions, list):
+        return True, []
+    failures: list[dict[str, Any]] = []
+    for condition in raw_conditions:
+        if not isinstance(condition, dict):
+            continue
+        field = str(condition.get("field") or condition.get("key") or "").strip()
+        if not field:
+            continue
+        operator = str(condition.get("operator") or condition.get("op") or "eq").strip().lower()
+        expected = condition.get("value", condition.get("expected"))
+        actual = _resolve_condition_value(context, field)
+
+        passed = True
+        if operator in {"eq", "="}:
+            passed = _normalize_key(actual) == _normalize_key(expected)
+        elif operator in {"neq", "!=", "not_eq"}:
+            passed = _normalize_key(actual) != _normalize_key(expected)
+        elif operator == "contains":
+            passed = _normalize_key(expected) in _normalize_key(actual)
+        elif operator == "in":
+            if isinstance(expected, list):
+                allowed = {_normalize_key(x) for x in expected}
+            else:
+                allowed = {_normalize_key(x) for x in str(expected or "").split(",") if str(x).strip()}
+            passed = _normalize_key(actual) in allowed
+        elif operator == "not_in":
+            if isinstance(expected, list):
+                blocked = {_normalize_key(x) for x in expected}
+            else:
+                blocked = {_normalize_key(x) for x in str(expected or "").split(",") if str(x).strip()}
+            passed = _normalize_key(actual) not in blocked
+        elif operator == "gt":
+            passed = _safe_float(actual, float("-inf")) > _safe_float(expected, float("inf"))
+        elif operator == "gte":
+            passed = _safe_float(actual, float("-inf")) >= _safe_float(expected, float("inf"))
+        elif operator == "lt":
+            passed = _safe_float(actual, float("inf")) < _safe_float(expected, float("-inf"))
+        elif operator == "lte":
+            passed = _safe_float(actual, float("inf")) <= _safe_float(expected, float("-inf"))
+        elif operator == "exists":
+            passed = actual not in {None, "", []}
+        elif operator == "not_exists":
+            passed = actual in {None, "", []}
+
+        if not passed:
+            failures.append(
+                {
+                    "field": field,
+                    "operator": operator,
+                    "expected": expected,
+                    "actual": actual,
+                    "message": str(condition.get("message") or f"Condition failed: {field} {operator} {expected}"),
+                }
+            )
+    return not failures, failures
 
 
 def _compute_transactions(
@@ -1661,33 +5789,66 @@ def _compute_transactions(
     tolerance: float,
     round_off: float,
     transaction_keys: set[str] | None = None,
+    source_mode: ComputeSourceMode = "transaction",
 ) -> dict[str, Any]:
-    transactions = _list_records(db, company_id, "transaction")
+    transactions = [
+        x
+        for x in _list_compute_source_records(db, company_id, source_mode)
+        if str(x.status or "").strip().lower() != "deleted"
+    ]
     if transaction_keys:
         transactions = [x for x in transactions if x.record_key in transaction_keys]
-    rules = {x.record_key: x for x in _list_records(db, company_id, "applicability_master")}
+    keyword_rows = _list_records(db, company_id, "keyword_master")
+    tds_rule_rows = _build_tds_rules_from_keyword_master(keyword_rows)
     vendors = {x.record_key: x for x in _list_records(db, company_id, "vendor_master")}
+    vendor_by_key_normalized = {
+        _normalize_key(v.record_key): v
+        for v in vendors.values()
+        if str(v.record_key or "").strip()
+    }
+    vendor_by_pan: dict[str, TdsRecord] = {}
+    for vendor in vendors.values():
+        vpan = _normalize_pan((vendor.payload or {}).get("pan"))
+        if vpan and _is_valid_pan(vpan):
+            vendor_by_pan[vpan] = vendor
     deductees = _list_records(db, company_id, "deductee_master")
     special_cases = {x.record_key: x for x in _list_records(db, company_id, "special_case")}
     lower_master = _list_records(db, company_id, "lower_deduction_master")
     exclusions = _list_records(db, company_id, "exclusion_master")
     no_deductions = _list_records(db, company_id, "no_deduction_master")
+    coa_identity_by_ledger_name = _build_coa_ledger_identity_lookup(db, company_id) if source_mode == "ledger" else {}
 
     deductee_by_vendor: dict[str, dict[str, Any]] = {}
+    deductee_by_key: dict[str, dict[str, Any]] = {}
+    deductee_by_pan: dict[str, dict[str, Any]] = {}
+    deductee_by_name: dict[str, dict[str, Any]] = {}
     for row in deductees:
-        p = row.payload or {}
-        vendor_key = str(p.get("vendor_key") or "").strip()
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        vendor_key = _normalize_key(payload.get("vendor_key"))
         if vendor_key:
-            deductee_by_vendor[vendor_key] = p
+            deductee_by_vendor[vendor_key] = payload
+        deductee_key = _normalize_key(payload.get("deductee_id") or row.record_key)
+        if deductee_key:
+            deductee_by_key[deductee_key] = payload
+        dpan = _normalize_pan(payload.get("pan") or payload.get("pan_as_per_traces"))
+        if dpan and _is_valid_pan(dpan):
+            deductee_by_pan[dpan] = payload
+        deductee_name = _normalize_key(payload.get("deductee_name") or payload.get("name"))
+        if deductee_name and deductee_name not in deductee_by_name:
+            deductee_by_name[deductee_name] = payload
 
-    excluded_vendors = {str((x.payload or {}).get("vendor_key") or "").strip() for x in exclusions}
-    no_deduction_vendors = {str((x.payload or {}).get("vendor_key") or "").strip() for x in no_deductions}
+    excluded_vendors = {str((x.payload or {}).get("vendor_key") or "").strip() for x in exclusions if str(x.status or "").strip().lower() != "deleted"}
+    no_deduction_vendors = {str((x.payload or {}).get("vendor_key") or "").strip() for x in no_deductions if str(x.status or "").strip().lower() != "deleted"}
 
     lower_by_vendor_fy: dict[tuple[str, str], TdsRecord] = {}
     for cert in lower_master:
-        p = cert.payload or {}
-        vendor_key = str(p.get("vendor_key") or "").strip()
-        fy = str(p.get("financial_year") or "").strip()
+        if str(cert.status or "").strip().lower() == "deleted":
+            continue
+        payload = cert.payload or {}
+        vendor_key = str(payload.get("vendor_key") or "").strip()
+        fy = _normalize_financial_year_label(payload.get("financial_year"))
         if vendor_key and fy:
             lower_by_vendor_fy[(vendor_key, fy)] = cert
 
@@ -1695,94 +5856,386 @@ def _compute_transactions(
     exceptions: list[dict[str, Any]] = []
     summary = {
         "total_transactions": 0,
-        "taxable_amount": 0.0,
-        "computed_tds": 0.0,
+        "applicable_transactions": 0,
+        "non_applicable_transactions": 0,
+        "total_tds_computed": 0.0,
+        "pending_review": 0,
         "exceptions": 0,
         "skipped_records": 0,
+        "taxable_amount": 0.0,
+        "computed_tds": 0.0,
         "books_total": 0.0,
         "variance_total": 0.0,
+        "approved_transactions": 0,
+        "recomputed_transactions": 0,
     }
 
-    pan_running_totals: dict[str, float] = defaultdict(float)
+    category_to_section: dict[str, str] = {}
+    for rule in tds_rule_rows:
+        for category in (rule.payload or {}).get("expense_categories", []):
+            category_key = _canonical_field_key(category) or _normalize_key(category)
+            category_to_section[category_key] = str(
+                _pick_payload_value(rule.payload or {}, ["section_code", "section_number", "sectionNumber"], rule.record_key)
+                or ""
+            ).strip().upper()
+
+    transactions = sorted(transactions, key=_transaction_cumulative_sort_key)
+
+    aggregate_threshold_states: dict[str, AggregateThresholdState] = defaultdict(AggregateThresholdState)
     for tx in transactions:
         summary["total_transactions"] += 1
         payload = tx.payload or {}
         tx_errors: list[str] = []
-        section = str(payload.get("section") or payload.get("mapped_section") or payload.get("manual_section") or "").strip()
-        expense_category = str(payload.get("expense_category") or "misc").strip().lower()
+        tx_warnings: list[str] = []
+        special_flags: list[str] = []
+
+        section = str(
+            _payload_find_value(
+                payload,
+                ["manual_section", "section", "mapped_section", "section_code", "tds_section", "applicable_section"],
+                "",
+            )
+            or ""
+        ).strip().upper()
+        expense_category = str(
+            _payload_find_value(
+                payload,
+                ["expense_category", "expense_head_classification", "expense_acs_classification", "ledger_name"],
+                "misc",
+            )
+            or "misc"
+        ).strip().lower()
+        # Prevent stale computed fields from becoming the next run's base
+        # transaction amount. Aggregate-threshold tracking must use original
+        # transaction taxable value / amount.
+        base_amount_payload = dict(payload)
+        base_amount_payload.pop("computed_amount", None)
+        base_amount_payload.pop("taxable_amount", None)
+        amount = resolve_taxable_base_amount(base_amount_payload, _safe_float(payload.get("amount"), 0.0))
+        books_tds = _safe_float(
+            _payload_find_value(
+                payload,
+                ["books_tds", "tds_payable_amount", "tds payable amount", "tds_receivable_amount", "tds_amount"],
+                0,
+            ),
+            0,
+        )
+        if source_mode == "ledger":
+            party_name_for_coa = str(
+                _payload_find_value(
+                    payload,
+                    ["party_name", "against_ledger", "particulars", "deductee_name", "vendor_name", "party name"],
+                    "",
+                )
+                or ""
+            ).strip()
+            coa_identity = coa_identity_by_ledger_name.get(_normalize_key(party_name_for_coa), {})
+            matched_coa_ledger_name = str(coa_identity.get("ledger_name") or "").strip()
+            if matched_coa_ledger_name:
+                payload["coa_matched_ledger_name"] = matched_coa_ledger_name
+            existing_pan = _normalize_pan(payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan") or payload.get("deductee_pan"))
+            coa_pan = _normalize_pan(coa_identity.get("pan"))
+            if coa_pan and not _is_valid_pan(existing_pan):
+                payload["party_pan"] = coa_pan
+                payload["vendor_pan"] = coa_pan
+                payload["pan"] = coa_pan
+            existing_gstin = str(
+                payload.get("party_gstin")
+                or payload.get("vendor_gstin")
+                or payload.get("gstin")
+                or payload.get("party_gst")
+                or ""
+            ).strip().upper()
+            coa_gstin = str(coa_identity.get("gstin") or "").strip().upper()
+            if coa_gstin and not existing_gstin:
+                payload["party_gstin"] = coa_gstin
+                payload["vendor_gstin"] = coa_gstin
+                payload["gstin"] = coa_gstin
+            existing_tan = str(payload.get("party_tan") or payload.get("vendor_tan") or payload.get("tan") or "").strip().upper()
+            coa_tan = str(coa_identity.get("tan") or "").strip().upper()
+            if coa_tan and not existing_tan:
+                payload["party_tan"] = coa_tan
+                payload["vendor_tan"] = coa_tan
+                payload["tan"] = coa_tan
+
+        fy = str(
+            _payload_find_value(
+                payload,
+                ["financial_year", "accounting_fy", "invoice_fy", "fy"],
+                "",
+            )
+            or ""
+        ).strip()
+        if not fy:
+            fy = _fy_from_date(payload.get("accounting_date")) or _fy_from_date(payload.get("invoice_date")) or ""
+        normalized_fy = _normalize_financial_year_label(fy)
+
+        uploaded_nature = str(
+            _payload_find_value(
+                payload,
+                [
+                    "nature_of_transaction_uploaded",
+                    "uploaded_nature_of_transaction",
+                    "nature_of_transaction_raw",
+                    "nature_of_transaction",
+                    "transaction_nature",
+                ],
+                "",
+            )
+            or ""
+        ).strip()
+        nature_from_keyword, matched_keyword, keyword_rule_key = _resolve_transaction_nature(
+            keyword_rows,
+            payload,
+            fy,
+        )
+        resolved_nature = uploaded_nature or nature_from_keyword
 
         if not section:
-            for code, rule in rules.items():
-                categories = (rule.payload or {}).get("expense_categories", [])
-                if expense_category and expense_category in [str(c).strip().lower() for c in categories]:
-                    section = code
-                    break
+            section_lookup_key = _canonical_field_key(expense_category) or _normalize_key(expense_category)
+            section = category_to_section.get(section_lookup_key, "")
 
-        vendor_key = str(payload.get("vendor_code") or payload.get("vendor_key") or payload.get("vendor_pan") or "").strip()
-        amount = _safe_float(payload.get("amount"))
-        books_tds = _safe_float(payload.get("books_tds"))
-
+        vendor_key = str(_payload_find_value(payload, ["vendor_key", "vendor_code", "vendor", "supplier_code"], "") or "").strip()
+        candidate_pan = _normalize_pan(_payload_find_value(payload, ["vendor_pan", "party_pan", "pan", "deductee_pan"], ""))
+        candidate_deductee_key = str(_payload_find_value(payload, ["deductee_id", "deductee_key", "deductee_code"], "") or "").strip()
+        candidate_deductee_name = str(
+            _payload_find_value(payload, ["deductee_name", "party_name", "vendor_name", "vendor name"], "")
+            or ""
+        ).strip()
         if amount <= 0:
             tx_errors.append("Transaction amount must be greater than zero")
-        if not section:
-            tx_errors.append("TDS section could not be identified")
-        if not vendor_key:
-            tx_errors.append("Vendor mapping is missing")
 
-        rule = rules.get(section) if section else None
         vendor = vendors.get(vendor_key) if vendor_key else None
-        deductee_payload = deductee_by_vendor.get(vendor_key, {})
-
-        if section and not rule:
-            tx_errors.append("Applicability rule not found for section")
-        if vendor_key and not vendor:
-            tx_errors.append("Vendor master record not found")
-
-        rule_payload = rule.payload if rule else {}
+        if not vendor and vendor_key:
+            vendor = vendor_by_key_normalized.get(_normalize_key(vendor_key))
+            if vendor:
+                vendor_key = vendor.record_key
+        if not vendor and candidate_pan and candidate_pan in vendor_by_pan:
+            vendor = vendor_by_pan[candidate_pan]
+            vendor_key = vendor.record_key
         vendor_payload = vendor.payload if vendor else {}
+        pan = _normalize_pan(
+            payload.get("party_pan")
+            or payload.get("vendor_pan")
+            or payload.get("deductee_pan")
+            or vendor_payload.get("pan")
+            or payload.get("pan")
+            or candidate_pan
+        )
 
-        pan = _normalize_pan(vendor_payload.get("pan") or deductee_payload.get("pan_as_per_traces") or payload.get("vendor_pan"))
+        deductee_payload = deductee_by_vendor.get(_normalize_key(vendor_key), {}) if vendor_key else {}
+        if not deductee_payload and candidate_deductee_key:
+            deductee_payload = deductee_by_key.get(_normalize_key(candidate_deductee_key), {})
+        if not deductee_payload and pan and _is_valid_pan(pan):
+            deductee_payload = deductee_by_pan.get(pan, {})
+        if not deductee_payload and candidate_deductee_name:
+            deductee_payload = deductee_by_name.get(_normalize_key(candidate_deductee_name), {})
+
+        if not vendor_key and deductee_payload:
+            vendor_key = str(deductee_payload.get("vendor_key") or "").strip()
+        if vendor_key and not vendor:
+            vendor = vendors.get(vendor_key) or vendor_by_key_normalized.get(_normalize_key(vendor_key))
+            if vendor:
+                vendor_key = vendor.record_key
+                vendor_payload = vendor.payload or {}
+
+        if not pan:
+            pan = _normalize_pan(deductee_payload.get("pan") or deductee_payload.get("pan_as_per_traces"))
         has_pan = bool(pan and _is_valid_pan(pan))
-        pan_status = str(vendor_payload.get("pan_status") or deductee_payload.get("pan_status") or ("validated" if has_pan else "missing")).strip().lower()
+        if has_pan and not vendor_key and pan in vendor_by_pan:
+            linked_vendor = vendor_by_pan[pan]
+            vendor = linked_vendor
+            vendor_payload = linked_vendor.payload or {}
+            vendor_key = linked_vendor.record_key
+
+        has_identity_hints = bool(vendor_key or candidate_deductee_key or candidate_deductee_name or has_pan)
+        deductee_master_missing = bool(not deductee_payload and has_identity_hints)
+        if not vendor_key and not deductee_payload:
+            if has_identity_hints:
+                tx_warnings.append("Deductee mapping is missing")
+            else:
+                tx_errors.append("Deductee mapping is missing")
+        if vendor_key and not vendor and not deductee_payload:
+            tx_warnings.append("Deductee master record not found")
+        deductee_name = str(
+            payload.get("deductee_name")
+            or payload.get("party_name")
+            or deductee_payload.get("deductee_name")
+            or deductee_payload.get("name")
+            or vendor_payload.get("vendor_name")
+            or vendor_payload.get("name")
+            or ""
+        ).strip()
+
+        # Person type must come from Deductee master only. Transaction classification
+        # fields (for example party head = Liability) are not person type.
+        detected_person = str(
+            deductee_payload.get("person_status")
+            or deductee_payload.get("person_type")
+            or ""
+        ).strip()
+        if deductee_payload and not detected_person:
+            tx_errors.append("Person type is missing in Deductee master")
+        elif not deductee_payload:
+            tx_warnings.append("Person type is unavailable because deductee master is not mapped")
+        detected_residential = str(
+            _payload_find_value(
+                payload,
+                ["residential_status", "residence_status", "deductee_residential_status"],
+                deductee_payload.get("residential_status") or vendor_payload.get("residential_status") or "",
+            )
+            or ""
+        ).strip()
+
+        selected_rule, resolved_section = _resolve_applicability_rule(
+            applicability_rows=tds_rule_rows,
+            section="",
+            nature=resolved_nature,
+            deductee_type=detected_person,
+            deductee_residential=detected_residential,
+        )
+        section = resolved_section or section
+        rule = selected_rule
+        rule_payload = dict(rule.payload or {}) if rule else {}
+        if rule and _normalize_key(rule_payload.get("_tds_rule_source")) == "fallback":
+            dynamic_rule = _fallback_tds_rule_for_nature(
+                str(rule_payload.get("nature_of_transaction") or resolved_nature or ""),
+                detected_person,
+            )
+            rule_payload = {**rule_payload, **dynamic_rule}
+
+        if not matched_keyword and not nature_from_keyword:
+            tx_errors.append("Keyword Not Matched")
+        if not rule:
+            tx_errors.append("TDS Rule Not Found")
+
+        rule_person = _pick_payload_value(rule_payload, ["deductee_type", "deducteeType", "person_type", "personType"], "")
+        person_type_match = _bucket_value_matches(rule_person, detected_person, _normalize_person_bucket) if rule else False
+        if rule and not person_type_match:
+            tx_errors.append("Person type does not satisfy TDS rule")
+
+        rule_residential = _pick_payload_value(
+            rule_payload,
+            ["deductee_residential_status", "deducteeResidentialStatus", "residential_status", "residentialStatus"],
+            "",
+        )
+        residential_status_match = _bucket_value_matches(rule_residential, detected_residential, _normalize_residential_bucket) if rule else False
+        if rule and not residential_status_match:
+            tx_errors.append("Residential status does not satisfy TDS rule")
+
+        tx_date_raw = (
+            payload.get("accounting_date")
+            or payload.get("invoice_date")
+            or payload.get("payment_date")
+            or payload.get("tds_deducted_date")
+            or payload.get("deduction_date")
+        )
+        tx_date = _parse_flexible_date(tx_date_raw)
+        effective_from = _parse_flexible_date(rule_payload.get("effective_from") or rule_payload.get("valid_from")) if rule else None
+        effective_to = _parse_flexible_date(rule_payload.get("effective_to") or rule_payload.get("valid_to")) if rule else None
+        date_validity = True
+        if rule and (effective_from or effective_to):
+            if not tx_date:
+                date_validity = False
+                tx_errors.append("Transaction date is required for rule effective date validation")
+            else:
+                if effective_from and tx_date < effective_from:
+                    date_validity = False
+                    tx_errors.append("Transaction date is earlier than rule effective date")
+                if effective_to and tx_date > effective_to:
+                    date_validity = False
+                    tx_errors.append("Transaction date is later than rule expiry date")
+
+        condition_context = {
+            **payload,
+            **vendor_payload,
+            **deductee_payload,
+            "section": section,
+            "nature_of_transaction": resolved_nature,
+            "person_type": detected_person,
+            "residential_status": detected_residential,
+            "amount": amount,
+            "books_tds": books_tds,
+            "financial_year": normalized_fy or fy,
+        }
+        additional_conditions_ok, additional_condition_failures = _evaluate_additional_conditions(rule_payload, condition_context)
+        if rule and not additional_conditions_ok:
+            tx_errors.append("Configured TDS rule conditions are not satisfied")
+
+        pan_status = str(
+            vendor_payload.get("pan_status")
+            or vendor_payload.get("pan_validity_status")
+            or deductee_payload.get("pan_status")
+            or deductee_payload.get("pan_validity_status")
+            or ("validated" if has_pan else "missing")
+        ).strip().lower()
+        pan_required = _as_bool(
+            _pick_payload_value(rule_payload, ["pan_required", "pan_mandatory", "is_pan_required"], True),
+            True,
+        )
+        pan_condition_ok = has_pan or not pan_required
+        if not has_pan:
+            tx_warnings.append("PAN is unavailable or invalid")
+
         is_import = bool(vendor_payload.get("is_import_vendor", False))
         manual_rate = _safe_float(vendor_payload.get("manual_tds_rate"), _safe_float(vendor_payload.get("manual_rate")))
         vendor_exempt = bool(vendor_payload.get("exempt_vendor", False)) or vendor_key in excluded_vendors
         vendor_no_deduction = bool(vendor_payload.get("no_deduction_case", False)) or vendor_key in no_deduction_vendors
 
-        base_rate = _safe_float(rule_payload.get("default_rate"), _safe_float(rule_payload.get("rate")))
+        base_rate = _safe_float(
+            _pick_payload_value(rule_payload, ["tds_rate", "default_rate", "rate", "tdsRate"], 0),
+            0,
+        )
         higher_rate = _safe_float(rule_payload.get("higher_rate"), max(base_rate, 20.0))
         missing_pan_rate = _safe_float(rule_payload.get("missing_pan_rate"), higher_rate)
-        threshold = _safe_float(rule_payload.get("transaction_threshold"), _safe_float(rule_payload.get("threshold")))
-        pan_threshold = _safe_float(rule_payload.get("pan_threshold"))
+        threshold = _safe_float(
+            _pick_payload_value(
+                rule_payload,
+                ["transaction_threshold", "threshold_single_transaction", "single_transaction_threshold", "transaction_threshold_amount", "threshold"],
+                0,
+            ),
+            0,
+        )
+        pan_threshold = _safe_float(
+            _pick_payload_value(
+                rule_payload,
+                ["pan_threshold", "threshold_aggregate_transaction", "aggregate_transaction_threshold", "aggregate_threshold", "pan_threshold_amount"],
+                0,
+            ),
+            0,
+        )
+        surcharge_rate = _safe_float(
+            _pick_payload_value(rule_payload, ["surcharge_rate", "surcharge", "tds_surcharge_rate"], 0),
+            0,
+        )
+        cess_rate = _safe_float(
+            _pick_payload_value(rule_payload, ["cess_rate", "cess", "education_cess_rate", "health_education_cess_rate"], 0),
+            0,
+        )
         computation_type = str(rule_payload.get("computation_type") or "from_zero").strip().lower()
 
-        tx_date = str(payload.get("voucher_date") or payload.get("date") or "")
-        fy = str(payload.get("financial_year") or "")
-        if not fy and tx_date:
-            try:
-                d = datetime.strptime(tx_date[:10], "%Y-%m-%d")
-                fy_start = d.year if d.month >= 4 else d.year - 1
-                fy = f"{fy_start}-{str(fy_start + 1)[-2:]}"
-            except ValueError:
-                fy = ""
-        cert = lower_by_vendor_fy.get((vendor_key, fy)) if fy else None
+        cert = lower_by_vendor_fy.get((vendor_key, normalized_fy)) if vendor_key and normalized_fy else None
 
-        special_flags: list[str] = []
         applied_rate = base_rate
-        reason = "base_rule"
-        final_status = "computed"
+        rate_reason = "base_rule"
+        nil_certificate_active = False
+        lower_certificate_active = False
+        if _as_bool(payload.get("manual_override")) and _safe_float(payload.get("manual_override_rate"), -1) >= 0:
+            applied_rate = _safe_float(payload.get("manual_override_rate"))
+            rate_reason = "manual_override_rate"
+            special_flags.append("manual_override")
 
         section_special = special_cases.get(f"section:{section}")
         vendor_special = special_cases.get(f"vendor:{vendor_key}")
         if section_special and _safe_float((section_special.payload or {}).get("override_rate"), -1) >= 0:
             applied_rate = _safe_float((section_special.payload or {}).get("override_rate"))
-            reason = "section_special_rate"
+            rate_reason = "section_special_rate"
         if vendor_special and _safe_float((vendor_special.payload or {}).get("override_rate"), -1) >= 0:
             applied_rate = _safe_float((vendor_special.payload or {}).get("override_rate"))
-            reason = "vendor_special_rate"
+            rate_reason = "vendor_special_rate"
         if is_import and manual_rate > 0:
             applied_rate = manual_rate
-            reason = "import_manual_rate"
+            rate_reason = "import_manual_rate"
             special_flags.append("import_vendor")
         elif cert:
             cert_payload = cert.payload or {}
@@ -1790,55 +6243,173 @@ def _compute_transactions(
             cert_utilized = _safe_float(cert_payload.get("utilized_amount"))
             cert_remaining = round(cert_limit - cert_utilized, 2)
             cert_rate = _safe_float(cert_payload.get("override_rate"))
-            cert_type = str(cert_payload.get("certificate_type") or "lower")
-            if cert_remaining > 0:
-                applied_rate = 0.0 if cert_type == "nil" else cert_rate
-                reason = "lower_deduction_certificate"
-                special_flags.append("nil_deduction" if cert_type == "nil" else "lower_deduction")
+            cert_type = str(cert_payload.get("certificate_type") or "lower").strip().lower()
+            cert_validation_status = str(cert_payload.get("validation_status") or "valid").strip().lower()
+            if cert_remaining > 0 and cert_validation_status in {"valid", "validated", "active", "processing", "pending"}:
+                if cert_type == "nil":
+                    nil_certificate_active = True
+                    special_flags.append("nil_deduction")
+                    applied_rate = 0.0
+                else:
+                    lower_certificate_active = True
+                    special_flags.append("lower_deduction")
+                    applied_rate = cert_rate
+                rate_reason = "lower_deduction_certificate"
                 cert_payload["utilized_amount"] = round(cert_utilized + amount, 2)
                 cert.payload = cert_payload
             else:
-                reason = "certificate_limit_exhausted_normal_rate"
+                rate_reason = "certificate_limit_exhausted_normal_rate"
         elif vendor_no_deduction:
             applied_rate = 0.0
-            reason = "no_deduction"
+            rate_reason = "no_deduction"
             special_flags.append("no_deduction")
         elif vendor_exempt:
             applied_rate = 0.0
-            reason = "exclusion"
+            rate_reason = "exclusion"
             special_flags.append("exclusion")
         elif not has_pan:
             applied_rate = missing_pan_rate
-            reason = "missing_pan_higher_rate"
+            rate_reason = "missing_pan_higher_rate"
             special_flags.append("missing_pan")
 
-        pan_key = pan
-        projected_pan_total = pan_running_totals[pan_key] + amount
-        if computation_type == "after_threshold":
-            tx_taxable = max(0.0, amount - threshold)
-            pan_taxable = max(0.0, projected_pan_total - pan_threshold) if pan_threshold > 0 else amount
-        else:
-            tx_taxable = amount if amount >= threshold else 0.0
-            pan_taxable = amount if (pan_threshold <= 0 or projected_pan_total >= pan_threshold) else 0.0
-        taxable = min(tx_taxable, pan_taxable) if pan_threshold > 0 else tx_taxable
-        transaction_threshold_passed = amount >= threshold
-        pan_threshold_passed = pan_threshold <= 0 or projected_pan_total >= pan_threshold
-        threshold_status = "passed" if (transaction_threshold_passed and pan_threshold_passed) else "not_passed"
+        section_applicable = bool(rule)
+        applicability_blocked = vendor_exempt or vendor_no_deduction or nil_certificate_active
+        aggregate_tracking_excluded = is_aggregate_tracking_excluded_transaction(payload, str(tx.status or ""))
+        if aggregate_tracking_excluded:
+            tx_warnings.append("Transaction is marked as cancelled/reversed/void and excluded from threshold tracking")
+        aggregate_candidate = bool(
+            amount > 0
+            and section_applicable
+            and applied_rate > 0
+            and not applicability_blocked
+            and additional_conditions_ok
+            and date_validity
+            and person_type_match
+            and residential_status_match
+            and not tx_errors
+            and not aggregate_tracking_excluded
+        )
 
+        pan_key = pan or f"VENDOR:{vendor_key or tx.record_key}"
+        nature_bucket_raw = resolved_nature or section or "unmapped"
+        nature_bucket = _canonical_field_key(nature_bucket_raw) or _normalize_key(nature_bucket_raw) or "unmapped"
+        expense_bucket_raw = str(
+            _payload_find_value(
+                payload,
+                [
+                    "expense_acs_classification",
+                    "expense a/cs classification",
+                    "expense_head_classification",
+                    "expense - head classification",
+                    "expense_category",
+                    "books_ledger_name",
+                    "ledger_name",
+                    "expense_name",
+                ],
+                expense_category,
+            )
+            or expense_category
+            or "unmapped"
+        ).strip()
+        expense_bucket = _canonical_field_key(expense_bucket_raw) or _normalize_key(expense_bucket_raw) or "unmapped"
+        aggregate_bucket = f"nature:{nature_bucket}|expense:{expense_bucket}"
+        aggregate_key = build_aggregate_threshold_key(
+            pan_key=pan_key,
+            nature_or_section_bucket=aggregate_bucket,
+            financial_year=normalized_fy or fy,
+        )
+        aggregate_state = aggregate_threshold_states[aggregate_key]
+        single_threshold_limit = max(0.0, threshold)
+        aggregate_threshold_limit = max(0.0, pan_threshold)
+        threshold_decision = evaluate_threshold_decision(
+            aggregate_state,
+            amount=amount,
+            single_threshold_limit=single_threshold_limit,
+            aggregate_threshold_limit=aggregate_threshold_limit,
+            computation_type=computation_type,
+            aggregate_candidate=aggregate_candidate,
+        )
+
+        transaction_threshold_passed = threshold_decision.transaction_threshold_passed
+        pan_threshold_passed = threshold_decision.pan_threshold_passed
+        single_threshold_status = threshold_decision.single_threshold_status
+        aggregate_threshold_status = threshold_decision.aggregate_threshold_status
+        threshold_status = threshold_decision.threshold_status
+        threshold_passed = threshold_decision.threshold_passed
+        threshold_considered = threshold_decision.threshold_considered
+        taxable = threshold_decision.taxable_amount
+        running_total_before = threshold_decision.running_total_before
+        running_total_after = threshold_decision.running_total_after
+        aggregate_total_for_group = threshold_decision.cumulative_group_total
+        aggregate_transaction_value = round(aggregate_total_for_group, 2)
+        aggregate_threshold_crossed_before = threshold_decision.aggregate_threshold_crossed_before
+        aggregate_threshold_crossed_after = threshold_decision.aggregate_threshold_crossed_after
+        aggregate_breach_applied_on_cumulative = threshold_decision.aggregate_breach_applied_on_cumulative
+
+        if not threshold_passed:
+            taxable = 0.0
+            tx_warnings.append("Threshold not exceeded")
+        elif aggregate_breach_applied_on_cumulative:
+            special_flags.append("aggregate_threshold_first_breach_cumulative_base")
+
+        exemption_not_triggered = not vendor_exempt
+        lower_nil_condition_ok = not nil_certificate_active
+
+        tds_applicable = bool(
+            section_applicable
+            and threshold_passed
+            and taxable > 0
+            and applied_rate > 0
+            and not applicability_blocked
+            and not aggregate_tracking_excluded
+            and additional_conditions_ok
+            and date_validity
+            and person_type_match
+            and residential_status_match
+        )
+
+        final_status = "computed"
         if tx_errors:
             final_status = "error"
+        elif not tds_applicable:
+            final_status = "skipped"
+        computation_status = final_status
+        exception_reason = ""
+        if any(str(err).strip().lower() == "keyword not matched" for err in tx_errors):
+            exception_reason = "Keyword Not Matched"
+        elif any(str(err).strip().lower() in {"tds rule not found", "applicability rule not found"} for err in tx_errors):
+            exception_reason = "TDS Rule Not Found"
+        elif final_status == "error" and tx_errors:
+            exception_reason = str(tx_errors[0])
+        elif final_status == "skipped" and not threshold_passed:
+            exception_reason = "Threshold not exceeded"
+
+        review_status = str(payload.get("review_status") or "").strip().lower()
+        if review_status not in {"approved", "rejected", "deleted"}:
+            review_status = "pending_review" if final_status != "error" else "exception"
+
+        if final_status == "error":
             taxable = 0.0
             applied_rate = 0.0
-            reason = "validation_error"
+            surcharge_rate = 0.0
+            cess_rate = 0.0
+            tds_applicable = False
             summary["exceptions"] += 1
             summary["skipped_records"] += 1
-        elif taxable <= 0:
-            final_status = "skipped"
+            summary["non_applicable_transactions"] += 1
+        elif final_status == "skipped":
             summary["skipped_records"] += 1
+            summary["non_applicable_transactions"] += 1
+        else:
+            summary["applicable_transactions"] += 1
 
-        calculated = round((taxable * applied_rate / 100.0) + round_off, 2) if final_status != "error" else 0.0
-        if pan_key:
-            pan_running_totals[pan_key] = projected_pan_total
+        base_tds_amount = round((taxable * applied_rate / 100.0), 2) if final_status == "computed" else 0.0
+        surcharge_amount = round((base_tds_amount * surcharge_rate / 100.0), 2) if final_status == "computed" else 0.0
+        cess_amount = round(((base_tds_amount + surcharge_amount) * cess_rate / 100.0), 2) if final_status == "computed" else 0.0
+        calculated = round(base_tds_amount + surcharge_amount + cess_amount + (round_off if final_status == "computed" else 0.0), 2)
+        if final_status != "computed":
+            calculated = 0.0
+
         traces_tds = _safe_float(payload.get("traces_tds"))
         variance_books_vs_calc = round(books_tds - calculated, 2)
         variance_books_vs_traces = round(books_tds - traces_tds, 2)
@@ -1849,42 +6420,175 @@ def _compute_transactions(
             or abs(variance_traces_vs_calc) > tolerance
         )
 
+        remarks_parts: list[str] = []
+        if tx_errors:
+            remarks_parts.extend(tx_errors)
+        if tx_warnings:
+            remarks_parts.extend(tx_warnings)
+        missing_deductee_master_remark = "TDS may applicable update deductee master and recompute"
+        if deductee_master_missing and rule and missing_deductee_master_remark not in remarks_parts:
+            remarks_parts.append(missing_deductee_master_remark)
+        if final_status != "error":
+            remarks_parts.append(f"Rate source: {rate_reason}")
+        if exception_reason and exception_reason not in remarks_parts:
+            remarks_parts.append(exception_reason)
+        remarks = "; ".join([x for x in remarks_parts if x]).strip()
+
+        tds_rule_check = bool(rule) and person_type_match and residential_status_match and date_validity and additional_conditions_ok
+        validation_checks = {
+            "tds_rule": tds_rule_check,
+            "tds_rule_found": bool(rule),
+            "person_type": person_type_match,
+            "residential_status": residential_status_match,
+            "transaction_state": not aggregate_tracking_excluded,
+            "pan_availability": has_pan,
+            "pan_condition": pan_condition_ok,
+            "threshold_limits": threshold_passed,
+            "section_applicability": section_applicable,
+            "exemption_conditions": exemption_not_triggered,
+            "lower_nil_conditions": lower_nil_condition_ok,
+            "date_validity": date_validity,
+            "additional_rule_conditions": additional_conditions_ok,
+        }
+
         audit = {
             "section_identification": section,
             "vendor_mapping": vendor_key,
+            "nature_of_transaction_uploaded": uploaded_nature,
+            "nature_of_transaction_derived": nature_from_keyword,
+            "nature_of_transaction_resolved": resolved_nature,
+            "keyword_matched": matched_keyword,
+            "keyword_rule_key": keyword_rule_key,
+            "applicability_rule_key": str(rule.record_key) if rule else "",
             "pan_used": pan,
             "pan_status": pan_status,
+            "pan_required": pan_required,
             "computation_type": computation_type,
             "transaction_threshold": threshold,
             "pan_threshold": pan_threshold,
             "transaction_threshold_passed": transaction_threshold_passed,
             "pan_threshold_passed": pan_threshold_passed,
-            "rate_rule": reason,
+            "single_threshold_status": single_threshold_status,
+            "aggregate_threshold_status": aggregate_threshold_status,
+            "aggregate_bucket": aggregate_bucket,
+            "aggregate_nature_bucket": nature_bucket,
+            "aggregate_expense_bucket": expense_bucket,
+            "threshold_considered": threshold_considered,
+            "aggregate_running_total_before": round(running_total_before, 2),
+            "aggregate_running_total_after": round(running_total_after, 2),
+            "aggregate_total_for_pan_nature_fy": round(aggregate_total_for_group, 2),
+            "aggregate_threshold_crossed_before": aggregate_threshold_crossed_before,
+            "aggregate_threshold_crossed_after": aggregate_threshold_crossed_after,
+            "aggregate_breach_applied_on_cumulative": aggregate_breach_applied_on_cumulative,
+            "aggregate_candidate_for_threshold_tracking": aggregate_candidate,
+            "aggregate_tracking_excluded": aggregate_tracking_excluded,
+            "aggregate_previous_unapplied_before": threshold_decision.previous_unapplied_before,
+            "aggregate_previous_unapplied_after": threshold_decision.previous_unapplied_after,
+            "applied_rate": applied_rate,
+            "surcharge_rate": surcharge_rate,
+            "cess_rate": cess_rate,
+            "base_tds_amount": base_tds_amount,
+            "surcharge_amount": surcharge_amount,
+            "cess_amount": cess_amount,
+            "tds_applicable": tds_applicable,
+            "rate_rule": rate_reason,
             "special_flags": special_flags,
+            "validation_checks": validation_checks,
             "validation_errors": tx_errors,
+            "warnings": tx_warnings,
+            "additional_condition_failures": additional_condition_failures,
+            "exception_reason": exception_reason,
             "computed_at": datetime.utcnow().isoformat(),
         }
+        previous_run_count = int(_safe_float(payload.get("computation_run_count"), 0))
+        computation_run_count = max(0, previous_run_count) + 1
+        transaction_id, transaction_identity = _compose_transaction_identity(payload, fallback=tx.record_key)
+        identity_party_name = transaction_identity["party_name"] or str(payload.get("party_name") or deductee_name or "").strip()
+        identity_party_pan = transaction_identity["party_pan"] or _normalize_pan(payload.get("party_pan") or payload.get("pan"))
+        if not identity_party_pan:
+            identity_party_pan = pan
 
         tx.payload = {
             **payload,
+            "transaction_id": transaction_id or tx.record_key,
+            "accounting_date": transaction_identity["accounting_date"] or _normalize_ymd_date(payload.get("accounting_date")),
+            "vch_typ": transaction_identity["vch_typ"] or str(payload.get("vch_typ") or "").strip(),
+            "voucher_no": transaction_identity["voucher_no"] or str(payload.get("voucher_no") or tx.record_key or "").strip(),
+            "party_name": identity_party_name,
+            "party_pan": identity_party_pan,
+            "party_gstin": str(payload.get("party_gstin") or payload.get("vendor_gstin") or payload.get("gstin") or "").strip().upper(),
+            "party_tan": str(payload.get("party_tan") or payload.get("vendor_tan") or payload.get("tan") or "").strip().upper(),
+            "coa_matched_ledger_name": str(payload.get("coa_matched_ledger_name") or "").strip(),
             "section": section or "UNMAPPED",
             "vendor_key": vendor_key,
             "vendor_pan": pan,
+            "financial_year": normalized_fy or fy,
+            "deductee_name": deductee_name,
+            "nature_of_transaction_uploaded": uploaded_nature,
+            "nature_of_transaction_derived": nature_from_keyword,
+            "nature_of_transaction": resolved_nature,
+            "keyword_matched": matched_keyword,
+            "keyword_rule_key": keyword_rule_key,
+            "applicability_rule_key": str(rule.record_key) if rule else "",
+            "tds_rule_check": tds_rule_check,
+            "person_type_used": detected_person,
+            "residential_status_used": detected_residential,
+            "deductee_type_used": detected_person,
+            "deductee_residential_status_used": detected_residential,
             "pan_status": pan_status,
             "threshold_status": threshold_status,
-            "applied_rate": applied_rate,
-            "computed_reason": reason,
-            "computed_amount": taxable,
+            "threshold_considered": threshold_considered,
+            "transaction_threshold": threshold,
+            "pan_threshold": pan_threshold,
+            "single_transaction_threshold": single_threshold_limit,
+            "aggregate_threshold": aggregate_threshold_limit,
+            "single_threshold_status": single_threshold_status,
+            "aggregate_threshold_status": aggregate_threshold_status,
+            "aggregate_bucket": aggregate_bucket,
+            "aggregate_nature_bucket": nature_bucket,
+            "aggregate_expense_bucket": expense_bucket,
+            "aggregate_total_for_pan_nature": aggregate_transaction_value,
+            "aggregate_transaction_value": aggregate_transaction_value,
+            "aggregate_running_total_before": round(running_total_before, 2),
+            "aggregate_running_total_after": round(running_total_after, 2),
+            "aggregate_threshold_crossed_before": aggregate_threshold_crossed_before,
+            "aggregate_threshold_crossed_after": aggregate_threshold_crossed_after,
+            "aggregate_breach_applied_on_cumulative": aggregate_breach_applied_on_cumulative,
+            "aggregate_candidate_for_threshold_tracking": aggregate_candidate,
+            "aggregate_tracking_excluded": aggregate_tracking_excluded,
+            "aggregate_previous_unapplied_before": threshold_decision.previous_unapplied_before,
+            "aggregate_previous_unapplied_after": threshold_decision.previous_unapplied_after,
+            "tds_applicable": tds_applicable,
+            "applied_rate": round(applied_rate, 4),
+            "computed_reason": rate_reason,
+            "computed_amount": round(taxable, 2),
+            "taxable_amount": round(taxable, 2),
+            "base_tds_amount": base_tds_amount,
+            "surcharge_rate": round(surcharge_rate, 4),
+            "surcharge_amount": surcharge_amount,
+            "cess_rate": round(cess_rate, 4),
+            "cess_amount": cess_amount,
+            "tds_amount": calculated,
             "calculated_tds": calculated,
             "final_status": final_status,
+            "computation_status": computation_status,
+            "review_status": review_status,
+            "exception_reason": exception_reason,
+            "remarks": remarks,
             "special_flags": special_flags,
             "variance_books_vs_calc": variance_books_vs_calc,
             "variance_books_vs_traces": variance_books_vs_traces,
             "variance_traces_vs_calc": variance_traces_vs_calc,
+            "variance": variance_books_vs_calc,
             "variance_flag": variance_flag,
             "tolerance": tolerance,
             "round_off": round_off,
             "computation_audit": audit,
+            "computation_run_count": computation_run_count,
+            "is_recomputed": computation_run_count > 1,
+            "last_computed_at": datetime.utcnow().isoformat(),
+            "amount": round(amount, 2),
+            "taxable_value": round(amount, 2),
         }
 
         if tx_errors:
@@ -1893,22 +6597,84 @@ def _compute_transactions(
         summary["books_total"] += books_tds
         summary["taxable_amount"] += taxable
         summary["computed_tds"] += calculated
+        summary["total_tds_computed"] += calculated
         summary["variance_total"] += variance_books_vs_calc
+        if review_status == "pending_review":
+            summary["pending_review"] += 1
+        if review_status == "approved":
+            summary["approved_transactions"] += 1
+        if computation_run_count > 1:
+            summary["recomputed_transactions"] += 1
 
         rows.append(
             {
                 "transaction": tx.record_key,
+                "transaction_id": transaction_id or tx.record_key,
+                "accounting_date": transaction_identity["accounting_date"],
+                "vch_typ": transaction_identity["vch_typ"],
+                "voucher_no": transaction_identity["voucher_no"] or str(payload.get("voucher_no") or tx.record_key or "").strip(),
+                "party_name": identity_party_name,
+                "party_pan": identity_party_pan,
+                "party_gstin": str(payload.get("party_gstin") or payload.get("vendor_gstin") or payload.get("gstin") or "").strip().upper(),
+                "party_tan": str(payload.get("party_tan") or payload.get("vendor_tan") or payload.get("tan") or "").strip().upper(),
+                "coa_matched_ledger_name": str(payload.get("coa_matched_ledger_name") or "").strip(),
                 "vendor": vendor_key,
-                "pan": pan,
+                "deductee_name": deductee_name,
+                "pan": identity_party_pan or pan,
                 "section": section or "UNMAPPED",
+                "uploaded_nature_of_transaction": uploaded_nature,
+                "derived_nature_from_keyword": nature_from_keyword,
+                "nature_of_transaction": resolved_nature,
+                "keyword_matched": matched_keyword,
+                "applicability_rule_key": str(rule.record_key) if rule else "",
+                "tds_rule_check": tds_rule_check,
+                "financial_year": normalized_fy or fy,
+                "person_type": detected_person,
+                "residential_status": detected_residential,
+                "threshold": threshold,
+                "threshold_considered": threshold_considered,
                 "threshold_status": threshold_status,
+                "single_transaction_threshold": single_threshold_limit,
+                "aggregate_threshold": aggregate_threshold_limit,
+                "single_threshold_status": single_threshold_status,
+                "aggregate_threshold_status": aggregate_threshold_status,
+                "aggregate_bucket": aggregate_bucket,
+                "aggregate_nature_bucket": nature_bucket,
+                "aggregate_expense_bucket": expense_bucket,
+                "aggregate_total_for_pan_nature": aggregate_transaction_value,
+                "aggregate_transaction_value": aggregate_transaction_value,
+                "aggregate_running_total_before": round(running_total_before, 2),
+                "aggregate_running_total_after": round(running_total_after, 2),
+                "aggregate_threshold_crossed_before": aggregate_threshold_crossed_before,
+                "aggregate_threshold_crossed_after": aggregate_threshold_crossed_after,
+                "aggregate_breach_applied_on_cumulative": aggregate_breach_applied_on_cumulative,
+                "aggregate_candidate_for_threshold_tracking": aggregate_candidate,
+                "aggregate_tracking_excluded": aggregate_tracking_excluded,
+                "aggregate_previous_unapplied_before": threshold_decision.previous_unapplied_before,
+                "aggregate_previous_unapplied_after": threshold_decision.previous_unapplied_after,
                 "applied_rate": round(applied_rate, 4),
                 "computed_amount": round(taxable, 2),
+                "base_tds_amount": base_tds_amount,
+                "surcharge_rate": round(surcharge_rate, 4),
+                "surcharge_amount": surcharge_amount,
+                "cess_rate": round(cess_rate, 4),
+                "cess_amount": cess_amount,
+                "tds_applicable": tds_applicable,
+                "tds_amount": calculated,
                 "calculated_tds": calculated,
+                "books_tds": books_tds,
+                "variance": variance_books_vs_calc,
+                "review_status": review_status,
                 "final_status": final_status,
+                "computation_status": computation_status,
+                "status": review_status if review_status in {"approved", "rejected"} else final_status,
+                "exception_reason": exception_reason,
+                "remarks": remarks,
                 "special_flags": special_flags,
                 "variance_flag": variance_flag,
                 "errors": tx_errors,
+                "data_ingestion_batch": str(payload.get("data_ingestion_batch") or payload.get("data_ingestion_upload_id") or ""),
+                "data_ingestion_book": str(payload.get("data_ingestion_book") or payload.get("data_ingestion_file_name") or ""),
             }
         )
 
@@ -1922,77 +6688,172 @@ def _compute_transactions(
 
 
 def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    vendors = {_normalize_key(v.record_key) for v in _list_records(db, company_id, "vendor_master")}
-    applicability = _list_records(db, company_id, "applicability_master")
+    applicability_payload_rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == company_id,
+            TdsRecord.record_type == "applicability_master",
+            TdsRecord.status != "deleted",
+        )
+        .yield_per(500)
+    )
     category_to_section: dict[str, str] = {}
-    for rule in applicability:
-        for cat in (rule.payload or {}).get("expense_categories", []):
-            category_to_section[_normalize_key(cat)] = rule.record_key
+    for rule_key, payload_value in applicability_payload_rows:
+        payload = dict(payload_value or {})
+        section_key = str(rule_key or "").strip()
+        for cat in payload.get("expense_categories", []):
+            if section_key:
+                category_to_section[_normalize_key(cat)] = section_key
 
-    existing_keys = {r.record_key for r in _list_records(db, company_id, "transaction")}
-    seen: set[str] = set()
+    prepared_rows: list[dict[str, Any]] = []
+    candidate_record_keys: list[str] = []
+    seen_hashes: set[str] = set()
     preview: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     duplicates: list[int] = []
 
     for index, row in enumerate(rows, start=2):
         payload = {str(k).strip(): v for k, v in row.items()}
-        def pick(*keys: str) -> Any:
-            for key in keys:
-                if key in payload and payload.get(key) not in (None, ""):
-                    return payload.get(key)
-            return None
-
-        voucher_no = str(pick("voucher_no", "vch no", "Invoice no", "invoice no", "id") or "").strip()
-        vendor_code = str(pick("vendor_code", "Party PAN", "party pan", "vendor_pan") or "").strip()
-        expense_category = str(pick("expense_category", "Expense A/cs Classification", "expense a/cs classification") or "").strip()
-        section = str(pick("section", "tds_section", "Party - Head Classification", "party - head classification") or "").strip()
-        amount = _safe_float(pick("amount", "taxable value", "Taxable Value"))
-        books_tds = _safe_float(pick("books_tds", "TDS Payable amount", "TDS Receivable amount", "tds_amount"))
+        legacy_reference = str(
+            _payload_find_value(
+                payload,
+                ["record_key", "transaction_id", "voucher_no", "voucher ref no", "vch no", "invoice_no", "invoice no", "invoice number", "id"],
+                "",
+            )
+            or ""
+        ).strip()
+        transaction_id, identity = _compose_transaction_identity(payload, fallback=legacy_reference or f"TXN-{index}")
+        accounting_date = identity["accounting_date"]
+        vch_typ = identity["vch_typ"]
+        voucher_no = identity["voucher_no"] or legacy_reference
+        party_name = identity["party_name"]
+        party_pan = identity["party_pan"]
+        record_key = _truncate_record_key(transaction_id, max_length=128) or _truncate_record_key(
+            voucher_no or legacy_reference or f"TXN-{index}",
+            max_length=128,
+        )
+        vendor_code = str(
+            _payload_find_value(
+                payload,
+                ["vendor_code", "vendor_key", "party_pan", "party pan", "vendor_pan", "pan"],
+                "",
+            )
+            or ""
+        ).strip()
+        expense_category = str(
+            _payload_find_value(
+                payload,
+                ["expense_category", "expense_head_classification", "expense head", "expense a/cs classification", "expense_acs_classification"],
+                "",
+            )
+            or ""
+        ).strip()
+        section = str(
+            _payload_find_value(
+                payload,
+                ["section", "section no", "section_code", "section number", "tds_section", "party_head_classification", "party - head classification"],
+                "",
+            )
+            or ""
+        ).strip()
+        amount = resolve_taxable_base_amount(payload, 0.0)
+        books_tds = _safe_float(
+            _payload_find_value(
+                payload,
+                ["books_tds", "tds_payable_amount", "tds payable amount", "tds_receivable_amount", "tds_amount", "tds amount"],
+                0,
+            )
+        )
         mapped_section = category_to_section.get(_normalize_key(expense_category), "")
         final_section = section or mapped_section
-        record_key = voucher_no or f"TXN-{index}"
-        dup_hash = _row_hash([voucher_no, vendor_code, amount, books_tds, expense_category])
-
-        row_errors: list[tuple[str, str]] = []
-        if not final_section:
-            row_errors.append(("MISSING_SECTION", "Mandatory TDS section is missing"))
-        if not vendor_code or _normalize_key(vendor_code) not in vendors:
-            row_errors.append(("INVALID_VENDOR", "Vendor not found in Vendor Master"))
-        if amount <= 0:
-            row_errors.append(("INVALID_AMOUNT", "Amount should be greater than zero"))
-        if dup_hash in seen or record_key in existing_keys:
-            row_errors.append(("DUPLICATE", "Duplicate transaction detected"))
-            duplicates.append(index)
-        seen.add(dup_hash)
-
-        normalized = {
-            **payload,
-            "accounting_date": str(pick("accounting_date", "Accounting date") or ""),
-            "vch_typ": str(pick("vch_typ", "Vch typ") or ""),
+        dup_hash = _row_hash([record_key, voucher_no, vendor_code, amount, books_tds, expense_category])
+        prepared = {
+            "row_number": index,
+            "payload": payload,
             "record_key": record_key,
-            "voucher_no": voucher_no or record_key,
-            "invoice_date": str(pick("invoice_date", "Invoice date") or ""),
-            "invoice_no": str(pick("invoice_no", "Invoice no") or ""),
-            "party_name": str(pick("party_name", "Party name") or ""),
-            "party_pan": str(pick("party_pan", "Party PAN", "vendor_pan") or ""),
-            "party_tan": str(pick("party_tan", "Party TAN") or ""),
-            "party_acs_classification": str(pick("party_acs_classification", "Party A/cs Classification") or ""),
-            "party_head_classification": str(pick("party_head_classification", "Party - Head Classification") or ""),
-            "books_ledger_name": str(pick("books_ledger_name", "Books Ledger Name") or ""),
-            "expense_acs_classification": str(pick("expense_acs_classification", "Expense A/cs Classification") or ""),
-            "expense_head_classification": str(pick("expense_head_classification", "Expense - Head Classification") or ""),
-            "taxable_value": amount,
-            "gst_amount": _safe_float(pick("gst_amount", "gst amount")),
-            "other": _safe_float(pick("other", "Other")),
-            "total_invoice_amount": _safe_float(pick("total_invoice_amount", "Total invoice amount")),
-            "tds_payable_amount": _safe_float(pick("tds_payable_amount", "TDS Payable amount")),
-            "tds_receivable_amount": _safe_float(pick("tds_receivable_amount", "TDS Receivable amount")),
-            "narration": str(pick("narration", "Narration") or ""),
+            "transaction_id": transaction_id,
+            "accounting_date": accounting_date,
+            "vch_typ": vch_typ,
+            "voucher_no": voucher_no,
+            "party_name": party_name,
+            "party_pan": party_pan,
             "vendor_code": vendor_code,
             "expense_category": expense_category,
             "section": final_section,
             "mapped_section": mapped_section,
+            "amount": amount,
+            "books_tds": books_tds,
+            "dup_hash": dup_hash,
+        }
+        prepared_rows.append(prepared)
+        if record_key:
+            candidate_record_keys.append(record_key)
+
+    existing_keys = set(
+        _find_records_by_keys(
+            db,
+            company_id,
+            "transaction",
+            candidate_record_keys,
+        ).keys()
+    )
+
+    for prepared in prepared_rows:
+        payload = prepared["payload"]
+        record_key = str(prepared["record_key"] or "").strip()
+        amount = _safe_float(prepared["amount"])
+        books_tds = _safe_float(prepared["books_tds"])
+        voucher_no = str(prepared["voucher_no"] or "").strip()
+        expense_category = str(prepared["expense_category"] or "").strip()
+        dup_hash = str(prepared["dup_hash"] or "").strip()
+        row_number = int(prepared["row_number"])
+
+        row_errors: list[tuple[str, str]] = []
+        if amount <= 0:
+            row_errors.append(("INVALID_AMOUNT", "Amount should be greater than zero"))
+        if dup_hash in seen_hashes or (record_key and record_key in existing_keys):
+            row_errors.append(("DUPLICATE", "Duplicate transaction detected"))
+            duplicates.append(row_number)
+        if dup_hash:
+            seen_hashes.add(dup_hash)
+
+        normalized = {
+            **payload,
+            "transaction_id": str(prepared["transaction_id"] or record_key).strip(),
+            "accounting_date": str(prepared["accounting_date"] or "").strip(),
+            "vch_typ": str(prepared["vch_typ"] or "").strip(),
+            "record_key": record_key,
+            "voucher_no": voucher_no or record_key,
+            "invoice_date": _normalize_ymd_date(_payload_find_value(payload, ["invoice_date", "Invoice date"])),
+            "invoice_no": str(_payload_find_value(payload, ["invoice_no", "Invoice no", "Invoice number"], "") or ""),
+            "party_name": str(prepared["party_name"] or "").strip(),
+            "party_pan": str(prepared["party_pan"] or "").strip(),
+            "party_tan": str(_payload_find_value(payload, ["party_tan", "party tan", "Party TAN"], "") or ""),
+            "party_acs_classification": str(_payload_find_value(payload, ["party_acs_classification", "Party A/cs Classification"], "") or ""),
+            "party_head_classification": str(_payload_find_value(payload, ["party_head_classification", "Party - Head Classification"], "") or ""),
+            "books_ledger_name": str(_payload_find_value(payload, ["books_ledger_name", "Books Ledger Name", "ledger_name", "ledger name"], "") or ""),
+            "expense_acs_classification": str(_payload_find_value(payload, ["expense_acs_classification", "Expense A/cs Classification", "Expense Head"], "") or ""),
+            "expense_head_classification": str(_payload_find_value(payload, ["expense_head_classification", "Expense - Head Classification", "Expense Head"], "") or ""),
+            "taxable_value": amount,
+            "gst_amount": _safe_float(_payload_find_value(payload, ["gst_amount", "gst amount", "GST"], 0)),
+            "other": _safe_float(_payload_find_value(payload, ["other", "others", "Others"], 0)),
+            "total_invoice_amount": _safe_float(_payload_find_value(payload, ["total_invoice_amount", "Total invoice amount", "Total Invoice value"], 0)),
+            "tds_rate": _safe_float(_payload_find_value(payload, ["tds_rate", "tds rate", "TDS Rate"], 0)),
+            "tds_deducted_date": _normalize_ymd_date(
+                _payload_find_value(
+                    payload,
+                    ["tds_deducted_date", "tds deducted date", "TDS Deducted Date", "deduction_date", "Deduction Date"],
+                )
+            ),
+            "tds_payable_amount": _safe_float(_payload_find_value(payload, ["tds_payable_amount", "TDS Payable amount", "TDS Amount"], 0)),
+            "tds_receivable_amount": _safe_float(_payload_find_value(payload, ["tds_receivable_amount", "TDS Receivable amount"], 0)),
+            "narration": str(_payload_find_value(payload, ["narration", "Narration", "description", "remarks"], "") or ""),
+            "quarter": str(_payload_find_value(payload, ["quarter", "Quarter"], "") or ""),
+            "financial_year": str(_payload_find_value(payload, ["financial_year", "fy", "fy (filing)", "FY (FILING)"], "") or ""),
+            "vendor_code": str(prepared["vendor_code"] or "").strip(),
+            "expense_category": expense_category,
+            "section": str(prepared["section"] or "").strip(),
+            "mapped_section": str(prepared["mapped_section"] or "").strip(),
             "amount": amount,
             "books_tds": books_tds,
             "status": "invalid" if row_errors else "valid",
@@ -2000,59 +6861,986 @@ def _validate_transactions(db: Session, company_id: int, rows: list[dict[str, An
         preview.append(normalized)
 
         for code, msg in row_errors:
-            errors.append({"row_number": index, "error_code": code, "message": msg, "row_data": normalized})
+            errors.append({"row_number": row_number, "error_code": code, "message": msg, "row_data": normalized})
 
     return {"preview_rows": preview, "errors": errors, "duplicates": duplicates}
 
 
 def _validate_ledger(db: Session, company_id: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    existing_keys = {r.record_key for r in _list_records(db, company_id, "ledger_entry")}
+    existing_keys: set[str] = set()
+    existing_dup_hashes: dict[str, dict[str, Any]] = {}
+    warnings: list[str] = []
+    existing_ledger_filter = (
+        TdsRecord.company_id == company_id,
+        TdsRecord.record_type == "ledger_entry",
+        TdsRecord.status != "deleted",
+    )
+    existing_row_count = int(db.query(func.count(TdsRecord.id)).filter(*existing_ledger_filter).scalar() or 0)
+    deep_scan_enabled = LEDGER_VALIDATE_DEEP_DUP_SCAN_LIMIT <= 0 or existing_row_count <= LEDGER_VALIDATE_DEEP_DUP_SCAN_LIMIT
+
+    if deep_scan_enabled:
+        existing_rows = (
+            db.query(TdsRecord.record_key, TdsRecord.payload)
+            .filter(*existing_ledger_filter)
+            .yield_per(1000)
+        )
+        for fallback_existing_key_raw, existing_payload_value in existing_rows:
+            existing_payload = dict(existing_payload_value or {})
+            fallback_existing_key = str(fallback_existing_key_raw or "").strip()
+            resolved_existing_key, existing_identity = _resolve_ledger_record_key(existing_payload, fallback=fallback_existing_key)
+            if fallback_existing_key:
+                existing_keys.add(fallback_existing_key)
+            if resolved_existing_key:
+                existing_keys.add(resolved_existing_key)
+            existing_entry_type = str(
+                _payload_find_value(existing_payload, ["entry_type", "manual_classification", "tagging", "Tagging"], "")
+                or ""
+            ).strip().lower()
+            existing_dup_hash = _row_hash(
+                [
+                    existing_identity["accounting_date"],
+                    existing_identity["voucher_type"],
+                    existing_identity["voucher_no"],
+                    existing_identity["ref_type"],
+                    existing_identity["ref_no"],
+                    existing_identity["branch"],
+                    existing_identity["ledger_name"],
+                    existing_identity["against_ledger"],
+                    existing_identity["debit_amount"],
+                    existing_identity["credit_amount"],
+                    existing_identity["amount"],
+                    existing_identity["party_pan"],
+                    existing_identity["against_invoice_no"],
+                    existing_identity["against_invoice_date"],
+                    existing_entry_type,
+                ]
+            )
+            if existing_dup_hash not in existing_dup_hashes:
+                existing_dup_hashes[existing_dup_hash] = {
+                    "record_key": str(fallback_existing_key or resolved_existing_key or "").strip(),
+                    "identity": existing_identity,
+                }
+    else:
+        candidate_ledger_keys: set[str] = set()
+        for index, source_row in enumerate(rows, start=2):
+            payload = {str(k).strip(): v for k, v in (source_row or {}).items()}
+            candidate_fallback = str(
+                _payload_find_value(
+                    payload,
+                    [
+                        "reference",
+                        "Reference",
+                        "ref_no",
+                        "Ref No",
+                        "ref no",
+                        "reference no",
+                        "reference number",
+                        "voucher_no",
+                        "Voucher Number",
+                        "id",
+                    ],
+                    f"LEDGER-{index}",
+                )
+                or f"LEDGER-{index}"
+            ).strip()
+            candidate_key, _ = _resolve_ledger_record_key(payload, fallback=candidate_fallback)
+            if candidate_key:
+                candidate_ledger_keys.add(candidate_key)
+            if candidate_fallback:
+                candidate_ledger_keys.add(candidate_fallback)
+        existing_keys = set(
+            _find_records_by_keys(
+                db,
+                company_id,
+                "ledger_entry",
+                list(candidate_ledger_keys),
+            ).keys()
+        )
+        warnings.append(
+            (
+                f"Deep duplicate scan skipped for performance because saved ledger rows are {existing_row_count} "
+                f"(limit: {LEDGER_VALIDATE_DEEP_DUP_SCAN_LIMIT}). Record-key duplicate checks are still applied."
+            )
+        )
     preview: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     ignored: list[dict[str, Any]] = []
     seen: set[str] = set()
-    traces_keys = {r.record_key for r in _list_records(db, company_id, "traces")}
+    seen_hash_info: dict[str, dict[str, Any]] = {}
+    # Performance: only look up trace keys that can actually match this upload,
+    # instead of loading every saved traces record key for the entity.
+    candidate_trace_keys: set[str] = set()
+    for source_row in rows:
+        payload = {str(k).strip(): v for k, v in (source_row or {}).items()}
+        candidate_reference = str(
+            _payload_find_value(
+                payload,
+                [
+                    "reference",
+                    "Reference",
+                    "ref_no",
+                    "Ref No",
+                    "ref no",
+                    "reference no",
+                    "reference number",
+                    "voucher_no",
+                    "Voucher Number",
+                    "id",
+                ],
+                "",
+            )
+            or ""
+        ).strip()
+        candidate_voucher_no = str(
+            _payload_find_value(
+                payload,
+                [
+                    "voucher_no",
+                    "Voucher Number",
+                    "voucher number",
+                    "vch no",
+                    "Vch No",
+                    "Vch No.",
+                    "ref_no",
+                    "Ref No",
+                    "ref no",
+                    "reference no",
+                    "reference number",
+                    "reference",
+                    "id",
+                ],
+                "",
+            )
+            or ""
+        ).strip()
+        if candidate_reference:
+            candidate_trace_keys.add(candidate_reference)
+        if candidate_voucher_no:
+            candidate_trace_keys.add(candidate_voucher_no)
+
+    traces_keys = set(
+        _find_records_by_keys(
+            db,
+            company_id,
+            "traces",
+            list(candidate_trace_keys),
+        ).keys()
+    )
+
+    classification_alias_map = {
+        "opening": "opening",
+        "opening balance": "opening",
+        "deduction": "deduction",
+        "tds deduction": "deduction",
+        "payment": "payment",
+        "transfer": "transfer",
+        "adjustment": "adjustment",
+        "reversal": "adjustment",
+        "others": "others",
+        "other": "others",
+    }
 
     for index, row in enumerate(rows, start=2):
         payload = {str(k).strip(): v for k, v in row.items()}
-        reference = str(payload.get("reference") or payload.get("voucher_no") or payload.get("id") or "").strip()
-        amount = _safe_float(payload.get("amount"))
-        manual_class = str(payload.get("manual_classification") or "").strip().lower()
-        ignore = str(payload.get("ignore") or "").strip().lower() in {"yes", "true", "1"}
-        auto_class = _classify_ledger_entry(payload)
+        accounting_date = _normalize_ymd_date(
+            _payload_find_value(payload, ["accounting_date", "Accounting date", "acounting date", "date", "voucher_date", "accounted_date"])
+        )
+        ledger_name = str(
+            _payload_find_value(
+                payload,
+                ["books_ledger_name", "TDS Ledger name", "tds ledger name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name", "Ledger Name"],
+                "",
+            )
+            or ""
+        ).strip()
+        voucher_type = str(_payload_find_value(payload, ["voucher_type", "Voucher type", "vch_typ", "vch typ", "Vch Type"], "") or "").strip()
+        voucher_no = str(
+            _payload_find_value(
+                payload,
+                [
+                    "voucher_no",
+                    "Voucher Number",
+                    "voucher number",
+                    "vch no",
+                    "Vch No",
+                    "Vch No.",
+                    "ref_no",
+                    "Ref No",
+                    "ref no",
+                    "reference no",
+                    "reference number",
+                    "reference",
+                    "id",
+                ],
+                "",
+            )
+            or ""
+        ).strip()
+        ref_type = str(
+            _payload_find_value(
+                payload,
+                ["ref_type", "Ref Type", "ref type", "reference_type", "reference type", "bill_ref_type", "bill ref type"],
+                "",
+            )
+            or ""
+        ).strip()
+        ref_no = str(
+            _payload_find_value(
+                payload,
+                ["ref_no", "Ref No", "ref no", "reference_no", "reference no", "reference number", "ref number", "bill ref no"],
+                voucher_no,
+            )
+            or voucher_no
+            or ""
+        ).strip()
+        reference = str(
+            _payload_find_value(
+                payload,
+                [
+                    "reference",
+                    "Reference",
+                    "ref_no",
+                    "Ref No",
+                    "ref no",
+                    "reference no",
+                    "reference number",
+                    "voucher_no",
+                    "Voucher Number",
+                    "id",
+                ],
+                ref_no or voucher_no,
+            )
+            or ref_no
+            or voucher_no
+            or ""
+        ).strip()
+        party_name = str(
+            _payload_find_value(
+                payload,
+                [
+                    "party_name",
+                    "partname/A/c name",
+                    "Partname/A/c name",
+                    "party name",
+                    "a/c name",
+                    "vendor_name",
+                    "deductee_name",
+                    "against_ledger",
+                    "Against Ledger",
+                    "against ledger",
+                    "particulars",
+                    "Particulars",
+                ],
+                "",
+            )
+            or ""
+        ).strip()
+        against_ledger = str(
+            _payload_find_value(
+                payload,
+                ["against_ledger", "Against Ledger", "against ledger", "particulars", "Particulars", "party_name", "partname/A/c name"],
+                party_name,
+            )
+            or party_name
+            or ""
+        ).strip()
+        branch = str(
+            _payload_find_value(
+                payload,
+                ["branch", "Branch", "branch_name", "Branch Name", "branch code", "location", "Location"],
+                "",
+            )
+            or ""
+        ).strip()
+        if not branch:
+            branch = _extract_branch_hint(ledger_name, against_ledger, party_name)
+        party_pan = _normalize_pan(_payload_find_value(payload, ["party_pan", "Party PAN", "pan", "PAN"], ""))
+        debit_amount = _safe_float(_payload_find_value(payload, ["debit_amount", "Debit Amount", "debit"], 0))
+        credit_amount = _safe_float(_payload_find_value(payload, ["credit_amount", "Credit Amount", "credit"], 0))
+        amount = _safe_float(_payload_find_value(payload, ["amount", "Amount"], debit_amount - credit_amount))
+        if abs(amount) < 1e-9:
+            if abs(debit_amount) > 1e-9 and abs(credit_amount) < 1e-9:
+                amount = debit_amount
+            elif abs(credit_amount) > 1e-9 and abs(debit_amount) < 1e-9:
+                amount = -credit_amount
+        against_invoice_no = str(
+            _payload_find_value(
+                payload,
+                ["against_invoice_no", "against INvoice no", "against Invoice no", "against invoice number", "invoice_no", "Invoice no"],
+                "",
+            )
+            or ""
+        ).strip()
+        against_invoice_date = _normalize_ymd_date(
+            _payload_find_value(payload, ["against_invoice_date", "against Invoice date", "invoice_date", "Invoice date"], "")
+        )
+        tagging_raw = str(
+            _payload_find_value(payload, ["tagging", "Tagging", "manual_classification", "entry_type"], "")
+            or ""
+        ).strip()
+        manual_class = classification_alias_map.get(tagging_raw.lower(), tagging_raw.lower())
+        ignore = str(_payload_find_value(payload, ["ignore", "Ignore"], "") or "").strip().lower() in {"yes", "true", "1"}
+        narration = str(_payload_find_value(payload, ["narration", "Narration", "description", "remarks"], "") or "").strip()
+        classify_payload = {
+            **payload,
+            "entry_type": manual_class or tagging_raw,
+            "voucher_type": voucher_type,
+            "reference": reference,
+            "ref_type": ref_type,
+            "ref_no": ref_no,
+            "narration": narration,
+        }
+        auto_class = _classify_ledger_entry(classify_payload)
         final_class = manual_class or auto_class
-        record_key = reference or f"LEDGER-{index}"
-        dup_hash = _row_hash([record_key, amount, final_class])
+        fallback_record_key = reference or voucher_no or f"LEDGER-{index}"
+        record_key, ledger_identity = _resolve_ledger_record_key(payload, fallback=fallback_record_key)
+        dup_hash = _row_hash(
+            [
+                ledger_identity["accounting_date"] or accounting_date,
+                ledger_identity["voucher_type"] or voucher_type,
+                ledger_identity["voucher_no"] or voucher_no,
+                ledger_identity["ref_type"] or ref_type,
+                ledger_identity["ref_no"] or ref_no,
+                ledger_identity["branch"] or branch,
+                ledger_identity["ledger_name"] or ledger_name,
+                ledger_identity["against_ledger"] or against_ledger,
+                ledger_identity["debit_amount"],
+                ledger_identity["credit_amount"],
+                ledger_identity["amount"],
+                ledger_identity["party_pan"] or party_pan,
+                ledger_identity["against_invoice_no"] or against_invoice_no,
+                ledger_identity["against_invoice_date"] or against_invoice_date,
+                final_class,
+            ]
+        )
+        auto_tagged = bool(reference and reference in traces_keys) or bool(voucher_no and voucher_no in traces_keys)
+
+        normalized = {
+            **payload,
+            "record_key": record_key,
+            "reference": reference or ref_no or voucher_no or record_key,
+            "accounting_date": accounting_date,
+            "date": accounting_date,
+            "books_ledger_name": ledger_name,
+            "ledger_name": ledger_name,
+            "voucher_type": voucher_type,
+            "voucher_no": voucher_no or ref_no or reference or record_key,
+            "branch": branch,
+            "ref_type": ref_type,
+            "ref_no": ref_no or reference or voucher_no,
+            "party_name": party_name or against_ledger,
+            "against_ledger": against_ledger or party_name,
+            "particulars": against_ledger or party_name,
+            "party_pan": party_pan,
+            "pan": party_pan,
+            "debit_amount": round(debit_amount, 2),
+            "credit_amount": round(credit_amount, 2),
+            "amount": round(amount, 2),
+            "against_invoice_no": against_invoice_no,
+            "against_invoice_date": against_invoice_date,
+            "tagging": tagging_raw or final_class,
+            "entry_type": final_class,
+            "auto_classification": auto_class,
+            "manual_classification": manual_class,
+            "manual_override": bool(manual_class),
+            "auto_tagged": auto_tagged,
+            "narration": narration,
+            "ignore": ignore,
+        }
 
         if ignore:
-            ignored_row = {**payload, "record_key": record_key, "status": "ignored"}
+            ignored_row = {**normalized, "status": "ignored"}
             ignored.append(ignored_row)
             preview.append(ignored_row)
             continue
 
         row_errors: list[tuple[str, str]] = []
-        if amount == 0:
+        if abs(amount) < 1e-9:
             row_errors.append(("INVALID_AMOUNT", "Ledger amount cannot be zero"))
-        if dup_hash in seen or record_key in existing_keys:
-            row_errors.append(("DUPLICATE", "Duplicate ledger entry detected"))
+        duplicate_reasons: list[str] = []
+        if dup_hash in seen:
+            prior = seen_hash_info.get(dup_hash) or {}
+            prior_row_number = prior.get("row_number")
+            prior_record_key = str(prior.get("record_key") or "").strip()
+            prior_identity = prior.get("identity") if isinstance(prior.get("identity"), dict) else {}
+            prior_signature = _ledger_duplicate_identity_text(prior_identity or ledger_identity)
+            upload_reason = (
+                f"matches upload row {prior_row_number}"
+                if prior_row_number
+                else "matches another upload row"
+            )
+            if prior_record_key:
+                upload_reason += f" (record key: {prior_record_key})"
+            if prior_signature:
+                upload_reason += f" [{prior_signature}]"
+            duplicate_reasons.append(upload_reason)
+        if record_key in existing_keys:
+            if record_key:
+                duplicate_reasons.append(f"record key '{record_key}' already exists in saved ledger data")
+            else:
+                duplicate_reasons.append("record key already exists in saved ledger data")
+        if dup_hash in existing_dup_hashes:
+            existing_match = existing_dup_hashes.get(dup_hash) or {}
+            existing_record_key = str(existing_match.get("record_key") or "").strip()
+            existing_identity = existing_match.get("identity") if isinstance(existing_match.get("identity"), dict) else {}
+            existing_signature = _ledger_duplicate_identity_text(existing_identity or ledger_identity)
+            saved_reason = "matches an existing saved ledger entry"
+            if existing_record_key:
+                saved_reason += f" (record key: {existing_record_key})"
+            if existing_signature:
+                saved_reason += f" [{existing_signature}]"
+            duplicate_reasons.append(saved_reason)
+        if duplicate_reasons:
+            row_errors.append(("DUPLICATE", f"Duplicate ledger entry detected: {'; '.join(duplicate_reasons)}"))
         seen.add(dup_hash)
-        auto_tagged = reference in traces_keys
-
-        normalized = {
-            **payload,
-            "record_key": record_key,
-            "amount": amount,
-            "entry_type": final_class,
-            "auto_classification": auto_class,
-            "manual_override": bool(manual_class),
-            "auto_tagged": auto_tagged,
-            "status": "invalid" if row_errors else "valid",
-        }
+        if dup_hash and dup_hash not in seen_hash_info:
+            seen_hash_info[dup_hash] = {
+                "row_number": index,
+                "record_key": record_key,
+                "identity": ledger_identity,
+            }
+        normalized["status"] = "invalid" if row_errors else "valid"
         preview.append(normalized)
         for code, msg in row_errors:
             errors.append({"row_number": index, "error_code": code, "message": msg, "row_data": normalized})
 
-    return {"preview_rows": preview, "errors": errors, "ignored_rows": ignored}
+    return {"preview_rows": preview, "errors": errors, "ignored_rows": ignored, "warnings": warnings}
+
+
+def _validate_chart_of_accounts(rows: list[dict[str, Any]], default_branch: str = "") -> dict[str, Any]:
+    preview: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    fallback_branch = str(default_branch or "").strip()
+
+    for index, row in enumerate(rows, start=2):
+        payload = {str(k).strip(): v for k, v in row.items()}
+        ledger_name = str(
+            _payload_find_value(
+                payload,
+                ["ledger_name", "Ledger name", "Ledger Name", "books_ledger_name", "Books Ledger Name", "TDS Ledger name"],
+                "",
+            )
+            or ""
+        ).strip()
+        hierarchy = str(
+            _payload_find_value(
+                payload,
+                ["hierarchy", "Hierarchy", "group_name", "Group Name", "parent_group", "Parent Group"],
+                "",
+            )
+            or ""
+        ).strip()
+        pan = _normalize_pan(_payload_find_value(payload, ["pan", "PAN", "party_pan", "Party PAN"], ""))
+        gstin = str(_payload_find_value(payload, ["gstin", "GSTIN", "party_gstin", "Party GSTIN"], "") or "").strip().upper()
+        tan = str(_payload_find_value(payload, ["tan", "TAN", "party_tan", "Party TAN"], "") or "").strip().upper()
+        branch = str(
+            _payload_find_value(
+                payload,
+                ["branch", "Branch", "branch_name", "Branch Name", "branch name", "tally_branch", "Tally Branch"],
+                fallback_branch,
+            )
+            or fallback_branch
+        ).strip()
+
+        row_errors: list[tuple[str, str]] = []
+        if not ledger_name:
+            row_errors.append(("MISSING_LEDGER_NAME", "Ledger name is required"))
+
+        dedupe_key = _normalize_key(f"{ledger_name}|{hierarchy}")
+        if dedupe_key and dedupe_key in seen:
+            row_errors.append(("DUPLICATE", "Duplicate Ledger name and Hierarchy combination in upload"))
+        if dedupe_key:
+            seen.add(dedupe_key)
+
+        primary_group, secondary_group = _coa_extract_groups(hierarchy)
+        category = _coa_infer_category(ledger_name, hierarchy, primary_group, secondary_group)
+
+        normalized = {
+            **payload,
+            "ledger_name": ledger_name,
+            "hierarchy": hierarchy,
+            "pan": pan,
+            "gstin": gstin,
+            "tan": tan,
+            "branch": branch,
+            "Branch Name": branch,
+            "primary_group": primary_group,
+            "secondary_group": secondary_group,
+            "category": category,
+            "mapping_update": "auto",
+            "status": "invalid" if row_errors else "valid",
+        }
+        preview.append(normalized)
+
+        for code, msg in row_errors:
+            errors.append({"row_number": index, "error_code": code, "message": msg, "row_data": normalized})
+
+    return {"preview_rows": preview, "errors": errors}
+
+
+def _coa_split_hierarchy(hierarchy: Any) -> list[str]:
+    text = str(hierarchy or "").strip()
+    if not text:
+        return []
+    parts = [str(part or "").strip() for part in text.split("->")]
+    return [part for part in parts if part]
+
+
+def _coa_extract_groups(hierarchy: Any) -> tuple[str, str]:
+    parts = _coa_split_hierarchy(hierarchy)
+    if not parts:
+        return "", ""
+    working = list(parts)
+    while working:
+        last = str(working[-1]).strip()
+        canonical = _canonical_field_key(last)
+        if canonical in {"primary", "x0004primary", "groupprimary"} or canonical.endswith("primary"):
+            working.pop()
+            continue
+        break
+    if not working:
+        return "", ""
+    primary = str(working[-1]).strip()
+    secondary = str(working[-2]).strip() if len(working) >= 2 else ""
+    return primary, secondary
+
+
+def _normalize_coa_category(value: Any) -> str:
+    raw = str(value or "").strip()
+    canonical = _canonical_field_key(raw)
+    if canonical in {"capital", "equity", "sharecapital", "reserves", "reserve", "surplus"}:
+        return "Capital"
+    if canonical in {"liability", "liabilities", "currentliabilities", "noncurrentliabilities", "payable", "creditors", "loan"}:
+        return "Liabilities"
+    if canonical in {"asset", "assets", "currentassets", "noncurrentassets", "fixedasset", "inventory", "receivable", "debtors"}:
+        return "Asset"
+    if canonical in {"income", "revenue", "sales", "turnover", "otherincome", "gain"}:
+        return "Income"
+    if canonical in {"expense", "expenses", "cost", "cogs", "purchase", "purchases", "depreciation", "salary"}:
+        return "Expense"
+    if raw in {"Capital", "Liabilities", "Asset", "Income", "Expense"}:
+        return raw
+    return ""
+
+
+def _coa_infer_category(ledger_name: Any, hierarchy: Any, primary_group: Any = "", secondary_group: Any = "") -> str:
+    ledger = _canonical_field_key(ledger_name)
+    hierarchy_text = _canonical_field_key(hierarchy)
+    primary = _canonical_field_key(primary_group)
+    secondary = _canonical_field_key(secondary_group)
+    joined = " ".join([ledger, hierarchy_text, primary, secondary]).strip()
+    if not joined:
+        return "Expense"
+
+    capital_hints = {
+        "capital", "equity", "sharecapital", "reserves", "reserve", "surplus", "proprietor", "partnercapital", "partnerscapital",
+    }
+    liabilities_hints = {
+        "liabilities", "liability", "creditors", "payable", "loan", "borrowings", "overdraft", "provisions", "duties", "taxpayable",
+    }
+    asset_hints = {
+        "assets", "asset", "fixedasset", "currentassets", "cash", "bank", "inventory", "stock", "receivable", "debtors", "advance", "deposit", "prepaid",
+    }
+    income_hints = {
+        "income", "revenue", "sales", "turnover", "otherincome", "interestincome", "commissionincome", "gain",
+    }
+    expense_hints = {
+        "expense", "expenses", "cost", "cogs", "purchase", "purchases", "salary", "wages", "depreciation", "rent", "interestexpense", "admin",
+    }
+
+    for hint in capital_hints:
+        if hint in joined:
+            return "Capital"
+    for hint in liabilities_hints:
+        if hint in joined:
+            return "Liabilities"
+    for hint in asset_hints:
+        if hint in joined:
+            return "Asset"
+    for hint in income_hints:
+        if hint in joined:
+            return "Income"
+    for hint in expense_hints:
+        if hint in joined:
+            return "Expense"
+    return "Expense"
+
+
+def _coa_record_key(payload: dict[str, Any], fallback: str = "") -> str:
+    ledger_name = str(
+        _payload_find_value(
+            payload,
+            ["ledger_name", "Ledger name", "Ledger Name", "books_ledger_name", "Books Ledger Name", "TDS Ledger name"],
+            "",
+        )
+        or ""
+    ).strip()
+    hierarchy = str(
+        _payload_find_value(payload, ["hierarchy", "Hierarchy", "group_name", "Group Name", "parent_group", "Parent Group"], "")
+        or ""
+    ).strip()
+    key_raw = f"{ledger_name} | {hierarchy}".strip()
+    if not key_raw:
+        key_raw = str(fallback or "").strip()
+    return _truncate_record_key(key_raw, max_length=128)
+
+
+def _coa_mapping_record_key(primary_group: Any) -> str:
+    text = str(primary_group or "").strip()
+    if not text:
+        return ""
+    return _truncate_record_key(f"COA-MAP|{text}", max_length=128)
+
+
+def _normalize_coa_row_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    row = dict(payload or {})
+    ledger_name = str(
+        _payload_find_value(
+            row,
+            ["ledger_name", "Ledger name", "Ledger Name", "books_ledger_name", "Books Ledger Name", "TDS Ledger name"],
+            "",
+        )
+        or ""
+    ).strip()
+    hierarchy = str(_payload_find_value(row, ["hierarchy", "Hierarchy", "group_name", "Group Name", "parent_group", "Parent Group"], "") or "").strip()
+    pan = _normalize_pan(_payload_find_value(row, ["pan", "PAN", "party_pan", "Party PAN"], ""))
+    gstin = str(_payload_find_value(row, ["gstin", "GSTIN", "party_gstin", "Party GSTIN"], "") or "").strip().upper()
+    tan = str(_payload_find_value(row, ["tan", "TAN", "party_tan", "Party TAN"], "") or "").strip().upper()
+    branch = str(
+        _payload_find_value(
+            row,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch name", "tally_branch", "Tally Branch"],
+            "",
+        )
+        or ""
+    ).strip()
+    primary_group = str(
+        _payload_find_value(row, ["primary_group", "Primary Group", "primary group", "primaryGroup"], "")
+        or ""
+    ).strip()
+    secondary_group = str(
+        _payload_find_value(row, ["secondary_group", "Secondary Group", "secondary group", "secondaryGroup"], "")
+        or ""
+    ).strip()
+    if not primary_group:
+        extracted_primary, extracted_secondary = _coa_extract_groups(hierarchy)
+        primary_group = extracted_primary
+        if not secondary_group:
+            secondary_group = extracted_secondary
+    elif not secondary_group:
+        _, extracted_secondary = _coa_extract_groups(hierarchy)
+        secondary_group = extracted_secondary
+    category = _normalize_coa_category(
+        _payload_find_value(row, ["category", "Category", "coa_category", "mapped_category"], "")
+    )
+    if not category:
+        category = _coa_infer_category(ledger_name, hierarchy, primary_group, secondary_group)
+    mapping_update = str(_payload_find_value(row, ["mapping_update", "update_mode", "update", "Update"], "auto") or "auto").strip().lower()
+    if mapping_update not in {"auto", "manual"}:
+        mapping_update = "auto"
+    status = str(_payload_find_value(row, ["status", "Status"], "valid") or "valid").strip().lower()
+    if status not in {"valid", "invalid"}:
+        status = "valid"
+    normalized = {
+        **row,
+        "ledger_name": ledger_name,
+        "hierarchy": hierarchy,
+        "pan": pan,
+        "gstin": gstin,
+        "tan": tan,
+        "branch": branch,
+        "Branch Name": branch,
+        "primary_group": primary_group,
+        "secondary_group": secondary_group,
+        "category": category,
+        "mapping_update": mapping_update,
+        "status": status,
+    }
+    return normalized
+
+
+_COA_COMPARE_FIELDS = ["branch", "ledger_name", "hierarchy", "pan", "gstin", "tan", "primary_group", "secondary_group", "category", "mapping_update", "status"]
+
+
+def _coa_changed_fields(existing_payload: dict[str, Any], incoming_payload: dict[str, Any]) -> list[str]:
+    existing = _normalize_coa_row_payload(existing_payload or {})
+    incoming = _normalize_coa_row_payload(incoming_payload or {})
+    changed: list[str] = []
+    for field_name in _COA_COMPARE_FIELDS:
+        if str(existing.get(field_name) or "") != str(incoming.get(field_name) or ""):
+            changed.append(field_name)
+    return changed
+
+
+def _normalize_coa_mapping_payload(primary_group: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    source = dict(payload or {})
+    primary = str(primary_group or source.get("primary_group") or "").strip()
+    secondary = str(source.get("secondary_group") or "").strip()
+    category = _normalize_coa_category(source.get("category"))
+    if not category:
+        category = _coa_infer_category("", "", primary, secondary)
+    update_mode = str(source.get("mapping_update") or source.get("update_mode") or source.get("update") or "auto").strip().lower()
+    if update_mode not in {"auto", "manual"}:
+        update_mode = "auto"
+    return {
+        "primary_group": primary,
+        "secondary_group": secondary,
+        "category": category,
+        "mapping_update": update_mode,
+    }
+
+
+def _extract_coa_branch(payload: dict[str, Any]) -> str:
+    return str(
+        _payload_find_value(
+            payload,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch name", "tally_branch", "Tally Branch"],
+            "",
+        )
+        or ""
+    ).strip()
+
+
+def _tds_payable_ledger_mapping_record_key(ledger_name: Any, hierarchy: Any = "", branch: Any = "") -> str:
+    ledger = str(ledger_name or "").strip()
+    if not ledger:
+        return ""
+    raw = f"{ledger} | {str(hierarchy or '').strip()} | {str(branch or '').strip()}"
+    return _truncate_record_key(f"TDS-PAYABLE-MAP|{raw}", max_length=128)
+
+
+def _normalize_ledger_mapping_category(value: Any) -> str:
+    normalized = re.sub(r"[\s\-]+", "_", str(value or "").strip().lower())
+    aliases = {
+        "salary_expense": "salary_expense_ledger",
+        "salary_payable": "salary_payable_ledger",
+        "fixed_assets_ledger": "fixed_asset_ledger",
+        "goods_purchase_ledger": "goods_purchase_ledgers",
+        "goods_sales_ledger": "goods_sales_ledgers",
+        "branch_control": "branch_control_ledger",
+        "branch_control_ledgers": "branch_control_ledger",
+        "investment_ledger": "investments_ledgers",
+        "investments_ledger": "investments_ledgers",
+        "investment_ledgers": "investments_ledgers",
+        "shareholder_ledger": "shareholders_ledger",
+        "shareholders_ledgers": "shareholders_ledger",
+        "loan_ledger": "loan_ledgers",
+    }
+    canonical = aliases.get(normalized, normalized)
+    allowed = {
+        "unmapped",
+        "tds_payable",
+        "salary_expense_ledger",
+        "salary_payable_ledger",
+        "fixed_asset_ledger",
+        "depreciation_ledger",
+        "goods_purchase_ledgers",
+        "goods_sales_ledgers",
+        "branch_control_ledger",
+        "investments_ledgers",
+        "shareholders_ledger",
+        "loan_ledgers",
+        "gst_input",
+        "gst_output",
+        "other_gst",
+        "tds_receivable",
+        "cash_bank",
+    }
+    return canonical if canonical in allowed else ""
+
+
+def _normalize_tds_payable_ledger_mapping_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    source = dict(payload or {})
+    normalized_coa = _normalize_coa_row_payload(source)
+    ledger_name = str(source.get("ledger_name") or normalized_coa.get("ledger_name") or "").strip()
+    hierarchy = str(source.get("hierarchy") or normalized_coa.get("hierarchy") or "").strip()
+    primary_group = str(source.get("primary_group") or normalized_coa.get("primary_group") or "").strip()
+    secondary_group = str(source.get("secondary_group") or normalized_coa.get("secondary_group") or "").strip()
+    branch = _extract_coa_branch(source)
+    raw_flag = source.get("treat_as_tds_payable")
+    if isinstance(raw_flag, str):
+        treat_as_tds_payable = raw_flag.strip().lower() in {"yes", "y", "true", "1"}
+    else:
+        treat_as_tds_payable = bool(raw_flag)
+    ledger_mapping_category = _normalize_ledger_mapping_category(source.get("ledger_mapping_category"))
+    if not ledger_mapping_category:
+        ledger_mapping_category = "tds_payable" if treat_as_tds_payable else "unmapped"
+    treat_as_tds_payable = treat_as_tds_payable or ledger_mapping_category in {"tds_payable", "salary_payable_ledger"}
+    mapping_update = str(
+        source.get("mapping_update")
+        or source.get("update_mode")
+        or source.get("update")
+        or ("manual" if (treat_as_tds_payable or ledger_mapping_category != "unmapped") else "auto")
+    ).strip().lower()
+    if mapping_update not in {"auto", "manual"}:
+        mapping_update = "manual" if (treat_as_tds_payable or ledger_mapping_category != "unmapped") else "auto"
+    return {
+        "ledger_name": ledger_name,
+        "hierarchy": hierarchy,
+        "primary_group": primary_group,
+        "secondary_group": secondary_group,
+        "branch": branch,
+        "ledger_mapping_category": ledger_mapping_category,
+        "treat_as_tds_payable": treat_as_tds_payable,
+        "mapping_update": mapping_update,
+    }
+
+
+def _ledger_voucher_mapping_record_key(branch: Any, voucher_type: Any) -> str:
+    voucher = str(voucher_type or "").strip()
+    if not voucher:
+        return ""
+    raw = f"{str(branch or '').strip()} | {voucher}"
+    return _truncate_record_key(f"LEDGER-VOUCHER-MAP|{raw}", max_length=128)
+
+
+def _normalize_ledger_voucher_mapping_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    source = dict(payload or {})
+    branch = str(
+        _payload_find_value(
+            source,
+            ["branch", "Branch", "branch_name", "Branch Name", "branch name", "location"],
+            "",
+        )
+        or ""
+    ).strip()
+    voucher_type = str(
+        _payload_find_value(
+            source,
+            ["voucher_type", "Voucher type", "Vch Type", "vch type", "vch_typ", "voucher"],
+            "",
+        )
+        or ""
+    ).strip()
+    raw_status = str(
+        source.get("tds_computation_status")
+        or source.get("status")
+        or source.get("include_exclude")
+        or source.get("tds_status")
+        or "include"
+    ).strip().lower()
+    tds_computation_status = "exclude" if raw_status in {"exclude", "excluded", "no", "false", "0"} else "include"
+    mapping_update = str(
+        source.get("mapping_update")
+        or source.get("update_mode")
+        or source.get("update")
+        or ("manual" if tds_computation_status == "exclude" else "auto")
+    ).strip().lower()
+    if mapping_update not in {"auto", "manual"}:
+        mapping_update = "manual" if tds_computation_status == "exclude" else "auto"
+    return {
+        "branch": branch,
+        "voucher_type": voucher_type,
+        "tds_computation_status": tds_computation_status,
+        "mapping_update": mapping_update,
+    }
+
+
+def _ledger_voucher_defaults_cache_get(
+    company_id: int,
+    signature: tuple[int, int, str],
+) -> dict[str, dict[str, Any]] | None:
+    now = datetime.utcnow()
+    with LEDGER_VOUCHER_DEFAULTS_CACHE_LOCK:
+        expired_keys = [
+            key
+            for key, entry in LEDGER_VOUCHER_DEFAULTS_CACHE.items()
+            if isinstance(entry.get("cached_at"), datetime)
+            and (now - entry["cached_at"]).total_seconds() > LEDGER_VOUCHER_DEFAULTS_CACHE_TTL_SECONDS
+        ]
+        for key in expired_keys:
+            LEDGER_VOUCHER_DEFAULTS_CACHE.pop(key, None)
+        entry = LEDGER_VOUCHER_DEFAULTS_CACHE.get(company_id)
+        if not entry:
+            return None
+        cached_at = entry.get("cached_at")
+        if not isinstance(cached_at, datetime):
+            LEDGER_VOUCHER_DEFAULTS_CACHE.pop(company_id, None)
+            return None
+        if (now - cached_at).total_seconds() > LEDGER_VOUCHER_DEFAULTS_CACHE_TTL_SECONDS:
+            LEDGER_VOUCHER_DEFAULTS_CACHE.pop(company_id, None)
+            return None
+        if tuple(entry.get("signature") or ()) != signature:
+            LEDGER_VOUCHER_DEFAULTS_CACHE.pop(company_id, None)
+            return None
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            LEDGER_VOUCHER_DEFAULTS_CACHE.pop(company_id, None)
+            return None
+        out: dict[str, dict[str, Any]] = {}
+        for key, value in data.items():
+            if isinstance(value, dict):
+                out[str(key)] = dict(value)
+        return out
+
+
+def _ledger_voucher_defaults_cache_set(
+    company_id: int,
+    signature: tuple[int, int, str],
+    data: dict[str, dict[str, Any]],
+) -> None:
+    now = datetime.utcnow()
+    snapshot: dict[str, dict[str, Any]] = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            snapshot[str(key)] = dict(value)
+    with LEDGER_VOUCHER_DEFAULTS_CACHE_LOCK:
+        LEDGER_VOUCHER_DEFAULTS_CACHE[company_id] = {
+            "cached_at": now,
+            "signature": signature,
+            "data": snapshot,
+        }
+        overflow = len(LEDGER_VOUCHER_DEFAULTS_CACHE) - LEDGER_VOUCHER_DEFAULTS_CACHE_MAX_ENTRIES
+        if overflow > 0:
+            ordered_keys = sorted(
+                LEDGER_VOUCHER_DEFAULTS_CACHE.items(),
+                key=lambda item: item[1].get("cached_at") if isinstance(item[1].get("cached_at"), datetime) else datetime.min,
+            )
+            for key, _ in ordered_keys[:overflow]:
+                LEDGER_VOUCHER_DEFAULTS_CACHE.pop(key, None)
+
+
+def _derive_ledger_voucher_mapping_defaults(db: Session, company_id: int) -> dict[str, dict[str, Any]]:
+    signature = _record_type_signature(db, company_id, "ledger_entry")
+    cached = _ledger_voucher_defaults_cache_get(company_id, signature)
+    if cached is not None:
+        return cached
+    rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == company_id,
+            TdsRecord.record_type == "ledger_entry",
+            TdsRecord.status != "deleted",
+        )
+        .all()
+    )
+    derived: dict[str, dict[str, Any]] = {}
+    for record_key, payload in rows:
+        source = dict(payload or {})
+        fallback_key = str(record_key or "").strip()
+        _, identity = _resolve_ledger_record_key(source, fallback=fallback_key)
+        branch = str(identity.get("branch") or "").strip()
+        voucher_type = str(identity.get("voucher_type") or "").strip()
+        if not voucher_type:
+            continue
+        derived_key = _ledger_voucher_mapping_record_key(branch, voucher_type)
+        if not derived_key:
+            continue
+        canonical_key = _normalize_key(derived_key)
+        if canonical_key in derived:
+            derived[canonical_key]["row_count"] = int(derived[canonical_key].get("row_count") or 0) + 1
+            continue
+        derived[canonical_key] = {
+            "record_key": derived_key,
+            "branch": branch,
+            "voucher_type": voucher_type,
+            "tds_computation_status": "include",
+            "mapping_update": "auto",
+            "row_count": 1,
+        }
+    _ledger_voucher_defaults_cache_set(company_id, signature, derived)
+    return derived
 
 
 def _is_valid_ddmmyyyy_or_dash(value: Any) -> bool:
@@ -2218,25 +8006,28 @@ def _persist_traces_data(
     db.flush()
 
     flattened = _flatten_traces(structured_data or {})
-    for item in flattened:
-        db.add(
-            ComplianceTracesDeductee(
-                traces_file_id=row.id,
-                client_id=client_id,
-                tan=tan,
-                financial_year=fy,
-                quarter=quarter,
-                return_type=return_type,
-                challan_no=str(item.get("challan_no") or ""),
-                pan=str(item.get("pan") or ""),
-                deductee_name=str(item.get("deductee_name") or ""),
-                section=str(item.get("section") or ""),
-                booking_date=str(item.get("booking_date") or ""),
-                transaction_date=str(item.get("transaction_date") or ""),
-                deduction_amount=_safe_float(item.get("deduction_amount")),
-                traces_tds=_safe_float(item.get("traces_tds")),
-                payload_json=item,
-            )
+    if flattened:
+        db.bulk_save_objects(
+            [
+                ComplianceTracesDeductee(
+                    traces_file_id=row.id,
+                    client_id=client_id,
+                    tan=tan,
+                    financial_year=fy,
+                    quarter=quarter,
+                    return_type=return_type,
+                    challan_no=str(item.get("challan_no") or ""),
+                    pan=str(item.get("pan") or ""),
+                    deductee_name=str(item.get("deductee_name") or ""),
+                    section=str(item.get("section") or ""),
+                    booking_date=str(item.get("booking_date") or ""),
+                    transaction_date=str(item.get("transaction_date") or ""),
+                    deduction_amount=_safe_float(item.get("deduction_amount")),
+                    traces_tds=_safe_float(item.get("traces_tds")),
+                    payload_json=item,
+                )
+                for item in flattened
+            ]
         )
     return row
 
@@ -2282,7 +8073,7 @@ def _build_simple_pdf(lines: list[str]) -> bytes:
 
 @router.get("/ingestion/{ingestion_type}/template")
 def download_ingestion_template(
-    ingestion_type: Literal["transactions", "ledger", "traces"],
+    ingestion_type: Literal["transactions", "ledger", "traces", "tds_working", "chart_of_accounts"],
     _: LocalAuthUser = Depends(get_current_user)
 ) -> StreamingResponse:
     wb = Workbook()
@@ -2308,12 +8099,47 @@ def download_ingestion_template(
             "gst amount",
             "other",
             "Total invoice amount",
+            "TDS Deducted Date",
             "TDS Payable amount",
             "TDS Receivable amount",
             "narration",
         ]
+    elif ingestion_type == "tds_working":
+        headers = [
+            "Deductee name",
+            "PAN",
+            "Section No",
+            "Accounted Date",
+            "Voucher Ref no",
+            "Expense Head",
+            "Invoice date",
+            "Invoice number",
+            "Taxable amount",
+            "GST",
+            "Others",
+            "Total Invoice value",
+            "TDS Rate",
+            "TDS Deducted Date",
+            "TDS Amount",
+            "Quarter",
+            "FY (FILING)",
+        ]
     elif ingestion_type == "ledger":
-        headers = ["reference", "date", "amount", "narration", "voucher_type", "manual_classification", "ignore"]
+        headers = [
+            "Branch",
+            "Accounting date",
+            "Ledger name",
+            "Against Ledger",
+            "Voucher type",
+            "Voucher Number",
+            "Ref Type",
+            "Ref No",
+            "Narration",
+            "Debit Amount",
+            "Credit Amount",
+        ]
+    elif ingestion_type == "chart_of_accounts":
+        headers = ["Branch Name", "Ledger name", "Hierarchy", "PAN", "GSTIN", "TAN"]
     else:  # traces
         headers = ["pan", "section", "deduction_amount", "challan_no", "booking_date", "traces_tds"]
 
@@ -2394,9 +8220,10 @@ def bootstrap(company_id: int, db: Session = Depends(get_db), _: LocalAuthUser =
 
 @router.post("/ingestion/{ingestion_type}/validate")
 async def validate_ingestion_file(
-    ingestion_type: Literal["transactions", "ledger", "traces"],
+    ingestion_type: Literal["transactions", "ledger", "traces", "tds_working", "chart_of_accounts"],
     company_id: int,
     file: UploadFile = File(...),
+    branch_name: str | None = Form(None),
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -2405,12 +8232,20 @@ async def validate_ingestion_file(
     raw = await file.read()
     upload_id = f"{ingestion_type}-{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}"
 
-    if ingestion_type == "transactions":
-        rows = _parse_file_rows(file.filename or "upload.csv", raw)
+    if ingestion_type in {"transactions", "tds_working"}:
+        rows = _parse_file_rows(file.filename or "upload.csv", raw, ingestion_type=ingestion_type)
         result = _validate_transactions(db, cid, rows)
     elif ingestion_type == "ledger":
-        rows = _parse_file_rows(file.filename or "upload.csv", raw)
+        rows = _parse_file_rows(
+            file.filename or "upload.csv",
+            raw,
+            ingestion_type=ingestion_type,
+            branch_name=branch_name,
+        )
         result = _validate_ledger(db, cid, rows)
+    elif ingestion_type == "chart_of_accounts":
+        rows = _parse_file_rows(file.filename or "upload.csv", raw, ingestion_type=ingestion_type, branch_name=branch_name)
+        result = _validate_chart_of_accounts(rows, default_branch=str(branch_name or "").strip())
     else:
         rows, structured = _parse_traces_payload(file.filename or "upload.tds", raw)
         result = _validate_traces(db, cid, rows, structured_data=structured, upload_id=upload_id)
@@ -2837,75 +8672,1197 @@ def delete_saved_traces(
     return {"deleted_files": files_deleted, "deleted_rows": dd_deleted}
 
 
-@router.get("/ingestion/transactions/saved/options")
+def _transaction_like_record_type(ingestion_type: Literal["transactions", "tds_working"]) -> str:
+    return "transaction" if ingestion_type == "transactions" else "tds_working"
+
+
+_TRANSACTION_COMPARE_ALIASES: dict[str, list[str]] = {
+    "record_key": ["record_key", "transaction_id", "voucher_no", "voucher ref no", "vch no", "invoice_no", "invoice no", "invoice number", "id"],
+    "accounting_date": ["accounting_date", "Accounting date", "Accounted Date"],
+    "vch_typ": ["vch_typ", "vch typ", "voucher_type", "voucher type"],
+    "voucher_no": ["voucher_no", "vch no", "voucher no", "voucher ref no"],
+    "invoice_date": ["invoice_date", "Invoice date"],
+    "invoice_no": ["invoice_no", "Invoice no", "Invoice number"],
+    "party_name": ["party_name", "party name", "vendor_name", "vendor name", "deductee_name", "Deductee name"],
+    "party_pan": ["party_pan", "party pan", "Party PAN", "vendor_pan", "pan", "PAN"],
+    "party_tan": ["party_tan", "party tan", "Party TAN"],
+    "party_acs_classification": ["party_acs_classification", "Party A/cs Classification"],
+    "party_head_classification": ["party_head_classification", "Party - Head Classification"],
+    "books_ledger_name": ["books_ledger_name", "Books Ledger Name", "ledger_name", "ledger name"],
+    "expense_acs_classification": ["expense_acs_classification", "Expense A/cs Classification", "Expense Head"],
+    "expense_head_classification": ["expense_head_classification", "Expense - Head Classification", "Expense Head"],
+    "taxable_value": ["taxable_value", "taxable value", "taxable amount"],
+    "gst_amount": ["gst_amount", "gst amount", "GST"],
+    "other": ["other", "others", "Others"],
+    "total_invoice_amount": ["total_invoice_amount", "Total invoice amount", "Total Invoice value"],
+    "tds_rate": ["tds_rate", "tds rate", "TDS Rate"],
+    "tds_deducted_date": ["tds_deducted_date", "tds deducted date", "TDS Deducted Date", "deduction_date", "Deduction Date"],
+    "tds_payable_amount": ["tds_payable_amount", "TDS Payable amount", "books_tds"],
+    "tds_receivable_amount": ["tds_receivable_amount", "TDS Receivable amount"],
+    "narration": ["narration", "Narration", "description", "remarks"],
+    "quarter": ["quarter", "Quarter"],
+    "financial_year": ["financial_year", "fy", "fy (filing)", "FY (FILING)"],
+    "vendor_code": ["vendor_code", "vendor_key", "party_pan", "party pan", "vendor_pan", "pan"],
+    "expense_category": ["expense_category", "expense_head_classification", "expense head", "expense a/cs classification", "expense_acs_classification"],
+    "section": ["section", "manual_section", "mapped_section", "section no", "section_code", "section number", "tds_section", "party_head_classification", "party - head classification"],
+    "mapped_section": ["mapped_section"],
+}
+
+_TRANSACTION_COMPARE_NUMERIC_FIELDS = {
+    "taxable_value",
+    "gst_amount",
+    "other",
+    "total_invoice_amount",
+    "tds_rate",
+    "tds_payable_amount",
+    "tds_receivable_amount",
+}
+
+_TRANSACTION_COMPARE_UPPER_FIELDS = {"party_pan", "party_tan", "vendor_code", "section", "mapped_section"}
+
+_LEDGER_COMPARE_ALIASES: dict[str, list[str]] = {
+    "record_key": ["record_key", "reference", "voucher_no", "Voucher Number", "id"],
+    "accounting_date": ["accounting_date", "Accounting date", "acounting date", "date"],
+    "books_ledger_name": ["books_ledger_name", "TDS Ledger name", "Books Ledger Name", "ledger_name", "ledger name", "Ledger name", "Ledger Name"],
+    "voucher_type": ["voucher_type", "Voucher type", "vch_typ", "vch typ", "Vch Type"],
+    "voucher_no": ["voucher_no", "Voucher Number", "reference", "vch no", "Vch No", "Vch No.", "ref_no", "Ref No", "ref no", "reference no"],
+    "reference": ["reference", "Reference", "ref_no", "Ref No", "ref no", "reference no", "reference number", "voucher_no", "Voucher Number"],
+    "ref_type": ["ref_type", "Ref Type", "ref type", "reference_type", "reference type", "bill_ref_type", "bill ref type"],
+    "ref_no": ["ref_no", "Ref No", "ref no", "reference_no", "reference no", "reference number", "ref number", "bill ref no"],
+    "branch": ["branch", "Branch", "branch_name", "Branch Name", "branch code", "location", "Location"],
+    "party_name": [
+        "party_name",
+        "partname/A/c name",
+        "party name",
+        "a/c name",
+        "vendor_name",
+        "deductee_name",
+        "against_ledger",
+        "Against Ledger",
+        "against ledger",
+        "particulars",
+        "Particulars",
+    ],
+    "against_ledger": ["against_ledger", "Against Ledger", "against ledger", "particulars", "Particulars", "party_name", "partname/A/c name"],
+    "party_pan": ["party_pan", "Party PAN", "pan", "PAN"],
+    "debit_amount": ["debit_amount", "Debit Amount", "debit"],
+    "credit_amount": ["credit_amount", "Credit Amount", "credit"],
+    "amount": ["amount", "Amount"],
+    "against_invoice_no": ["against_invoice_no", "against INvoice no", "against Invoice no", "invoice_no", "Invoice no"],
+    "against_invoice_date": ["against_invoice_date", "against Invoice date", "invoice_date", "Invoice date"],
+    "narration": ["narration", "Narration", "description", "remarks"],
+    "tagging": ["tagging", "Tagging", "manual_classification", "entry_type"],
+    "entry_type": ["entry_type", "manual_classification", "tagging", "Tagging"],
+    "transaction_map": ["transaction_map", "Transaction Map", "transaction map", "transaction_mapping", "transaction tagging"],
+    "transaction_effect": [
+        "transaction_effect",
+        "Transaction Effect",
+        "transaction effect",
+        "transaction_effect_type",
+        "transaction_effect_classification",
+    ],
+    "transaction_map_remarks": [
+        "transaction_map_remarks",
+        "Transaction Map Remarks",
+        "transaction map remarks",
+        "transaction_map_note",
+    ],
+}
+
+_LEDGER_COMPARE_NUMERIC_FIELDS = {"debit_amount", "credit_amount", "amount"}
+_LEDGER_COMPARE_UPPER_FIELDS = {"party_pan"}
+
+
+def _transaction_compare_projection(payload: dict[str, Any], fallback_record_key: str = "") -> dict[str, Any]:
+    source = dict(payload or {})
+    projected: dict[str, Any] = {}
+    for field_name, aliases in _TRANSACTION_COMPARE_ALIASES.items():
+        fallback_value = source.get(field_name)
+        value = _payload_find_value_strict(source, aliases, fallback_value)
+        if field_name in {"accounting_date", "invoice_date", "tds_deducted_date"}:
+            projected[field_name] = _normalize_ymd_date(value)
+            continue
+        if field_name in _TRANSACTION_COMPARE_NUMERIC_FIELDS:
+            projected[field_name] = round(_safe_float(value), 6)
+            continue
+        text = str(value or "").strip()
+        if field_name in _TRANSACTION_COMPARE_UPPER_FIELDS:
+            text = text.upper()
+        projected[field_name] = text
+    if fallback_record_key and not str(projected.get("record_key") or "").strip():
+        projected["record_key"] = str(fallback_record_key).strip()
+    return projected
+
+
+def _ledger_compare_projection(payload: dict[str, Any], fallback_record_key: str = "") -> dict[str, Any]:
+    source = dict(payload or {})
+    projected: dict[str, Any] = {}
+    for field_name, aliases in _LEDGER_COMPARE_ALIASES.items():
+        fallback_value = source.get(field_name)
+        value = _payload_find_value_strict(source, aliases, fallback_value)
+        if field_name in {"accounting_date", "against_invoice_date"}:
+            projected[field_name] = _normalize_ymd_date(value)
+            continue
+        if field_name in _LEDGER_COMPARE_NUMERIC_FIELDS:
+            projected[field_name] = round(_safe_float(value), 6)
+            continue
+        text = str(value or "").strip()
+        if field_name in _LEDGER_COMPARE_UPPER_FIELDS:
+            text = text.upper()
+        projected[field_name] = text
+    if fallback_record_key and not str(projected.get("record_key") or "").strip():
+        projected["record_key"] = str(fallback_record_key).strip()
+    return projected
+
+
+def _transaction_changed_fields(existing_payload: dict[str, Any], incoming_payload: dict[str, Any], fallback_record_key: str = "") -> list[str]:
+    existing_compare = _transaction_compare_projection(existing_payload, fallback_record_key=fallback_record_key)
+    incoming_compare = _transaction_compare_projection(incoming_payload, fallback_record_key=fallback_record_key)
+    changed_fields: list[str] = []
+    for field_name in sorted(set(existing_compare.keys()) | set(incoming_compare.keys())):
+        if str(existing_compare.get(field_name, "")) != str(incoming_compare.get(field_name, "")):
+            changed_fields.append(field_name)
+    return changed_fields
+
+
+def _ledger_changed_fields(existing_payload: dict[str, Any], incoming_payload: dict[str, Any], fallback_record_key: str = "") -> list[str]:
+    existing_compare = _ledger_compare_projection(existing_payload, fallback_record_key=fallback_record_key)
+    incoming_compare = _ledger_compare_projection(incoming_payload, fallback_record_key=fallback_record_key)
+    changed_fields: list[str] = []
+    for field_name in sorted(set(existing_compare.keys()) | set(incoming_compare.keys())):
+        if str(existing_compare.get(field_name, "")) != str(incoming_compare.get(field_name, "")):
+            changed_fields.append(field_name)
+    return changed_fields
+
+
+def _ledger_duplicate_identity_text(identity: dict[str, Any]) -> str:
+    source = identity if isinstance(identity, dict) else {}
+    accounting_date = str(source.get("accounting_date") or "").strip()
+    voucher_type = str(source.get("voucher_type") or "").strip()
+    voucher_no = str(source.get("voucher_no") or "").strip()
+    ref_type = str(source.get("ref_type") or "").strip()
+    ref_no = str(source.get("ref_no") or "").strip()
+    branch = str(source.get("branch") or "").strip()
+    ledger_name = str(source.get("ledger_name") or "").strip()
+    against_ledger = str(source.get("against_ledger") or "").strip()
+    party_pan = str(source.get("party_pan") or "").strip().upper()
+    debit_amount = f"{round(_safe_float(source.get('debit_amount')), 2):.2f}"
+    credit_amount = f"{round(_safe_float(source.get('credit_amount')), 2):.2f}"
+    parts = [
+        ("Accounting date", accounting_date),
+        ("Voucher type", voucher_type),
+        ("Voucher no", voucher_no),
+        ("Ref type", ref_type),
+        ("Ref no", ref_no),
+        ("Branch", branch),
+        ("Ledger name", ledger_name),
+        ("Against ledger", against_ledger),
+        ("Party PAN", party_pan),
+        ("Debit amount", debit_amount),
+        ("Credit amount", credit_amount),
+    ]
+    return ", ".join([f"{label}: {value}" for label, value in parts if value])
+
+
+def _resolve_transaction_record_key(payload: dict[str, Any], fallback: str = "") -> tuple[str, dict[str, str]]:
+    source = dict(payload or {})
+    explicit_key = str(source.get("record_key") or "").strip()
+    if explicit_key:
+        key = _truncate_record_key(explicit_key, max_length=128)
+        _, identity = _compose_transaction_identity(source, fallback=key or fallback)
+        return key or _truncate_record_key(fallback, max_length=128), identity
+    transaction_id, identity = _compose_transaction_identity(source, fallback=fallback)
+    key = _truncate_record_key(transaction_id, max_length=128) or _truncate_record_key(fallback, max_length=128)
+    return key, identity
+
+
+@router.get("/ingestion/{ingestion_type}/saved/options")
 def get_saved_transaction_options(
+    ingestion_type: Literal["transactions", "tds_working", "ledger"],
     company_id: int,
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    rows = _list_records(db, cid, "transaction")
+    record_type = "ledger_entry" if ingestion_type == "ledger" else _transaction_like_record_type(ingestion_type)
+    payload_rows = (
+        db.query(TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == cid,
+            TdsRecord.record_type == record_type,
+            TdsRecord.status != "deleted",
+        )
+        .yield_per(1000)
+    )
     fy_set: set[str] = set()
-    for row in rows:
-        p = row.payload or {}
-        for dt in (p.get("accounting_date"), p.get("invoice_date")):
-            fy = _fy_from_date(dt)
-            if fy:
-                fy_set.add(fy)
-    return {"fy": sorted(fy_set)}
+    for payload_value, in payload_rows:
+        p = payload_value or {}
+        fy = _resolve_payload_financial_year(p)
+        if fy:
+            fy_set.add(fy)
+    return {"ingestion_type": ingestion_type, "fy": sorted(fy_set)}
 
 
-@router.get("/ingestion/transactions/saved")
+@router.post("/ingestion/{ingestion_type}/save-summary")
+def get_transaction_save_summary(
+    ingestion_type: Literal["transactions", "tds_working", "ledger"],
+    company_id: int,
+    req: TransactionSaveSummaryRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    record_type = "ledger_entry" if ingestion_type == "ledger" else _transaction_like_record_type(ingestion_type)
+    candidate_keys: list[str] = []
+    for index, source in enumerate(req.rows, start=1):
+        payload = dict(source or {})
+        fallback_key = str(
+            payload.get("record_key")
+            or payload.get("voucher_no")
+            or payload.get("reference")
+            or (f"LEDGER-{index}" if ingestion_type == "ledger" else f"TXN-{index}")
+        ).strip()
+        if ingestion_type == "ledger":
+            key, _ = _resolve_ledger_record_key(payload, fallback=fallback_key)
+        else:
+            key, _ = _resolve_transaction_record_key(payload, fallback=fallback_key)
+        if key:
+            candidate_keys.append(key)
+    existing_rows_by_key = _find_records_by_keys(db, cid, record_type, candidate_keys)
+    existing_by_key: dict[str, dict[str, Any]] = {}
+    for key, row in existing_rows_by_key.items():
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        existing_by_key[key] = _json_safe(dict(row.payload or {}))
+
+    counts: dict[str, int] = {"new": 0, "modified": 0, "deleted": 0, "duplicate": 0, "invalid": 0}
+    items: list[dict[str, Any]] = []
+    local_id_prefix = {
+        "transactions": "tx-summary",
+        "tds_working": "tdsw-summary",
+        "ledger": "ledger-summary",
+    }[ingestion_type]
+    for index, source in enumerate(req.rows, start=1):
+        payload = _json_safe(dict(source or {}))
+        row_marked_deleted = bool(payload.get("__row_deleted"))
+        payload.pop("__row_deleted", None)
+        fallback_key = str(
+            payload.get("record_key")
+            or payload.get("voucher_no")
+            or payload.get("reference")
+            or (f"LEDGER-{index}" if ingestion_type == "ledger" else f"TXN-{index}")
+        ).strip()
+        if ingestion_type == "ledger":
+            record_key, _ = _resolve_ledger_record_key(payload, fallback=fallback_key)
+        else:
+            record_key, _ = _resolve_transaction_record_key(payload, fallback=fallback_key)
+        row_status = str(payload.get("status") or "valid").strip().lower()
+        category = "new"
+        changed_fields: list[str] = []
+        validation_errors: list[str] = []
+        existing_payload: dict[str, Any] = {}
+        saveable = True
+
+        if row_marked_deleted:
+            existing_payload = existing_by_key.get(record_key, {})
+            category = "deleted"
+            row_status_label = "Deleted"
+            saveable = bool(existing_payload)
+            if not saveable:
+                row_status_label = "Delete Skipped"
+                validation_errors = ["Row marked for delete, but no saved record matched this record key."]
+        elif row_status != "valid":
+            category = "invalid"
+            row_status_label = "Invalid"
+            saveable = False
+            errors_value = payload.get("errors")
+            if isinstance(errors_value, list):
+                validation_errors = [str(x).strip() for x in errors_value if str(x).strip()]
+            if not validation_errors:
+                validation_errors = ["Validation errors found in upload row."]
+        else:
+            existing_payload = existing_by_key.get(record_key, {})
+            if existing_payload:
+                changed_fields = (
+                    _ledger_changed_fields(existing_payload, payload, fallback_record_key=record_key)
+                    if ingestion_type == "ledger"
+                    else _transaction_changed_fields(existing_payload, payload, fallback_record_key=record_key)
+                )
+                if changed_fields:
+                    category = "modified"
+                    row_status_label = "Modified"
+                else:
+                    category = "duplicate"
+                    row_status_label = "Duplicate"
+            else:
+                row_status_label = "New"
+
+        counts[category] = counts.get(category, 0) + 1
+        items.append(
+            {
+                "local_id": f"{local_id_prefix}-{index}-{record_key or 'row'}",
+                "record_key": record_key,
+                "voucher_no": str(payload.get("voucher_no") or payload.get("reference") or ""),
+                "accounting_date": _normalize_ymd_date(
+                    _payload_find_value(payload, ["accounting_date", "Accounting date", "acounting date", "date"])
+                ),
+                "invoice_date": _normalize_ymd_date(
+                    _payload_find_value(payload, ["invoice_date", "Invoice date", "against_invoice_date", "against Invoice date"])
+                ),
+                "tds_deducted_date": _normalize_ymd_date(
+                    _payload_find_value(
+                        payload,
+                        [
+                            "tds_deducted_date",
+                            "TDS Deducted Date",
+                            "tds deducted date",
+                            "deduction_date",
+                            "Deduction Date",
+                            "against_invoice_date",
+                            "against Invoice date",
+                        ],
+                    )
+                ),
+                "party_name": str(payload.get("party_name") or payload.get("against_ledger") or payload.get("partname/A/c name") or ""),
+                "party_pan": str(payload.get("party_pan") or payload.get("pan") or ""),
+                "section": str(payload.get("section") or payload.get("tagging") or payload.get("entry_type") or ""),
+                "amount": _safe_float(
+                    payload.get("amount"),
+                    _safe_float(payload.get("taxable_value"), _safe_float(payload.get("debit_amount"), _safe_float(payload.get("credit_amount")))),
+                ),
+                "status": str(payload.get("status") or ""),
+                "category": category,
+                "row_status": row_status_label,
+                "saveable": saveable,
+                "changed_fields": changed_fields,
+                "validation_errors": validation_errors,
+                "existing_data": existing_payload,
+                "new_data": payload,
+            }
+        )
+
+    return {
+        "ingestion_type": ingestion_type,
+        "count": len(items),
+        "items": items,
+        "summary": counts,
+    }
+
+
+@router.post("/ingestion/chart_of_accounts/save-summary")
+def get_chart_of_accounts_save_summary(
+    company_id: int,
+    req: TransactionSaveSummaryRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    normalized_rows: list[dict[str, Any]] = []
+    candidate_keys: list[str] = []
+    for index, source in enumerate(req.rows, start=1):
+        normalized = _normalize_coa_row_payload(_json_safe(dict(source or {})))
+        record_key = _coa_record_key(normalized, fallback=f"COA-{index}")
+        normalized["record_key"] = record_key
+        normalized_rows.append(normalized)
+        if record_key:
+            candidate_keys.append(record_key)
+
+    existing_rows_by_key = _find_records_by_keys(db, cid, "chart_of_accounts", candidate_keys)
+    existing_by_key: dict[str, dict[str, Any]] = {}
+    for key, row in existing_rows_by_key.items():
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        existing_by_key[key] = _json_safe(dict(row.payload or {}))
+
+    row_counts: dict[str, int] = {"new": 0, "modified": 0, "duplicate": 0, "invalid": 0}
+    row_items: list[dict[str, Any]] = []
+    for index, payload in enumerate(normalized_rows, start=1):
+        record_key = str(payload.get("record_key") or "")
+        row_status = str(payload.get("status") or "valid").strip().lower()
+        category = "new"
+        changed_fields: list[str] = []
+        validation_errors: list[str] = []
+        existing_payload: dict[str, Any] = {}
+        saveable = True
+        if row_status != "valid":
+            category = "invalid"
+            row_status_label = "Invalid"
+            saveable = False
+            validation_errors = ["Validation errors found in upload row."]
+        else:
+            existing_payload = existing_by_key.get(record_key, {})
+            if existing_payload:
+                changed_fields = _coa_changed_fields(existing_payload, payload)
+                if changed_fields:
+                    category = "modified"
+                    row_status_label = "Modified"
+                else:
+                    category = "duplicate"
+                    row_status_label = "Duplicate"
+            else:
+                row_status_label = "New"
+        row_counts[category] = row_counts.get(category, 0) + 1
+        row_items.append(
+            {
+                "local_id": f"coa-summary-{index}-{record_key or 'row'}",
+                "row_no": index,
+                "record_key": record_key,
+                "ledger_name": str(payload.get("ledger_name") or ""),
+                "hierarchy": str(payload.get("hierarchy") or ""),
+                "primary_group": str(payload.get("primary_group") or ""),
+                "secondary_group": str(payload.get("secondary_group") or ""),
+                "category": str(payload.get("category") or "Expense"),
+                "mapping_update": str(payload.get("mapping_update") or "auto"),
+                "status": str(payload.get("status") or ""),
+                "summary_status": row_status_label,
+                "summary_category": category,
+                "saveable": saveable,
+                "changed_fields": changed_fields,
+                "validation_errors": validation_errors,
+                "existing_data": existing_payload,
+                "new_data": payload,
+            }
+        )
+
+    mapping_source_by_primary: dict[str, dict[str, Any]] = {}
+    for row in normalized_rows:
+        primary = str(row.get("primary_group") or "").strip()
+        if not primary:
+            continue
+        if primary not in mapping_source_by_primary:
+            mapping_source_by_primary[primary] = _normalize_coa_mapping_payload(
+                primary,
+                {
+                    "primary_group": primary,
+                    "secondary_group": row.get("secondary_group") or "",
+                    "category": row.get("category") or "",
+                    "mapping_update": row.get("mapping_update") or "auto",
+                },
+            )
+    mapping_candidate_keys = [_coa_mapping_record_key(primary) for primary in mapping_source_by_primary.keys()]
+    mapping_existing_rows = _find_records_by_keys(db, cid, "chart_of_accounts_mapping", mapping_candidate_keys)
+    mapping_existing_by_key: dict[str, dict[str, Any]] = {}
+    for key, row in mapping_existing_rows.items():
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        mapping_existing_by_key[key] = _json_safe(dict(row.payload or {}))
+
+    mapping_counts: dict[str, int] = {"new": 0, "modified": 0, "duplicate": 0}
+    mapping_items: list[dict[str, Any]] = []
+    for index, (primary, source_payload) in enumerate(mapping_source_by_primary.items(), start=1):
+        record_key = _coa_mapping_record_key(primary)
+        existing_payload = mapping_existing_by_key.get(record_key, {})
+        changed_fields: list[str] = []
+        if existing_payload:
+            changed_fields = []
+            existing_normalized = _normalize_coa_mapping_payload(primary, existing_payload)
+            incoming_normalized = _normalize_coa_mapping_payload(primary, source_payload)
+            for field_name in ["category", "mapping_update", "secondary_group"]:
+                if str(existing_normalized.get(field_name) or "") != str(incoming_normalized.get(field_name) or ""):
+                    changed_fields.append(field_name)
+            if changed_fields:
+                summary_category = "modified"
+                summary_status = "Modified"
+            else:
+                summary_category = "duplicate"
+                summary_status = "Duplicate"
+        else:
+            summary_category = "new"
+            summary_status = "New"
+        mapping_counts[summary_category] = mapping_counts.get(summary_category, 0) + 1
+        mapping_items.append(
+            {
+                "local_id": f"coa-mapping-summary-{index}-{record_key or primary}",
+                "record_key": record_key,
+                "primary_group": primary,
+                "secondary_group": str(source_payload.get("secondary_group") or ""),
+                "category": str(source_payload.get("category") or "Expense"),
+                "mapping_update": str(source_payload.get("mapping_update") or "auto"),
+                "summary_category": summary_category,
+                "summary_status": summary_status,
+                "saveable": True,
+                "changed_fields": changed_fields,
+                "existing_data": existing_payload,
+                "new_data": source_payload,
+            }
+        )
+
+    return {
+        "ingestion_type": "chart_of_accounts",
+        "count": len(row_items),
+        "items": row_items,
+        "summary": row_counts,
+        "mapping_count": len(mapping_items),
+        "mapping_items": mapping_items,
+        "mapping_summary": mapping_counts,
+    }
+
+
+@router.get("/ingestion/chart_of_accounts/saved")
+def load_saved_chart_of_accounts(
+    company_id: int,
+    search: str = "",
+    view: Literal["all", "preview", "mapping"] = "all",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    include_preview = view in {"all", "preview"}
+    include_mapping = view in {"all", "mapping"}
+    query = _normalize_key(search)
+    out: list[dict[str, Any]] = []
+    if include_preview:
+        rows = (
+            db.query(TdsRecord.record_key, TdsRecord.payload)
+            .filter(
+                TdsRecord.company_id == cid,
+                TdsRecord.record_type == "chart_of_accounts",
+                TdsRecord.status != "deleted",
+            )
+            .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+            .all()
+        )
+        for record_key, payload in rows:
+            normalized = _normalize_coa_row_payload(dict(payload or {}))
+            normalized["record_key"] = str(normalized.get("record_key") or record_key or "").strip()
+            if query:
+                haystack = " | ".join(
+                    [
+                        str(normalized.get("ledger_name") or ""),
+                        str(normalized.get("hierarchy") or ""),
+                        str(normalized.get("primary_group") or ""),
+                        str(normalized.get("secondary_group") or ""),
+                        str(normalized.get("category") or ""),
+                    ]
+                ).lower()
+                if query not in haystack:
+                    continue
+            out.append(normalized)
+
+    mapping_out: list[dict[str, Any]] = []
+    if include_mapping:
+        mapping_rows = (
+            db.query(TdsRecord.record_key, TdsRecord.payload)
+            .filter(
+                TdsRecord.company_id == cid,
+                TdsRecord.record_type == "chart_of_accounts_mapping",
+                TdsRecord.status != "deleted",
+            )
+            .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+            .all()
+        )
+        seen_primary: set[str] = set()
+        for record_key, payload in mapping_rows:
+            normalized = _normalize_coa_mapping_payload(
+                (payload or {}).get("primary_group") or "",
+                dict(payload or {}),
+            )
+            primary = str(normalized.get("primary_group") or "").strip()
+            if not primary:
+                continue
+            primary_key = _normalize_key(primary)
+            if primary_key in seen_primary:
+                continue
+            seen_primary.add(primary_key)
+            normalized["record_key"] = str(record_key or _coa_mapping_record_key(primary))
+            mapping_out.append(normalized)
+
+    return {
+        "ingestion_type": "chart_of_accounts",
+        "view": view,
+        "found": len(out) > 0 or len(mapping_out) > 0,
+        "rows": out,
+        "count": len(out),
+        "mappings": mapping_out,
+        "mapping_count": len(mapping_out),
+    }
+
+
+@router.get("/ingestion/chart_of_accounts/mappings")
+def list_chart_of_accounts_mappings(
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == cid,
+            TdsRecord.record_type == "chart_of_accounts_mapping",
+            TdsRecord.status != "deleted",
+        )
+        .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+        .all()
+    )
+    out: list[dict[str, Any]] = []
+    seen_primary: set[str] = set()
+    for record_key, payload in rows:
+        normalized = _normalize_coa_mapping_payload((payload or {}).get("primary_group") or "", dict(payload or {}))
+        primary = str(normalized.get("primary_group") or "").strip()
+        if not primary:
+            continue
+        primary_key = _normalize_key(primary)
+        if primary_key in seen_primary:
+            continue
+        seen_primary.add(primary_key)
+        normalized["record_key"] = str(record_key or _coa_mapping_record_key(primary))
+        out.append(normalized)
+    out.sort(key=lambda item: str(item.get("primary_group") or "").lower())
+    return {"count": len(out), "rows": out}
+
+
+@router.post("/ingestion/chart_of_accounts/mappings/save")
+def save_chart_of_accounts_mappings(
+    company_id: int,
+    req: ChartOfAccountsMappingSaveRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    inserted = 0
+    updated = 0
+    skipped = 0
+    for source in req.rows:
+        payload = _normalize_coa_mapping_payload(source.primary_group, source.model_dump())
+        primary = str(payload.get("primary_group") or "").strip()
+        if not primary:
+            skipped += 1
+            continue
+        record_key = _coa_mapping_record_key(primary)
+        if not record_key:
+            skipped += 1
+            continue
+        existing = _find_record(db, cid, "chart_of_accounts_mapping", record_key)
+        _upsert_record(
+            db,
+            cid,
+            TdsUpsert(
+                record_type="chart_of_accounts_mapping",
+                record_key=record_key,
+                payload=payload,
+                status="active",
+            ),
+        )
+        if existing:
+            updated += 1
+        else:
+            inserted += 1
+    _log_audit_event(
+        db,
+        cid,
+        event_type="coa_mapping_save",
+        actor=actor,
+        module="ingestion",
+        entity_type="chart_of_accounts_mapping",
+        entity_key="coa-mapping-bulk",
+        status="saved",
+        details={"inserted": inserted, "updated": updated, "skipped": skipped},
+    )
+    db.commit()
+    return {"detail": "COA mappings saved", "inserted": inserted, "updated": updated, "skipped": skipped}
+
+
+@router.get("/ingestion/chart_of_accounts/tds-ledger-mappings")
+def list_tds_payable_ledger_mappings(
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == cid,
+            TdsRecord.record_type == "tds_payable_ledger_mapping",
+            TdsRecord.status != "deleted",
+        )
+        .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+        .all()
+    )
+    out: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for record_key, payload in rows:
+        normalized = _normalize_tds_payable_ledger_mapping_payload(dict(payload or {}))
+        ledger_name = str(normalized.get("ledger_name") or "").strip()
+        if not ledger_name:
+            continue
+        resolved_key = str(
+            record_key
+            or _tds_payable_ledger_mapping_record_key(
+                normalized.get("ledger_name"),
+                normalized.get("hierarchy"),
+                normalized.get("branch"),
+            )
+        ).strip()
+        if not resolved_key:
+            continue
+        canonical_key = _normalize_key(resolved_key)
+        if canonical_key in seen_keys:
+            continue
+        seen_keys.add(canonical_key)
+        normalized["record_key"] = resolved_key
+        out.append(normalized)
+    out.sort(
+        key=lambda item: (
+            str(item.get("ledger_name") or "").lower(),
+            str(item.get("branch") or "").lower(),
+            str(item.get("hierarchy") or "").lower(),
+        )
+    )
+    return {"count": len(out), "rows": out}
+
+
+@router.post("/ingestion/chart_of_accounts/tds-ledger-mappings/save")
+def save_tds_payable_ledger_mappings(
+    company_id: int,
+    req: TdsPayableLedgerMappingSaveRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    received = len(req.rows or [])
+    inserted = 0
+    updated = 0
+    skipped = 0
+    skipped_missing_key = 0
+    skipped_duplicate_in_request = 0
+    skipped_locked = 0
+    skipped_unchanged = 0
+    seen_keys: set[str] = set()
+    prepared: list[tuple[str, dict[str, Any]]] = []
+    for source in req.rows:
+        payload = _normalize_tds_payable_ledger_mapping_payload(source.model_dump())
+        record_key = _tds_payable_ledger_mapping_record_key(
+            payload.get("ledger_name"),
+            payload.get("hierarchy"),
+            payload.get("branch"),
+        )
+        if not record_key:
+            skipped += 1
+            skipped_missing_key += 1
+            continue
+        canonical_key = _normalize_key(record_key)
+        if canonical_key in seen_keys:
+            skipped += 1
+            skipped_duplicate_in_request += 1
+            continue
+        seen_keys.add(canonical_key)
+        prepared.append((record_key, payload))
+
+    existing_by_key = _find_records_by_keys(
+        db,
+        cid,
+        "tds_payable_ledger_mapping",
+        [key for key, _ in prepared],
+    )
+
+    for record_key, payload in prepared:
+        existing = existing_by_key.get(record_key)
+        if existing:
+            if existing.locked:
+                skipped += 1
+                skipped_locked += 1
+                continue
+            existing_payload = _normalize_tds_payable_ledger_mapping_payload(dict(existing.payload or {}))
+            existing_status = str(existing.status or "").strip().lower()
+            if existing_payload == payload and existing_status == "active":
+                skipped += 1
+                skipped_unchanged += 1
+                continue
+            existing.payload = payload
+            existing.amount = None
+            existing.notes = None
+            existing.status = "active"
+            existing.updated_at = datetime.utcnow()
+            updated += 1
+        else:
+            created = TdsRecord(
+                company_id=cid,
+                record_type="tds_payable_ledger_mapping",
+                record_key=record_key,
+                payload=payload,
+                status="active",
+            )
+            db.add(created)
+            existing_by_key[record_key] = created
+            inserted += 1
+    _log_audit_event(
+        db,
+        cid,
+        event_type="tds_payable_ledger_mapping_save",
+        actor=actor,
+        module="ingestion",
+        entity_type="tds_payable_ledger_mapping",
+        entity_key="tds-payable-ledger-mapping-bulk",
+        status="saved",
+        details={
+            "received": received,
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+            "skipped_missing_key": skipped_missing_key,
+            "skipped_duplicate_in_request": skipped_duplicate_in_request,
+            "skipped_locked": skipped_locked,
+            "skipped_unchanged": skipped_unchanged,
+        },
+    )
+    db.commit()
+    return {
+        "detail": "TDS payable ledger mappings saved",
+        "company_id": cid,
+        "received": received,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "skipped_missing_key": skipped_missing_key,
+        "skipped_duplicate_in_request": skipped_duplicate_in_request,
+        "skipped_locked": skipped_locked,
+        "skipped_unchanged": skipped_unchanged,
+    }
+
+
+@router.get("/ingestion/ledger/voucher-mappings")
+def list_ledger_voucher_mappings(
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    derived_defaults = _derive_ledger_voucher_mapping_defaults(db, cid)
+    rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == cid,
+            TdsRecord.record_type == "ledger_voucher_mapping",
+            TdsRecord.status != "deleted",
+        )
+        .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+        .all()
+    )
+    out_by_key: dict[str, dict[str, Any]] = {}
+    for record_key, payload in rows:
+        normalized = _normalize_ledger_voucher_mapping_payload(dict(payload or {}))
+        voucher_type = str(normalized.get("voucher_type") or "").strip()
+        if not voucher_type:
+            continue
+        resolved_key = str(
+            record_key
+            or _ledger_voucher_mapping_record_key(
+                normalized.get("branch"),
+                normalized.get("voucher_type"),
+            )
+        ).strip()
+        if not resolved_key:
+            continue
+        canonical_key = _normalize_key(resolved_key)
+        if canonical_key in out_by_key:
+            continue
+        baseline = derived_defaults.get(canonical_key, {})
+        out_by_key[canonical_key] = {
+            "record_key": resolved_key,
+            "branch": str(normalized.get("branch") or baseline.get("branch") or "").strip(),
+            "voucher_type": str(normalized.get("voucher_type") or baseline.get("voucher_type") or "").strip(),
+            "tds_computation_status": str(normalized.get("tds_computation_status") or "include").strip().lower(),
+            "mapping_update": str(normalized.get("mapping_update") or "auto").strip().lower(),
+            "row_count": int(baseline.get("row_count") or 0),
+        }
+    for canonical_key, item in derived_defaults.items():
+        if canonical_key in out_by_key:
+            continue
+        out_by_key[canonical_key] = {
+            "record_key": str(item.get("record_key") or "").strip(),
+            "branch": str(item.get("branch") or "").strip(),
+            "voucher_type": str(item.get("voucher_type") or "").strip(),
+            "tds_computation_status": str(item.get("tds_computation_status") or "include").strip().lower(),
+            "mapping_update": str(item.get("mapping_update") or "auto").strip().lower(),
+            "row_count": int(item.get("row_count") or 0),
+        }
+    out = list(out_by_key.values())
+    out.sort(
+        key=lambda item: (
+            str(item.get("branch") or "").lower(),
+            str(item.get("voucher_type") or "").lower(),
+        )
+    )
+    return {"count": len(out), "rows": out}
+
+
+@router.post("/ingestion/ledger/voucher-mappings/save")
+def save_ledger_voucher_mappings(
+    company_id: int,
+    req: LedgerVoucherMappingSaveRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    received = len(req.rows or [])
+    inserted = 0
+    updated = 0
+    skipped = 0
+    skipped_missing_key = 0
+    skipped_duplicate_in_request = 0
+    skipped_locked = 0
+    skipped_unchanged = 0
+    seen_keys: set[str] = set()
+    prepared: list[tuple[str, dict[str, Any]]] = []
+    for source in req.rows:
+        payload = _normalize_ledger_voucher_mapping_payload(source.model_dump())
+        record_key = _ledger_voucher_mapping_record_key(
+            payload.get("branch"),
+            payload.get("voucher_type"),
+        )
+        if not record_key:
+            skipped += 1
+            skipped_missing_key += 1
+            continue
+        canonical_key = _normalize_key(record_key)
+        if canonical_key in seen_keys:
+            skipped += 1
+            skipped_duplicate_in_request += 1
+            continue
+        seen_keys.add(canonical_key)
+        prepared.append((record_key, payload))
+
+    existing_by_key = _find_records_by_keys(
+        db,
+        cid,
+        "ledger_voucher_mapping",
+        [key for key, _ in prepared],
+    )
+
+    for record_key, payload in prepared:
+        existing = existing_by_key.get(record_key)
+        if existing:
+            if existing.locked:
+                skipped += 1
+                skipped_locked += 1
+                continue
+            existing_payload = _normalize_ledger_voucher_mapping_payload(dict(existing.payload or {}))
+            existing_status = str(existing.status or "").strip().lower()
+            if existing_payload == payload and existing_status == "active":
+                skipped += 1
+                skipped_unchanged += 1
+                continue
+            existing.payload = payload
+            existing.amount = None
+            existing.notes = None
+            existing.status = "active"
+            existing.updated_at = datetime.utcnow()
+            updated += 1
+        else:
+            created = TdsRecord(
+                company_id=cid,
+                record_type="ledger_voucher_mapping",
+                record_key=record_key,
+                payload=payload,
+                status="active",
+            )
+            db.add(created)
+            existing_by_key[record_key] = created
+            inserted += 1
+    _log_audit_event(
+        db,
+        cid,
+        event_type="ledger_voucher_mapping_save",
+        actor=actor,
+        module="ingestion",
+        entity_type="ledger_voucher_mapping",
+        entity_key="ledger-voucher-mapping-bulk",
+        status="saved",
+        details={
+            "received": received,
+            "inserted": inserted,
+            "updated": updated,
+            "skipped": skipped,
+            "skipped_missing_key": skipped_missing_key,
+            "skipped_duplicate_in_request": skipped_duplicate_in_request,
+            "skipped_locked": skipped_locked,
+            "skipped_unchanged": skipped_unchanged,
+        },
+    )
+    db.commit()
+    return {
+        "detail": "Ledger voucher mappings saved",
+        "company_id": cid,
+        "received": received,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "skipped_missing_key": skipped_missing_key,
+        "skipped_duplicate_in_request": skipped_duplicate_in_request,
+        "skipped_locked": skipped_locked,
+        "skipped_unchanged": skipped_unchanged,
+    }
+
+
+@router.get("/ingestion/{ingestion_type}/saved")
 def load_saved_transactions(
+    ingestion_type: Literal["transactions", "tds_working", "ledger"],
     company_id: int,
     fy: str = "",
-    basis: Literal["accounting", "invoice", "both"] = "both",
+    basis: Literal["accounting", "invoice"] = "accounting",
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    rows = _list_records(db, cid, "transaction")
+    selected_fy = _normalize_financial_year_label(fy)
+    if ingestion_type == "ledger":
+        cache_key = (cid, ingestion_type, selected_fy, basis)
+        signature = _record_type_signature(db, cid, "ledger_entry")
+        cached = _ingestion_saved_cache_get(cache_key, signature)
+        if cached is not None:
+            return cached
+
+        rows = (
+            db.query(TdsRecord.record_key, TdsRecord.payload)
+            .filter(
+                TdsRecord.company_id == cid,
+                TdsRecord.record_type == "ledger_entry",
+                TdsRecord.status != "deleted",
+            )
+            .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+            .yield_per(1000)
+        )
+        out: list[dict[str, Any]] = []
+        for record_key, payload in rows:
+            p = dict(payload or {})
+            fallback_key = str(record_key or "").strip()
+            resolved_key = str(p.get("record_key") or "").strip() or fallback_key
+            if not resolved_key:
+                resolved_key, _ = _resolve_ledger_record_key(p, fallback=fallback_key)
+            if resolved_key:
+                p["record_key"] = resolved_key
+
+            if selected_fy:
+                row_fy = _resolve_payload_financial_year(p)
+                if row_fy:
+                    p["financial_year"] = row_fy
+                if row_fy != selected_fy:
+                    continue
+            else:
+                explicit_fy = _coerce_financial_year_label(
+                    p.get("financial_year") or p.get("accounting_fy") or p.get("invoice_fy") or p.get("fy")
+                )
+                if explicit_fy and not str(p.get("financial_year") or "").strip():
+                    p["financial_year"] = explicit_fy
+            out.append(p)
+        response = {
+            "ingestion_type": ingestion_type,
+            "found": len(out) > 0,
+            "rows": out,
+            "count": len(out),
+            "filters": {"fy": selected_fy or "ALL", "basis": basis},
+        }
+        _ingestion_saved_cache_set(cache_key, signature, response)
+        return response
+
+    transaction_record_type = _transaction_like_record_type(ingestion_type)
+    cache_key = (cid, ingestion_type, selected_fy, basis)
+    signature = _record_type_signature(db, cid, transaction_record_type)
+    cached = _ingestion_saved_cache_get(cache_key, signature)
+    if cached is not None:
+        return cached
+    rows = (
+        db.query(TdsRecord.record_key, TdsRecord.payload)
+        .filter(
+            TdsRecord.company_id == cid,
+            TdsRecord.record_type == transaction_record_type,
+            TdsRecord.status != "deleted",
+        )
+        .order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+        .yield_per(1000)
+    )
     out: list[dict[str, Any]] = []
-    for row in rows:
-        p = dict(row.payload or {})
+    for record_key, payload in rows:
+        p = dict(payload or {})
+        fallback_key = str(record_key or "").strip()
+        if not str(p.get("record_key") or "").strip():
+            p["record_key"] = fallback_key
+        has_transaction_id = bool(str(p.get("transaction_id") or "").strip())
+        has_voucher_no = bool(str(p.get("voucher_no") or "").strip())
+        if not has_transaction_id or not has_voucher_no:
+            transaction_id, identity = _compose_transaction_identity(p, fallback=fallback_key)
+            if not has_transaction_id:
+                p["transaction_id"] = transaction_id or fallback_key
+            if not has_voucher_no:
+                p["voucher_no"] = identity["voucher_no"] or fallback_key
         acc_fy = _fy_from_date(p.get("accounting_date"))
         inv_fy = _fy_from_date(p.get("invoice_date"))
         p["accounting_fy"] = acc_fy
         p["invoice_fy"] = inv_fy
-        if fy:
-            if basis == "accounting" and acc_fy != fy:
+        if selected_fy:
+            if basis == "accounting" and acc_fy != selected_fy:
                 continue
-            if basis == "invoice" and inv_fy != fy:
-                continue
-            if basis == "both" and not (acc_fy == fy or inv_fy == fy):
+            if basis == "invoice" and inv_fy != selected_fy:
                 continue
         out.append(p)
-    return {"found": len(out) > 0, "rows": out, "count": len(out), "filters": {"fy": fy or "ALL", "basis": basis}}
+    response = {
+        "ingestion_type": ingestion_type,
+        "found": len(out) > 0,
+        "rows": out,
+        "count": len(out),
+        "filters": {"fy": selected_fy or "ALL", "basis": basis},
+    }
+    _ingestion_saved_cache_set(cache_key, signature, response)
+    return response
 
 
-@router.delete("/ingestion/transactions/saved")
+def _delete_saved_transactions_core(
+    db: Session,
+    cid: int,
+    ingestion_type: Literal["transactions", "tds_working", "ledger", "chart_of_accounts"],
+    record_keys: list[str],
+) -> dict[str, Any]:
+    keys = [str(k).strip() for k in record_keys if str(k).strip()]
+    if not keys:
+        return {"deleted": 0, "detail": "No record keys provided"}
+    record_type = (
+        "ledger_entry"
+        if ingestion_type == "ledger"
+        else "chart_of_accounts"
+        if ingestion_type == "chart_of_accounts"
+        else _transaction_like_record_type(ingestion_type)
+    )
+    deleted = db.query(TdsRecord).filter(
+        TdsRecord.company_id == cid,
+        TdsRecord.record_type == record_type,
+        TdsRecord.record_key.in_(keys),
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"ingestion_type": ingestion_type, "deleted": deleted}
+
+
+@router.delete("/ingestion/{ingestion_type}/saved")
 def delete_saved_transactions(
+    ingestion_type: Literal["transactions", "tds_working", "ledger", "chart_of_accounts"],
     company_id: int,
     req: TransactionDeleteRequest,
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    keys = [str(k).strip() for k in req.record_keys if str(k).strip()]
-    if not keys:
-        return {"deleted": 0, "detail": "No record keys provided"}
-    deleted = db.query(TdsRecord).filter(
-        TdsRecord.company_id == cid,
-        TdsRecord.record_type == "transaction",
-        TdsRecord.record_key.in_(keys),
-    ).delete(synchronize_session=False)
-    db.commit()
-    return {"deleted": deleted}
+    return _delete_saved_transactions_core(db, cid, ingestion_type, req.record_keys)
+
+
+@router.post("/ingestion/{ingestion_type}/saved/delete")
+def delete_saved_transactions_via_post(
+    ingestion_type: Literal["transactions", "tds_working", "ledger", "chart_of_accounts"],
+    company_id: int,
+    req: TransactionDeleteRequest,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    return _delete_saved_transactions_core(db, cid, ingestion_type, req.record_keys)
 
 
 @router.post("/ingestion/{ingestion_type}/commit")
 def commit_ingestion_rows(
-    ingestion_type: Literal["transactions", "ledger", "traces"],
+    ingestion_type: Literal["transactions", "ledger", "traces", "tds_working", "chart_of_accounts"],
     company_id: int,
     req: IngestionCommitRequest,
     db: Session = Depends(get_db),
@@ -2915,8 +9872,28 @@ def commit_ingestion_rows(
     if not req.rows:
         raise HTTPException(status_code=400, detail="No rows provided for commit")
 
-    mapping = {"transactions": "transaction", "ledger": "ledger_entry", "traces": "traces"}
+    mapping = {
+        "transactions": "transaction",
+        "ledger": "ledger_entry",
+        "traces": "traces",
+        "tds_working": "tds_working",
+        "chart_of_accounts": "chart_of_accounts",
+    }
     record_type = mapping[ingestion_type]
+    is_transaction_like = ingestion_type in {"transactions", "tds_working"}
+    is_data_ingestion_compute_source = ingestion_type in {"transactions", "tds_working", "ledger"}
+    supports_duplicate_mode = ingestion_type in {"transactions", "tds_working", "ledger", "chart_of_accounts"}
+    upload_log = (
+        db.query(TdsUploadLog)
+        .filter(
+            TdsUploadLog.company_id == cid,
+            TdsUploadLog.upload_id == req.upload_id,
+            TdsUploadLog.ingestion_type == ingestion_type,
+        )
+        .order_by(TdsUploadLog.updated_at.desc(), TdsUploadLog.id.desc())
+        .first()
+    )
+    upload_file_name = str((upload_log.file_name if upload_log else "") or "").strip()
     inserted = 0
     skipped = 0
     challan_auto_created = 0
@@ -2924,42 +9901,159 @@ def commit_ingestion_rows(
     committed_rows: list[dict[str, Any]] = []
     actor = _user_actor(user)
     duplicates_info: list[dict[str, Any]] = []
+    intra_batch_key_collisions = 0
+    existing_lookup_keys: list[str] = []
+    for index, raw_row in enumerate(req.rows, start=1):
+        probe_payload = dict(raw_row or {})
+        probe_status = str(probe_payload.get("status") or "valid").strip().lower()
+        if probe_status == "ignored" and ingestion_type == "ledger":
+            key, _ = _resolve_ledger_record_key(
+                probe_payload,
+                fallback=str(probe_payload.get("record_key") or f"{record_type}-{index}").strip(),
+            )
+            if key:
+                existing_lookup_keys.append(key)
+            continue
+        if probe_status != "valid":
+            continue
+        fallback_probe_key = str(
+            probe_payload.get("record_key")
+            or probe_payload.get("voucher_no")
+            or probe_payload.get("challan_no")
+            or f"{record_type}-{index}"
+        ).strip()
+        if ingestion_type == "chart_of_accounts":
+            key = _coa_record_key(probe_payload, fallback=fallback_probe_key)
+        elif is_transaction_like:
+            key, _ = _resolve_transaction_record_key(probe_payload, fallback=fallback_probe_key)
+        elif ingestion_type == "ledger":
+            key, _ = _resolve_ledger_record_key(probe_payload, fallback=fallback_probe_key)
+        else:
+            key = fallback_probe_key
+        if key:
+            existing_lookup_keys.append(key)
+    existing_by_key = _find_records_by_keys(db, cid, record_type, existing_lookup_keys)
+    seeded_existing_keys = set(existing_by_key.keys())
 
-    for row in req.rows:
-        status = str(row.get("status") or "valid")
+    def _next_intra_batch_key(base_key: str, payload: dict[str, Any], row_index: int) -> str:
+        raw_base = str(base_key or "").strip() or f"{record_type}-{row_index}"
+        source_row = str(payload.get("__source_row_number") or payload.get("row_number") or row_index).strip()
+        payload_fingerprint = sha1(
+            json.dumps(_json_safe(payload), sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        ).hexdigest()[:10]
+        candidate = _truncate_record_key(f"{raw_base}#R{source_row}-{payload_fingerprint}", max_length=128)
+        if not candidate:
+            candidate = _truncate_record_key(f"{raw_base}-{payload_fingerprint}", max_length=128)
+        suffix = 1
+        while candidate in existing_by_key:
+            candidate = _truncate_record_key(f"{raw_base}#R{source_row}-{payload_fingerprint}-{suffix}", max_length=128)
+            suffix += 1
+        return candidate
+
+    for row_index, row in enumerate(req.rows, start=1):
+        row_payload = dict(row or {})
+        if ingestion_type == "chart_of_accounts":
+            row_payload = _normalize_coa_row_payload(row_payload)
+        if is_data_ingestion_compute_source:
+            source_columns = [str(k).strip() for k in row_payload.keys() if str(k).strip() and not str(k).startswith("__")]
+            row_payload["data_ingestion_upload_id"] = req.upload_id
+            row_payload["data_ingestion_batch"] = req.upload_id
+            row_payload["data_ingestion_file_name"] = str(
+                row_payload.get("data_ingestion_file_name")
+                or row_payload.get("source_file_name")
+                or row_payload.get("book_name")
+                or upload_file_name
+                or ""
+            ).strip()
+            row_payload["data_ingestion_book"] = str(
+                row_payload.get("data_ingestion_book")
+                or row_payload.get("book_name")
+                or row_payload.get("source_book")
+                or row_payload.get("data_ingestion_file_name")
+                or ""
+            ).strip()
+            row_payload["data_ingestion_source"] = "data_ingestion"
+            row_payload["source_columns"] = source_columns
+            row_payload["ingested_at"] = datetime.utcnow().isoformat()
+
+        status = str(row_payload.get("status") or "valid").strip().lower()
         if status == "ignored" and ingestion_type == "ledger":
-            key = str(row.get("record_key") or f"{record_type}-{inserted + skipped + 1}")
-            if _find_record(db, cid, record_type, key):
+            key, _ = _resolve_ledger_record_key(
+                row_payload,
+                fallback=str(row_payload.get("record_key") or f"{record_type}-{inserted + skipped + 1}").strip(),
+            )
+            if existing_by_key.get(key):
                 skipped += 1
                 continue
-            ignored_payload = {**row, "status": "ignored"}
-            _upsert_record(
-                db,
-                cid,
-                TdsUpsert(
-                    record_type=record_type,
-                    record_key=key,
-                    payload=ignored_payload,
-                    amount=_safe_float(row.get("amount")),
-                    status="ignored",
-                    notes="Ignored during ledger ingestion",
-                ),
+            row_payload["record_key"] = key
+            ignored_payload = {**row_payload, "status": "ignored"}
+            created = TdsRecord(
+                company_id=cid,
+                record_type=record_type,
+                record_key=key,
+                payload=ignored_payload,
+                amount=_safe_float(row_payload.get("amount")),
+                status="ignored",
+                notes="Ignored during ledger ingestion",
             )
+            db.add(created)
+            existing_by_key[key] = created
             inserted += 1
             continue
         if status != "valid":
             skipped += 1
             continue
-        key = str(row.get("record_key") or row.get("voucher_no") or row.get("challan_no") or f"{record_type}-{inserted + skipped + 1}")
-        existing = _find_record(db, cid, record_type, key)
+        fallback_key = str(
+            row_payload.get("record_key")
+            or row_payload.get("voucher_no")
+            or row_payload.get("challan_no")
+            or f"{record_type}-{inserted + skipped + 1}"
+        ).strip()
+        if ingestion_type == "chart_of_accounts":
+            key = _coa_record_key(row_payload, fallback=fallback_key)
+            row_payload["record_key"] = key
+        elif is_transaction_like:
+            key, transaction_identity = _resolve_transaction_record_key(row_payload, fallback=fallback_key)
+            row_payload["record_key"] = key
+            row_payload["transaction_id"] = str(row_payload.get("transaction_id") or key).strip()
+            if transaction_identity["accounting_date"] and not str(row_payload.get("accounting_date") or "").strip():
+                row_payload["accounting_date"] = transaction_identity["accounting_date"]
+            if transaction_identity["vch_typ"] and not str(row_payload.get("vch_typ") or "").strip():
+                row_payload["vch_typ"] = transaction_identity["vch_typ"]
+            if transaction_identity["voucher_no"] and not str(row_payload.get("voucher_no") or "").strip():
+                row_payload["voucher_no"] = transaction_identity["voucher_no"]
+            if transaction_identity["party_name"] and not str(row_payload.get("party_name") or "").strip():
+                row_payload["party_name"] = transaction_identity["party_name"]
+            if transaction_identity["party_pan"] and not str(row_payload.get("party_pan") or "").strip():
+                row_payload["party_pan"] = transaction_identity["party_pan"]
+        elif ingestion_type == "ledger":
+            key, _ = _resolve_ledger_record_key(row_payload, fallback=fallback_key)
+            row_payload["record_key"] = key
+        else:
+            key = fallback_key
+        existing = existing_by_key.get(key)
+        if existing and str(existing.status or "").strip().lower() == "deleted":
+            # Treat soft-deleted rows as absent so uploads can re-create keys cleanly.
+            existing_by_key.pop(key, None)
+            existing = None
+        if existing and key not in seeded_existing_keys and supports_duplicate_mode:
+            # This key was created earlier in the same commit request.
+            # Preserve all selected rows by assigning a deterministic, unique key for this row.
+            key = _next_intra_batch_key(key, row_payload, row_index)
+            row_payload["record_key"] = key
+            existing = None
+            intra_batch_key_collisions += 1
         if existing:
-            if ingestion_type == "transactions" and req.mode == "prompt":
+            if supports_duplicate_mode and req.mode == "prompt":
                 existing_payload = dict(existing.payload or {})
-                incoming_payload = dict(row or {})
-                changed_fields: list[str] = []
-                for fld in set(existing_payload.keys()) | set(incoming_payload.keys()):
-                    if str(existing_payload.get(fld, "")) != str(incoming_payload.get(fld, "")):
-                        changed_fields.append(str(fld))
+                incoming_payload = dict(row_payload or {})
+                changed_fields = (
+                    _ledger_changed_fields(existing_payload, incoming_payload, fallback_record_key=key)
+                    if ingestion_type == "ledger"
+                    else _coa_changed_fields(existing_payload, incoming_payload)
+                    if ingestion_type == "chart_of_accounts"
+                    else _transaction_changed_fields(existing_payload, incoming_payload, fallback_record_key=key)
+                )
                 duplicates_info.append(
                     {
                         "record_key": key,
@@ -2970,36 +10064,38 @@ def commit_ingestion_rows(
                 )
                 skipped += 1
                 continue
-            if ingestion_type == "transactions" and req.mode == "overwrite":
-                existing.payload = row
-                existing.amount = _safe_float(row.get("amount"), _safe_float(row.get("deduction_amount")))
+            if supports_duplicate_mode and req.mode == "overwrite":
+                existing.payload = row_payload
+                existing.amount = _safe_float(row_payload.get("amount"), _safe_float(row_payload.get("deduction_amount")))
                 existing.updated_at = datetime.utcnow()
                 inserted += 1
                 continue
-            if ingestion_type == "transactions" and req.mode == "append":
-                key = f"{key}-APPEND-{datetime.utcnow().strftime('%H%M%S%f')}"
-                existing = None
+            if supports_duplicate_mode and req.mode == "append":
+                append_key = f"{key}-APPEND-{datetime.utcnow().strftime('%H%M%S%f')}"
+                while append_key in existing_by_key:
+                    append_key = f"{key}-APPEND-{datetime.utcnow().strftime('%H%M%S%f')}"
+                key = append_key
             else:
                 skipped += 1
                 continue
-        _upsert_record(
-            db,
-            cid,
-            TdsUpsert(
-                record_type=record_type,
-                record_key=key,
-                payload=row,
-                amount=_safe_float(row.get("amount"), _safe_float(row.get("deduction_amount"))),
-                notes=f"Committed via ingestion:{ingestion_type}",
-            ),
+        created = TdsRecord(
+            company_id=cid,
+            record_type=record_type,
+            record_key=key,
+            payload=row_payload,
+            amount=_safe_float(row_payload.get("amount"), _safe_float(row_payload.get("deduction_amount"))),
+            notes=f"Committed via ingestion:{ingestion_type}",
+            status="active",
         )
+        db.add(created)
+        existing_by_key[key] = created
         if ingestion_type == "traces":
-            result = _sync_challan_from_traces(db, cid, row, actor)
+            result = _sync_challan_from_traces(db, cid, row_payload, actor)
             if result == "created":
                 challan_auto_created += 1
             elif result == "updated":
                 challan_auto_updated += 1
-            committed_rows.append(row)
+            committed_rows.append(row_payload)
         inserted += 1
 
     traces_file_id: int | None = None
@@ -3025,15 +10121,17 @@ def commit_ingestion_rows(
         "inserted": inserted,
         "skipped": skipped,
         "committed_rows": inserted + skipped,
+        "intra_batch_key_collisions": intra_batch_key_collisions,
         "challan_auto_created": challan_auto_created,
         "challan_auto_updated": challan_auto_updated,
         "traces_file_id": traces_file_id,
     }
-    if ingestion_type == "transactions" and req.mode == "prompt" and duplicates_info:
+    if supports_duplicate_mode and req.mode == "prompt" and duplicates_info:
         db.rollback()
+        label = "ledger" if ingestion_type == "ledger" else "chart of accounts" if ingestion_type == "chart_of_accounts" else "transaction"
         return {
             "conflict": True,
-            "message": "Duplicate transaction records found",
+            "message": f"Duplicate {label} records found",
             "duplicates_count": len(duplicates_info),
             "duplicates": duplicates_info[:200],
         }
@@ -3070,12 +10168,13 @@ def ignored_ledger_entries(company_id: int, db: Session = Depends(get_db), _: Lo
 def list_master_records(
     area: str,
     company_id: int,
+    entity_id: int | None = None,
     q: str | None = None,
     status: str | None = None,
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cid = _company_scope(company_id)
+    cid = _resolve_entity_scope(company_id, entity_id)
     record_type = _master_type_or_404(area)
     rows = _list_records(db, cid, record_type)
     q_norm = _normalize_key(q) if q else ""
@@ -3100,7 +10199,7 @@ def save_master_record(
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cid = _company_scope(company_id)
+    cid = _resolve_entity_scope(company_id, req.entity_id)
     actor = _user_actor(user)
     record_type = _master_type_or_404(area)
     requested_key = req.record_key
@@ -3130,7 +10229,7 @@ def save_master_record(
         entity_type=record_type,
         entity_key=requested_key,
         status="saved",
-        details={"area": area},
+        details={"area": area, "entity_id": cid},
         before_values=(existing.payload or {}) if existing else {},
         after_values=validated_payload,
     )
@@ -3219,10 +10318,92 @@ def commit_master_upload(
         entity_type=record_type,
         entity_key=f"{area}-bulk",
         status="committed",
-        details={"inserted": inserted, "updated": updated, "skipped": skipped},
+        details={"area": area, "entity_id": cid, "inserted": inserted, "updated": updated, "skipped": skipped},
     )
     db.commit()
     return {"detail": "Upload committed", "inserted": inserted, "updated": updated, "skipped": skipped}
+
+
+@router.get("/masters/vendor/template")
+def download_vendor_template(
+    company_id: int,
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _company_scope(company_id)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "VendorMaster"
+    ws.append(
+        [
+            "name",
+            "pan",
+            "gstin",
+            "tan",
+            "email",
+            "phone_number",
+            "address",
+        ]
+    )
+    ws.append(
+        [
+            "Example Vendor",
+            "ABCDE1234F",
+            "29ABCDE1234F1Z5",
+            "ABCD12345E",
+            "vendor@example.com",
+            "9876543210",
+            "Bengaluru, Karnataka",
+        ]
+    )
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=tds_vendor_template.xlsx"},
+    )
+
+
+@router.get("/masters/customer/template")
+def download_customer_template(
+    company_id: int,
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    _company_scope(company_id)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "CustomerMaster"
+    ws.append(
+        [
+            "name",
+            "pan",
+            "gstin",
+            "tan",
+            "email",
+            "phone_number",
+            "address",
+        ]
+    )
+    ws.append(
+        [
+            "Example Customer",
+            "ABCDE1234F",
+            "29ABCDE1234F1Z5",
+            "ABCD12345E",
+            "customer@example.com",
+            "9876543210",
+            "Bengaluru, Karnataka",
+        ]
+    )
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=tds_customer_template.xlsx"},
+    )
 
 
 @router.get("/masters/deductee/template")
@@ -3236,15 +10417,14 @@ def download_deductee_template(
     ws.title = "DeducteeMaster"
     ws.append(
         [
-            "name",
-            "pan",
-            "residential_status",
-            "person_status",
-            "pan_validity_status",
-            "last_pan_validation_date",
+            "Name",
+            "PAN",
+            "Residential",
+            "Person",
+            "Employee",
         ]
     )
-    ws.append(["Example Deductee", "ABCDE1234F", "Resident", "Individual", "validated", "2026-04-01"])
+    ws.append(["Example Deductee", "ABCDE1234F", "Resident", "Individual", "No"])
     stream = BytesIO()
     wb.save(stream)
     stream.seek(0)
@@ -3494,6 +10674,799 @@ def batch_save_deductees(
     }
 
 
+@router.post("/deductees/traces/playwright/start")
+def start_traces_playwright_session(
+    req: TracesPlaywrightStartRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    user_id = str(req.user_id or "").strip().upper()
+    password = str(req.password or "")
+
+    if not user_id:
+        raise HTTPException(status_code=400, detail="User ID is required")
+    if not password:
+        raise HTTPException(status_code=400, detail="Password is required")
+    if not TRACES_PLAYWRIGHT_HELPER.exists():
+        raise HTTPException(status_code=500, detail="TRACES Playwright helper script is missing")
+    if not TRACES_PLAYWRIGHT_MODULE.exists():
+        raise HTTPException(
+            status_code=500,
+            detail="Playwright runtime not found. Ensure module/compliance_26AS/backend dependencies are installed.",
+        )
+
+    traces_url = "https://traces.tdscpc.gov.in/auth/login/loginScreen"
+    session_id = f"traces-{uuid4().hex}"
+    session_dir = TRACES_PLAYWRIGHT_SESSION_ROOT / session_id
+    status_file = session_dir / "status.json"
+    command_file = session_dir / "command.json"
+    _write_json_file(
+        status_file,
+        {
+            "session_id": session_id,
+            "state": "queued",
+            "message": "Session queued for browser launch.",
+            "started_at": _now_iso(),
+            "updated_at": _now_iso(),
+            "current_url": "",
+        },
+    )
+
+    with TRACES_PLAYWRIGHT_LOCK:
+        # Keep one active session per company/user for clear manual control.
+        for existing_id, existing in list(TRACES_PLAYWRIGHT_SESSIONS.items()):
+            if int(existing.get("company_id") or 0) != int(eid):
+                continue
+            if str(existing.get("actor") or "") != actor:
+                continue
+            existing_status = _collect_traces_session_status(existing)
+            if not _session_is_terminal(str(existing_status.get("state") or "")):
+                _stop_traces_session_process(existing, "Stopped due to new TRACES Playwright session request.")
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "EDOX_TRACES_SESSION_ID": session_id,
+                "EDOX_TRACES_STATUS_FILE": str(status_file),
+                "EDOX_TRACES_COMMAND_FILE": str(command_file),
+                "EDOX_TRACES_USER_ID": user_id,
+                "EDOX_TRACES_PASSWORD": password,
+                "EDOX_TRACES_URL": traces_url,
+                "EDOX_PLAYWRIGHT_MODULE_PATH": str(TRACES_PLAYWRIGHT_MODULE),
+            }
+        )
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
+        try:
+            process = subprocess.Popen(
+                ["node", str(TRACES_PLAYWRIGHT_HELPER)],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to launch Playwright helper: {exc}") from exc
+
+        TRACES_PLAYWRIGHT_SESSIONS[session_id] = {
+            "session_id": session_id,
+            "company_id": eid,
+            "entity_id": eid,
+            "actor": actor,
+            "process": process,
+            "pid": process.pid,
+            "state": "starting",
+            "message": "Launching browser session.",
+            "current_url": "",
+            "status_file": str(status_file),
+            "command_file": str(command_file),
+            "session_dir": str(session_dir),
+            "started_at": _now_iso(),
+            "updated_at": _now_iso(),
+            "traces_url": traces_url,
+        }
+        status = _collect_traces_session_status(TRACES_PLAYWRIGHT_SESSIONS[session_id])
+
+    _log_audit_event(
+        db,
+        eid,
+        event_type="traces_playwright_start",
+        actor=actor,
+        module="deductees",
+        entity_type="traces_login_session",
+        entity_key=session_id,
+        status="started",
+        details={"entity_id": eid, "traces_url": traces_url, "pid": status.get("pid")},
+    )
+    db.commit()
+    return {
+        "success": True,
+        "session": status,
+    }
+
+
+@router.get("/deductees/traces/playwright/status")
+def get_traces_playwright_session_status(
+    session_id: str,
+    company_id: int,
+    _: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    session = _get_scoped_traces_session(session_id, cid, actor)
+    with TRACES_PLAYWRIGHT_LOCK:
+        status = _collect_traces_session_status(session)
+    return {"success": True, "session": status}
+
+
+@router.post("/deductees/traces/playwright/continue")
+def continue_traces_playwright_session(
+    req: TracesPlaywrightSessionRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    session = _get_scoped_traces_session(req.session_id, cid, actor)
+
+    with TRACES_PLAYWRIGHT_LOCK:
+        status = _collect_traces_session_status(session)
+        state = str(status.get("state") or "")
+        if _session_is_terminal(state) and state != "still_on_login":
+            return {"success": True, "session": status}
+        _set_traces_session_command(Path(session["command_file"]), "continue")
+        session["state"] = "continue_requested"
+        session["message"] = "Continue signal sent to Playwright helper."
+        session["updated_at"] = _now_iso()
+        status = _collect_traces_session_status(session)
+
+    _log_audit_event(
+        db,
+        cid,
+        event_type="traces_playwright_continue",
+        actor=actor,
+        module="deductees",
+        entity_type="traces_login_session",
+        entity_key=req.session_id,
+        status="commanded",
+        details={"action": "continue"},
+    )
+    db.commit()
+    return {"success": True, "session": status}
+
+
+@router.post("/deductees/traces/playwright/stop")
+def stop_traces_playwright_session(
+    req: TracesPlaywrightSessionRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    session = _get_scoped_traces_session(req.session_id, cid, actor)
+
+    with TRACES_PLAYWRIGHT_LOCK:
+        _stop_traces_session_process(session, "Stopped by user from EDOX.")
+        status = _collect_traces_session_status(session)
+
+    _log_audit_event(
+        db,
+        cid,
+        event_type="traces_playwright_stop",
+        actor=actor,
+        module="deductees",
+        entity_type="traces_login_session",
+        entity_key=req.session_id,
+        status="stopped",
+        details={"action": "stop"},
+    )
+    db.commit()
+    return {"success": True, "session": status}
+
+
+@router.get("/lower-no-deduction/list")
+def list_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    financial_year: str | None = None,
+    validation_status: str | None = None,
+    search: str | None = None,
+    page: int = 1,
+    page_size: int = 200,
+    sort_by: str = "updated_at",
+    sort_dir: str = "desc",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    query = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid)
+    if financial_year:
+        query = query.filter(LowerNoDeduction.financial_year == str(financial_year).strip())
+    if validation_status:
+        query = query.filter(LowerNoDeduction.validation_status == _normalize_lnd_validation_status(validation_status))
+    rows = query.all()
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    serialized_rows = [_serialize_lnd_row(row, deductee_lookup=deductee_lookup) for row in rows]
+
+    q = str(search or "").strip().lower()
+    if q:
+        serialized_rows = [
+            row
+            for row in serialized_rows
+            if q in str(row.get("deductee_name") or "").lower()
+            or q in str(row.get("pan") or "").lower()
+            or q in str(row.get("certificate_number") or "").lower()
+            or q in str(row.get("financial_year") or "").lower()
+        ]
+
+    safe_sort_by = str(sort_by or "updated_at").strip().lower()
+    safe_sort_dir = str(sort_dir or "desc").strip().lower()
+    reverse = safe_sort_dir != "asc"
+
+    def sort_key(item: dict[str, Any]) -> Any:
+        if safe_sort_by in {"deductee_name", "pan", "financial_year", "certificate_number", "validation_status", "validity_status"}:
+            return str(item.get(safe_sort_by) or "").lower()
+        if safe_sort_by == "created_at":
+            return str(item.get("created_at") or "")
+        return str(item.get("updated_at") or "")
+
+    serialized_rows.sort(key=sort_key, reverse=reverse)
+    safe_page = max(1, int(page or 1))
+    safe_page_size = min(1000, max(1, int(page_size or 200)))
+    total = len(serialized_rows)
+    start = (safe_page - 1) * safe_page_size
+    end = start + safe_page_size
+
+    return {
+        "entity_id": eid,
+        "count": total,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "rows": serialized_rows[start:end],
+    }
+
+
+@router.post("/lower-no-deduction/save")
+def save_lower_no_deduction(
+    req: LowerNoDeductionSaveRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    existing_rows = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid).all()
+    existing_by_id = {int(row.id): row for row in existing_rows}
+    existing_by_key = {
+        (
+            _normalize_pan(row.pan),
+            str(row.financial_year or "").strip(),
+            str(row.certificate_number or "").strip().lower(),
+        ): row
+        for row in existing_rows
+    }
+
+    input_rows = req.rows or req.certificates
+    selected_fy = str(req.selected_financial_year or "").strip()
+    if selected_fy and not _is_valid_financial_year(selected_fy):
+        raise HTTPException(status_code=400, detail="Selected financial year must be in YYYY-YY format")
+
+    input_fys = sorted(
+        {
+            str(getattr(row, "financial_year", "") or "").strip()
+            for row in input_rows
+            if str(getattr(row, "financial_year", "") or "").strip()
+        }
+    )
+    if selected_fy:
+        if any(fy != selected_fy for fy in input_fys):
+            raise HTTPException(
+                status_code=400,
+                detail=f"All rows must match selected financial year {selected_fy}",
+            )
+    elif len(input_fys) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Mixed financial years in a single save request are not allowed",
+        )
+    expected_fy = selected_fy or (input_fys[0] if len(input_fys) == 1 else "")
+
+    created = 0
+    updated = 0
+    failures: list[dict[str, Any]] = []
+    saved_rows: list[LowerNoDeduction] = []
+
+    for idx, source_row in enumerate(input_rows, start=1):
+        row_dict = source_row.model_dump()
+        normalized, errors = _normalize_lnd_row_payload(row_dict, deductee_lookup=deductee_lookup)
+        row_id = source_row.id
+        row_key = (
+            _normalize_pan(normalized.get("pan")),
+            str(normalized.get("financial_year") or "").strip(),
+            str(normalized.get("certificate_number") or "").strip().lower(),
+        )
+
+        if errors:
+            failures.append({"row_number": idx, "errors": errors, "row": row_dict})
+            continue
+
+        row_fy = str(normalized.get("financial_year") or "").strip()
+        if expected_fy and row_fy and row_fy != expected_fy:
+            failures.append(
+                {
+                    "row_number": idx,
+                    "errors": [f"Financial year must match selected FY {expected_fy}"],
+                    "row": row_dict,
+                }
+            )
+            continue
+
+        target = existing_by_id.get(int(row_id)) if row_id else None
+        if target:
+            before_values = _lnd_audit_values(
+                row_id=target.id,
+                entity_id=eid,
+                deductee_id=target.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=target.pan,
+                financial_year=target.financial_year,
+                certificate_number=target.certificate_number,
+                validation_status=target.validation_status,
+                validity_status=target.validity_status,
+                remarks=target.remarks or "",
+            )
+            old_key = (
+                _normalize_pan(target.pan),
+                str(target.financial_year or "").strip(),
+                str(target.certificate_number or "").strip().lower(),
+            )
+            clash = existing_by_key.get(row_key)
+            if clash and clash.id != target.id:
+                failures.append(
+                    {
+                        "row_number": idx,
+                        "errors": ["Duplicate entry for same PAN + Financial Year + Certificate Number"],
+                        "row": row_dict,
+                    }
+                )
+                continue
+            existing_by_key.pop(old_key, None)
+            target.deductee_id = int(normalized["deductee_id"])
+            target.pan = str(normalized["pan"])
+            target.financial_year = str(normalized["financial_year"])
+            target.certificate_number = str(normalized["certificate_number"])
+            target.validation_status = _normalize_lnd_validation_status(normalized.get("validation_status"))
+            target.validity_status = str(normalized.get("validity_status") or "unknown")
+            target.remarks = str(normalized.get("remarks") or "")
+            target.updated_by = actor
+            target.updated_at = datetime.utcnow()
+            existing_by_key[row_key] = target
+            saved_rows.append(target)
+            after_values = _lnd_audit_values(
+                row_id=target.id,
+                entity_id=eid,
+                deductee_id=target.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=target.pan,
+                financial_year=target.financial_year,
+                certificate_number=target.certificate_number,
+                validation_status=target.validation_status,
+                validity_status=target.validity_status,
+                remarks=target.remarks or "",
+            )
+            _log_audit_event(
+                db,
+                eid,
+                event_type="lower_no_deduction_update",
+                actor=actor,
+                module="masters",
+                entity_type="lower_no_deduction_master",
+                entity_key=f"LND-{target.id}",
+                status="updated",
+                details={"area": "lower_no_deduction", "entity_id": eid},
+                before_values=before_values,
+                after_values=after_values,
+            )
+            updated += 1
+            continue
+
+        if row_key in existing_by_key:
+            failures.append(
+                {
+                    "row_number": idx,
+                    "errors": ["Duplicate entry for same PAN + Financial Year + Certificate Number"],
+                    "row": row_dict,
+                }
+            )
+            continue
+
+        new_row = LowerNoDeduction(
+            entity_id=eid,
+            deductee_id=int(normalized["deductee_id"]),
+            pan=str(normalized["pan"]),
+            financial_year=str(normalized["financial_year"]),
+            certificate_number=str(normalized["certificate_number"]),
+            validation_status=_normalize_lnd_validation_status(normalized.get("validation_status")),
+            validity_status=str(normalized.get("validity_status") or "unknown"),
+            remarks=str(normalized.get("remarks") or ""),
+            created_by=actor,
+            updated_by=actor,
+        )
+        db.add(new_row)
+        db.flush()
+        existing_by_key[row_key] = new_row
+        saved_rows.append(new_row)
+        _log_audit_event(
+            db,
+            eid,
+            event_type="lower_no_deduction_create",
+            actor=actor,
+            module="masters",
+            entity_type="lower_no_deduction_master",
+            entity_key=f"LND-{new_row.id}",
+            status="created",
+            details={"area": "lower_no_deduction", "entity_id": eid},
+            before_values={},
+            after_values=_lnd_audit_values(
+                row_id=new_row.id,
+                entity_id=eid,
+                deductee_id=new_row.deductee_id,
+                deductee_name=str(normalized.get("deductee_name") or ""),
+                pan=new_row.pan,
+                financial_year=new_row.financial_year,
+                certificate_number=new_row.certificate_number,
+                validation_status=new_row.validation_status,
+                validity_status=new_row.validity_status,
+                remarks=new_row.remarks or "",
+            ),
+        )
+        created += 1
+
+    db.commit()
+    deductee_lookup_after = _build_deductee_lookup(db, eid)
+    return {
+        "entity_id": eid,
+        "success": len(failures) == 0,
+        "created": created,
+        "updated": updated,
+        "saved": created + updated,
+        "failed": len(failures),
+        "errors": failures,
+        "rows": [_serialize_lnd_row(row, deductee_lookup=deductee_lookup_after) for row in saved_rows],
+    }
+
+
+@router.get("/lower-no-deduction/export-template")
+@router.get("/lower-no-deduction/template")
+def export_lower_no_deduction_template(
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    eid = _resolve_entity_scope(company_id, entity_id)
+    deductee_rows = _list_records(db, eid, "deductee_master")
+    dedup: dict[str, dict[str, str]] = {}
+    for row in deductee_rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        name = str(
+            payload.get("name")
+            or payload.get("deductee_name")
+            or payload.get("deducteeName")
+            or ""
+        ).strip()
+        pan = _normalize_pan(
+            payload.get("pan")
+            or payload.get("PAN")
+            or payload.get("Pan")
+        )
+        if not name or not pan:
+            continue
+        dedup[pan] = {"name": name, "pan": pan}
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "LowerNoDeduction"
+    ws.append(LOWER_NO_DEDUCTION_TEMPLATE_HEADERS)
+    for cell in ws[1]:
+        cell.font = cell.font.copy(bold=True)
+    for item in sorted(dedup.values(), key=lambda x: (x["name"].lower(), x["pan"])):
+        ws.append([item["name"], item["pan"], "", ""])
+
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=lower_no_deduction_template.xlsx"},
+    )
+
+
+@router.post("/lower-no-deduction/upload")
+@router.post("/lower-no-deduction/upload-preview")
+async def upload_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, entity_id)
+    file_name = str(file.filename or "").strip()
+    if not file_name.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Only .xlsx files are supported")
+
+    raw = await file.read()
+    try:
+        workbook = load_workbook(filename=BytesIO(raw), read_only=True, data_only=True)
+        worksheet = workbook.active
+        sheet_rows = list(worksheet.iter_rows(values_only=True))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Unable to process uploaded Excel file: {exc}") from exc
+    if not sheet_rows:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    headers = [str(value or "").strip() for value in sheet_rows[0]]
+    if headers != LOWER_NO_DEDUCTION_TEMPLATE_HEADERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Invalid file structure. "
+                f"Expected headers exactly: {', '.join(LOWER_NO_DEDUCTION_TEMPLATE_HEADERS)}"
+            ),
+        )
+
+    deductee_lookup = _build_deductee_lookup(db, eid)
+    existing_rows = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid).all()
+    existing_keys = {
+        (
+            _normalize_pan(row.pan),
+            str(row.financial_year or "").strip(),
+            str(row.certificate_number or "").strip().lower(),
+        )
+        for row in existing_rows
+    }
+
+    seen_upload_keys: set[tuple[str, str, str]] = set()
+    preview_rows: list[dict[str, Any]] = []
+    valid_rows: list[dict[str, Any]] = []
+    invalid_rows: list[dict[str, Any]] = []
+
+    for index, raw_row in enumerate(sheet_rows[1:], start=2):
+        if not any(raw_row):
+            continue
+        source_row = {
+            "Deductee Name": raw_row[0] if len(raw_row) > 0 else "",
+            "PAN": raw_row[1] if len(raw_row) > 1 else "",
+            "Financial Year": raw_row[2] if len(raw_row) > 2 else "",
+            "Certificate Number": raw_row[3] if len(raw_row) > 3 else "",
+        }
+        normalized, row_errors = _normalize_lnd_row_payload(source_row, deductee_lookup=deductee_lookup)
+        row_key = (
+            _normalize_pan(normalized.get("pan")),
+            str(normalized.get("financial_year") or "").strip(),
+            str(normalized.get("certificate_number") or "").strip().lower(),
+        )
+        if row_key in seen_upload_keys:
+            row_errors.append("Duplicate row in upload")
+        else:
+            seen_upload_keys.add(row_key)
+        if row_key in existing_keys:
+            row_errors.append("Duplicate entry already exists in database")
+
+        preview = {
+            "row_number": index,
+            "status": "invalid" if row_errors else "valid",
+            "deductee_id": int(normalized.get("deductee_id") or 0),
+            "deductee_name": str(normalized.get("deductee_name") or ""),
+            "pan": str(normalized.get("pan") or ""),
+            "financial_year": str(normalized.get("financial_year") or ""),
+            "certificate_number": str(normalized.get("certificate_number") or ""),
+            "validity_status": str(normalized.get("validity_status") or "unknown"),
+            "validation_status": "invalid" if row_errors else "pending",
+            "remarks": "; ".join(row_errors) if row_errors else str(normalized.get("remarks") or ""),
+            "errors": row_errors,
+        }
+        preview_rows.append(preview)
+        if row_errors:
+            invalid_rows.append(preview)
+        else:
+            valid_rows.append(preview)
+
+    return {
+        "entity_id": eid,
+        "file_name": file_name,
+        "total_rows": len(preview_rows),
+        "valid_rows": len(valid_rows),
+        "invalid_rows": len(invalid_rows),
+        "preview_rows": preview_rows,
+        "valid": valid_rows,
+        "invalid": invalid_rows,
+    }
+
+
+@router.post("/lower-no-deduction/validate")
+def validate_lower_no_deduction(
+    req: LowerNoDeductionBulkValidateRequest,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, req.entity_id)
+    actor = _user_actor(user)
+    query = db.query(LowerNoDeduction).filter(LowerNoDeduction.entity_id == eid)
+    if req.row_ids:
+        query = query.filter(LowerNoDeduction.id.in_(req.row_ids))
+    rows = query.all()
+    processed = 0
+    skipped = 0
+    for row in rows:
+        fy = str(row.financial_year or "").strip()
+        certificate_number = str(row.certificate_number or "").strip()
+        if fy and certificate_number:
+            before_values = _lnd_audit_values(
+                row_id=row.id,
+                entity_id=eid,
+                deductee_id=row.deductee_id,
+                deductee_name="",
+                pan=row.pan,
+                financial_year=row.financial_year,
+                certificate_number=row.certificate_number,
+                validation_status=row.validation_status,
+                validity_status=row.validity_status,
+                remarks=row.remarks or "",
+            )
+            row.validation_status = "processing"
+            row.validity_status = _derive_lnd_validity_status(fy)
+            row.remarks = "Ready for validation"
+            row.updated_by = actor
+            row.updated_at = datetime.utcnow()
+            _log_audit_event(
+                db,
+                eid,
+                event_type="lower_no_deduction_validate",
+                actor=actor,
+                module="masters",
+                entity_type="lower_no_deduction_master",
+                entity_key=f"LND-{row.id}",
+                status="updated",
+                details={"area": "lower_no_deduction", "entity_id": eid},
+                before_values=before_values,
+                after_values=_lnd_audit_values(
+                    row_id=row.id,
+                    entity_id=eid,
+                    deductee_id=row.deductee_id,
+                    deductee_name="",
+                    pan=row.pan,
+                    financial_year=row.financial_year,
+                    certificate_number=row.certificate_number,
+                    validation_status=row.validation_status,
+                    validity_status=row.validity_status,
+                    remarks=row.remarks or "",
+                ),
+            )
+            processed += 1
+        else:
+            skipped += 1
+    db.commit()
+    traces_url = "https://traces.tdscpc.gov.in/auth/login/loginScreen"
+    return {
+        "entity_id": eid,
+        "success": True,
+        "processed": processed,
+        "skipped": skipped,
+        "message": f"Marked {processed} row(s) as ready for validation",
+        "traces_url": traces_url,
+    }
+
+
+@router.post("/lower-no-deduction/bulk-validate")
+def bulk_validate_lower_no_deduction(
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return validate_lower_no_deduction(
+        req=LowerNoDeductionBulkValidateRequest(entity_id=entity_id, row_ids=[]),
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.delete("/lower-no-deduction/delete/{row_id}")
+def delete_lower_no_deduction(
+    row_id: int,
+    entity_id: int,
+    company_id: int,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_lower_no_deduction_write_access(user)
+    eid = _resolve_entity_scope(company_id, entity_id)
+    actor = _user_actor(user)
+    row = (
+        db.query(LowerNoDeduction)
+        .filter(LowerNoDeduction.entity_id == eid, LowerNoDeduction.id == row_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Lower/No deduction row not found")
+    before_values = _lnd_audit_values(
+        row_id=row.id,
+        entity_id=eid,
+        deductee_id=row.deductee_id,
+        deductee_name="",
+        pan=row.pan,
+        financial_year=row.financial_year,
+        certificate_number=row.certificate_number,
+        validation_status=row.validation_status,
+        validity_status=row.validity_status,
+        remarks=row.remarks or "",
+    )
+    _log_audit_event(
+        db,
+        eid,
+        event_type="lower_no_deduction_delete",
+        actor=actor,
+        module="masters",
+        entity_type="lower_no_deduction_master",
+        entity_key=f"LND-{row.id}",
+        status="deleted",
+        details={"area": "lower_no_deduction", "entity_id": eid},
+        before_values=before_values,
+        after_values={},
+    )
+    db.delete(row)
+    db.commit()
+    return {"success": True, "deleted_id": row_id}
+
+
+def _log_audit_event(
+    db: Session,
+    company_id: int,
+    event_type: str,
+    actor: str,
+    module: str,
+    entity_type: str,
+    entity_key: str,
+    status: str,
+    details: dict[str, Any],
+    before_values: dict[str, Any] = {},
+    after_values: dict[str, Any] = {},
+) -> None:
+    db.add(
+        TdsAuditEvent(
+            company_id=company_id,
+            event_type=event_type,
+            module=module,
+            actor=actor,
+            entity_type=entity_type,
+            entity_key=entity_key,
+            status=status,
+            details=details,
+            before_values=before_values,
+            after_values=after_values,
+        )
+    )
+
+
 @router.post("/records/upsert")
 def upsert_record(company_id: int, data: TdsUpsert, db: Session = Depends(get_db), _: LocalAuthUser = Depends(get_current_user)) -> dict[str, Any]:
     cid = _company_scope(company_id)
@@ -3711,64 +11684,1669 @@ def bulk_assign_section(
 
 
 @router.post("/compute/run")
-def compute_tds(company_id: int, req: ComputeRequest, db: Session = Depends(get_db), _: LocalAuthUser = Depends(get_current_user)) -> dict[str, Any]:
+def compute_tds(company_id: int, req: ComputeRequest, db: Session = Depends(get_db), user: LocalAuthUser = Depends(get_current_user)) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    _enforce_section_tagging(db, cid)
+    source_mode = _normalize_compute_source_mode(req.source_mode)
+    source_record_type = _compute_source_record_type(source_mode)
     tx_keys = {x.strip() for x in req.transaction_keys if str(x).strip()}
-    result = _compute_transactions(db, cid, req.tolerance, req.round_off, tx_keys if tx_keys else None)
-    return {"detail": "TDS computation completed", **result}
+    result = _compute_transactions(db, cid, req.tolerance, req.round_off, tx_keys if tx_keys else None, source_mode=source_mode)
+    _log_audit_event(
+        db,
+        cid,
+        event_type="computation_run",
+        actor=_user_actor(user),
+        module="computation",
+        entity_type=source_record_type,
+        entity_key="all" if not tx_keys else (next(iter(tx_keys)) if len(tx_keys) == 1 else f"bulk:{len(tx_keys)}"),
+        status="completed",
+        details={"tolerance": req.tolerance, "round_off": req.round_off, "transaction_count": result.get("count", 0), "source_mode": source_mode},
+    )
+    db.commit()
+    return {"detail": "TDS computation completed", "source_mode": source_mode, **result}
 
 
-@router.get("/compute/transactions")
-def list_computed_transactions(
+def _collect_computed_transactions(
+    db: Session,
     company_id: int,
+    source_mode: ComputeSourceMode = "transaction",
     vendor: str | None = None,
     pan: str | None = None,
     section: str | None = None,
     threshold_status: str | None = None,
     computation_status: str | None = None,
+    financial_year: str | None = None,
+    nature_of_transaction: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    return _collect_computed_transactions_extended(
+        db=db,
+        company_id=company_id,
+        source_mode=source_mode,
+        vendor=vendor,
+        pan=pan,
+        section=section,
+        threshold_status=threshold_status,
+        computation_status=computation_status,
+        financial_year=financial_year,
+        nature_of_transaction=nature_of_transaction,
+    )
+
+
+def _build_applicability_rule_payload_lookup(db: Session, company_id: int) -> dict[str, dict[str, Any]]:
+    lookup: dict[str, dict[str, Any]] = {}
+    for rule in _list_records(db, company_id, "applicability_master"):
+        if str(rule.status or "").strip().lower() == "deleted":
+            continue
+        record_key = str(rule.record_key or "").strip()
+        if not record_key:
+            continue
+        lookup[record_key] = dict(rule.payload or {})
+    return lookup
+
+
+def _serialize_computed_transaction_row(
+    row: TdsRecord,
+    deductee_person_by_pan: dict[str, str] | None = None,
+    applicability_rules_by_key: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    payload = dict(row.payload or {})
+    audit = payload.get("computation_audit") or {}
+    resolved_fy = str(payload.get("financial_year") or payload.get("accounting_fy") or payload.get("invoice_fy") or "").strip()
+    if not resolved_fy:
+        resolved_fy = _fy_from_date(payload.get("accounting_date")) or _fy_from_date(payload.get("invoice_date")) or ""
+
+    uploaded_nature = str(
+        payload.get("nature_of_transaction_uploaded")
+        or payload.get("uploaded_nature_of_transaction")
+        or payload.get("nature_of_transaction_raw")
+        or payload.get("nature_of_transaction")
+        or audit.get("nature_of_transaction_uploaded")
+        or ""
+    ).strip()
+    derived_nature = str(
+        payload.get("nature_of_transaction_derived")
+        or payload.get("derived_nature_from_keyword")
+        or audit.get("nature_of_transaction_derived")
+        or payload.get("keyword_matched")
+        or ""
+    ).strip()
+    resolved_nature = str(
+        payload.get("nature_of_transaction")
+        or audit.get("nature_of_transaction_resolved")
+        or uploaded_nature
+        or derived_nature
+    ).strip()
+
+    calculated_tds = _safe_float(payload.get("tds_amount"), _safe_float(payload.get("calculated_tds")))
+    threshold_value = _safe_float(
+        payload.get("single_transaction_threshold"),
+        _safe_float(payload.get("transaction_threshold"), _safe_float(payload.get("threshold"))),
+    )
+    aggregate_threshold = _safe_float(
+        payload.get("aggregate_threshold"),
+        _safe_float(payload.get("pan_threshold")),
+    )
+    threshold_considered = _safe_float(payload.get("threshold_considered"), max(threshold_value, aggregate_threshold))
+    final_status = str(payload.get("final_status") or "pending").strip().lower()
+    review_status = str(payload.get("review_status") or "").strip().lower()
+    computation_status = str(payload.get("computation_status") or final_status or "pending").strip().lower()
+    status = review_status if review_status in {"approved", "rejected", "deleted"} else final_status
+    raw_tds_applicable = payload.get("tds_applicable")
+    if raw_tds_applicable is None:
+        tds_applicable = calculated_tds > 0
+    else:
+        tds_applicable = _as_bool(raw_tds_applicable, calculated_tds > 0)
+
+    errors = list(audit.get("validation_errors") or [])
+    warnings = list(audit.get("warnings") or [])
+    audit_validation_checks = audit.get("validation_checks") if isinstance(audit.get("validation_checks"), dict) else {}
+    exception_reason = str(payload.get("exception_reason") or "").strip()
+    if not exception_reason:
+        if any(str(err).strip().lower() == "keyword not matched" for err in errors):
+            exception_reason = "Keyword Not Matched"
+        elif any(str(err).strip().lower() in {"tds rule not found", "applicability rule not found"} for err in errors):
+            exception_reason = "TDS Rule Not Found"
+        elif errors:
+            exception_reason = str(errors[0])
+        elif computation_status == "skipped" and not bool(tds_applicable):
+            exception_reason = "Threshold not exceeded"
+
+    remarks = str(payload.get("remarks") or "").strip()
+    if not remarks:
+        remarks = "; ".join([x for x in [*errors, *warnings] if str(x).strip()])
+
+    transaction_date = _normalize_ymd_date(
+        payload.get("accounting_date")
+        or payload.get("invoice_date")
+        or payload.get("payment_date")
+        or payload.get("tds_deducted_date")
+        or payload.get("deduction_date")
+    )
+
+    source_excluded = {
+        "record_key",
+        "status",
+        "transaction_id",
+        "vendor_key",
+        "vendor_pan",
+        "section",
+        "financial_year",
+        "deductee_name",
+        "nature_of_transaction_uploaded",
+        "nature_of_transaction_derived",
+        "nature_of_transaction",
+        "keyword_matched",
+        "keyword_rule_key",
+        "applicability_rule_key",
+        "applicability_rule_section_no",
+        "applicability_rule_section",
+        "applicability_rule_financial_year",
+        "tds_rule_check",
+        "person_type_used",
+        "residential_status_used",
+        "deductee_type_used",
+        "deductee_residential_status_used",
+        "pan_status",
+        "threshold_status",
+        "threshold_considered",
+        "transaction_threshold",
+        "pan_threshold",
+        "single_transaction_threshold",
+        "aggregate_threshold",
+        "single_threshold_status",
+        "aggregate_threshold_status",
+        "aggregate_bucket",
+        "aggregate_nature_bucket",
+        "aggregate_expense_bucket",
+        "aggregate_total_for_pan_nature",
+        "aggregate_transaction_value",
+        "aggregate_running_total_before",
+        "aggregate_running_total_after",
+        "aggregate_threshold_crossed_before",
+        "aggregate_threshold_crossed_after",
+        "aggregate_breach_applied_on_cumulative",
+        "aggregate_candidate_for_threshold_tracking",
+        "aggregate_tracking_excluded",
+        "aggregate_previous_unapplied_before",
+        "aggregate_previous_unapplied_after",
+        "tds_applicable",
+        "applied_rate",
+        "computed_reason",
+        "computed_amount",
+        "taxable_amount",
+        "base_tds_amount",
+        "surcharge_rate",
+        "surcharge_amount",
+        "cess_rate",
+        "cess_amount",
+        "tds_amount",
+        "calculated_tds",
+        "final_status",
+        "computation_status",
+        "review_status",
+        "exception_reason",
+        "remarks",
+        "special_flags",
+        "variance_books_vs_calc",
+        "variance_books_vs_traces",
+        "variance_traces_vs_calc",
+        "variance",
+        "variance_flag",
+        "tolerance",
+        "round_off",
+        "computation_audit",
+        "last_computed_at",
+        "manual_override",
+        "manual_override_rate",
+        "mapping_audit",
+        "approval_audit",
+        "challan_audit",
+        "source_columns",
+        "data_ingestion_upload_id",
+        "data_ingestion_batch",
+        "data_ingestion_source",
+        "data_ingestion_file_name",
+        "data_ingestion_book",
+        "ingested_at",
+        "computation_run_count",
+        "is_recomputed",
+    }
+    source_data: dict[str, Any] = {}
+    for key, value in payload.items():
+        key_text = str(key or "").strip()
+        if not key_text or key_text.startswith("__"):
+            continue
+        if key_text in source_excluded:
+            continue
+        if isinstance(value, (dict, list, tuple, set)):
+            continue
+        source_data[key_text] = _json_safe(value)
+
+    source_columns_from_payload = payload.get("source_columns")
+    source_columns: list[str] = []
+    if isinstance(source_columns_from_payload, list):
+        source_columns = [str(x).strip() for x in source_columns_from_payload if str(x).strip()]
+    # Preserve ingestion/header order for source columns instead of sorting.
+    if not source_columns:
+        source_columns = list(source_data.keys())
+    else:
+        for key in source_data.keys():
+            if key not in source_columns:
+                source_columns.append(key)
+
+    data_ingestion_batch = str(payload.get("data_ingestion_batch") or payload.get("data_ingestion_upload_id") or "").strip()
+    data_ingestion_book = str(payload.get("data_ingestion_book") or payload.get("data_ingestion_file_name") or "").strip()
+    amount_payload = dict(payload)
+    amount_payload.pop("computed_amount", None)
+    amount_payload.pop("taxable_amount", None)
+    transaction_amount = resolve_taxable_base_amount(
+        amount_payload,
+        _safe_float(payload.get("taxable_value"), _safe_float(payload.get("amount"), 0.0)),
+    )
+
+    transaction_pan = _normalize_pan(payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan"))
+    master_person_type = ""
+    if deductee_person_by_pan is not None and transaction_pan:
+        master_person_type = str(deductee_person_by_pan.get(transaction_pan) or "").strip()
+    resolved_person_type = (
+        master_person_type
+        if deductee_person_by_pan is not None
+        else str(payload.get("person_type_used") or payload.get("deductee_type_used") or "")
+    )
+    rule_key = str(payload.get("applicability_rule_key") or audit.get("applicability_rule_key") or "").strip()
+    rule_payload = (
+        dict(applicability_rules_by_key.get(rule_key) or {})
+        if rule_key and isinstance(applicability_rules_by_key, dict)
+        else {}
+    )
+
+    rule_section_no_value = _pick_payload_value(
+        payload,
+        ["applicability_rule_section_no", "rule_section_no", "tds_rule_section_no", "applicable_rule_section_no"],
+        "",
+    )
+    if not _has_value(rule_section_no_value):
+        rule_section_no_value = _pick_payload_value(
+            rule_payload,
+            ["section_code", "section_number", "sectionNumber", "section_no", "section no", "tds_section", "section"],
+            rule_key,
+        )
+    rule_section_no = str(rule_section_no_value or "").strip()
+
+    rule_section_value = _pick_payload_value(
+        payload,
+        ["applicability_rule_section", "rule_section", "tds_rule_section", "applicable_rule_section"],
+        "",
+    )
+    if not _has_value(rule_section_value):
+        rule_section_value = _pick_payload_value(
+            rule_payload,
+            [
+                "section_name",
+                "sectionName",
+                "section_title",
+                "sectionTitle",
+                "section_description",
+                "sectionDescription",
+                "nature_of_transaction",
+                "natureOfTransaction",
+                "transaction_nature",
+                "nature",
+            ],
+            "",
+        )
+    rule_section = str(rule_section_value or "").strip()
+
+    rule_fy_value = _pick_payload_value(
+        payload,
+        ["applicability_rule_financial_year", "rule_financial_year", "rule_fy", "tds_rule_fy"],
+        "",
+    )
+    if not _has_value(rule_fy_value):
+        rule_fy_value = _pick_payload_value(
+            rule_payload,
+            ["financial_year", "financialYear", "fy", "applicability_fy", "applicable_fy"],
+            resolved_fy,
+        )
+    rule_financial_year = str(rule_fy_value or "").strip()
+    transaction_id, transaction_identity = _compose_transaction_identity(payload, fallback=row.record_key)
+    identity_party_name = transaction_identity["party_name"] or str(payload.get("party_name") or payload.get("deductee_name") or "").strip()
+    identity_party_pan = transaction_identity["party_pan"] or transaction_pan
+
+    return {
+        "transaction": row.record_key,
+        "transaction_id": str(payload.get("transaction_id") or transaction_id or row.record_key),
+        "accounting_date": transaction_identity["accounting_date"],
+        "vch_typ": transaction_identity["vch_typ"],
+        "voucher_no": transaction_identity["voucher_no"] or str(payload.get("voucher_no") or ""),
+        "party_name": identity_party_name,
+        "party_pan": identity_party_pan,
+        "party_gstin": str(payload.get("party_gstin") or payload.get("vendor_gstin") or payload.get("gstin") or "").strip().upper(),
+        "party_tan": str(payload.get("party_tan") or payload.get("vendor_tan") or payload.get("tan") or "").strip().upper(),
+        "coa_matched_ledger_name": str(payload.get("coa_matched_ledger_name") or "").strip(),
+        "vendor": str(payload.get("vendor_key") or payload.get("vendor_code") or payload.get("vendor_name") or ""),
+        "deductee_name": str(payload.get("deductee_name") or identity_party_name or ""),
+        "pan": identity_party_pan or transaction_pan,
+        "uploaded_nature_of_transaction": uploaded_nature,
+        "derived_nature_from_keyword": derived_nature,
+        "nature_of_transaction": resolved_nature,
+        "section": str(payload.get("section") or "UNMAPPED"),
+        "person_type": resolved_person_type,
+        "residential_status": str(payload.get("residential_status_used") or payload.get("deductee_residential_status_used") or ""),
+        "amount": transaction_amount,
+        "threshold": threshold_value,
+        "single_transaction_threshold": threshold_value,
+        "aggregate_threshold": aggregate_threshold,
+        "single_threshold_status": str(payload.get("single_threshold_status") or ("passed" if _as_bool(audit.get("transaction_threshold_passed"), False) else "not_passed")),
+        "aggregate_threshold_status": str(payload.get("aggregate_threshold_status") or ("passed" if _as_bool(audit.get("pan_threshold_passed"), False) else "not_passed")),
+        "aggregate_bucket": str(payload.get("aggregate_bucket") or audit.get("aggregate_bucket") or ""),
+        "aggregate_nature_bucket": str(payload.get("aggregate_nature_bucket") or audit.get("aggregate_nature_bucket") or ""),
+        "aggregate_expense_bucket": str(payload.get("aggregate_expense_bucket") or audit.get("aggregate_expense_bucket") or ""),
+        "threshold_considered": threshold_considered,
+        "threshold_status": str(payload.get("threshold_status") or "not_passed"),
+        "aggregate_total_for_pan_nature": _safe_float(payload.get("aggregate_total_for_pan_nature")),
+        "aggregate_transaction_value": _safe_float(payload.get("aggregate_transaction_value"), _safe_float(payload.get("aggregate_total_for_pan_nature"))),
+        "aggregate_running_total_before": _safe_float(payload.get("aggregate_running_total_before"), _safe_float(audit.get("aggregate_running_total_before"))),
+        "aggregate_running_total_after": _safe_float(payload.get("aggregate_running_total_after"), _safe_float(audit.get("aggregate_running_total_after"))),
+        "aggregate_threshold_crossed_before": _as_bool(payload.get("aggregate_threshold_crossed_before"), _as_bool(audit.get("aggregate_threshold_crossed_before"), False)),
+        "aggregate_threshold_crossed_after": _as_bool(payload.get("aggregate_threshold_crossed_after"), _as_bool(audit.get("aggregate_threshold_crossed_after"), False)),
+        "aggregate_breach_applied_on_cumulative": _as_bool(payload.get("aggregate_breach_applied_on_cumulative"), _as_bool(audit.get("aggregate_breach_applied_on_cumulative"), False)),
+        "aggregate_previous_unapplied_before": _safe_float(payload.get("aggregate_previous_unapplied_before"), _safe_float(audit.get("aggregate_previous_unapplied_before"))),
+        "aggregate_previous_unapplied_after": _safe_float(payload.get("aggregate_previous_unapplied_after"), _safe_float(audit.get("aggregate_previous_unapplied_after"))),
+        "applied_rate": _safe_float(payload.get("applied_rate")),
+        "tds_applicable": bool(tds_applicable),
+        "base_tds_amount": _safe_float(payload.get("base_tds_amount")),
+        "surcharge_rate": _safe_float(payload.get("surcharge_rate")),
+        "surcharge_amount": _safe_float(payload.get("surcharge_amount")),
+        "cess_rate": _safe_float(payload.get("cess_rate")),
+        "cess_amount": _safe_float(payload.get("cess_amount")),
+        "tds_deducted_date": _normalize_ymd_date(payload.get("tds_deducted_date") or payload.get("deduction_date")),
+        "tds_amount": calculated_tds,
+        "computed_amount": _safe_float(payload.get("computed_amount"), _safe_float(payload.get("taxable_amount"))),
+        "taxable_amount": _safe_float(payload.get("computed_amount"), _safe_float(payload.get("taxable_amount"))),
+        "books_tds": _safe_float(payload.get("books_tds"), _safe_float(payload.get("tds_payable_amount"))),
+        "variance": _safe_float(payload.get("variance"), _safe_float(payload.get("variance_books_vs_calc"))),
+        "financial_year": resolved_fy,
+        "transaction_date": transaction_date,
+        "keyword_matched": str(payload.get("keyword_matched") or audit.get("keyword_matched") or ""),
+        "keyword_rule_key": str(payload.get("keyword_rule_key") or audit.get("keyword_rule_key") or ""),
+        "applicability_rule_key": rule_key,
+        "applicability_rule_section_no": rule_section_no,
+        "applicability_rule_section": rule_section,
+        "applicability_rule_financial_year": rule_financial_year,
+        "tds_rule_check": _as_bool(payload.get("tds_rule_check"), _as_bool(audit_validation_checks.get("tds_rule"), False)),
+        "special_flags": payload.get("special_flags") or [],
+        "review_status": review_status or "pending_review",
+        "final_status": final_status,
+        "computation_status": computation_status,
+        "status": status,
+        "exception_reason": exception_reason,
+        "remarks": remarks,
+        "errors": errors,
+        "warnings": warnings,
+        "audit": audit,
+        "record_status": str(row.status or "active"),
+        "data_ingestion_batch": data_ingestion_batch,
+        "data_ingestion_book": data_ingestion_book,
+        "source_data": source_data,
+        "source_columns": source_columns,
+        "computation_run_count": int(_safe_float(payload.get("computation_run_count"), 0)),
+        "is_recomputed": _as_bool(payload.get("is_recomputed"), _safe_float(payload.get("computation_run_count"), 0) > 1),
+        "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+    }
+
+
+def _parse_bool_filter(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in {"true", "1", "yes", "y", "applicable"}:
+        return True
+    if text in {"false", "0", "no", "n", "non_applicable", "non-applicable"}:
+        return False
+    return None
+
+
+def _normalize_compute_source_mode(value: str | None) -> ComputeSourceMode:
+    return "ledger" if str(value or "").strip().lower() == "ledger" else "transaction"
+
+
+def _compute_source_record_type(source_mode: ComputeSourceMode) -> str:
+    return "ledger_entry" if source_mode == "ledger" else "transaction"
+
+
+def _ledger_compute_voucher_status_by_key(db: Session, company_id: int) -> dict[str, str]:
+    status_by_key: dict[str, str] = {}
+    for canonical_key, default_item in _derive_ledger_voucher_mapping_defaults(db, company_id).items():
+        status_by_key[_normalize_key(canonical_key)] = str(default_item.get("tds_computation_status") or "include").strip().lower() or "include"
+
+    for row in _list_records(db, company_id, "ledger_voucher_mapping"):
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        normalized = _normalize_ledger_voucher_mapping_payload(dict(row.payload or {}))
+        record_key = _ledger_voucher_mapping_record_key(normalized.get("branch"), normalized.get("voucher_type"))
+        if not record_key:
+            continue
+        status_by_key[_normalize_key(record_key)] = str(normalized.get("tds_computation_status") or "include").strip().lower() or "include"
+    return status_by_key
+
+
+def _is_ledger_row_included_for_compute(row: TdsRecord, voucher_status_by_key: dict[str, str]) -> bool:
+    if str(row.status or "").strip().lower() == "deleted":
+        return False
+    payload = dict(row.payload or {})
+    if _normalize_key(payload.get("status")) == "ignored" or _normalize_key(row.status) == "ignored":
+        return False
+    _, identity = _resolve_ledger_record_key(payload, fallback=str(row.record_key or "").strip())
+    voucher_type = str(identity.get("voucher_type") or "").strip()
+    if not voucher_type:
+        return False
+    mapping_key = _ledger_voucher_mapping_record_key(identity.get("branch"), voucher_type)
+    if not mapping_key:
+        return False
+    mapping_status = str(voucher_status_by_key.get(_normalize_key(mapping_key), "include") or "include").strip().lower()
+    return mapping_status != "exclude"
+
+
+def _list_compute_source_records(db: Session, company_id: int, source_mode: ComputeSourceMode) -> list[TdsRecord]:
+    if source_mode != "ledger":
+        return _list_records(db, company_id, _compute_source_record_type(source_mode))
+    ledger_rows = _list_records(db, company_id, "ledger_entry")
+    voucher_status_by_key = _ledger_compute_voucher_status_by_key(db, company_id)
+    return [row for row in ledger_rows if _is_ledger_row_included_for_compute(row, voucher_status_by_key)]
+
+
+def _build_deductee_person_lookup(rows: list[TdsRecord]) -> dict[str, str]:
+    lookup: dict[str, str] = {}
+    for row in rows:
+        if str(row.status or "").strip().lower() == "deleted":
+            continue
+        payload = row.payload or {}
+        pan = _normalize_pan(payload.get("pan") or payload.get("pan_as_per_traces"))
+        if not pan:
+            continue
+        person = str(payload.get("person_status") or payload.get("person_type") or "").strip()
+        if person:
+            lookup[pan] = person
+        elif pan not in lookup:
+            lookup[pan] = ""
+    return lookup
+
+
+def _record_type_signature(db: Session, company_id: int, record_type: str) -> tuple[int, int, str]:
+    count_value, max_id, max_updated = (
+        db.query(
+            func.count(TdsRecord.id),
+            func.max(TdsRecord.id),
+            func.max(TdsRecord.updated_at),
+        )
+        .filter(
+            TdsRecord.company_id == company_id,
+            TdsRecord.record_type == record_type,
+        )
+        .first()
+        or (0, 0, None)
+    )
+    return (
+        int(count_value or 0),
+        int(max_id or 0),
+        max_updated.isoformat() if isinstance(max_updated, datetime) else "",
+    )
+
+
+def _ingestion_saved_cache_prune_locked(now: datetime) -> None:
+    expired_keys = [
+        key
+        for key, entry in INGESTION_SAVED_CACHE.items()
+        if isinstance(entry.get("cached_at"), datetime)
+        and (now - entry["cached_at"]).total_seconds() > INGESTION_SAVED_CACHE_TTL_SECONDS
+    ]
+    for key in expired_keys:
+        INGESTION_SAVED_CACHE.pop(key, None)
+
+    overflow = len(INGESTION_SAVED_CACHE) - INGESTION_SAVED_CACHE_MAX_ENTRIES
+    if overflow <= 0:
+        return
+    ordered = sorted(
+        INGESTION_SAVED_CACHE.items(),
+        key=lambda item: item[1].get("cached_at") or datetime.min,
+    )
+    for key, _ in ordered[:overflow]:
+        INGESTION_SAVED_CACHE.pop(key, None)
+
+
+def _ingestion_saved_cache_get(
+    cache_key: tuple[int, str, str, str],
+    signature: tuple[int, int, str],
+) -> dict[str, Any] | None:
+    now = datetime.utcnow()
+    with INGESTION_SAVED_CACHE_LOCK:
+        _ingestion_saved_cache_prune_locked(now)
+        entry = INGESTION_SAVED_CACHE.get(cache_key)
+        if not entry:
+            return None
+        cached_at = entry.get("cached_at")
+        if not isinstance(cached_at, datetime):
+            INGESTION_SAVED_CACHE.pop(cache_key, None)
+            return None
+        if (now - cached_at).total_seconds() > INGESTION_SAVED_CACHE_TTL_SECONDS:
+            INGESTION_SAVED_CACHE.pop(cache_key, None)
+            return None
+        if entry.get("signature") != signature:
+            INGESTION_SAVED_CACHE.pop(cache_key, None)
+            return None
+        data = entry.get("data")
+        return data if isinstance(data, dict) else None
+
+
+def _ingestion_saved_cache_set(
+    cache_key: tuple[int, str, str, str],
+    signature: tuple[int, int, str],
+    response: dict[str, Any],
+) -> None:
+    now = datetime.utcnow()
+    with INGESTION_SAVED_CACHE_LOCK:
+        INGESTION_SAVED_CACHE[cache_key] = {
+            "cached_at": now,
+            "signature": signature,
+            "data": response,
+        }
+        _ingestion_saved_cache_prune_locked(now)
+
+
+def _computed_rows_signature(db: Session, company_id: int, source_mode: ComputeSourceMode, include_deleted: bool) -> tuple[Any, ...]:
+    source_record_type = _compute_source_record_type(source_mode)
+    ledger_voucher_mapping_signature: tuple[int, int, str] | None = None
+    if source_mode == "ledger":
+        ledger_voucher_mapping_signature = _record_type_signature(db, company_id, "ledger_voucher_mapping")
+    return (
+        bool(include_deleted),
+        _record_type_signature(db, company_id, source_record_type),
+        ledger_voucher_mapping_signature,
+        _record_type_signature(db, company_id, "deductee_master"),
+        _record_type_signature(db, company_id, "applicability_master"),
+    )
+
+
+def _prune_computed_rows_cache_locked() -> None:
+    overflow = len(COMPUTED_ROWS_CACHE) - COMPUTED_ROWS_CACHE_MAX_ENTRIES
+    if overflow <= 0:
+        return
+    ordered = sorted(
+        COMPUTED_ROWS_CACHE.items(),
+        key=lambda item: item[1].get("created_at") or datetime.min,
+    )
+    for key, _ in ordered[:overflow]:
+        COMPUTED_ROWS_CACHE.pop(key, None)
+
+
+def _build_computed_serialized_rows(
+    db: Session,
+    company_id: int,
+    source_mode: ComputeSourceMode,
+    include_deleted: bool,
+) -> list[dict[str, Any]]:
+    db_rows = _list_compute_source_records(db, company_id, source_mode)
+    if not include_deleted:
+        db_rows = [row for row in db_rows if str(row.status or "").strip().lower() != "deleted"]
+    deductee_person_by_pan = _build_deductee_person_lookup(_list_records(db, company_id, "deductee_master"))
+    applicability_rules_by_key = _build_applicability_rule_payload_lookup(db, company_id)
+    return [
+        _serialize_computed_transaction_row(
+            row,
+            deductee_person_by_pan=deductee_person_by_pan,
+            applicability_rules_by_key=applicability_rules_by_key,
+        )
+        for row in db_rows
+    ]
+
+
+def _get_cached_computed_rows(
+    db: Session,
+    company_id: int,
+    source_mode: ComputeSourceMode,
+    include_deleted: bool,
+) -> list[dict[str, Any]]:
+    cache_key = (int(company_id), str(source_mode), bool(include_deleted))
+    signature = _computed_rows_signature(db, company_id, source_mode, include_deleted)
+    now = datetime.utcnow()
+    with COMPUTED_ROWS_CACHE_LOCK:
+        entry = COMPUTED_ROWS_CACHE.get(cache_key)
+        if entry and entry.get("signature") == signature:
+            expires_at = entry.get("expires_at")
+            if isinstance(expires_at, datetime) and expires_at >= now:
+                cached_rows = entry.get("rows") or []
+                if isinstance(cached_rows, list):
+                    return cached_rows
+    rows = _build_computed_serialized_rows(
+        db=db,
+        company_id=company_id,
+        source_mode=source_mode,
+        include_deleted=include_deleted,
+    )
+    with COMPUTED_ROWS_CACHE_LOCK:
+        COMPUTED_ROWS_CACHE[cache_key] = {
+            "signature": signature,
+            "rows": rows,
+            "created_at": now,
+            "expires_at": now + timedelta(seconds=COMPUTED_ROWS_CACHE_TTL_SECONDS),
+        }
+        _prune_computed_rows_cache_locked()
+    return rows
+
+
+def _is_empty_filter_value(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return not bool(value)
+    return not str(value).strip()
+
+
+def _use_fast_compute_page_path(
+    *,
+    vendor: str | None,
+    pan: str | None,
+    section: str | None,
+    threshold_status: str | None,
+    computation_status: str | None,
+    financial_year: str | None,
+    nature_of_transaction: str | None,
+    person_type: str | None,
+    residential_status: str | None,
+    tds_applicable: str | None,
+    date_from: str | None,
+    date_to: str | None,
+    status: str | None,
+    deductee: str | None,
+    amount_min: float | None,
+    amount_max: float | None,
+    global_search: str | None,
+    ingestion_batch: str | None,
+    ingestion_book: str | None,
+    exceptions_only: bool,
+    sort_by: str,
+    paginate: bool,
+) -> bool:
+    if not paginate:
+        return False
+    if exceptions_only:
+        return False
+    if amount_min is not None or amount_max is not None:
+        return False
+    if _normalize_key(sort_by) not in {"", "updated_at", "id"}:
+        return False
+    return all(
+        [
+            _is_empty_filter_value(vendor),
+            _is_empty_filter_value(pan),
+            _is_empty_filter_value(section),
+            _is_empty_filter_value(threshold_status),
+            _is_empty_filter_value(computation_status),
+            _is_empty_filter_value(financial_year),
+            _is_empty_filter_value(nature_of_transaction),
+            _is_empty_filter_value(person_type),
+            _is_empty_filter_value(residential_status),
+            _is_empty_filter_value(tds_applicable),
+            _is_empty_filter_value(date_from),
+            _is_empty_filter_value(date_to),
+            _is_empty_filter_value(status),
+            _is_empty_filter_value(deductee),
+            _is_empty_filter_value(global_search),
+            _is_empty_filter_value(ingestion_batch),
+            _is_empty_filter_value(ingestion_book),
+        ]
+    )
+
+
+def _collect_source_columns(rows: list[dict[str, Any]]) -> list[str]:
+    source_columns_seen: set[str] = set()
+    source_columns_ordered: list[str] = []
+    for item in rows:
+        cols = item.get("source_columns") or []
+        if not isinstance(cols, list):
+            continue
+        for col in cols:
+            key = str(col or "").strip()
+            if not key or key in source_columns_seen:
+                continue
+            source_columns_seen.add(key)
+            source_columns_ordered.append(key)
+    return source_columns_ordered
+
+
+def _build_compute_summary(rows: list[dict[str, Any]], total_transactions: int | None = None) -> dict[str, Any]:
+    total = int(total_transactions if total_transactions is not None else len(rows))
+    return {
+        "total_transactions": total,
+        "applicable_transactions": sum(1 for x in rows if bool(x["tds_applicable"]) and x["final_status"] == "computed"),
+        "non_applicable_transactions": max(0, total - sum(1 for x in rows if bool(x["tds_applicable"]) and x["final_status"] == "computed")),
+        "total_tds_computed": round(sum(_safe_float(x["tds_amount"]) for x in rows), 2),
+        "pending_review": sum(1 for x in rows if _normalize_key(x["review_status"]) == "pending_review"),
+        "exceptions": sum(1 for x in rows if _normalize_key(x["final_status"]) == "error"),
+        "taxable_amount": round(sum(_safe_float(x["computed_amount"]) for x in rows), 2),
+        "books_tds": round(sum(_safe_float(x["books_tds"]) for x in rows), 2),
+        "computed_tds": round(sum(_safe_float(x["tds_amount"]) for x in rows), 2),
+        "variance_total": round(sum(_safe_float(x["variance"]) for x in rows), 2),
+        "skipped_records": sum(1 for x in rows if _normalize_key(x["final_status"]) == "skipped"),
+        "approved_transactions": sum(1 for x in rows if _normalize_key(x["review_status"]) == "approved"),
+        "recomputed_transactions": sum(1 for x in rows if _as_bool(x.get("is_recomputed"), False)),
+    }
+
+
+def _collect_fast_compute_page(
+    db: Session,
+    company_id: int,
+    source_mode: ComputeSourceMode,
+    include_deleted: bool,
+    page: int,
+    page_size: int,
+    sort_dir: Literal["asc", "desc"],
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    safe_page = max(1, int(page or 1))
+    safe_page_size = min(500, max(1, int(page_size or 50)))
+    reverse_sort = str(sort_dir or "desc").strip().lower() != "asc"
+    source_record_type = _compute_source_record_type(source_mode)
+
+    base_query = db.query(TdsRecord).filter(
+        TdsRecord.company_id == company_id,
+        TdsRecord.record_type == source_record_type,
+    )
+    if not include_deleted:
+        base_query = base_query.filter(TdsRecord.status != "deleted")
+
+    total = int(base_query.count())
+    ordered_query = (
+        base_query.order_by(TdsRecord.updated_at.asc(), TdsRecord.id.asc())
+        if not reverse_sort
+        else base_query.order_by(TdsRecord.updated_at.desc(), TdsRecord.id.desc())
+    )
+    page_rows_db = ordered_query.offset((safe_page - 1) * safe_page_size).limit(safe_page_size).all()
+
+    deductee_person_by_pan = _build_deductee_person_lookup(_list_records(db, company_id, "deductee_master"))
+    applicability_rules_by_key = _build_applicability_rule_payload_lookup(db, company_id)
+    page_rows = [
+        _serialize_computed_transaction_row(
+            row,
+            deductee_person_by_pan=deductee_person_by_pan,
+            applicability_rules_by_key=applicability_rules_by_key,
+        )
+        for row in page_rows_db
+    ]
+
+    source_columns_ordered = _collect_source_columns(page_rows)
+    summary = _build_compute_summary(page_rows)
+    summary["total_transactions"] = total
+    meta = {
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "sort_by": "updated_at",
+        "sort_dir": "desc" if reverse_sort else "asc",
+        "source_mode": source_mode,
+        "summary_scope": "page_fast_path",
+        "filter_options": {
+            "sections": sorted({str(x["section"]) for x in page_rows if str(x["section"]).strip()})[:500],
+            "person_types": sorted({str(x["person_type"]) for x in page_rows if str(x["person_type"]).strip()})[:500],
+            "residential_statuses": sorted({str(x["residential_status"]) for x in page_rows if str(x["residential_status"]).strip()})[:500],
+            "statuses": sorted({str(x["status"]) for x in page_rows if str(x["status"]).strip()})[:500],
+            "deductees": sorted({str(x["deductee_name"]) for x in page_rows if str(x["deductee_name"]).strip()})[:500],
+            "natures": sorted({str(x.get("nature_of_transaction") or "") for x in page_rows if str(x.get("nature_of_transaction") or "").strip()})[:500],
+            "ingestion_batches": sorted({str(x.get("data_ingestion_batch") or "") for x in page_rows if str(x.get("data_ingestion_batch") or "").strip()})[:500],
+            "ingestion_books": sorted({str(x.get("data_ingestion_book") or "") for x in page_rows if str(x.get("data_ingestion_book") or "").strip()})[:500],
+            "source_columns": source_columns_ordered[:300],
+        },
+    }
+    return page_rows, summary, meta
+
+
+def _collect_cached_compute_page(
+    db: Session,
+    company_id: int,
+    source_mode: ComputeSourceMode,
+    include_deleted: bool,
+    page: int,
+    page_size: int,
+    sort_dir: Literal["asc", "desc"],
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    safe_page = max(1, int(page or 1))
+    safe_page_size = min(500, max(1, int(page_size or 50)))
+    reverse_sort = str(sort_dir or "desc").strip().lower() != "asc"
+
+    items = _get_cached_computed_rows(
+        db=db,
+        company_id=company_id,
+        source_mode=source_mode,
+        include_deleted=include_deleted,
+    )
+    total = len(items)
+    ordered_rows = items if reverse_sort else list(reversed(items))
+    start = (safe_page - 1) * safe_page_size
+    end = start + safe_page_size
+    page_rows = ordered_rows[start:end]
+
+    source_columns_ordered = _collect_source_columns(page_rows)
+    summary = _build_compute_summary(page_rows)
+    summary["total_transactions"] = total
+    meta = {
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "sort_by": "updated_at",
+        "sort_dir": "desc" if reverse_sort else "asc",
+        "source_mode": source_mode,
+        "summary_scope": "page_fast_path",
+        "filter_options": {
+            "sections": sorted({str(x["section"]) for x in page_rows if str(x["section"]).strip()})[:500],
+            "person_types": sorted({str(x["person_type"]) for x in page_rows if str(x["person_type"]).strip()})[:500],
+            "residential_statuses": sorted({str(x["residential_status"]) for x in page_rows if str(x["residential_status"]).strip()})[:500],
+            "statuses": sorted({str(x["status"]) for x in page_rows if str(x["status"]).strip()})[:500],
+            "deductees": sorted({str(x["deductee_name"]) for x in page_rows if str(x["deductee_name"]).strip()})[:500],
+            "natures": sorted({str(x.get("nature_of_transaction") or "") for x in page_rows if str(x.get("nature_of_transaction") or "").strip()})[:500],
+            "ingestion_batches": sorted({str(x.get("data_ingestion_batch") or "") for x in page_rows if str(x.get("data_ingestion_batch") or "").strip()})[:500],
+            "ingestion_books": sorted({str(x.get("data_ingestion_book") or "") for x in page_rows if str(x.get("data_ingestion_book") or "").strip()})[:500],
+            "source_columns": source_columns_ordered[:300],
+        },
+    }
+    return page_rows, summary, meta
+
+
+def _collect_computed_transactions_extended(
+    db: Session,
+    company_id: int,
+    source_mode: ComputeSourceMode = "transaction",
+    vendor: str | None = None,
+    pan: str | None = None,
+    section: str | None = None,
+    threshold_status: str | None = None,
+    computation_status: str | None = None,
+    financial_year: str | None = None,
+    nature_of_transaction: str | None = None,
+    person_type: str | None = None,
+    residential_status: str | None = None,
+    tds_applicable: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    status: str | None = None,
+    deductee: str | None = None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
+    global_search: str | None = None,
+    ingestion_batch: str | None = None,
+    ingestion_book: str | None = None,
+    exceptions_only: bool = False,
+    page: int = 1,
+    page_size: int = 50,
+    sort_by: str = "updated_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
+    include_deleted: bool = False,
+    paginate: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    if _use_fast_compute_page_path(
+        vendor=vendor,
+        pan=pan,
+        section=section,
+        threshold_status=threshold_status,
+        computation_status=computation_status,
+        financial_year=financial_year,
+        nature_of_transaction=nature_of_transaction,
+        person_type=person_type,
+        residential_status=residential_status,
+        tds_applicable=tds_applicable,
+        date_from=date_from,
+        date_to=date_to,
+        status=status,
+        deductee=deductee,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        global_search=global_search,
+        ingestion_batch=ingestion_batch,
+        ingestion_book=ingestion_book,
+        exceptions_only=exceptions_only,
+        sort_by=sort_by,
+        paginate=paginate,
+    ):
+        if source_mode == "ledger":
+            return _collect_cached_compute_page(
+                db=db,
+                company_id=company_id,
+                source_mode=source_mode,
+                include_deleted=include_deleted,
+                page=page,
+                page_size=page_size,
+                sort_dir=sort_dir,
+            )
+        return _collect_fast_compute_page(
+            db=db,
+            company_id=company_id,
+            source_mode=source_mode,
+            include_deleted=include_deleted,
+            page=page,
+            page_size=page_size,
+            sort_dir=sort_dir,
+        )
+
+    items = _get_cached_computed_rows(
+        db=db,
+        company_id=company_id,
+        source_mode=source_mode,
+        include_deleted=include_deleted,
+    )
+
+    fy_filter = _normalize_financial_year_label(financial_year or "")
+    nature_filter = _normalize_key(nature_of_transaction or "")
+    bool_tds_applicable = _parse_bool_filter(tds_applicable)
+    date_from_obj = _parse_flexible_date(date_from) if date_from else None
+    date_to_obj = _parse_flexible_date(date_to) if date_to else None
+    text_status = _normalize_key(status)
+    global_filter = _normalize_key(global_search)
+    person_filter = _normalize_key(person_type)
+    residential_filter = _normalize_key(residential_status)
+    deductee_filter = _normalize_key(deductee)
+    batch_filter = _normalize_key(ingestion_batch)
+    book_filter = _normalize_key(ingestion_book)
+    vendor_filter = _normalize_key(vendor)
+    pan_filter = _normalize_key(pan)
+    section_filter = _normalize_key(section)
+    threshold_filter = _normalize_key(threshold_status)
+    computation_filter = _normalize_key(computation_status)
+    amount_min_value = _safe_float(amount_min) if amount_min is not None else None
+    amount_max_value = _safe_float(amount_max) if amount_max is not None else None
+
+    filtered: list[dict[str, Any]] = []
+    for item in items:
+        if vendor_filter and vendor_filter not in _normalize_key(item["vendor"]):
+            continue
+        if pan_filter and pan_filter not in _normalize_key(item["pan"]):
+            continue
+        if section_filter and section_filter != _normalize_key(item["section"]):
+            continue
+        if threshold_filter:
+            item_threshold = _normalize_key(item["threshold_status"])
+            if threshold_filter == "passed":
+                if item_threshold not in {"passed", "single_passed", "aggregate_passed"}:
+                    continue
+            elif threshold_filter != item_threshold:
+                continue
+        if computation_filter and computation_filter != _normalize_key(item.get("computation_status") or item["final_status"]):
+            continue
+        if fy_filter and _normalize_financial_year_label(item["financial_year"]) != fy_filter:
+            continue
+        if nature_filter and nature_filter not in _normalize_key(item["nature_of_transaction"]):
+            if nature_filter not in _normalize_key(item["uploaded_nature_of_transaction"]) and nature_filter not in _normalize_key(item["derived_nature_from_keyword"]):
+                continue
+        if person_filter and person_filter not in _normalize_key(item["person_type"]):
+            continue
+        if residential_filter and residential_filter not in _normalize_key(item["residential_status"]):
+            continue
+        if bool_tds_applicable is not None and bool(item["tds_applicable"]) != bool_tds_applicable:
+            continue
+        if text_status:
+            item_status = _normalize_key(item["status"])
+            item_final = _normalize_key(item["final_status"])
+            item_review = _normalize_key(item["review_status"])
+            if text_status not in {item_status, item_final, item_review}:
+                continue
+        if deductee_filter and deductee_filter not in _normalize_key(item["deductee_name"]):
+            continue
+        if batch_filter and batch_filter not in _normalize_key(item.get("data_ingestion_batch")):
+            continue
+        if book_filter and book_filter not in _normalize_key(item.get("data_ingestion_book")):
+            continue
+        if amount_min_value is not None and _safe_float(item["amount"]) < amount_min_value:
+            continue
+        if amount_max_value is not None and _safe_float(item["amount"]) > amount_max_value:
+            continue
+        if exceptions_only:
+            exception_label = _normalize_key(item.get("exception_reason"))
+            if _normalize_key(item.get("final_status")) != "error" and not exception_label:
+                continue
+        if date_from_obj or date_to_obj:
+            item_date = _parse_flexible_date(item["transaction_date"])
+            if not item_date:
+                continue
+            if date_from_obj and item_date < date_from_obj:
+                continue
+            if date_to_obj and item_date > date_to_obj:
+                continue
+        if global_filter:
+            source_flat = ""
+            src = item.get("source_data") or {}
+            if isinstance(src, dict):
+                source_flat = " ".join(str(v) for v in src.values())
+            haystack = " ".join(
+                [
+                    str(item.get("transaction", "")),
+                    str(item.get("vendor", "")),
+                    str(item.get("deductee_name", "")),
+                    str(item.get("pan", "")),
+                    str(item.get("section", "")),
+                    str(item.get("nature_of_transaction", "")),
+                    str(item.get("uploaded_nature_of_transaction", "")),
+                    str(item.get("derived_nature_from_keyword", "")),
+                    str(item.get("remarks", "")),
+                    str(item.get("status", "")),
+                    str(item.get("data_ingestion_batch", "")),
+                    str(item.get("data_ingestion_book", "")),
+                    source_flat,
+                ]
+            ).lower()
+            if global_filter not in haystack:
+                continue
+        filtered.append(item)
+
+    source_columns_ordered = _collect_source_columns(filtered)
+
+    total = len(filtered)
+    reverse_sort = str(sort_dir or "desc").strip().lower() != "asc"
+    sort_key = str(sort_by or "transaction_date").strip().lower()
+    def sort_value(item: dict[str, Any], key: str) -> Any:
+        if key in item:
+            return item.get(key)
+        src = item.get("source_data") or {}
+        if isinstance(src, dict):
+            return src.get(key)
+        return None
+    numeric_sort_fields = {
+        "amount",
+        "threshold",
+        "threshold_considered",
+        "applied_rate",
+        "tds_amount",
+        "computed_amount",
+        "books_tds",
+        "variance",
+        "surcharge_rate",
+        "surcharge_amount",
+        "cess_rate",
+        "cess_amount",
+    }
+    date_sort_fields = {"transaction_date", "updated_at"}
+    if sort_key in numeric_sort_fields:
+        filtered.sort(key=lambda x: _safe_float(sort_value(x, sort_key)), reverse=reverse_sort)
+    elif sort_key in date_sort_fields:
+        filtered.sort(key=lambda x: _parse_flexible_date(sort_value(x, sort_key)) or datetime.min, reverse=reverse_sort)
+    else:
+        filtered.sort(key=lambda x: _normalize_key(sort_value(x, sort_key) or x.get("transaction")), reverse=reverse_sort)
+
+    safe_page = max(1, int(page or 1))
+    safe_page_size = min(500, max(1, int(page_size or 50)))
+    if paginate:
+        start = (safe_page - 1) * safe_page_size
+        end = start + safe_page_size
+        page_rows = filtered[start:end]
+    else:
+        page_rows = filtered
+        safe_page = 1
+
+    summary = _build_compute_summary(filtered, total_transactions=total)
+    meta = {
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "sort_by": sort_key,
+        "sort_dir": "desc" if reverse_sort else "asc",
+        "source_mode": source_mode,
+        "filter_options": {
+            "sections": sorted({str(x["section"]) for x in filtered if str(x["section"]).strip()})[:500],
+            "person_types": sorted({str(x["person_type"]) for x in filtered if str(x["person_type"]).strip()})[:500],
+            "residential_statuses": sorted({str(x["residential_status"]) for x in filtered if str(x["residential_status"]).strip()})[:500],
+            "statuses": sorted({str(x["status"]) for x in filtered if str(x["status"]).strip()})[:500],
+            "deductees": sorted({str(x["deductee_name"]) for x in filtered if str(x["deductee_name"]).strip()})[:500],
+            "natures": sorted({str(x.get("nature_of_transaction") or "") for x in filtered if str(x.get("nature_of_transaction") or "").strip()})[:500],
+            "ingestion_batches": sorted({str(x.get("data_ingestion_batch") or "") for x in filtered if str(x.get("data_ingestion_batch") or "").strip()})[:500],
+            "ingestion_books": sorted({str(x.get("data_ingestion_book") or "") for x in filtered if str(x.get("data_ingestion_book") or "").strip()})[:500],
+            "source_columns": source_columns_ordered[:300],
+        },
+    }
+    return page_rows, summary, meta
+
+
+@router.get("/compute/transactions")
+def list_computed_transactions(
+    company_id: int,
+    source_mode: ComputeSourceMode = "transaction",
+    vendor: str | None = None,
+    pan: str | None = None,
+    section: str | None = None,
+    threshold_status: str | None = None,
+    computation_status: str | None = None,
+    financial_year: str | None = None,
+    nature_of_transaction: str | None = None,
+    person_type: str | None = None,
+    residential_status: str | None = None,
+    tds_applicable: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    status: str | None = None,
+    deductee: str | None = None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
+    global_search: str | None = None,
+    ingestion_batch: str | None = None,
+    ingestion_book: str | None = None,
+    exceptions_only: bool = False,
+    page: int = 1,
+    page_size: int = 50,
+    sort_by: str = "updated_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
+    include_deleted: bool = False,
     db: Session = Depends(get_db),
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    rows = _list_records(db, cid, "transaction")
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        p = row.payload or {}
-        item = {
-            "transaction": row.record_key,
-            "vendor": str(p.get("vendor_key") or p.get("vendor_code") or ""),
-            "pan": str(p.get("vendor_pan") or ""),
-            "section": str(p.get("section") or "UNMAPPED"),
-            "threshold_status": str(p.get("threshold_status") or "not_passed"),
-            "applied_rate": _safe_float(p.get("applied_rate")),
-            "computed_amount": _safe_float(p.get("computed_amount")),
-            "calculated_tds": _safe_float(p.get("calculated_tds")),
-            "final_status": str(p.get("final_status") or "pending"),
-            "special_flags": p.get("special_flags") or [],
-            "errors": p.get("computation_audit", {}).get("validation_errors", []),
-            "audit": p.get("computation_audit") or {},
-        }
-        if vendor and _normalize_key(vendor) not in _normalize_key(item["vendor"]):
-            continue
-        if pan and _normalize_key(pan) not in _normalize_key(item["pan"]):
-            continue
-        if section and _normalize_key(section) != _normalize_key(item["section"]):
-            continue
-        if threshold_status and _normalize_key(threshold_status) != _normalize_key(item["threshold_status"]):
-            continue
-        if computation_status and _normalize_key(computation_status) != _normalize_key(item["final_status"]):
-            continue
-        out.append(item)
-
-    summary = {
-        "total_transactions": len(out),
-        "taxable_amount": round(sum(_safe_float(x["computed_amount"]) for x in out), 2),
-        "computed_tds": round(sum(_safe_float(x["calculated_tds"]) for x in out), 2),
-        "exceptions": sum(1 for x in out if x["final_status"] == "error"),
-        "skipped_records": sum(1 for x in out if x["final_status"] == "skipped"),
+    resolved_source_mode = _normalize_compute_source_mode(source_mode)
+    out, summary, meta = _collect_computed_transactions_extended(
+        db,
+        cid,
+        source_mode=resolved_source_mode,
+        vendor=vendor,
+        pan=pan,
+        section=section,
+        threshold_status=threshold_status,
+        computation_status=computation_status,
+        financial_year=financial_year,
+        nature_of_transaction=nature_of_transaction,
+        person_type=person_type,
+        residential_status=residential_status,
+        tds_applicable=tds_applicable,
+        date_from=date_from,
+        date_to=date_to,
+        status=status,
+        deductee=deductee,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        global_search=global_search,
+        ingestion_batch=ingestion_batch,
+        ingestion_book=ingestion_book,
+        exceptions_only=exceptions_only,
+        page=page,
+        page_size=page_size,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        include_deleted=include_deleted,
+        paginate=True,
+    )
+    return {
+        "count": len(out),
+        "total": meta["total"],
+        "page": meta["page"],
+        "page_size": meta["page_size"],
+        "source_mode": resolved_source_mode,
+        "rows": out,
+        "summary": summary,
+        "meta": meta,
     }
-    return {"count": len(out), "rows": out, "summary": summary}
+
+
+@router.get("/compute/transactions/export")
+def export_computed_transactions(
+    company_id: int,
+    format: Literal["xlsx", "csv", "pdf", "json"] = "xlsx",
+    source_mode: ComputeSourceMode = "transaction",
+    vendor: str | None = None,
+    pan: str | None = None,
+    section: str | None = None,
+    threshold_status: str | None = None,
+    computation_status: str | None = None,
+    financial_year: str | None = None,
+    nature_of_transaction: str | None = None,
+    person_type: str | None = None,
+    residential_status: str | None = None,
+    tds_applicable: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    status: str | None = None,
+    deductee: str | None = None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
+    global_search: str | None = None,
+    ingestion_batch: str | None = None,
+    ingestion_book: str | None = None,
+    exceptions_only: bool = False,
+    sort_by: str = "updated_at",
+    sort_dir: Literal["asc", "desc"] = "desc",
+    include_deleted: bool = False,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    cid = _company_scope(company_id)
+    resolved_source_mode = _normalize_compute_source_mode(source_mode)
+    rows, summary, meta = _collect_computed_transactions_extended(
+        db,
+        cid,
+        source_mode=resolved_source_mode,
+        vendor=vendor,
+        pan=pan,
+        section=section,
+        threshold_status=threshold_status,
+        computation_status=computation_status,
+        financial_year=financial_year,
+        nature_of_transaction=nature_of_transaction,
+        person_type=person_type,
+        residential_status=residential_status,
+        tds_applicable=tds_applicable,
+        date_from=date_from,
+        date_to=date_to,
+        status=status,
+        deductee=deductee,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        global_search=global_search,
+        ingestion_batch=ingestion_batch,
+        ingestion_book=ingestion_book,
+        exceptions_only=exceptions_only,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        include_deleted=include_deleted,
+        paginate=False,
+    )
+    if format == "json":
+        payload = {
+            "generated_at": datetime.utcnow().isoformat(),
+            "summary": summary,
+            "meta": meta,
+            "rows": rows,
+        }
+        stream = BytesIO(json.dumps(payload, ensure_ascii=False, default=_json_safe).encode("utf-8"))
+        stream.seek(0)
+        return StreamingResponse(stream, media_type="application/json", headers={"Content-Disposition": "attachment; filename=computed_transactions.json"})
+    source_headers: list[str] = []
+    filter_options = (meta or {}).get("filter_options") or {}
+    if isinstance(filter_options.get("source_columns"), list):
+        source_headers = [str(x).strip() for x in filter_options.get("source_columns") if str(x).strip()]
+    if not source_headers:
+        seen_cols: set[str] = set()
+        for row in rows:
+            cols = row.get("source_columns") or []
+            if not isinstance(cols, list):
+                continue
+            for col in cols:
+                key = str(col or "").strip()
+                if not key or key in seen_cols:
+                    continue
+                seen_cols.add(key)
+                source_headers.append(key)
+
+    computation_headers: list[tuple[str, str]] = [
+        ("transaction_id", "transaction_id"),
+        ("accounting_date", "accounting_date"),
+        ("vch_typ", "vch_typ"),
+        ("vch_no", "voucher_no"),
+        ("party_name", "party_name"),
+        ("party_pan", "party_pan"),
+        ("matched_keyword", "keyword_matched"),
+        ("derived_nature_of_transaction", "nature_of_transaction"),
+        ("uploaded_nature_of_transaction", "uploaded_nature_of_transaction"),
+        ("applicable_section", "section"),
+        ("applicable_rate", "applied_rate"),
+        ("person_type", "person_type"),
+        ("residential_status", "residential_status"),
+        ("single_threshold_limit", "single_transaction_threshold"),
+        ("aggregate_threshold_limit", "aggregate_threshold"),
+        ("single_threshold_status", "single_threshold_status"),
+        ("aggregate_threshold_status", "aggregate_threshold_status"),
+        ("threshold_status", "threshold_status"),
+        ("tds_applicable", "tds_applicable"),
+        ("taxable_amount", "computed_amount"),
+        ("aggregate_transaction_value", "aggregate_transaction_value"),
+        ("tds_deducted_date", "tds_deducted_date"),
+        ("tds_amount", "tds_amount"),
+        ("computation_status", "computation_status"),
+        ("exception_reason", "exception_reason"),
+        ("remarks", "remarks"),
+        ("status", "status"),
+        ("review_status", "review_status"),
+        ("final_status", "final_status"),
+        ("financial_year", "financial_year"),
+        ("transaction_date", "transaction_date"),
+        ("deductee_name", "deductee_name"),
+        ("pan", "pan"),
+        ("vendor", "vendor"),
+        ("books_tds", "books_tds"),
+        ("variance", "variance"),
+        ("data_ingestion_batch", "data_ingestion_batch"),
+        ("data_ingestion_book", "data_ingestion_book"),
+    ]
+    computation_keys = {key for _, key in computation_headers}
+    source_headers = [key for key in source_headers if key not in computation_keys]
+    headers = [*source_headers, *[label for label, _ in computation_headers]]
+
+    def export_value(row: dict[str, Any], key: str) -> Any:
+        if key in row:
+            return row.get(key)
+        src = row.get("source_data") or {}
+        if isinstance(src, dict):
+            return src.get(key, "")
+        return ""
+    if format == "csv":
+        stream = StringIO()
+        csv = csv_writer(stream)
+        csv.writerow(headers)
+        for row in rows:
+            csv.writerow([export_value(row, key) for key in source_headers] + [export_value(row, key) for _, key in computation_headers])
+        payload = BytesIO(stream.getvalue().encode("utf-8"))
+        payload.seek(0)
+        return StreamingResponse(payload, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=computed_transactions.csv"})
+    if format == "pdf":
+        lines = [
+            "TDS Computation Export",
+            f"Rows: {len(rows)}",
+            f"Taxable Amount: {summary.get('taxable_amount', 0)}",
+            f"Books TDS: {summary.get('books_tds', 0)}",
+            f"Computed TDS: {summary.get('computed_tds', 0)}",
+            f"Variance Total: {summary.get('variance_total', 0)}",
+            "",
+            "Columns: transaction | deductee | pan | section | uploaded_nature | derived_nature | rate | taxable | tds_deducted_date | tds_amount | status",
+            "",
+        ]
+        for row in rows[:2000]:
+            lines.append(
+                f"{row.get('transaction','')} | {row.get('deductee_name','')} | {row.get('pan','')} | {row.get('section','')} | {row.get('uploaded_nature_of_transaction','')} | {row.get('derived_nature_from_keyword','')} | {row.get('applied_rate',0)} | {row.get('computed_amount',0)} | {row.get('tds_deducted_date','')} | {row.get('tds_amount',0)} | {row.get('status','')}"
+            )
+        content = _build_simple_pdf(lines)
+        return StreamingResponse(BytesIO(content), media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=computed_transactions.pdf"})
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Computed Transactions"
+    ws.append(headers)
+    for row in rows:
+        ws.append([export_value(row, key) for key in source_headers] + [export_value(row, key) for _, key in computation_headers])
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=computed_transactions.xlsx"},
+    )
+
+
+@router.get("/compute/transactions/{transaction_key}")
+def get_computed_transaction(
+    company_id: int,
+    transaction_key: str,
+    source_mode: ComputeSourceMode = "transaction",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    resolved_source_mode = _normalize_compute_source_mode(source_mode)
+    tx = _find_record(db, cid, _compute_source_record_type(resolved_source_mode), transaction_key)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Computed record not found")
+    applicability_rules_by_key = _build_applicability_rule_payload_lookup(db, cid)
+    return {
+        "detail": "Computed transaction fetched",
+        "source_mode": resolved_source_mode,
+        "row": _serialize_computed_transaction_row(tx, applicability_rules_by_key=applicability_rules_by_key),
+        "payload": tx.payload or {},
+    }
+
+
+@router.get("/compute/transactions/{transaction_key}/audit")
+def get_computed_transaction_audit(
+    company_id: int,
+    transaction_key: str,
+    source_mode: ComputeSourceMode = "transaction",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    resolved_source_mode = _normalize_compute_source_mode(source_mode)
+    tx = _find_record(db, cid, _compute_source_record_type(resolved_source_mode), transaction_key)
+    if not tx:
+        raise HTTPException(status_code=404, detail="Computed record not found")
+    applicability_rules_by_key = _build_applicability_rule_payload_lookup(db, cid)
+    events = (
+        db.query(TdsAuditEvent)
+        .filter(
+            TdsAuditEvent.company_id == cid,
+            TdsAuditEvent.entity_key == transaction_key,
+            TdsAuditEvent.entity_type == _compute_source_record_type(resolved_source_mode),
+        )
+        .order_by(TdsAuditEvent.created_at.desc(), TdsAuditEvent.id.desc())
+        .limit(500)
+        .all()
+    )
+    payload = tx.payload or {}
+    return {
+        "detail": "Audit trail fetched",
+        "source_mode": resolved_source_mode,
+        "transaction": transaction_key,
+        "row": _serialize_computed_transaction_row(tx, applicability_rules_by_key=applicability_rules_by_key),
+        "payload_audit": {
+            "computation_audit": payload.get("computation_audit") or {},
+            "mapping_audit": payload.get("mapping_audit") or [],
+            "approval_audit": payload.get("approval_audit") or [],
+            "challan_audit": payload.get("challan_audit") or [],
+        },
+        "events": [
+            {
+                "id": event.id,
+                "event_type": event.event_type,
+                "module": event.module,
+                "actor": event.actor,
+                "entity_type": event.entity_type,
+                "entity_key": event.entity_key,
+                "status": event.status,
+                "details": event.details or {},
+                "before_values": event.before_values or {},
+                "after_values": event.after_values or {},
+                "created_at": event.created_at.isoformat() if event.created_at else None,
+            }
+            for event in events
+        ],
+    }
+
+
+@router.post("/compute/transactions/action")
+def apply_computed_transaction_action(
+    company_id: int,
+    req: ComputeTransactionActionRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    source_mode = _normalize_compute_source_mode(req.source_mode)
+    source_record_type = _compute_source_record_type(source_mode)
+    action = str(req.action or "").strip().lower()
+    _require_computation_action_access(user, action)
+    keys = [x.strip() for x in req.transaction_keys if str(x).strip()]
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        raise HTTPException(status_code=400, detail="At least one record key is required")
+    actor = _user_actor(user)
+    remarks = str(req.remarks or "").strip()
+
+    if action == "recompute":
+        # Recompute with full dataset context so aggregate-threshold state
+        # (PAN + nature/section + FY) remains correct even when user selects
+        # one/few transactions from the grid.
+        result = _compute_transactions(db, cid, req.tolerance, req.round_off, None, source_mode=source_mode)
+        _log_audit_event(
+            db,
+            cid,
+            event_type="computation_recompute",
+            actor=actor,
+            module="computation",
+            entity_type=source_record_type,
+            entity_key=keys[0] if len(keys) == 1 else f"bulk:{len(keys)}",
+            status="completed",
+            details={"transaction_keys": keys, "tolerance": req.tolerance, "round_off": req.round_off, "source_mode": source_mode},
+        )
+        db.commit()
+        return {
+            "detail": "Selected transactions recomputed (with full aggregate context)",
+            "source_mode": source_mode,
+            "action": action,
+            "updated": len(keys),
+            "result": result,
+        }
+
+    updated = 0
+    missing: list[str] = []
+    skipped: list[str] = []
+    now_iso = datetime.utcnow().isoformat()
+    for key in keys:
+        tx = _find_record(db, cid, source_record_type, key)
+        if not tx:
+            missing.append(key)
+            continue
+        if tx.locked and action not in {"approve", "reject", "restore"}:
+            skipped.append(key)
+            continue
+        payload = dict(tx.payload or {})
+        before_values = {
+            "amount": payload.get("amount"),
+            "section": payload.get("section"),
+            "applied_rate": payload.get("applied_rate"),
+            "computed_amount": payload.get("computed_amount"),
+            "tds_amount": payload.get("tds_amount"),
+            "final_status": payload.get("final_status"),
+            "review_status": payload.get("review_status"),
+            "status": tx.status,
+        }
+
+        if action in {"override", "edit"}:
+            override = dict(req.override or {})
+            section_override = str(override.get("section") or "").strip().upper()
+            if section_override:
+                payload["manual_section"] = section_override
+                payload["section"] = section_override
+            if "deductee_name" in override and str(override.get("deductee_name") or "").strip():
+                payload["deductee_name"] = str(override.get("deductee_name")).strip()
+            if "uploaded_nature_of_transaction" in override:
+                payload["nature_of_transaction_uploaded"] = str(override.get("uploaded_nature_of_transaction") or "").strip()
+            if "nature_of_transaction" in override:
+                payload["nature_of_transaction"] = str(override.get("nature_of_transaction") or "").strip()
+
+            rate = _safe_float(override.get("applied_rate"), _safe_float(payload.get("applied_rate"), -1))
+            if rate >= 0 and ("applied_rate" in override or "manual_override_rate" in override):
+                payload["manual_override_rate"] = rate
+                payload["applied_rate"] = round(rate, 4)
+                payload["manual_override"] = True
+
+            taxable = _safe_float(
+                override.get("taxable_amount"),
+                _safe_float(override.get("computed_amount"), _safe_float(payload.get("computed_amount"), _safe_float(payload.get("taxable_amount")))),
+            )
+            if "taxable_amount" in override or "computed_amount" in override:
+                taxable = max(0.0, taxable)
+                sync_taxable_to_amount_fields(payload, taxable)
+                payload["computed_amount"] = round(taxable, 2)
+                payload["taxable_amount"] = round(taxable, 2)
+            else:
+                taxable = _safe_float(payload.get("computed_amount"), _safe_float(payload.get("taxable_amount")))
+
+            surcharge_rate = _safe_float(override.get("surcharge_rate"), _safe_float(payload.get("surcharge_rate")))
+            cess_rate = _safe_float(override.get("cess_rate"), _safe_float(payload.get("cess_rate")))
+            payload["surcharge_rate"] = round(max(0.0, surcharge_rate), 4)
+            payload["cess_rate"] = round(max(0.0, cess_rate), 4)
+
+            base_tds = round(max(0.0, taxable) * max(0.0, _safe_float(payload.get("applied_rate"))) / 100.0, 2)
+            surcharge_amount = round(base_tds * payload["surcharge_rate"] / 100.0, 2)
+            cess_amount = round((base_tds + surcharge_amount) * payload["cess_rate"] / 100.0, 2)
+            calculated = round(base_tds + surcharge_amount + cess_amount, 2)
+            if "tds_amount" in override:
+                calculated = max(0.0, _safe_float(override.get("tds_amount")))
+            manual_tds_applicable = override.get("tds_applicable")
+            tds_applicable_value = _as_bool(manual_tds_applicable, calculated > 0 and taxable > 0 and _safe_float(payload.get("applied_rate")) > 0)
+
+            payload["base_tds_amount"] = base_tds
+            payload["surcharge_amount"] = surcharge_amount
+            payload["cess_amount"] = cess_amount
+            payload["tds_amount"] = calculated
+            payload["calculated_tds"] = calculated
+            payload["tds_applicable"] = tds_applicable_value
+            payload["final_status"] = "computed" if tds_applicable_value and calculated > 0 else "skipped"
+            payload["computation_status"] = payload["final_status"]
+            payload["review_status"] = "pending_review"
+            payload["computed_reason"] = "manual_override"
+            payload["exception_reason"] = "" if payload["final_status"] == "computed" else str(payload.get("exception_reason") or "Threshold not exceeded")
+            payload["remarks"] = remarks or str(override.get("remarks") or payload.get("remarks") or "")
+            payload["last_computed_at"] = now_iso
+            run_count = int(_safe_float(payload.get("computation_run_count"), 0)) + 1
+            payload["computation_run_count"] = run_count
+            payload["is_recomputed"] = run_count > 1
+
+            audit = dict(payload.get("computation_audit") or {})
+            history = list(audit.get("manual_overrides") or [])
+            history.append(
+                {
+                    "at": now_iso,
+                    "actor": actor,
+                    "remarks": remarks,
+                    "override": override,
+                }
+            )
+            audit["manual_overrides"] = history
+            audit["computed_at"] = now_iso
+            payload["computation_audit"] = audit
+
+        elif action == "approve":
+            payload["review_status"] = "approved"
+            payload["reviewed_by"] = actor
+            payload["reviewed_at"] = now_iso
+            payload["review_remarks"] = remarks
+            tx.approved = True
+
+        elif action == "reject":
+            payload["review_status"] = "rejected"
+            payload["reviewed_by"] = actor
+            payload["reviewed_at"] = now_iso
+            payload["review_remarks"] = remarks
+            tx.approved = False
+
+        elif action == "delete":
+            tx.status = "deleted"
+            payload["review_status"] = "deleted"
+            payload["deleted_by"] = actor
+            payload["deleted_at"] = now_iso
+            payload["review_remarks"] = remarks
+
+        elif action == "restore":
+            tx.status = "active"
+            payload["review_status"] = "pending_review"
+            payload["restored_by"] = actor
+            payload["restored_at"] = now_iso
+            payload["review_remarks"] = remarks
+
+        tx.payload = payload
+        _log_audit_event(
+            db,
+            cid,
+            event_type=f"computation_{action}",
+            actor=actor,
+            module="computation",
+            entity_type=source_record_type,
+            entity_key=tx.record_key,
+            status="completed",
+            details={"action": action, "remarks": remarks, "source_mode": source_mode},
+            before_values=before_values,
+            after_values={
+                "amount": payload.get("amount"),
+                "section": payload.get("section"),
+                "applied_rate": payload.get("applied_rate"),
+                "computed_amount": payload.get("computed_amount"),
+                "tds_amount": payload.get("tds_amount"),
+                "final_status": payload.get("final_status"),
+                "review_status": payload.get("review_status"),
+                "status": tx.status,
+            },
+        )
+        updated += 1
+
+    db.commit()
+    return {
+        "detail": "Computation action applied",
+        "source_mode": source_mode,
+        "action": action,
+        "updated": updated,
+        "missing_transactions": missing,
+        "skipped_transactions": skipped,
+    }
 
 
 @router.get("/reconciliation/summary")
@@ -3788,6 +13366,12 @@ def reconciliation_summary(
     transactions = _list_records(db, cid, "transaction")
     challans = _list_records(db, cid, "challan")
     challan_utilization_map, _ = _challan_utilization(db, cid)
+    existing_reconciliation = _find_records_by_keys(
+        db,
+        cid,
+        "reconciliation_result",
+        [str(row.record_key or "").strip() for row in transactions],
+    )
 
     rows: list[dict[str, Any]] = []
     for row in transactions:
@@ -3822,6 +13406,14 @@ def reconciliation_summary(
         tx_section = str(p.get("section") or "UNMAPPED")
         tx_challan = str(p.get("challan_no") or "UNASSIGNED")
         variance_flag = status != "matched"
+        existing_payload = {}
+        existing = existing_reconciliation.get(str(row.record_key or "").strip())
+        if existing and isinstance(existing.payload, dict):
+            existing_payload = existing.payload
+        existing_comments = [entry for entry in list(existing_payload.get("comments") or []) if isinstance(entry, dict)][-100:]
+        existing_audit = [entry for entry in list(existing_payload.get("audit_trail") or []) if isinstance(entry, dict)][-200:]
+        workflow_status = str(existing_payload.get("workflow_status") or ("Closed" if status == "matched" else "Pending Review"))
+        assignee = str(existing_payload.get("assignee") or "")
         item = {
             "transaction": row.record_key,
             "vendor": tx_vendor,
@@ -3838,6 +13430,12 @@ def reconciliation_summary(
             "variance_type": variance_label,
             "variance_amount": round(max_variance, 2),
             "flagged": variance_flag,
+            "workflow_status": workflow_status,
+            "assignee": assignee,
+            "comments": existing_comments,
+            "audit_trail": existing_audit,
+            "last_action_at": existing_payload.get("last_action_at"),
+            "last_action_by": str(existing_payload.get("last_action_by") or ""),
         }
         if pan and _normalize_key(pan) not in _normalize_key(item["pan"]):
             continue
@@ -3927,9 +13525,26 @@ def reconciliation_summary(
     unmatched = sum(1 for x in rows if x["status"] == "unmatched")
     variance_total = round(sum(abs(_safe_float(x["variance_amount"])) for x in rows), 2)
     challan_utilization_status = "healthy" if all(x["utilization_status"] == "matched" for x in challan_rows) else "attention"
+    latest_batch = (
+        db.query(TdsProcessingBatch)
+        .filter(TdsProcessingBatch.company_id == cid)
+        .order_by(TdsProcessingBatch.created_at.desc(), TdsProcessingBatch.id.desc())
+        .first()
+    )
+    generated_at = datetime.utcnow().isoformat()
+    processing_state = {
+        "status": str(latest_batch.status or "idle") if latest_batch else "idle",
+        "batch_id": str(latest_batch.batch_id or "") if latest_batch else "",
+        "processed_records": int(latest_batch.processed_records or 0) if latest_batch else 0,
+        "failed_records": int(latest_batch.failed_records or 0) if latest_batch else 0,
+        "total_records": int(latest_batch.total_records or 0) if latest_batch else 0,
+        "updated_at": latest_batch.updated_at.isoformat() if latest_batch and latest_batch.updated_at else None,
+        "created_at": latest_batch.created_at.isoformat() if latest_batch and latest_batch.created_at else None,
+    }
 
     db.commit()
     return {
+        "generated_at": generated_at,
         "count": len(rows),
         "flagged": flagged,
         "rows": rows,
@@ -3969,7 +13584,474 @@ def reconciliation_summary(
             "reconciliation_status": reconciliation_status or "",
             "variance_type": variance_type or "",
         },
+        "processing_state": processing_state,
     }
+
+
+@router.post("/reconciliation/workflow/action")
+def reconciliation_workflow_action(
+    company_id: int,
+    req: ReconciliationWorkflowActionRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = str(req.actor or _user_actor(user) or "system").strip() or "system"
+    record = _find_record(db, cid, "reconciliation_result", req.transaction_key)
+    if not record:
+        raise HTTPException(status_code=404, detail="Reconciliation row not found. Refresh reconciliation first.")
+
+    payload = dict(record.payload or {})
+    before_status = str(payload.get("workflow_status") or ("Closed" if _normalize_key(payload.get("status")) == "matched" else "Pending Review"))
+    before_assignee = str(payload.get("assignee") or "")
+    now_iso = datetime.utcnow().isoformat()
+
+    allowed_statuses = {"Pending Review", "In Progress", "Resolved", "Approved", "Closed"}
+    action = req.action
+    next_status = before_status
+    next_assignee = before_assignee
+    comment_text = str(req.comment or "").strip()
+
+    if req.assignee is not None:
+        next_assignee = str(req.assignee or "").strip()
+
+    if action == "mark_reviewed":
+        next_status = "In Progress" if before_status == "Pending Review" else before_status
+    elif action == "resolve_variance":
+        next_status = "Resolved"
+    elif action == "approve":
+        next_status = "Approved"
+    elif action == "close":
+        next_status = "Closed"
+    elif action == "status_update":
+        candidate = str(req.workflow_status or "").strip()
+        if not candidate:
+            raise HTTPException(status_code=400, detail="workflow_status is required for status_update action")
+        if candidate not in allowed_statuses:
+            raise HTTPException(status_code=400, detail="workflow_status is invalid")
+        next_status = candidate
+    elif action == "assign":
+        next_assignee = str(req.assignee or "").strip()
+    elif action == "comment":
+        if not comment_text:
+            raise HTTPException(status_code=400, detail="comment is required for comment action")
+
+    comments = [entry for entry in list(payload.get("comments") or []) if isinstance(entry, dict)][-100:]
+    if comment_text:
+        comments.append(
+            {
+                "id": f"RC-COM-{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}",
+                "timestamp": now_iso,
+                "author": actor,
+                "text": comment_text,
+            }
+        )
+
+    audit_trail = [entry for entry in list(payload.get("audit_trail") or []) if isinstance(entry, dict)][-200:]
+    audit_trail.append(
+        {
+            "id": f"RC-AUD-{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}",
+            "timestamp": now_iso,
+            "actor": actor,
+            "action": action,
+            "from_status": before_status,
+            "to_status": next_status,
+            "assignee": next_assignee,
+            "comment": comment_text,
+        }
+    )
+
+    payload = {
+        **payload,
+        "workflow_status": next_status,
+        "assignee": next_assignee,
+        "comments": comments,
+        "audit_trail": audit_trail,
+        "last_action_at": now_iso,
+        "last_action_by": actor,
+    }
+    record.payload = payload
+    record.updated_at = datetime.utcnow()
+
+    _log_audit_event(
+        db,
+        cid,
+        event_type=f"reconciliation_{action}",
+        actor=actor,
+        module="reconciliation",
+        entity_type="reconciliation_result",
+        entity_key=req.transaction_key,
+        status="completed",
+        details={
+            "transaction_key": req.transaction_key,
+            "action": action,
+            "workflow_status": next_status,
+            "assignee": next_assignee,
+            "comment": comment_text,
+        },
+        before_values={
+            "workflow_status": before_status,
+            "assignee": before_assignee,
+        },
+        after_values={
+            "workflow_status": next_status,
+            "assignee": next_assignee,
+            "last_action_at": now_iso,
+            "last_action_by": actor,
+        },
+    )
+    db.commit()
+    return {
+        "detail": "Workflow action saved",
+        "transaction_key": req.transaction_key,
+        "workflow_status": next_status,
+        "assignee": next_assignee,
+        "last_action_at": now_iso,
+        "last_action_by": actor,
+        "comments": comments,
+        "audit_trail": audit_trail,
+    }
+
+
+def _reconciliation_pan_left_vs_traces(
+    db: Session,
+    company_id: int,
+    *,
+    financial_year: str | None = None,
+    assessment_year: str | None = None,
+    quarter: str | None = None,
+    return_type: str | None = None,
+    pan: str | None = None,
+    left_source: Literal["tds_working", "tds_accounted_deducted"] = "tds_working",
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    fy_filter = _normalize_financial_year_label(financial_year or "")
+    ay_filter = _normalize_financial_year_label(assessment_year or "")
+    quarter_filter = _normalize_quarter(quarter or "")
+    return_type_filter = str(return_type or "").strip().upper()
+    pan_filter = _normalize_key(pan or "")
+
+    traces_files = (
+        db.query(ComplianceTracesFile)
+        .filter(ComplianceTracesFile.client_id == cid)
+        .order_by(ComplianceTracesFile.created_at.desc(), ComplianceTracesFile.id.desc())
+        .all()
+    )
+
+    fy_options: set[str] = set()
+    ay_options: set[str] = set()
+    quarter_options: set[str] = set()
+    return_type_options: set[str] = set()
+
+    selected_trace_file_ids: set[int] = set()
+    for row in traces_files:
+        row_fy = _normalize_financial_year_label(row.financial_year)
+        row_ay = _normalize_financial_year_label(row.assessment_year)
+        row_quarter = _normalize_quarter(row.quarter)
+        row_return_type = str(row.return_type or "").strip().upper()
+        if row_fy:
+            fy_options.add(row_fy)
+        if row_ay:
+            ay_options.add(row_ay)
+        if row_quarter:
+            quarter_options.add(row_quarter)
+        if row_return_type:
+            return_type_options.add(row_return_type)
+        if fy_filter and row_fy != fy_filter:
+            continue
+        if ay_filter and row_ay != ay_filter:
+            continue
+        if quarter_filter and row_quarter != quarter_filter:
+            continue
+        if return_type_filter and row_return_type != return_type_filter:
+            continue
+        selected_trace_file_ids.add(row.id)
+
+    traces_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+    if selected_trace_file_ids:
+        traces_rows = (
+            db.query(ComplianceTracesDeductee)
+            .filter(
+                ComplianceTracesDeductee.client_id == cid,
+                ComplianceTracesDeductee.traces_file_id.in_(list(selected_trace_file_ids)),
+            )
+            .all()
+        )
+        for row in traces_rows:
+            row_pan = _normalize_pan(row.pan) or "UNKNOWN"
+            if pan_filter and pan_filter not in _normalize_key(row_pan):
+                continue
+            row_amount = round(_safe_float(row.deduction_amount), 2)
+            row_tds = round(_safe_float(row.traces_tds, row_amount), 2)
+            bucket = traces_by_pan[row_pan]
+            bucket["pan"] = row_pan
+            if not bucket["deductee_name"]:
+                bucket["deductee_name"] = str(row.deductee_name or "").strip()
+            bucket["total_amount"] += row_amount
+            bucket["total_tds"] += row_tds
+            bucket["rows"] += 1
+
+    left_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+
+    if left_source == "tds_accounted_deducted":
+        accounted_snapshot = _build_tds_accounted_snapshot(db, cid, fast_mode=False)
+        for fy_value in accounted_snapshot.get("financial_years") or []:
+            normalized_fy = _normalize_financial_year_label(fy_value)
+            if not normalized_fy:
+                continue
+            fy_options.add(normalized_fy)
+            derived_ay = _assessment_year_from_financial_year(normalized_fy)
+            if derived_ay:
+                ay_options.add(derived_ay)
+
+        accounted_rows = list(accounted_snapshot.get("deducted_rows") or [])
+        for row in accounted_rows:
+            row_fy = _normalize_financial_year_label(
+                row.get("financial_year")
+                or _fy_from_date(row.get("accounting_date"))
+                or ""
+            )
+            row_ay = _assessment_year_from_financial_year(row_fy)
+            row_quarter = _normalize_quarter(_accounting_quarter(row.get("accounting_date"), row.get("month_bucket")))
+            if row_fy:
+                fy_options.add(row_fy)
+                derived_ay = _assessment_year_from_financial_year(row_fy)
+                if derived_ay:
+                    ay_options.add(derived_ay)
+            if row_quarter:
+                quarter_options.add(row_quarter)
+            if fy_filter and row_fy != fy_filter:
+                continue
+            if ay_filter and row_ay != ay_filter:
+                continue
+            if quarter_filter and row_quarter != quarter_filter:
+                continue
+            row_pan = _normalize_pan(row.get("party_pan") or row.get("pan")) or "UNKNOWN"
+            if pan_filter and pan_filter not in _normalize_key(row_pan):
+                continue
+            row_amount = round(
+                _safe_float(
+                    row.get("invoice_value"),
+                    _safe_float(
+                        row.get("taxable_value"),
+                        _safe_float(row.get("amount")),
+                    ),
+                ),
+                2,
+            )
+            row_tds = round(
+                _safe_float(
+                    row.get("tds_deducted"),
+                    _safe_float(row.get("tds_payable_amount")),
+                ),
+                2,
+            )
+            row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
+            bucket = left_by_pan[row_pan]
+            bucket["pan"] = row_pan
+            if not bucket["deductee_name"]:
+                bucket["deductee_name"] = row_name
+            bucket["total_amount"] += row_amount
+            bucket["total_tds"] += row_tds
+            bucket["rows"] += 1
+    else:
+        books_rows = (
+            db.query(TdsRecord)
+            .filter(
+                TdsRecord.company_id == cid,
+                TdsRecord.record_type == "tds_working",
+                TdsRecord.status != "deleted",
+            )
+            .all()
+        )
+        for row in books_rows:
+            payload = row.payload or {}
+            row_fy = _normalize_financial_year_label(
+                payload.get("financial_year")
+                or _fy_from_date(payload.get("accounting_date"))
+                or _fy_from_date(payload.get("invoice_date"))
+                or ""
+            )
+            row_ay = _assessment_year_from_financial_year(row_fy)
+            row_quarter = _normalize_quarter(payload.get("quarter"))
+            if row_fy:
+                fy_options.add(row_fy)
+                derived_ay = _assessment_year_from_financial_year(row_fy)
+                if derived_ay:
+                    ay_options.add(derived_ay)
+            if row_quarter:
+                quarter_options.add(row_quarter)
+            if fy_filter and row_fy != fy_filter:
+                continue
+            if ay_filter and row_ay != ay_filter:
+                continue
+            if quarter_filter and row_quarter != quarter_filter:
+                continue
+            row_pan = _normalize_pan(
+                payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan") or payload.get("vendor_code")
+            ) or "UNKNOWN"
+            if pan_filter and pan_filter not in _normalize_key(row_pan):
+                continue
+            row_amount = round(
+                _safe_float(
+                    payload.get("amount"),
+                    _safe_float(
+                        payload.get("taxable_value"),
+                        _safe_float(payload.get("total_invoice_amount"), _safe_float(row.amount)),
+                    ),
+                ),
+                2,
+            )
+            row_tds = round(
+                _safe_float(
+                    payload.get("books_tds"),
+                    _safe_float(payload.get("tds_payable_amount"), _safe_float(payload.get("tds_amount"))),
+                ),
+                2,
+            )
+            row_name = str(
+                payload.get("party_name")
+                or payload.get("vendor_name")
+                or payload.get("deductee_name")
+                or payload.get("vendor_code")
+                or ""
+            ).strip()
+            bucket = left_by_pan[row_pan]
+            bucket["pan"] = row_pan
+            if not bucket["deductee_name"]:
+                bucket["deductee_name"] = row_name
+            bucket["total_amount"] += row_amount
+            bucket["total_tds"] += row_tds
+            bucket["rows"] += 1
+
+    pans = sorted(set(left_by_pan.keys()) | set(traces_by_pan.keys()))
+    rows: list[dict[str, Any]] = []
+    for row_pan in pans:
+        left_bucket = left_by_pan.get(row_pan) or {"total_amount": 0.0, "total_tds": 0.0, "rows": 0, "deductee_name": ""}
+        traces_bucket = traces_by_pan.get(row_pan) or {"total_amount": 0.0, "total_tds": 0.0, "rows": 0, "deductee_name": ""}
+        left_total_amount = round(_safe_float(left_bucket.get("total_amount")), 2)
+        left_total_tds = round(_safe_float(left_bucket.get("total_tds")), 2)
+        traces_total_amount = round(_safe_float(traces_bucket.get("total_amount")), 2)
+        traces_total_tds = round(_safe_float(traces_bucket.get("total_tds")), 2)
+        diff_total_amount = round(left_total_amount - traces_total_amount, 2)
+        diff_total_tds = round(left_total_tds - traces_total_tds, 2)
+        status = "matched"
+        if abs(diff_total_amount) > 1 or abs(diff_total_tds) > 1:
+            status = "partially_matched"
+        if abs(diff_total_amount) > 50 or abs(diff_total_tds) > 50:
+            status = "unmatched"
+        row_item = {
+            "pan": row_pan,
+            "deductee_name": str(left_bucket.get("deductee_name") or traces_bucket.get("deductee_name") or "UNKNOWN").strip() or "UNKNOWN",
+            "books_total_amount": left_total_amount,
+            "books_total_tds": left_total_tds,
+            "traces_total_amount": traces_total_amount,
+            "traces_total_tds": traces_total_tds,
+            "difference_total_amount": diff_total_amount,
+            "difference_total_tds": diff_total_tds,
+            "status": status,
+            "books_rows": int(left_bucket.get("rows") or 0),
+            "traces_rows": int(traces_bucket.get("rows") or 0),
+        }
+        if left_source == "tds_accounted_deducted":
+            row_item["accounted_total_amount"] = left_total_amount
+            row_item["accounted_total_tds"] = left_total_tds
+            row_item["accounted_rows"] = int(left_bucket.get("rows") or 0)
+        rows.append(row_item)
+
+    rows = sorted(
+        rows,
+        key=lambda item: (-abs(_safe_float(item.get("difference_total_tds"))), -abs(_safe_float(item.get("difference_total_amount"))), item.get("pan", "")),
+    )
+
+    summary: dict[str, Any] = {
+        "total_pans": len(rows),
+        "books_total_amount": round(sum(_safe_float(item["books_total_amount"]) for item in rows), 2),
+        "books_total_tds": round(sum(_safe_float(item["books_total_tds"]) for item in rows), 2),
+        "traces_total_amount": round(sum(_safe_float(item["traces_total_amount"]) for item in rows), 2),
+        "traces_total_tds": round(sum(_safe_float(item["traces_total_tds"]) for item in rows), 2),
+        "difference_total_amount": round(sum(_safe_float(item["difference_total_amount"]) for item in rows), 2),
+        "difference_total_tds": round(sum(_safe_float(item["difference_total_tds"]) for item in rows), 2),
+        "matched_pans": sum(1 for item in rows if item["status"] == "matched"),
+        "unmatched_pans": sum(1 for item in rows if item["status"] == "unmatched"),
+    }
+    if left_source == "tds_accounted_deducted":
+        summary["accounted_total_amount"] = round(sum(_safe_float(item.get("accounted_total_amount")) for item in rows), 2)
+        summary["accounted_total_tds"] = round(sum(_safe_float(item.get("accounted_total_tds")) for item in rows), 2)
+
+    return {
+        "count": len(rows),
+        "rows": rows,
+        "summary": summary,
+        "source": {
+            "left": left_source,
+            "right": "traces_conso",
+            "difference_formula": "left - right",
+        },
+        "options": {
+            "financial_year": sorted(fy_options),
+            "assessment_year": sorted(ay_options),
+            "quarter": sorted(quarter_options),
+            "return_type": sorted(return_type_options),
+        },
+        "filters_applied": {
+            "financial_year": fy_filter or "",
+            "assessment_year": ay_filter or "",
+            "quarter": quarter_filter or "",
+            "return_type": return_type_filter or "",
+            "pan": str(pan or "").strip().upper(),
+        },
+    }
+
+
+@router.get("/reconciliation/pan-books-vs-traces")
+def reconciliation_pan_books_vs_traces(
+    company_id: int,
+    financial_year: str | None = None,
+    assessment_year: str | None = None,
+    quarter: str | None = None,
+    return_type: str | None = None,
+    pan: str | None = None,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _reconciliation_pan_left_vs_traces(
+        db,
+        company_id,
+        financial_year=financial_year,
+        assessment_year=assessment_year,
+        quarter=quarter,
+        return_type=return_type,
+        pan=pan,
+        left_source="tds_working",
+    )
+
+
+@router.get("/reconciliation/pan-accounted-vs-traces")
+def reconciliation_pan_accounted_vs_traces(
+    company_id: int,
+    financial_year: str | None = None,
+    assessment_year: str | None = None,
+    quarter: str | None = None,
+    return_type: str | None = None,
+    pan: str | None = None,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return _reconciliation_pan_left_vs_traces(
+        db,
+        company_id,
+        financial_year=financial_year,
+        assessment_year=assessment_year,
+        quarter=quarter,
+        return_type=return_type,
+        pan=pan,
+        left_source="tds_accounted_deducted",
+    )
 
 
 @router.get("/variance/summary")
@@ -4004,11 +14086,147 @@ def _comparison_values(payload: dict[str, Any], comparison_type: str) -> tuple[f
     books = round(_safe_float(payload.get("books_tds")), 2)
     applicable = round(_safe_float(payload.get("calculated_tds")), 2)
     traces = round(_safe_float(payload.get("traces_tds")), 2)
+    tds_working = round(_safe_float(payload.get("tds_working_tds"), books), 2)
     if comparison_type == "traces_vs_applicable":
         return traces, applicable
     if comparison_type == "books_vs_applicable":
         return books, applicable
+    if comparison_type == "traces_vs_tds_working":
+        return traces, tds_working
     return books, traces
+
+
+def _variance_pan_traces_vs_tds_working_rows(db: Session, company_id: int, financial_year: str | None = None) -> list[dict[str, Any]]:
+    fy_filter = _normalize_financial_year_label(financial_year or "")
+    traces_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+    trace_file_rows = (
+        db.query(ComplianceTracesFile.id, ComplianceTracesFile.financial_year)
+        .filter(ComplianceTracesFile.client_id == company_id)
+        .all()
+    )
+    trace_file_ids: list[int] = []
+    for file_id, file_fy in trace_file_rows:
+        row_fy = _normalize_financial_year_label(file_fy)
+        if fy_filter and row_fy != fy_filter:
+            continue
+        trace_file_ids.append(int(file_id))
+    if trace_file_ids:
+        traces_rows = (
+            db.query(ComplianceTracesDeductee)
+            .filter(
+                ComplianceTracesDeductee.client_id == company_id,
+                ComplianceTracesDeductee.traces_file_id.in_(trace_file_ids),
+            )
+            .all()
+        )
+        for row in traces_rows:
+            row_pan = _normalize_pan(row.pan) or "UNKNOWN"
+            row_amount = round(_safe_float(row.deduction_amount), 2)
+            row_tds = round(_safe_float(row.traces_tds, row_amount), 2)
+            bucket = traces_by_pan[row_pan]
+            bucket["pan"] = row_pan
+            if not bucket["deductee_name"]:
+                bucket["deductee_name"] = str(row.deductee_name or "").strip()
+            bucket["total_amount"] += row_amount
+            bucket["total_tds"] += row_tds
+            bucket["rows"] += 1
+
+    tds_working_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+    tds_working_rows = (
+        db.query(TdsRecord)
+        .filter(
+            TdsRecord.company_id == company_id,
+            TdsRecord.record_type == "tds_working",
+            TdsRecord.status != "deleted",
+        )
+        .all()
+    )
+    for row in tds_working_rows:
+        payload = row.payload or {}
+        row_fy = _normalize_financial_year_label(
+            payload.get("financial_year")
+            or _fy_from_date(payload.get("accounting_date"))
+            or _fy_from_date(payload.get("invoice_date"))
+            or ""
+        )
+        if fy_filter and row_fy != fy_filter:
+            continue
+        row_pan = _normalize_pan(
+            payload.get("party_pan") or payload.get("vendor_pan") or payload.get("pan") or payload.get("vendor_code")
+        ) or "UNKNOWN"
+        row_amount = round(
+            _safe_float(
+                payload.get("amount"),
+                _safe_float(
+                    payload.get("taxable_value"),
+                    _safe_float(payload.get("total_invoice_amount"), _safe_float(row.amount)),
+                ),
+            ),
+            2,
+        )
+        row_tds = round(
+            _safe_float(
+                payload.get("books_tds"),
+                _safe_float(payload.get("tds_payable_amount"), _safe_float(payload.get("tds_amount"))),
+            ),
+            2,
+        )
+        row_name = str(
+            payload.get("party_name")
+            or payload.get("vendor_name")
+            or payload.get("deductee_name")
+            or payload.get("vendor_code")
+            or ""
+        ).strip()
+        bucket = tds_working_by_pan[row_pan]
+        bucket["pan"] = row_pan
+        if not bucket["deductee_name"]:
+            bucket["deductee_name"] = row_name
+        bucket["total_amount"] += row_amount
+        bucket["total_tds"] += row_tds
+        bucket["rows"] += 1
+
+    pans = sorted(set(tds_working_by_pan.keys()) | set(traces_by_pan.keys()))
+    rows: list[dict[str, Any]] = []
+    for row_pan in pans:
+        working_bucket = tds_working_by_pan.get(row_pan) or {
+            "total_amount": 0.0,
+            "total_tds": 0.0,
+            "rows": 0,
+            "deductee_name": "",
+        }
+        traces_bucket = traces_by_pan.get(row_pan) or {
+            "total_amount": 0.0,
+            "total_tds": 0.0,
+            "rows": 0,
+            "deductee_name": "",
+        }
+        working_total_amount = round(_safe_float(working_bucket.get("total_amount")), 2)
+        working_total_tds = round(_safe_float(working_bucket.get("total_tds")), 2)
+        traces_total_amount = round(_safe_float(traces_bucket.get("total_amount")), 2)
+        traces_total_tds = round(_safe_float(traces_bucket.get("total_tds")), 2)
+        rows.append(
+            {
+                "transaction": f"PAN::{row_pan}",
+                "pan": row_pan,
+                "vendor": str(working_bucket.get("deductee_name") or traces_bucket.get("deductee_name") or "UNKNOWN").strip() or "UNKNOWN",
+                "section": "PAN_AGGREGATE",
+                "challan": "PAN_AGGREGATE",
+                "left_amount": traces_total_tds,
+                "right_amount": working_total_tds,
+                "traces_total_amount": traces_total_amount,
+                "traces_total_tds": traces_total_tds,
+                "tds_working_total_amount": working_total_amount,
+                "tds_working_total_tds": working_total_tds,
+                "traces_rows": int(traces_bucket.get("rows") or 0),
+                "tds_working_rows": int(working_bucket.get("rows") or 0),
+            }
+        )
+    return rows
 
 
 def _variance_analysis_snapshot(
@@ -4018,10 +14236,39 @@ def _variance_analysis_snapshot(
     filters: dict[str, Any],
 ) -> dict[str, Any]:
     defaults = _variance_defaults(db, company_id)
+    financial_year = _normalize_financial_year_label(filters.get("financial_year") or filters.get("tax_year") or "")
     amount_tolerance = max(0.0, _safe_float(filters.get("amount_tolerance"), defaults["amount_tolerance"]))
     percentage_tolerance = max(0.0, _safe_float(filters.get("percentage_tolerance"), defaults["percentage_tolerance"]))
     round_off_limit = max(0.0, _safe_float(filters.get("round_off_limit"), defaults["round_off_limit"]))
-    transactions = _list_records(db, company_id, "transaction")
+    source_rows: list[dict[str, Any]]
+    if comparison_type == "traces_vs_tds_working":
+        source_rows = _variance_pan_traces_vs_tds_working_rows(db, company_id, financial_year=financial_year)
+    else:
+        transactions = _list_records(db, company_id, "transaction")
+        source_rows = []
+        for tx in transactions:
+            payload = tx.payload or {}
+            row_fy = _normalize_financial_year_label(
+                payload.get("financial_year")
+                or _fy_from_date(payload.get("accounting_date"))
+                or _fy_from_date(payload.get("invoice_date"))
+                or ""
+            )
+            if financial_year and row_fy != financial_year:
+                continue
+            lhs, rhs = _comparison_values(payload, comparison_type)
+            source_rows.append(
+                {
+                    "transaction": tx.record_key,
+                    "pan": _normalize_pan(payload.get("vendor_pan") or payload.get("pan")) or "UNKNOWN",
+                    "vendor": str(payload.get("vendor_name") or payload.get("vendor_code") or payload.get("vendor_key") or "Unknown"),
+                    "section": str(payload.get("section") or "UNMAPPED"),
+                    "challan": str(payload.get("challan_no") or "UNASSIGNED"),
+                    "financial_year": row_fy,
+                    "left_amount": lhs,
+                    "right_amount": rhs,
+                }
+            )
     rows: list[dict[str, Any]] = []
     grouped_input: dict[str, dict[str, Any]] = {
         "pan": defaultdict(lambda: {"group_key": "", "transactions": 0, "variance": 0.0, "acceptable": 0.0, "mismatch": 0}),
@@ -4030,9 +14277,9 @@ def _variance_analysis_snapshot(
         "challan": defaultdict(lambda: {"group_key": "", "transactions": 0, "variance": 0.0, "acceptable": 0.0, "mismatch": 0}),
     }
 
-    for tx in transactions:
-        payload = tx.payload or {}
-        lhs, rhs = _comparison_values(payload, comparison_type)
+    for source in source_rows:
+        lhs = round(_safe_float(source.get("left_amount")), 2)
+        rhs = round(_safe_float(source.get("right_amount")), 2)
         variance = round(lhs - rhs, 2)
         base = abs(rhs)
         variance_pct = round((abs(variance) / base) * 100, 2) if base > 0 else (100.0 if abs(variance) > 0 else 0.0)
@@ -4040,12 +14287,13 @@ def _variance_analysis_snapshot(
         variance_status = "acceptable_variance" if tolerance_status == "within_tolerance" else "mismatch"
         round_off_suggestion = round(-variance, 2) if abs(variance) <= round_off_limit and tolerance_status == "outside_tolerance" else 0.0
         round_off_status = "suggested" if round_off_suggestion else "none"
-        pan = _normalize_pan(payload.get("vendor_pan") or payload.get("pan")) or "UNKNOWN"
-        vendor = str(payload.get("vendor_name") or payload.get("vendor_code") or payload.get("vendor_key") or "Unknown")
-        section = str(payload.get("section") or "UNMAPPED")
-        challan = str(payload.get("challan_no") or "UNASSIGNED")
+        pan = _normalize_pan(source.get("pan")) or "UNKNOWN"
+        vendor = str(source.get("vendor") or "Unknown")
+        section = str(source.get("section") or "UNMAPPED")
+        challan = str(source.get("challan") or "UNASSIGNED")
         item = {
-            "transaction": tx.record_key,
+            **source,
+            "transaction": str(source.get("transaction") or f"{pan}:{section}:{challan}"),
             "pan": pan,
             "vendor": vendor,
             "section": section,
@@ -4137,6 +14385,8 @@ def _variance_analysis_snapshot(
 def variance_analysis(
     company_id: int,
     comparison_type: str = "books_vs_traces",
+    financial_year: str | None = None,
+    tax_year: str | None = None,
     pan: str | None = None,
     vendor: str | None = None,
     section: str | None = None,
@@ -4155,6 +14405,8 @@ def variance_analysis(
         company_id=cid,
         comparison_type=comparison_type,
         filters={
+            "financial_year": financial_year,
+            "tax_year": tax_year,
             "pan": pan,
             "vendor": vendor,
             "section": section,
@@ -4222,6 +14474,8 @@ def variance_round_off_apply(
         company_id=cid,
         comparison_type=req.comparison_type,
         filters={
+            "financial_year": req.financial_year,
+            "tax_year": req.tax_year,
             "pan": req.pan,
             "vendor": req.vendor,
             "section": req.section,
@@ -4345,7 +14599,7 @@ def challan_management(
     _: LocalAuthUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    snapshot = _challan_management_snapshot(
+    snapshot = _build_challan_management_extended_snapshot(
         db,
         cid,
         {
@@ -4488,11 +14742,216 @@ def challan_merge(company_id: int, req: ChallanMergeRequest, db: Session = Depen
     return {"detail": "Duplicate challan merged", "moved_mappings": moved, "primary_challan": req.primary_challan, "duplicate_challan": req.duplicate_challan}
 
 
+@router.post("/challan/manual-upload")
+def challan_manual_upload(
+    company_id: int,
+    req: ChallanManualUploadRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    challan_no = str(req.challan_no or "").strip()
+    if not challan_no:
+        raise HTTPException(status_code=400, detail="Challan number is required")
+    amount_paid = round(_safe_float(req.amount_paid), 2)
+    payload_update = {
+        "challan_no": challan_no,
+        "bsr_code": str(req.bsr_code or "").strip(),
+        "deposit_date": str(req.deposit_date or "").strip(),
+        "amount_paid": amount_paid,
+        "source": "manual",
+        "status": "active",
+        "created_from": "manual_upload",
+        "remarks": str(req.remarks or "").strip(),
+    }
+    existing = _find_record(db, cid, "challan", challan_no)
+    if existing:
+        existing.payload = _append_challan_audit(
+            {
+                **(existing.payload or {}),
+                **{k: v for k, v in payload_update.items() if v not in {"", None}},
+            },
+            "manual_upload_update",
+            actor,
+            {"challan_no": challan_no},
+        )
+        existing.amount = amount_paid
+        detail = "Manual challan updated"
+    else:
+        _upsert_record(
+            db,
+            cid,
+            TdsUpsert(
+                record_type="challan",
+                record_key=challan_no,
+                payload=_append_challan_audit(
+                    payload_update,
+                    "manual_upload_create",
+                    actor,
+                    {"challan_no": challan_no},
+                ),
+                amount=amount_paid,
+                notes="Manual challan upload",
+                status="active",
+            ),
+        )
+        detail = "Manual challan created"
+
+    _log_audit_event(
+        db,
+        cid,
+        event_type="challan_manual_upload",
+        actor=actor,
+        module="challan",
+        entity_type="challan",
+        entity_key=challan_no,
+        status="saved",
+        details={
+            "bsr_code": payload_update["bsr_code"],
+            "deposit_date": payload_update["deposit_date"],
+            "amount_paid": amount_paid,
+        },
+    )
+    db.commit()
+    return {"detail": detail, "challan_no": challan_no, "amount_paid": amount_paid}
+
+
+@router.post("/challan/books-payment/{ledger_record_key}/action")
+def challan_books_payment_action(
+    ledger_record_key: str,
+    company_id: int,
+    req: ChallanBooksPaymentActionRequest,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    actor = _user_actor(user)
+    ledger = _find_record(db, cid, "ledger_entry", ledger_record_key)
+    if not ledger:
+        raise HTTPException(status_code=404, detail="Ledger payment entry not found")
+    payload = dict(ledger.payload or {})
+    now_iso = datetime.utcnow().isoformat()
+    remarks = str(req.remarks or "").strip()
+
+    if req.action == "manual_challan":
+        challan_no = _first_non_empty(
+            req.challan_no,
+            payload.get("challan_no"),
+            payload.get("reference"),
+            payload.get("ref_no"),
+            payload.get("voucher_no"),
+        )
+        if not challan_no:
+            raise HTTPException(status_code=400, detail="Challan number is required for manual upload")
+        amount_paid = round(
+            _safe_float(req.amount_paid, abs(_safe_float(payload.get("amount", ledger.amount)))),
+            2,
+        )
+        challan_payload = {
+            "challan_no": challan_no,
+            "bsr_code": _first_non_empty(req.bsr_code, payload.get("bsr_code")),
+            "deposit_date": _first_non_empty(req.deposit_date, payload.get("voucher_date"), payload.get("date"), payload.get("accounting_date")),
+            "amount_paid": amount_paid,
+            "source": "manual",
+            "status": "active",
+            "created_from": "books_payment_reconciliation",
+            "remarks": remarks,
+        }
+        existing_challan = _find_record(db, cid, "challan", challan_no)
+        if existing_challan:
+            existing_challan.payload = _append_challan_audit(
+                {
+                    **(existing_challan.payload or {}),
+                    **{k: v for k, v in challan_payload.items() if v not in {"", None}},
+                },
+                "manual_upload_from_books_payment",
+                actor,
+                {"ledger_record_key": ledger_record_key},
+            )
+            existing_challan.amount = amount_paid
+        else:
+            _upsert_record(
+                db,
+                cid,
+                TdsUpsert(
+                    record_type="challan",
+                    record_key=challan_no,
+                    payload=_append_challan_audit(
+                        challan_payload,
+                        "manual_upload_from_books_payment",
+                        actor,
+                        {"ledger_record_key": ledger_record_key},
+                    ),
+                    amount=amount_paid,
+                    notes="Created from books payment reconciliation",
+                    status="active",
+                ),
+            )
+        payload.update(
+            {
+                "challan_no": challan_no,
+                "challan_reco_status": "manual_challan_added",
+                "challan_reco_action": "manual_challan",
+                "challan_reco_remarks": remarks,
+                "challan_reco_by": actor,
+                "challan_reco_at": now_iso,
+            }
+        )
+        detail = "Manual challan details saved and linked to books payment entry"
+    else:
+        reason = remarks or "Marked as misclassified in challan reconciliation"
+        payload.update(
+            {
+                "manual_classification": "others",
+                "manual_classification_reason": reason,
+                "manual_classification_by": actor,
+                "manual_classification_at": now_iso,
+                "challan_reco_status": "marked_misclassified",
+                "challan_reco_action": "mark_misclassified",
+                "challan_reco_remarks": reason,
+                "challan_reco_by": actor,
+                "challan_reco_at": now_iso,
+            }
+        )
+        detail = "Books payment entry marked as misclassified"
+
+    ledger.payload = payload
+    ledger.updated_at = datetime.utcnow()
+    _log_audit_event(
+        db,
+        cid,
+        event_type="challan_books_payment_action",
+        actor=actor,
+        module="challan",
+        entity_type="ledger_entry",
+        entity_key=ledger_record_key,
+        status="applied",
+        details={
+            "action": req.action,
+            "remarks": remarks,
+            "challan_no": payload.get("challan_no"),
+        },
+    )
+    db.commit()
+    return {"detail": detail, "record_key": ledger_record_key, "action": req.action}
+
+
 @router.get("/challan/summary")
 def challan_summary(company_id: int, db: Session = Depends(get_db), _: LocalAuthUser = Depends(get_current_user)) -> dict[str, Any]:
     cid = _company_scope(company_id)
-    snapshot = _challan_management_snapshot(db, cid)
-    return {"rows": snapshot["rows"], "summary": snapshot["summary"], "books_not_in_traces": [], "traces_not_in_books": []}
+    snapshot = _build_challan_management_extended_snapshot(db, cid)
+    return {
+        "rows": snapshot["rows"],
+        "summary": snapshot["summary"],
+        "traces_conso_challans": snapshot["traces_conso_challans"],
+        "books_not_in_nsdl": snapshot["books_not_in_nsdl"],
+        "nsdl_not_in_books": snapshot["nsdl_not_in_books"],
+        "opening_closing_reconciliation": snapshot["opening_closing_reconciliation"],
+        # Backward compatible aliases retained for older consumers.
+        "books_not_in_traces": snapshot["books_not_in_nsdl"],
+        "traces_not_in_books": snapshot["nsdl_not_in_books"],
+    }
 
 
 @router.get("/ledger/summary")
@@ -4648,6 +15107,495 @@ def ledger_summary(
             }
         },
     }
+
+
+def _accounted_tds_ledger_names(row: dict[str, Any]) -> list[str]:
+    explicit = row.get("tds_ledger_names")
+    if isinstance(explicit, list):
+        return [str(item or "").strip() for item in explicit if str(item or "").strip()]
+    text = str(row.get("tds_ledger_name") or "").strip()
+    if not text:
+        return []
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _accounted_row_matches_filters(
+    row: dict[str, Any],
+    financial_year: str,
+    month: str,
+    branch: str,
+    tds_ledger_name: str,
+) -> bool:
+    if financial_year and _normalize_financial_year_label(row.get("financial_year")) != financial_year:
+        return False
+    row_month = str(row.get("month_bucket") or "").strip().lower()
+    if month != "all" and row_month != month:
+        return False
+    row_branch = _normalize_key(row.get("branch"))
+    if branch and row_branch != _normalize_key(branch):
+        return False
+    if tds_ledger_name:
+        tds_names = {_normalize_key(name) for name in _accounted_tds_ledger_names(row) if _normalize_key(name)}
+        if _normalize_key(tds_ledger_name) not in tds_names:
+            return False
+    return True
+
+
+def _accounted_balance_row_matches_filters(
+    row: dict[str, Any],
+    financial_year: str,
+    month: str,
+    branch: str,
+    tds_ledger_name: str,
+) -> bool:
+    if financial_year and _normalize_financial_year_label(row.get("financial_year")) != financial_year:
+        return False
+    row_month = str(row.get("month_bucket") or "").strip().lower()
+    if month != "all" and row_month != month:
+        return False
+    row_branch = _normalize_key(row.get("branch"))
+    if branch and row_branch != _normalize_key(branch):
+        return False
+    row_ledger = _normalize_key(row.get("tds_ledger_name"))
+    if tds_ledger_name and row_ledger != _normalize_key(tds_ledger_name):
+        return False
+    return True
+
+
+def _build_tds_accounted_response(
+    db: Session,
+    company_id: int,
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    table: Literal["deducted", "paid", "reconciliation", "all"] = "all",
+    tolerance: float = 1.0,
+    fast_mode: bool = False,
+) -> dict[str, Any]:
+    snapshot = _build_tds_accounted_snapshot(db, company_id, fast_mode=fast_mode)
+    deducted_rows_all = list(snapshot.get("deducted_rows") or [])
+    paid_rows_all = list(snapshot.get("paid_rows") or [])
+    balance_rows_all = list(snapshot.get("balance_rows") or [])
+
+    available_fys = list(snapshot.get("financial_years") or [])
+    now = datetime.utcnow()
+    current_fy_start = now.year if now.month >= 4 else now.year - 1
+    fallback_tax_years = [f"{year}-{str(year + 1)[-2:]}" for year in range(2024, max(2024, current_fy_start) + 1)]
+    tax_year_options = available_fys if available_fys else fallback_tax_years
+
+    requested_fy = _normalize_financial_year_label(financial_year or tax_year)
+    selected_fy = requested_fy if requested_fy else ""
+
+    rows_for_months = [
+        *[row for row in deducted_rows_all if not selected_fy or _normalize_financial_year_label(row.get("financial_year")) == selected_fy],
+        *[row for row in paid_rows_all if not selected_fy or _normalize_financial_year_label(row.get("financial_year")) == selected_fy],
+        *[row for row in balance_rows_all if not selected_fy or _normalize_financial_year_label(row.get("financial_year")) == selected_fy],
+    ]
+    month_values = sorted(
+        {
+            str(row.get("month_bucket") or "").strip()
+            for row in rows_for_months
+            if str(row.get("month_bucket") or "").strip()
+        },
+        key=_month_sort_key,
+    )
+    selected_month = str(month or "all").strip().lower()
+    if selected_month != "all" and selected_month not in {value.lower() for value in month_values}:
+        selected_month = "all"
+
+    branch_values = sorted(
+        {
+            str(value or "").strip()
+            for value in (
+                list(snapshot.get("branches") or [])
+                + [row.get("branch") for row in deducted_rows_all]
+                + [row.get("branch") for row in paid_rows_all]
+                + [row.get("branch") for row in balance_rows_all]
+            )
+            if str(value or "").strip()
+        }
+    )
+    selected_branch = str(branch or "").strip()
+    if selected_branch and _normalize_key(selected_branch) not in {_normalize_key(item) for item in branch_values}:
+        selected_branch = ""
+
+    tds_ledger_values = sorted(
+        {
+            str(value or "").strip()
+            for value in (
+                list(snapshot.get("tds_ledger_names") or [])
+                + [row.get("tds_ledger_name") for row in deducted_rows_all]
+                + [row.get("tds_ledger_name") for row in paid_rows_all]
+                + [row.get("tds_ledger_name") for row in balance_rows_all]
+            )
+            if str(value or "").strip()
+        }
+    )
+    selected_tds_ledger_name = str(tds_ledger_name or "").strip()
+    if selected_tds_ledger_name and _normalize_key(selected_tds_ledger_name) not in {_normalize_key(item) for item in tds_ledger_values}:
+        selected_tds_ledger_name = ""
+
+    deducted_rows = [
+        row for row in deducted_rows_all
+        if _accounted_row_matches_filters(
+            row,
+            selected_fy,
+            selected_month,
+            selected_branch,
+            selected_tds_ledger_name,
+        )
+    ]
+    paid_rows = [
+        row for row in paid_rows_all
+        if _accounted_row_matches_filters(
+            row,
+            selected_fy,
+            selected_month,
+            selected_branch,
+            selected_tds_ledger_name,
+        )
+    ]
+    balance_rows = [
+        row for row in balance_rows_all
+        if _accounted_balance_row_matches_filters(
+            row,
+            selected_fy,
+            selected_month,
+            selected_branch,
+            selected_tds_ledger_name,
+        )
+    ]
+
+    deducted_totals_by_scope: dict[tuple[str, str], float] = {}
+    for row in deducted_rows:
+        branch_key = _normalize_key(row.get("branch"))
+        tds_amount = _safe_float(row.get("tds_deducted"))
+        if abs(tds_amount) <= 1e-9:
+            continue
+        for ledger_name in _accounted_tds_ledger_names(row):
+            ledger_key = _normalize_key(ledger_name)
+            if not ledger_key:
+                continue
+            scope_key = (branch_key, ledger_key)
+            deducted_totals_by_scope[scope_key] = deducted_totals_by_scope.get(scope_key, 0.0) + tds_amount
+
+    paid_totals_by_scope: dict[tuple[str, str], float] = {}
+    for row in paid_rows:
+        branch_key = _normalize_key(row.get("branch"))
+        paid_amount = _safe_float(row.get("amount_paid"), _safe_float(row.get("tds_paid_amount")))
+        if abs(paid_amount) <= 1e-9:
+            continue
+        for ledger_name in _accounted_tds_ledger_names(row):
+            ledger_key = _normalize_key(ledger_name)
+            if not ledger_key:
+                continue
+            scope_key = (branch_key, ledger_key)
+            paid_totals_by_scope[scope_key] = paid_totals_by_scope.get(scope_key, 0.0) + paid_amount
+
+    reconciliation_rows: list[dict[str, Any]] = []
+    for balance_row in balance_rows:
+        current_branch = str(balance_row.get("branch") or "").strip()
+        current_ledger = str(balance_row.get("tds_ledger_name") or "").strip()
+        branch_key = _normalize_key(current_branch)
+        ledger_key = _normalize_key(current_ledger)
+        scope_key = (branch_key, ledger_key)
+        deducted_total = round(deducted_totals_by_scope.get(scope_key, 0.0), 2)
+        paid_total = round(paid_totals_by_scope.get(scope_key, 0.0), 2)
+        opening_balance = round(_safe_float(balance_row.get("opening_balance")), 2)
+        uploaded_closing_balance = round(_safe_float(balance_row.get("uploaded_closing_balance")), 2)
+        calculated_closing_balance = round(opening_balance + deducted_total - paid_total, 2)
+        difference = round(calculated_closing_balance - uploaded_closing_balance, 2)
+        reconciliation_rows.append(
+            {
+                "branch": current_branch,
+                "financial_year": str(balance_row.get("financial_year") or ""),
+                "month_bucket": str(balance_row.get("month_bucket") or ""),
+                "month_label": _month_label(str(balance_row.get("month_bucket") or "")),
+                "tds_ledger_name": current_ledger,
+                "opening_balance": opening_balance,
+                "total_tds_deducted": deducted_total,
+                "total_tds_paid": paid_total,
+                "calculated_closing_balance": calculated_closing_balance,
+                "uploaded_closing_balance": uploaded_closing_balance,
+                "difference": difference,
+                "reconciliation_status": "Matched" if abs(difference) <= tolerance else "Mismatch",
+            }
+        )
+
+    total_deducted = round(sum(_safe_float(row.get("tds_deducted")) for row in deducted_rows), 2)
+    total_paid = round(sum(_safe_float(row.get("amount_paid"), _safe_float(row.get("tds_paid_amount"))) for row in paid_rows), 2)
+    opening_balance_total = round(sum(_safe_float(row.get("opening_balance")) for row in reconciliation_rows), 2)
+    uploaded_closing_total = round(sum(_safe_float(row.get("uploaded_closing_balance")) for row in reconciliation_rows), 2)
+    calculated_closing_total = round(opening_balance_total + total_deducted - total_paid, 2)
+    closing_difference = round(calculated_closing_total - uploaded_closing_total, 2)
+    closing_match = abs(closing_difference) <= tolerance
+    reconciliation_status = "Matched" if closing_match else "Mismatch"
+
+    active_table = table if table in {"deducted", "paid", "reconciliation", "all"} else "all"
+    active_rows = (
+        deducted_rows
+        if active_table == "deducted"
+        else paid_rows
+        if active_table == "paid"
+        else reconciliation_rows
+        if active_table == "reconciliation"
+        else [*deducted_rows, *paid_rows]
+    )
+
+    return {
+        "filters": {
+            "financial_year": selected_fy,
+            "tax_year": selected_fy,
+            "assessment_year": _assessment_year_from_financial_year(selected_fy),
+            "month": selected_month,
+            "branch": selected_branch,
+            "tds_ledger_name": selected_tds_ledger_name,
+            "table": active_table,
+        },
+        "options": {
+            "financial_years": available_fys,
+            "tax_years": tax_year_options,
+            "months": [{"value": "all", "label": "All Months"}] + [{"value": value, "label": _month_label(value)} for value in month_values],
+            "branches": branch_values,
+            "tds_ledger_names": tds_ledger_values,
+        },
+        "summary": {
+            "opening_balance": opening_balance_total,
+            "opening_balance_calculated": opening_balance_total,
+            "uploaded_opening_balance": opening_balance_total,
+            "tds_deducted_total": total_deducted,
+            "total_tds_deducted": total_deducted,
+            "tds_paid_total": total_paid,
+            "total_tds_paid": total_paid,
+            "calculated_closing_balance": calculated_closing_total,
+            "closing_balance_calculated": calculated_closing_total,
+            "uploaded_closing_balance": uploaded_closing_total,
+            "closing_difference_vs_uploaded": closing_difference,
+            "difference": closing_difference,
+            "closing_balance_matches_uploaded": closing_match,
+            "reconciliation_status": reconciliation_status,
+            "deducted_count": len(deducted_rows),
+            "paid_count": len(paid_rows),
+            "reconciliation_count": len(reconciliation_rows),
+            "active_count": len(active_rows),
+        },
+        "deducted_rows": deducted_rows,
+        "paid_rows": paid_rows,
+        "reconciliation_rows": reconciliation_rows,
+        "rows": active_rows,
+        "opening_closing_reconciliation": snapshot.get("opening_closing_reconciliation") or {},
+        "meta": {"fast_mode": bool(fast_mode)},
+    }
+
+
+@router.get("/accounted/transactions")
+def list_tds_accounted_transactions(
+    company_id: int,
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    table: Literal["deducted", "paid", "reconciliation", "all"] = "all",
+    fast: bool = False,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    # Keep `fast` in signature for backward compatibility, but enforce full logic.
+    cid = _company_scope(company_id)
+    return _build_tds_accounted_response(
+        db,
+        cid,
+        financial_year=financial_year,
+        tax_year=tax_year,
+        month=month,
+        branch=branch,
+        tds_ledger_name=tds_ledger_name,
+        table=table,
+        fast_mode=False,
+    )
+
+
+@router.get("/accounted/deducted")
+def list_tds_accounted_deducted(
+    company_id: int,
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    data = _build_tds_accounted_response(
+        db,
+        cid,
+        financial_year=financial_year,
+        tax_year=tax_year,
+        month=month,
+        branch=branch,
+        tds_ledger_name=tds_ledger_name,
+        table="deducted",
+    )
+    return {**data, "count": len(data.get("deducted_rows") or []), "rows": data.get("deducted_rows") or []}
+
+
+@router.get("/accounted/paid")
+def list_tds_accounted_paid(
+    company_id: int,
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    data = _build_tds_accounted_response(
+        db,
+        cid,
+        financial_year=financial_year,
+        tax_year=tax_year,
+        month=month,
+        branch=branch,
+        tds_ledger_name=tds_ledger_name,
+        table="paid",
+    )
+    return {**data, "count": len(data.get("paid_rows") or []), "rows": data.get("paid_rows") or []}
+
+
+@router.get("/accounted/reconciliation")
+def tds_accounted_reconciliation_summary(
+    company_id: int,
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    data = _build_tds_accounted_response(
+        db,
+        cid,
+        financial_year=financial_year,
+        tax_year=tax_year,
+        month=month,
+        branch=branch,
+        tds_ledger_name=tds_ledger_name,
+        table="reconciliation",
+    )
+    return {**data, "count": len(data.get("reconciliation_rows") or []), "rows": data.get("reconciliation_rows") or []}
+
+
+@router.get("/accounted/export")
+def export_tds_accounted(
+    company_id: int,
+    view: Literal["deducted", "paid", "reconciliation"] = "deducted",
+    format: Literal["xlsx", "csv"] = "xlsx",
+    financial_year: str = "",
+    tax_year: str = "",
+    month: str = "all",
+    branch: str = "",
+    tds_ledger_name: str = "",
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    cid = _company_scope(company_id)
+    data = _build_tds_accounted_response(
+        db,
+        cid,
+        financial_year=financial_year,
+        tax_year=tax_year,
+        month=month,
+        branch=branch,
+        tds_ledger_name=tds_ledger_name,
+        table=view,
+    )
+    if view == "paid":
+        rows = list(data.get("paid_rows") or [])
+        headers: list[tuple[str, str]] = [
+            ("Branch", "branch"),
+            ("Accounting Date", "accounting_date"),
+            ("Voucher Type", "voucher_type"),
+            ("Voucher Number", "voucher_no"),
+            ("Reference Type", "ref_type"),
+            ("Reference Number", "ref_no"),
+            ("Narration", "narration"),
+            ("TDS Ledger Name", "tds_ledger_name"),
+            ("Amount Paid", "amount_paid"),
+            ("Bank/Cash Ledger Name", "bank_cash_ledger_name"),
+            ("Remarks", "remarks"),
+        ]
+    elif view == "reconciliation":
+        rows = list(data.get("reconciliation_rows") or [])
+        headers = [
+            ("Branch", "branch"),
+            ("Financial Year", "financial_year"),
+            ("Month", "month_label"),
+            ("TDS Ledger Name", "tds_ledger_name"),
+            ("Opening Balance", "opening_balance"),
+            ("Total TDS Deducted", "total_tds_deducted"),
+            ("Total TDS Paid", "total_tds_paid"),
+            ("Calculated Closing Balance", "calculated_closing_balance"),
+            ("Uploaded Closing Balance", "uploaded_closing_balance"),
+            ("Difference", "difference"),
+            ("Reconciliation Status", "reconciliation_status"),
+        ]
+    else:
+        rows = list(data.get("deducted_rows") or [])
+        headers = [
+            ("Branch", "branch"),
+            ("Accounting Date", "accounting_date"),
+            ("Voucher Type", "voucher_type"),
+            ("Voucher Number", "voucher_no"),
+            ("Reference Type", "ref_type"),
+            ("Reference Number", "ref_no"),
+            ("Narration", "narration"),
+            ("Party Name", "party_name"),
+            ("Nature of Transaction", "nature_of_transaction_ledger_name"),
+            ("Taxable Value", "taxable_value"),
+            ("GST Total", "gst_total"),
+            ("Invoice Value", "invoice_value"),
+            ("TDS Deducted", "tds_deducted"),
+            ("TDS Ledger Name", "tds_ledger_name"),
+            ("Party Amount Calculated", "party_amount_calculated"),
+            ("Party Amount Actual", "party_amount_actual"),
+            ("Match Status", "match_status"),
+            ("GST RCM", "gst_rcm"),
+            ("Remarks", "remarks"),
+        ]
+
+    filename = f"tds_accounted_{view}.{format}"
+    if format == "csv":
+        stream = StringIO()
+        csv = csv_writer(stream)
+        csv.writerow([label for label, _ in headers])
+        for row in rows:
+            csv.writerow([row.get(key, "") for _, key in headers])
+        payload = BytesIO(stream.getvalue().encode("utf-8"))
+        payload.seek(0)
+        return StreamingResponse(payload, media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={filename}"})
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "TDS Accounted"
+    ws.append([label for label, _ in headers])
+    for row in rows:
+        ws.append([row.get(key, "") for _, key in headers])
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return StreamingResponse(
+        out,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 @router.post("/ledger/classification/override")

@@ -4,13 +4,13 @@ import "./tracker-dashboard.css";
 
 const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
 
-function authHeaders() {
+function authHeaders(): Record<string, string> {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { headers: { ...authHeaders() } });
+  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
   if (!res.ok) {
     const txt = await res.text();
     throw new Error(txt || `Request failed: ${res.status}`);

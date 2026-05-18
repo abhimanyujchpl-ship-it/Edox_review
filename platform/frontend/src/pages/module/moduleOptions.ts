@@ -1,4 +1,4 @@
-import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog, ReceiptText } from "lucide-react";
+import { BookOpen, Link2, ShieldCheck, Landmark, FileCheck2, ClipboardList, UserCog, ReceiptText, Bot } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -58,6 +58,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/tracker",
     icon: ClipboardList,
     description: "Masters and tracking workflows"
+  },
+  {
+    key: "builder-to-portal",
+    label: "Builder to Portal",
+    to: "/module/builder-to-portal",
+    icon: Bot,
+    description: "Low-code Playwright automation builder"
   },
   {
     key: "books",
