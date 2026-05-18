@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import CompaniesPage from "../../../../../platform/frontend/src/modules/connectors/pages/CompaniesPage";
+import api from "../../../../../platform/frontend/src/lib/api";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
 
 const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
@@ -10,6 +11,14 @@ type GstPortalCredentials = {
   username: string;
   password: string;
   updatedAt: string;
+};
+
+type GstPortalCredentialsResponse = {
+  configured?: boolean;
+  username?: string;
+  password?: string;
+  updated_at?: string;
+  updatedAt?: string;
 };
 
 function readSavedCredentials(): GstPortalCredentials | null {
@@ -28,6 +37,21 @@ function readSavedCredentials(): GstPortalCredentials | null {
   }
 }
 
+function normalizeServerCredentials(raw: unknown): GstPortalCredentials | null {
+  const row = raw && typeof raw === "object" ? (raw as GstPortalCredentialsResponse) : null;
+  if (!row) return null;
+  const username = typeof row.username === "string" ? row.username.trim() : "";
+  const password = typeof row.password === "string" ? row.password : "";
+  if (!username || !password) return null;
+  return {
+    username,
+    password,
+    updatedAt: typeof row.updated_at === "string"
+      ? row.updated_at
+      : (typeof row.updatedAt === "string" ? row.updatedAt : ""),
+  };
+}
+
 export default function GstPortalCompaniesBranchesPage() {
   const toast = useToast();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -36,13 +60,39 @@ export default function GstPortalCompaniesBranchesPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [savedAt, setSavedAt] = useState("");
+  const [savingCredentials, setSavingCredentials] = useState(false);
 
   useEffect(() => {
-    const saved = readSavedCredentials();
-    if (!saved) return;
-    setUsername(saved.username);
-    setPassword(saved.password);
-    setSavedAt(saved.updatedAt);
+    let cancelled = false;
+
+    async function loadCredentials() {
+      try {
+        const response = await api.get<GstPortalCredentialsResponse>("/compliance/gst/automation/credentials");
+        if (cancelled) return;
+        const serverCredentials = normalizeServerCredentials(response.data);
+        if (serverCredentials) {
+          localStorage.setItem(GST_PORTAL_CREDENTIALS_KEY, JSON.stringify(serverCredentials));
+          setUsername(serverCredentials.username);
+          setPassword(serverCredentials.password);
+          setSavedAt(serverCredentials.updatedAt);
+          return;
+        }
+      } catch {
+        // Fallback to local storage.
+      }
+
+      if (cancelled) return;
+      const saved = readSavedCredentials();
+      if (!saved) return;
+      setUsername(saved.username);
+      setPassword(saved.password);
+      setSavedAt(saved.updatedAt);
+    }
+
+    void loadCredentials();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -114,22 +164,34 @@ export default function GstPortalCompaniesBranchesPage() {
     };
   }, [loginTabActive]);
 
-  function saveCredentials() {
+  async function saveCredentials() {
     const trimmedUsername = username.trim();
     if (!trimmedUsername || !password) {
       toast.error("Enter username and password.");
       return;
     }
-
-    const nextCredentials: GstPortalCredentials = {
-      username: trimmedUsername,
-      password,
-      updatedAt: new Date().toISOString(),
-    };
-    localStorage.setItem(GST_PORTAL_CREDENTIALS_KEY, JSON.stringify(nextCredentials));
-    setUsername(trimmedUsername);
-    setSavedAt(nextCredentials.updatedAt);
-    toast.success("GST portal login credentials saved.");
+    setSavingCredentials(true);
+    try {
+      const response = await api.post<GstPortalCredentialsResponse>("/compliance/gst/automation/credentials", {
+        username: trimmedUsername,
+        password,
+      });
+      const normalized = normalizeServerCredentials(response.data) || {
+        username: trimmedUsername,
+        password,
+        updatedAt: new Date().toISOString(),
+      };
+      localStorage.setItem(GST_PORTAL_CREDENTIALS_KEY, JSON.stringify(normalized));
+      setUsername(normalized.username);
+      setPassword(normalized.password);
+      setSavedAt(normalized.updatedAt);
+      toast.success("GST portal login credentials saved.");
+    } catch (error: any) {
+      const detail = error?.response?.data?.detail || "Failed to save GST portal credentials.";
+      toast.error(detail);
+    } finally {
+      setSavingCredentials(false);
+    }
   }
 
   const credentialsPanel =
@@ -166,10 +228,11 @@ export default function GstPortalCompaniesBranchesPage() {
 
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <button
-                  onClick={saveCredentials}
-                  className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition"
+                  onClick={() => void saveCredentials()}
+                  disabled={savingCredentials}
+                  className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Create Save
+                  {savingCredentials ? "Saving..." : "Create Save"}
                 </button>
                 {savedAt ? (
                   <span className="text-xs text-slate-500">

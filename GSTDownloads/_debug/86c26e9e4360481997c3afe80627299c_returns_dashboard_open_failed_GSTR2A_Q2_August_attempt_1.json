@@ -1,0 +1,5 @@
+{
+  "label": "returns_dashboard_open_failed_GSTR2A_Q2_August_attempt_1",
+  "url": "https://return.gst.gov.in/returns/auth/gstr/offlinedownload",
+  "debug_error": "Page.title: Target page, context or browser has been closed"
+}

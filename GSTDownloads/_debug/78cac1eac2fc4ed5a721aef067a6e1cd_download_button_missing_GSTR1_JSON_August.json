@@ -1,0 +1,28 @@
+{
+  "label": "download_button_missing_GSTR1_JSON_August",
+  "url": "https://return.gst.gov.in/returns/auth/gstr1",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns GSTR-1/IFF\nEnglish\nGSTR-1 - Details of outward supplies of goods or services\nHELP\u00a0 \nE-INVOICE ADVISORY\nGSTIN - 29AAJCB6740L1Z6\nLegal Name - MAGNETKRAFT CLOTHING PRIVATE LIMITED\nTrade Name - MAGNETKRAFT CLOTHING PRIVATE LIMITED\nIndicates Mandatory Fields\nFY - 2024-25\nTax Period -\nStatus - Filed\nDue Date - 11/09/2024\nFile Nil GSTR-1\nADD RECORD DETAILS\n4A, 4B, 6B, 6C - B2B, SEZ, DE Invoices\n\n\n 19\u00a0\n5 - B2C (Large) Invoices\n\n\n 0\u00a0\n6A - Exports Invoices\n\n\n 0\u00a0\n7 - B2C (Others)\n\n\n 1\u00a0\n8A, 8B, 8C, 8D - Nil Rated Supplies\n\n\n 1\u00a0\n9B - Credit / Debit Notes (Registered)\n\n\n 11\u00a0\n9B - Credit / Debit Notes (Unregistered)\n\n\n 0\u00a0\n11A(1), 11A(2) - Tax Liability (Advances Received)\n\n\n 0\u00a0\n11B(1), 11B(2) - Adjustment of Advances\n\n\n 0\u00a0\n12 - HSN-wise summary of outward supplies\n\n\n 5\u00a0\n13 - Documents Issued\n\n\n 2\u00a0\n14 - Supplies made through ECO\n\n\n 0\u00a0\n15 - Supplies U/s 9(5)\n\n\n 0\u00a0\nAMEND RECORD DETAILS\n The taxpayers for whom e-invoicing is not applicable may ignore the sections/options related to e-invoice download. The downloaded file would be blank in case taxpayer is not e-invoicing or when e-invoices reported to IRP are yet to be processed by GST system\nE-INVOICE DOWNLOAD HISTORY\nBACK DOWNLOAD DETAILS FROM E-INVOICES (EXCEL) RESET VIEW SUMMARY\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+\n\nTop",
+  "inputs": [
+    {
+      "type": "checkbox",
+      "name": "nilCheckbox",
+      "id": "nilCheckbox",
+      "placeholder": "",
+      "visible": true
+    }
+  ],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

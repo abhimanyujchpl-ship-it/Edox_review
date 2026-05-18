@@ -1,0 +1,122 @@
+{
+  "label": "view_filed_returns_not_found",
+  "url": "https://return.gst.gov.in/returns/auth/dashboard",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns\nEnglish\nFile Returns\nNil return for GSTR-1, GSTR-3B and CMP-08 can now be filed through SMS.\n\nIndicates Mandatory Fields\n\nFinancial Year\n2026-27\n2025-26\n2024-25\n2023-24\n2022-23\n2021-22\n2020-21\nQuarter\nQuarter 1 (Apr - Jun)\nPeriod\nApril\nMay\nSEARCH\n\n\n\n\n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 03-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [
+    {
+      "type": "radio",
+      "name": "typ",
+      "id": "radionew2",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "typ",
+      "id": "radiotrn2",
+      "placeholder": "",
+      "visible": false
+    }
+  ],
+  "selects": [
+    {
+      "name": "fin",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "object:182",
+      "selectedText": "2026-27",
+      "optionCount": 7,
+      "optionsPreview": [
+        {
+          "value": "object:182",
+          "label": "2026-27"
+        },
+        {
+          "value": "object:183",
+          "label": "2025-26"
+        },
+        {
+          "value": "object:184",
+          "label": "2024-25"
+        },
+        {
+          "value": "object:185",
+          "label": "2023-24"
+        },
+        {
+          "value": "object:186",
+          "label": "2022-23"
+        },
+        {
+          "value": "object:187",
+          "label": "2021-22"
+        },
+        {
+          "value": "object:188",
+          "label": "2020-21"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "quarter",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "object:190",
+      "selectedText": "Quarter 1 (Apr - Jun)",
+      "optionCount": 1,
+      "optionsPreview": [
+        {
+          "value": "object:190",
+          "label": "Quarter 1 (Apr - Jun)"
+        }
+      ],
+      "visible": true
+    },
+    {
+      "name": "mon",
+      "id": "",
+      "ariaLabel": "",
+      "formcontrolname": "",
+      "value": "object:191",
+      "selectedText": "May",
+      "optionCount": 2,
+      "optionsPreview": [
+        {
+          "value": "object:192",
+          "label": "April"
+        },
+        {
+          "value": "object:191",
+          "label": "May"
+        }
+      ],
+      "visible": true
+    }
+  ],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    },
+    {
+      "tag": "BUTTON",
+      "text": "SEARCH",
+      "id": "",
+      "className": "btn btn-primary srchbtn",
+      "name": "",
+      "href": "",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

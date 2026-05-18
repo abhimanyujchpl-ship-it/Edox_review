@@ -1,0 +1,119 @@
+{
+  "label": "view_filed_returns_not_clickable_attempt_3",
+  "url": "https://return.gst.gov.in/returns/auth/gstr3b",
+  "title": "Goods & Service Tax (GST) | User Dashboard",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\n MAGNETKRAFT CLOTHIN \n29AAJCB6740L1Z6\nDashboard\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nDashboard Returns GSTR-3B\nEnglish\nGSTR-3B - Monthly Return\nFacilitation in filing GSTR-3B \n\nGSTIN - 29AAJCB6740L1Z6\n\nLegal Name - MAGNETKRAFT CLOTHING PRIVATE LIMITED\n\nStatus - Filed\n\nFY - 2024-25\n\nReturn Period - August\n\nDue Date - 20/09/2024\n\n\n\n System has not generated summary of table 5.1 interest of Form GSTR-3B basis your previous period Form GSTR-3B as the same is not filed or interest is not applicable.\n For table 4 - The input tax credit values have been auto-populated on the basis of the GSTR-2B generated for you. However, the values entered by you is at variance with the auto-populated values in table 4A. Please note that upward variance with the auto-populated input tax credit values is in contravention to Rule 36(4) of the CGST Rules, 2017.\nClick here for system generated summary status for GSTR-3B.\nHelp Manual\n\n3.1 Tax on outward and reverse charge inward supplies\n\nIntegrated Tax\n\n\u20b90.00\n\nCentral Tax\n\n\u20b988,743.18\n\nState/UT Tax\n\n\u20b988,743.18\n\nCESS (\u20b9)\n\n\u20b90.00\n\n3.1.1 Supplies notified under section 9(5) of the CGST Act, 2017\n\nIntegrated Tax\n\n\u20b90.00\n\nCentral Tax\n\n\u20b90.00\n\nState/UT Tax\n\n\u20b90.00\n\nCESS (\u20b9)\n\n\u20b90.00\n\n3.2 Inter-state supplies\n\nTaxable Value\n\n\u20b90.00\n\nIntegrated Tax\n\n\u20b90.00\n\n4. Eligible ITC\n\nIntegrated Tax\n\n\u20b945,942.00\n\nCentral Tax\n\n\u20b936,455.00\n\nState/UT Tax\n\n\u20b936,455.00\n\nCESS (\u20b9)\n\n\u20b90.00\n\n5. Exempt, nil and Non GST inward supplies\n\nInter-state supplies\n\n\u20b90.00\n\nIntra-state supplies\n\n\u20b90.00\n\n5.1 Interest and Late fee for previous tax period\n\nIntegrated Tax\n\n\u20b90.00\n\nCentral Tax\n\n\u20b90.00\n\nState/UT Tax\n\n\u20b90.00\n\nCESS (\u20b9)\n\n\u20b90.00\n\n6.1 Payment of tax\n\nBalance Liability\n\n\u20b90.00\n\nPaid through Cash\n\n\u20b90.00\n\nPaid through Credit\n\n\u20b91,77,486.00\n\nBACK SAVE GSTR3B DOWNLOAD FILED GSTR-3B SYSTEM GENERATED GSTR-3B\nSystem generated summary fo",
+  "inputs": [
+    {
+      "type": "radio",
+      "name": "nil",
+      "id": "nilyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "nil",
+      "id": "nilno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "outward",
+      "id": "outwardyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "outward",
+      "id": "outwardno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "interstate",
+      "id": "interstateyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "interstate",
+      "id": "interstateno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "itc",
+      "id": "itcyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "itc",
+      "id": "itcno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "exempt",
+      "id": "exemptyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "exempt",
+      "id": "exemptno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "interest",
+      "id": "interestyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "interest",
+      "id": "interestno",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "latefee",
+      "id": "latefeeyes",
+      "placeholder": "",
+      "visible": false
+    },
+    {
+      "type": "radio",
+      "name": "latefee",
+      "id": "latefeeno",
+      "placeholder": "",
+      "visible": false
+    }
+  ],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

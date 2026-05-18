@@ -1,0 +1,836 @@
+{
+    "data": {
+        "itcsumm": {
+            "itcavl": {
+                "othersup": {
+                    "sgst": 24891.85,
+                    "cgst": 24891.85,
+                    "cdnr": {
+                        "sgst": 24891.85,
+                        "txval": 995674,
+                        "cgst": 24891.85,
+                        "cess": 0,
+                        "igst": 0
+                    },
+                    "cess": 0,
+                    "igst": 0
+                },
+                "nonrevsup": {
+                    "sgst": 39732.29,
+                    "b2b": {
+                        "sgst": 39732.29,
+                        "txval": 639167,
+                        "cgst": 39732.29,
+                        "cess": 0,
+                        "igst": 0
+                    },
+                    "cgst": 39732.29,
+                    "cess": 0,
+                    "igst": 0
+                }
+            }
+        },
+        "rtnprd": "112024",
+        "docdata": {
+            "b2b": [
+                {
+                    "inv": [
+                        {
+                            "val": 5753,
+                            "sgst": 438.75,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 4875,
+                            "typ": "R",
+                            "cgst": 438.75,
+                            "inum": "2654",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "07-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "PREMMA LABELS",
+                    "supfildt": "10-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29DQFPS9361L1ZV"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 21509,
+                            "sgst": 1640.52,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 18228,
+                            "typ": "R",
+                            "cgst": 1640.52,
+                            "inum": "F/3805",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "05-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "VAIBHAV BUTTON UDYOG",
+                    "supfildt": "09-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AAGFV8922N1ZB"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 10325,
+                            "sgst": 787.5,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 8750,
+                            "typ": "R",
+                            "cgst": 787.5,
+                            "inum": "BV/24-25/477",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "20-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "Bhagyashree Ventures",
+                    "supfildt": "13-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29ANAPS8255N1Z6"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 19957,
+                            "sgst": 678.5,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 18600,
+                            "typ": "R",
+                            "cgst": 678.5,
+                            "inum": "2425B2B000214",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "12-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 132431,
+                            "sgst": 3153.13,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 126125,
+                            "typ": "R",
+                            "cgst": 3153.13,
+                            "inum": "2425B2B000222",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "21-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 29400,
+                            "sgst": 700,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 28000,
+                            "typ": "R",
+                            "cgst": 700,
+                            "inum": "2425B2B000230",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "29-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "SRI KRISHNA DIE CUTTING",
+                    "supfildt": "09-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29CHMPK0082R1ZK"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 5727,
+                            "sgst": 306.78,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 5113,
+                            "typ": "R",
+                            "cgst": 306.78,
+                            "inum": "2156",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "08-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "ARIHANT IMPEX",
+                    "supfildt": "10-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29ABDFA6933E1ZH"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 23600,
+                            "sgst": 1800,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 20000,
+                            "typ": "R",
+                            "cgst": 1800,
+                            "inum": "65054",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "08-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "IIGM PVT LTD",
+                    "supfildt": "11-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AAACI0110N1ZS"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 2587,
+                            "sgst": 138.6,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 2310,
+                            "typ": "R",
+                            "cgst": 138.6,
+                            "inum": "0479/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "02-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 4066,
+                            "sgst": 217.8,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 3630,
+                            "typ": "R",
+                            "cgst": 217.8,
+                            "inum": "0487/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "06-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 5298,
+                            "sgst": 283.8,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 4730,
+                            "typ": "R",
+                            "cgst": 283.8,
+                            "inum": "0498/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "12-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 11704,
+                            "sgst": 627,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 10450,
+                            "typ": "R",
+                            "cgst": 627,
+                            "inum": "0513/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "18-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 9117,
+                            "sgst": 488.4,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 8140,
+                            "typ": "R",
+                            "cgst": 488.4,
+                            "inum": "0535/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "28-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "PASHV INC",
+                    "supfildt": "09-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29APMPJ8798R1ZB"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 159626,
+                            "sgst": 12174.84,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 135276,
+                            "typ": "R",
+                            "cgst": 12174.84,
+                            "inum": "12552",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "05-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 54162,
+                            "sgst": 4131,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 45900,
+                            "typ": "R",
+                            "cgst": 4131,
+                            "inum": "12553",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "05-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 61524,
+                            "sgst": 4692.51,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 52139,
+                            "typ": "R",
+                            "cgst": 4692.51,
+                            "inum": "12599",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "18-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "PARSHVA PACKAGING",
+                    "supfildt": "10-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AHAPG5055A1ZU"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 1987,
+                            "sgst": 47.3,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "irn": "884a40ec07188f22cf3fe9d76c2a74d933db23ae0316ad06b51df216eb52b612",
+                            "txval": 1892,
+                            "typ": "R",
+                            "cgst": 47.3,
+                            "irngendate": "23-11-2024",
+                            "inum": "2425/8/WS-5409",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "23-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice"
+                        }
+                    ],
+                    "trdnm": "BANANA CLUB TRENDS PRIVATE LIMITED",
+                    "supfildt": "11-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AAHCB4742J1ZE"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 12980,
+                            "sgst": 990,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 11000,
+                            "typ": "R",
+                            "cgst": 990,
+                            "inum": "MCO/24-25/081",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "29-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "Murugesh & Co",
+                    "supfildt": "13-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29BIRPB2798G1ZQ"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 59683,
+                            "sgst": 3318.44,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "irn": "28b3159e4e199dbda0ba9874b9fcfb69a21cbe0d4bbca65dabf3f77625ba66af",
+                            "txval": 53046,
+                            "typ": "R",
+                            "cgst": 3318.44,
+                            "irngendate": "12-11-2024",
+                            "inum": "2153/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "12-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice"
+                        }
+                    ],
+                    "trdnm": "K.R. PACKAGING",
+                    "supfildt": "10-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AFSPB0227R1ZY"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 60077,
+                            "sgst": 1430.4,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 57216,
+                            "typ": "R",
+                            "cgst": 1430.4,
+                            "inum": "SBKF/24-25/185",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "02-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "SRI BALAJI KRUPA FASHIONS",
+                    "supfildt": "10-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AHUPV1217H2ZS"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 649,
+                            "sgst": 49.5,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "irn": "a9fc81e4e709b14e183f80e66eb733b757d61a90ee5d4d3eedd9628e0e2b9437",
+                            "txval": 550,
+                            "typ": "R",
+                            "cgst": 49.5,
+                            "irngendate": "21-11-2024",
+                            "inum": "KB/L/00742/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "20-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice"
+                        },
+                        {
+                            "val": 1298,
+                            "sgst": 99,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "irn": "91d586403dec4768f76a5e87e747b1dd8390ef7bbd6d3c7e8abb3e8e54e82a5d",
+                            "txval": 1100,
+                            "typ": "R",
+                            "cgst": 99,
+                            "irngendate": "21-11-2024",
+                            "inum": "KB/L/00743/24-25",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "20-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice"
+                        }
+                    ],
+                    "trdnm": "TEXTILES COMMITTEE",
+                    "supfildt": "11-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29AAALT1020D1ZG"
+                },
+                {
+                    "inv": [
+                        {
+                            "val": 5055,
+                            "sgst": 385.65,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 4285,
+                            "typ": "R",
+                            "cgst": 385.65,
+                            "inum": "2224",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "09-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 4271,
+                            "sgst": 228.9,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 3815,
+                            "typ": "R",
+                            "cgst": 228.9,
+                            "inum": "2225",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "09-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 11211,
+                            "sgst": 690.6,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 9830,
+                            "typ": "R",
+                            "cgst": 690.6,
+                            "inum": "2229",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "15-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 2901,
+                            "sgst": 192.12,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 2517,
+                            "typ": "R",
+                            "cgst": 192.12,
+                            "inum": "2232",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "21-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        },
+                        {
+                            "val": 1732,
+                            "sgst": 41.25,
+                            "rev": "N",
+                            "itcavl": "Y",
+                            "txval": 1650,
+                            "typ": "R",
+                            "cgst": 41.25,
+                            "inum": "2233",
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "26-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29"
+                        }
+                    ],
+                    "trdnm": "VINAYAKA TRADING COMPANY",
+                    "supfildt": "11-12-2024",
+                    "supprd": "112024",
+                    "ctin": "29BDIPJ2298H1Z5"
+                }
+            ],
+            "cdnr": [
+                {
+                    "trdnm": "BANANA CLUB TRENDS PRIVATE LIMITED",
+                    "supfildt": "11-12-2024",
+                    "supprd": "112024",
+                    "nt": [
+                        {
+                            "val": 562298,
+                            "sgst": 13388.05,
+                            "itcavl": "Y",
+                            "rev": "N",
+                            "ntnum": "2425/8/WR-784",
+                            "irn": "ba58c5f8c25561cb55c2e64c9244599987332cb84264b2b7d706134a791eeed5",
+                            "txval": 535522,
+                            "typ": "C",
+                            "irngendate": "28-11-2024",
+                            "cgst": 13388.05,
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "28-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice",
+                            "suptyp": "R"
+                        },
+                        {
+                            "val": 483160,
+                            "sgst": 11503.8,
+                            "itcavl": "Y",
+                            "rev": "N",
+                            "ntnum": "2425/8/WR-785",
+                            "irn": "efae81315c47e664f9d03b3cd5a8691501a5ee7e5f16c6d75f938f6cecaabfe3",
+                            "txval": 460152,
+                            "typ": "C",
+                            "irngendate": "28-11-2024",
+                            "cgst": 11503.8,
+                            "rsn": "",
+                            "cess": 0,
+                            "igst": 0,
+                            "dt": "28-11-2024",
+                            "imsStatus": "N",
+                            "pos": "29",
+                            "srctyp": "E-Invoice",
+                            "suptyp": "R"
+                        }
+                    ],
+                    "ctin": "29AAHCB4742J1ZE"
+                }
+            ]
+        },
+        "gendt": "20-12-2024",
+        "gstin": "29AAJCB6740L1Z6",
+        "version": "1.0",
+        "cpsumm": {
+            "b2b": [
+                {
+                    "sgst": 787.5,
+                    "ttldocs": 1,
+                    "trdnm": "Bhagyashree Ventures",
+                    "supprd": "112024",
+                    "supfildt": "13-12-2024",
+                    "txval": 8750,
+                    "ctin": "29ANAPS8255N1Z6",
+                    "cgst": 787.5,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 47.3,
+                    "ttldocs": 1,
+                    "trdnm": "BANANA CLUB TRENDS PRIVATE LIMITED",
+                    "supprd": "112024",
+                    "supfildt": "11-12-2024",
+                    "txval": 1892,
+                    "ctin": "29AAHCB4742J1ZE",
+                    "cgst": 47.3,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 306.78,
+                    "ttldocs": 1,
+                    "trdnm": "ARIHANT IMPEX",
+                    "supprd": "112024",
+                    "supfildt": "10-12-2024",
+                    "txval": 5113,
+                    "ctin": "29ABDFA6933E1ZH",
+                    "cgst": 306.78,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 3318.44,
+                    "ttldocs": 1,
+                    "trdnm": "K.R. PACKAGING",
+                    "supprd": "112024",
+                    "supfildt": "10-12-2024",
+                    "txval": 53046,
+                    "ctin": "29AFSPB0227R1ZY",
+                    "cgst": 3318.44,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 1640.52,
+                    "ttldocs": 1,
+                    "trdnm": "VAIBHAV BUTTON UDYOG",
+                    "supprd": "112024",
+                    "supfildt": "09-12-2024",
+                    "txval": 18228,
+                    "ctin": "29AAGFV8922N1ZB",
+                    "cgst": 1640.52,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 1430.4,
+                    "ttldocs": 1,
+                    "trdnm": "SRI BALAJI KRUPA FASHIONS",
+                    "supprd": "112024",
+                    "supfildt": "10-12-2024",
+                    "txval": 57216,
+                    "ctin": "29AHUPV1217H2ZS",
+                    "cgst": 1430.4,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 4531.63,
+                    "ttldocs": 3,
+                    "trdnm": "SRI KRISHNA DIE CUTTING",
+                    "supprd": "112024",
+                    "supfildt": "09-12-2024",
+                    "txval": 172725,
+                    "ctin": "29CHMPK0082R1ZK",
+                    "cgst": 4531.63,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 990,
+                    "ttldocs": 1,
+                    "trdnm": "Murugesh & Co",
+                    "supprd": "112024",
+                    "supfildt": "13-12-2024",
+                    "txval": 11000,
+                    "ctin": "29BIRPB2798G1ZQ",
+                    "cgst": 990,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 20998.35,
+                    "ttldocs": 3,
+                    "trdnm": "PARSHVA PACKAGING",
+                    "supprd": "112024",
+                    "supfildt": "10-12-2024",
+                    "txval": 233315,
+                    "ctin": "29AHAPG5055A1ZU",
+                    "cgst": 20998.35,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 438.75,
+                    "ttldocs": 1,
+                    "trdnm": "PREMMA LABELS",
+                    "supprd": "112024",
+                    "supfildt": "10-12-2024",
+                    "txval": 4875,
+                    "ctin": "29DQFPS9361L1ZV",
+                    "cgst": 438.75,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 148.5,
+                    "ttldocs": 2,
+                    "trdnm": "TEXTILES COMMITTEE",
+                    "supprd": "112024",
+                    "supfildt": "11-12-2024",
+                    "txval": 1650,
+                    "ctin": "29AAALT1020D1ZG",
+                    "cgst": 148.5,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 1538.52,
+                    "ttldocs": 5,
+                    "trdnm": "VINAYAKA TRADING COMPANY",
+                    "supprd": "112024",
+                    "supfildt": "11-12-2024",
+                    "txval": 22097,
+                    "ctin": "29BDIPJ2298H1Z5",
+                    "cgst": 1538.52,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 1800,
+                    "ttldocs": 1,
+                    "trdnm": "IIGM PVT LTD",
+                    "supprd": "112024",
+                    "supfildt": "11-12-2024",
+                    "txval": 20000,
+                    "ctin": "29AAACI0110N1ZS",
+                    "cgst": 1800,
+                    "cess": 0,
+                    "igst": 0
+                },
+                {
+                    "sgst": 1755.6,
+                    "ttldocs": 5,
+                    "trdnm": "PASHV INC",
+                    "supprd": "112024",
+                    "supfildt": "09-12-2024",
+                    "txval": 29260,
+                    "ctin": "29APMPJ8798R1ZB",
+                    "cgst": 1755.6,
+                    "cess": 0,
+                    "igst": 0
+                }
+            ],
+            "cdnr": [
+                {
+                    "sgst": 24891.85,
+                    "nttyp": "C",
+                    "ttldocs": 2,
+                    "trdnm": "BANANA CLUB TRENDS PRIVATE LIMITED",
+                    "supprd": "112024",
+                    "supfildt": "11-12-2024",
+                    "txval": 995674,
+                    "ctin": "29AAHCB4742J1ZE",
+                    "cgst": 24891.85,
+                    "cess": 0,
+                    "igst": 0
+                }
+            ]
+        }
+    },
+    "chksum": "30ebb1c94ff78f2babc58e9fe1250f05bfd3b51f23edb0a73b71f44ac91abf6b"
+}

@@ -30,7 +30,6 @@ import {
 import {
   Upload as UploadIcon,
   Refresh as RefreshIcon,
-  Delete as DeleteIcon,
   Lock as LockIcon,
   GetApp as DownloadIcon,
   TrendingUp as TrendingUpIcon,
@@ -164,30 +163,6 @@ const LedgersPage = () => {
       setError(err.response?.data?.error || 'Failed to upload file');
     } finally {
       setUploading(false);
-    }
-  };
-
-  // Handle delete
-  const handleDelete = async () => {
-    if (!confirm('Are you sure you want to delete all ledger records for this client and financial year?')) {
-      return;
-    }
-    
-    setLoading(true);
-    setError(null);
-    
-    try {
-      const response = await axios.delete(
-        `${API_BASE}/api/ledgers/${currentLedgerType.id}/${currentClient.id}/${selectedFinancialYear.id}`,
-        { withCredentials: true }
-      );
-      
-      setSuccessMessage(response.data.message);
-      await fetchLedgerData(currentLedgerType.id);
-    } catch (err) {
-      setError(err.response?.data?.error || 'Failed to delete ledger data');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -735,11 +710,6 @@ const LedgersPage = () => {
             >
               Freeze
             </Button>
-          </Tooltip>
-          <Tooltip title="Delete All Records">
-            <IconButton onClick={handleDelete} color="error" disabled={loading}>
-              <DeleteIcon />
-            </IconButton>
           </Tooltip>
         </Box>
       </Box>

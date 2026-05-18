@@ -5,6 +5,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, or_
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import (
@@ -38,6 +39,15 @@ def _normalize_identifier(value: str) -> str:
 
 def _normalize_username(value: str) -> str:
     return (value or "").strip()
+
+
+def _raise_db_unavailable(exc: Exception) -> None:
+    message = str(exc).lower()
+    if "max clients reached" in message or "emaxconnsession" in message:
+        detail = "Database session limit reached. Please retry in a few seconds."
+    else:
+        detail = "Database temporarily unavailable. Please retry."
+    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
 
 
 def _serialize_user(db: Session, user: GlobalUser, request: Request | None = None) -> AuthUserOut:
@@ -118,7 +128,10 @@ def _find_user_for_login(db: Session, identifier: str) -> GlobalUser | None:
 
 @router.post("/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
-    user = _find_user_for_login(db, payload.username)
+    try:
+        user = _find_user_for_login(db, payload.username)
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -130,13 +143,20 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
             detail="This account is inactive.",
         )
 
-    token, expires_at = _create_session(db, user)
-    db.refresh(user)
+    try:
+        token, expires_at = _create_session(db, user)
+        db.refresh(user)
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
+    try:
+        serialized_user = _serialize_user(db, user)
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     return LoginResponse(
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
-        user=_serialize_user(db, user),
+        user=serialized_user,
     )
 
 
@@ -146,10 +166,16 @@ def me(
     current_user: LocalAuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AuthUserOut:
-    user = db.query(GlobalUser).filter(GlobalUser.id == current_user.id).first()
+    try:
+        user = db.query(GlobalUser).filter(GlobalUser.id == current_user.id).first()
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return _serialize_user(db, user, request=request)
+    try:
+        return _serialize_user(db, user, request=request)
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
 
 
 @router.post("/register", response_model=LoginResponse)
@@ -165,16 +191,19 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
     if len(password) < 8:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
 
-    duplicate = (
-        db.query(GlobalUser)
-        .filter(
-            or_(
-                func.lower(GlobalUser.username) == username.lower(),
-                func.lower(GlobalUser.email) == email,
+    try:
+        duplicate = (
+            db.query(GlobalUser)
+            .filter(
+                or_(
+                    func.lower(GlobalUser.username) == username.lower(),
+                    func.lower(GlobalUser.email) == email,
+                )
             )
+            .first()
         )
-        .first()
-    )
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     if duplicate:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username or email already exists.")
 
@@ -187,17 +216,22 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
         is_active=True,
         password_hash=hash_password(password),
     )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
 
-    token, expires_at = _create_session(db, user)
-    db.refresh(user)
+        token, expires_at = _create_session(db, user)
+        db.refresh(user)
+        serialized_user = _serialize_user(db, user)
+    except OperationalError as exc:
+        db.rollback()
+        _raise_db_unavailable(exc)
     return LoginResponse(
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
-        user=_serialize_user(db, user),
+        user=serialized_user,
     )
 
 
@@ -213,20 +247,27 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
     if len(new_password) < 8:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
 
-    user = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+    try:
+        user = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No user found with this email.")
 
     now_utc = datetime.now(timezone.utc)
-    user.password_hash = hash_password(new_password)
-    db.add(user)
-    (
-        db.query(UserSession)
-        .filter(UserSession.user_id == user.id)
-        .filter(UserSession.revoked_at.is_(None))
-        .update({"revoked_at": now_utc}, synchronize_session=False)
-    )
-    db.commit()
+    try:
+        user.password_hash = hash_password(new_password)
+        db.add(user)
+        (
+            db.query(UserSession)
+            .filter(UserSession.user_id == user.id)
+            .filter(UserSession.revoked_at.is_(None))
+            .update({"revoked_at": now_utc}, synchronize_session=False)
+        )
+        db.commit()
+    except OperationalError as exc:
+        db.rollback()
+        _raise_db_unavailable(exc)
     return MessageResponse(message="Password updated successfully.")
 
 
@@ -243,12 +284,16 @@ def logout(
 
     if token:
         now_utc = datetime.now(timezone.utc)
-        (
-            db.query(UserSession)
-            .filter(UserSession.user_id == current_user.id)
-            .filter(UserSession.token_hash == hash_session_token(token))
-            .filter(UserSession.revoked_at.is_(None))
-            .update({"revoked_at": now_utc}, synchronize_session=False)
-        )
-        db.commit()
+        try:
+            (
+                db.query(UserSession)
+                .filter(UserSession.user_id == current_user.id)
+                .filter(UserSession.token_hash == hash_session_token(token))
+                .filter(UserSession.revoked_at.is_(None))
+                .update({"revoked_at": now_utc}, synchronize_session=False)
+            )
+            db.commit()
+        except OperationalError as exc:
+            db.rollback()
+            _raise_db_unavailable(exc)
     return MessageResponse(message="Logged out.")

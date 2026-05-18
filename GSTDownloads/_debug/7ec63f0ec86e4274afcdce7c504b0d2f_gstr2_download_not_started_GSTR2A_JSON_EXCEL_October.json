@@ -1,0 +1,5 @@
+{
+  "label": "gstr2_download_not_started_GSTR2A_JSON_EXCEL_October",
+  "url": "https://return.gst.gov.in/returns/auth/gstr/offlinedownload",
+  "debug_error": "Page.title: Target page, context or browser has been closed"
+}

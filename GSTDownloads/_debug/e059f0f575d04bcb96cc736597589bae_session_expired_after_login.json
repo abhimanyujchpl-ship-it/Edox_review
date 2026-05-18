@@ -1,0 +1,20 @@
+{
+  "label": "session_expired_after_login",
+  "url": "https://services.gst.gov.in/services/error/accessdenied",
+  "title": "Goods & Services Tax (GST) | Access Denied",
+  "body_text": "Skip to Main Content  A+ A-\n \nGoods and Services Tax\nGovernment of India, States and Union Territories\nREGISTER LOGIN\nHome\nServices \nGST Law\nDownloads \nSearch Taxpayer \nHelp and Taxpayer Facilities\ne-Invoice\nNews and Updates\nHome\n\nAccess Denied!\n\nYour session is expired or you don't have permission to access the requested page. Click here to Login.\n\nAbout GST\nGST Council Structure\nGST History\nWebsite Policies\nWebsite Policy\nTerms and Conditions\nHyperlink Policy\nDisclaimer\nRelated Sites\nCentral Board of Indirect Taxes and Customs\nState Tax Websites\nNational Portal\nHelp and Taxpayer Facilities\nSystem Requirements\nGST Knowledge Portal\nGST Media\nSite Map\nGrievance Nodal Officers\nFree Accounting and Billing Services\nGST Suvidha Providers\nContact Us\nHelp Desk Number:\n1800-103-4786\nLog/Track Your Issue:\nGrievance Redressal Portal for GST\n   \n\n\u00a9\u00a02026-27\u00a0Goods and Services Tax Network\n\nSite Last Updated on 05-05-2026\n\nDesigned & Developed by GSTN\n\nSite best viewed at 1024 x 768 resolution in Microsoft Edge, Google Chrome 49+, Firefox 45+ and Safari 6+",
+  "inputs": [],
+  "selects": [],
+  "search_controls": [
+    {
+      "tag": "A",
+      "text": "Search Taxpayer",
+      "id": "",
+      "className": "dropdown-toggle",
+      "name": "",
+      "href": "#",
+      "ngClick": "",
+      "disabled": false
+    }
+  ]
+}

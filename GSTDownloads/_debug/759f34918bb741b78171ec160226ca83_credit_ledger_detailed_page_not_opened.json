@@ -1,0 +1,5 @@
+{
+  "label": "credit_ledger_detailed_page_not_opened",
+  "url": "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+  "debug_error": "Page.title: Target page, context or browser has been closed"
+}
