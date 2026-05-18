@@ -19,7 +19,7 @@ param(
     [ValidateSet("start", "dev")]
     [string]$BuilderMode = "dev",
     [ValidateSet("start", "dev")]
-    [string]$Compliance26AsMode = "dev"
+    [string]$Compliance26AsMode = "start"
 )
 
 $ErrorActionPreference = "Stop"

@@ -63,6 +63,22 @@ import {
   GstTaggingPage,
   GstUploadsPage,
 } from "./modules/gst-portal/pages/GstPages";
+import {
+  GstBooksPurchasesPage as PortalGstBooksPurchasesPage,
+  GstBooksSalesPage as PortalGstBooksSalesPage,
+  GstClientsPage as PortalGstClientsPage,
+  GstDashboardPage as PortalGstDashboardPage,
+  GstEinvoicePage as PortalGstEinvoicePage,
+  GstGstr1Page as PortalGstGstr1Page,
+  GstGstr2bPage as PortalGstGstr2bPage,
+  GstLedgersPage as PortalGstLedgersPage,
+  GstReconciliationPage as PortalGstReconciliationPage,
+  GstReportsPage as PortalGstReportsPage,
+  GstSettingsPage as PortalGstSettingsPage,
+  GstTab26asPage as PortalGstTab26asPage,
+  GstTaggingPage as PortalGstTaggingPage,
+  GstUploadsPage as PortalGstUploadsPage,
+} from "./modules/gst-portal/pages/GstPagesGouthami";
 import GstPortalDownloadHistoryPage from "./modules/gst-portal/pages/GstPortalDownloadHistoryPage";
 import { VendorMasterPage } from "./modules/compliance/pages/MasterPages";
 import { CustomerMasterPage } from "./modules/compliance/pages/CustomerMasterPage";
@@ -361,21 +377,24 @@ function AppRoutes() {
         <Route index element={<Navigate to="workspace/companies-branches" replace />} />
         <Route path="workspace/companies-branches" element={<GstPortalCompaniesBranchesPage />} />
         <Route path="workspace/financial-years" element={<GstPortalFinancialYearsPage />} />
-        <Route path="gstr1" element={<GstGstr1Page />} />
-        <Route path="gstr2b" element={<GstGstr2bPage />} />
+        <Route path="workspace/gst" element={<PortalGstDashboardPage />} />
+        <Route path="dashboard" element={<PortalGstDashboardPage />} />
+        <Route path="clients" element={<PortalGstClientsPage />} />
+        <Route path="gstr1" element={<PortalGstGstr1Page />} />
+        <Route path="gstr2b" element={<PortalGstGstr2bPage />} />
         <Route path="gstr3b" element={<GstPortalReturnsPage />} />
-        <Route path="einvoice" element={<GstEinvoicePage />} />
-        <Route path="books/sales" element={<GstBooksSalesPage />} />
-        <Route path="books/purchases" element={<GstBooksPurchasesPage />} />
-        <Route path="reconciliation" element={<GstReconciliationPage />} />
-        <Route path="reports" element={<GstReportsPage />} />
+        <Route path="einvoice" element={<PortalGstEinvoicePage />} />
+        <Route path="books-sales" element={<PortalGstBooksSalesPage />} />
+        <Route path="books-purchases" element={<PortalGstBooksPurchasesPage />} />
+        <Route path="reconciliation" element={<PortalGstReconciliationPage />} />
+        <Route path="reports" element={<PortalGstReportsPage />} />
         <Route path="download-history" element={<GstPortalDownloadHistoryPage />} />
-        <Route path="ledger-excel-reports" element={<GstLedgersPage />} />
-        <Route path="tagging" element={<GstTaggingPage />} />
-        <Route path="uploads" element={<GstUploadsPage />} />
-        <Route path="ledgers" element={<GstLedgersPage />} />
-        <Route path="settings" element={<GstSettingsPage />} />
-        <Route path="26as" element={<GstTab26asPage />} />
+        <Route path="ledger-excel-reports" element={<PortalGstLedgersPage />} />
+        <Route path="tagging" element={<PortalGstTaggingPage />} />
+        <Route path="uploads" element={<PortalGstUploadsPage />} />
+        <Route path="ledgers" element={<PortalGstLedgersPage />} />
+        <Route path="settings" element={<PortalGstSettingsPage />} />
+        <Route path="26as" element={<PortalGstTab26asPage />} />
       </Route>
 
       <Route

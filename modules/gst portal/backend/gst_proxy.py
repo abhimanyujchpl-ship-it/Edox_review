@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.admin import AdminFinancialYear
@@ -58,6 +59,10 @@ RESPONSE_CACHE_TTL_SECONDS = 5.0
 RESPONSE_CACHE_MAX_ITEMS = 2048
 GST_PORTAL_URL = "https://services.gst.gov.in/"
 GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
+GST_PORTAL_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard"
+GST_PORTAL_WELCOME_URL_FRAGMENT = "services/auth/fowelcome"
+GST_PORTAL_RETURNS_DASHBOARD_URL = "https://return.gst.gov.in/returns/auth/dashboard"
+GST_PORTAL_VIEW_FILED_RETURNS_URL = "https://return.gst.gov.in/returns/auth/efiledreturns"
 GST_PORTAL_CASH_LEDGER_URL = "https://payment.gst.gov.in/payment/auth/ledger/cashledger"
 GST_PORTAL_CASH_LEDGER_DETAIL_URL = "https://payment.gst.gov.in/payment/auth/ledger/detailedledger"
 GST_PORTAL_CREDIT_LEDGER_URL = "https://return.gst.gov.in/returns/auth/ledger/itcledger"
@@ -169,8 +174,11 @@ class ScopeSnapshot:
     workspace_name: str
     company_id: int
     company_name: str
+    company_gstin: str | None = None
     entity_gstin_id: int | None = None
     entity_gstin: str | None = None
+    gstn_username: str | None = None
+    gstn_password: str | None = None
 
 
 _scope_cache_lock = threading.Lock()
@@ -354,6 +362,9 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
 
     selected_gstin_id: int | None = None
     selected_gstin: str | None = None
+    gstn_username: str | None = None
+    gstn_password: str | None = None
+    company_gstin: str | None = (company.gstin or "").strip().upper() if company and company.gstin else None
     if entity_gstin_id:
         if not company:
             raise HTTPException(
@@ -374,15 +385,58 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
                 detail="Selected GSTIN does not belong to selected entity.",
             )
         selected_gstin_id = int(gstin_row.id)
-        selected_gstin = (gstin_row.gstin or "").strip() or None
+        selected_gstin = (gstin_row.gstin or "").strip().upper() or None
+        gstn_username = (gstin_row.gstn_username or "").strip() or None
+        gstn_password = decrypt_gstn_password(gstin_row.gstn_password_encrypted)
+        if not company_gstin:
+            company_gstin = selected_gstin
+
+    if not company_gstin and company:
+        fallback_gstin_row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == company_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+        if fallback_gstin_row:
+            company_gstin = (fallback_gstin_row.gstin or "").strip().upper() or None
+            if not selected_gstin_id:
+                selected_gstin_id = int(fallback_gstin_row.id)
+            if not selected_gstin:
+                selected_gstin = company_gstin
+            if not gstn_username:
+                gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
+            if not gstn_password:
+                gstn_password = decrypt_gstn_password(fallback_gstin_row.gstn_password_encrypted)
+    elif company and (not gstn_username or not gstn_password):
+        fallback_gstin_row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == company_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+        if fallback_gstin_row:
+            if not selected_gstin_id:
+                selected_gstin_id = int(fallback_gstin_row.id)
+            if not selected_gstin:
+                selected_gstin = (fallback_gstin_row.gstin or "").strip().upper() or None
+            if not gstn_username:
+                gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
+            if not gstn_password:
+                gstn_password = decrypt_gstn_password(fallback_gstin_row.gstn_password_encrypted)
 
     snapshot = ScopeSnapshot(
         workspace_id=workspace.id,
         workspace_name=workspace.license_name,
         company_id=company.id if company else company_id,
         company_name=company_name,
+        company_gstin=company_gstin,
         entity_gstin_id=selected_gstin_id,
         entity_gstin=selected_gstin,
+        gstn_username=gstn_username,
+        gstn_password=gstn_password,
     )
     _cache_set_scope(cache_key, snapshot)
     return snapshot
@@ -524,6 +578,7 @@ def _build_forward_headers(
             "x-workspace-name",
             "x-company-id",
             "x-company-name",
+            "x-company-gstin",
             "x-company-role",
             "x-entity-gstin-id",
             "x-selected-entity-gstin-id",
@@ -532,6 +587,8 @@ def _build_forward_headers(
             "x-user-name",
             "x-user-email",
             "x-user-role",
+            "x-gstn-username",
+            "x-gstn-password",
         }
     )
     forwarded: Dict[str, str] = {}
@@ -548,11 +605,17 @@ def _build_forward_headers(
     forwarded["x-workspace-name"] = scope.workspace_name
     forwarded["x-company-id"] = str(scope.company_id)
     forwarded["x-company-name"] = scope.company_name
+    if scope.company_gstin:
+        forwarded["x-company-gstin"] = scope.company_gstin
     forwarded["x-company-role"] = _normalize_company_role(user.role)
     if scope.entity_gstin_id:
         forwarded["x-entity-gstin-id"] = str(scope.entity_gstin_id)
-    if scope.entity_gstin:
-        forwarded["x-selected-gstin"] = scope.entity_gstin
+    if scope.entity_gstin or scope.company_gstin:
+        forwarded["x-selected-gstin"] = scope.entity_gstin or scope.company_gstin
+    if scope.gstn_username:
+        forwarded["x-gstn-username"] = scope.gstn_username
+    if scope.gstn_password:
+        forwarded["x-gstn-password"] = scope.gstn_password
     forwarded["x-user-id"] = f"platform-user-{user.username}"
     forwarded["x-user-name"] = user.full_name or user.username
     forwarded["x-user-email"] = user.email
@@ -1389,6 +1452,87 @@ def _credentials_response(row: dict | None) -> dict:
     }
 
 
+GSTIN_CREDENTIALS_MISSING_DETAIL = (
+    "GST portal username/password not configured for selected GSTIN. "
+    "Update GSTN credentials in Workspace -> Companies & Branches -> GSTINs."
+)
+
+
+def _load_entity_gstin_credentials(db: Session, scope: ScopeSnapshot) -> tuple[str, str, bool]:
+    row: EntityGstin | None = None
+    if scope.entity_gstin_id:
+        row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.id == scope.entity_gstin_id)
+            .filter(EntityGstin.entity_id == scope.company_id)
+            .first()
+        )
+
+    if not row:
+        row = (
+            db.query(EntityGstin)
+            .filter(EntityGstin.entity_id == scope.company_id)
+            .filter(EntityGstin.is_active == True)  # noqa: E712
+            .order_by(EntityGstin.id.asc())
+            .first()
+        )
+
+    if not row:
+        return "", "", False
+
+    username = (row.gstn_username or "").strip()
+    password = decrypt_gstn_password(row.gstn_password_encrypted) or ""
+    return username, password, True
+
+
+def _load_legacy_saved_credentials(scope: ScopeSnapshot) -> tuple[str, str]:
+    with _credentials_lock:
+        store = _read_credentials_store_locked()
+        credentials = store.get("credentials", {})
+        if isinstance(credentials, dict):
+            for key in _credentials_fallback_keys(scope):
+                row = credentials.get(key)
+                if not isinstance(row, dict):
+                    continue
+                username = str(row.get("username") or "").strip()
+                password = str(row.get("password") or "")
+                if username and password.strip():
+                    return username, password
+    return "", ""
+
+
+def _resolve_gst_portal_login_credentials(
+    db: Session,
+    scope: ScopeSnapshot,
+    *,
+    payload_username: str = "",
+    payload_password: str = "",
+) -> tuple[str, str, str]:
+    username, password, has_entity_gstin_row = _load_entity_gstin_credentials(db, scope)
+    if username and password.strip():
+        return username, password, "entity_gstin"
+
+    if has_entity_gstin_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=GSTIN_CREDENTIALS_MISSING_DETAIL,
+        )
+
+    username = (payload_username or "").strip()
+    password = payload_password or ""
+    if username and password.strip():
+        return username, password, "request"
+
+    username, password = _load_legacy_saved_credentials(scope)
+    if username and password.strip():
+        return username, password, "legacy_workspace"
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=GSTIN_CREDENTIALS_MISSING_DETAIL,
+    )
+
+
 def _load_automation_store() -> None:
     global _automation_store_loaded
     with _automation_lock:
@@ -1464,6 +1608,73 @@ def _run_snapshot(run_id: str) -> dict:
         run["download_records"] = [dict(item) for item in run.get("download_records", [])]
         run["tracker"] = dict(run.get("tracker", {}))
         return run
+
+
+def _normalize_scope_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip()).lower()
+
+
+def _normalize_scope_gstin(value: Any) -> str:
+    return re.sub(r"[^0-9A-Za-z]+", "", str(value or "").strip()).upper()
+
+
+def _scope_metadata(scope: ScopeSnapshot) -> dict[str, Any]:
+    selected_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
+    return {
+        "workspace_id": scope.workspace_id,
+        "workspace_name": scope.workspace_name,
+        "company_id": scope.company_id,
+        "company_name": scope.company_name,
+        "company_gstin": _normalize_scope_gstin(scope.company_gstin),
+        "entity_gstin_id": scope.entity_gstin_id,
+        "entity_gstin": _normalize_scope_gstin(scope.entity_gstin),
+        "selected_gstin": selected_gstin,
+        "gstin": selected_gstin,
+    }
+
+
+def _tag_automation_run_scope(run_id: str, scope: ScopeSnapshot) -> None:
+    metadata = _scope_metadata(scope)
+    with _automation_lock:
+        run = _automation_runs.get(run_id)
+        if not run:
+            return
+        run.update(metadata)
+        run["updated_at"] = datetime.utcnow().isoformat()
+        _persist_automation_store_locked()
+
+
+def _run_matches_scope(run: dict, scope: ScopeSnapshot) -> bool:
+    run_workspace_id = _parse_positive_int(str(run.get("workspace_id") or "")) if run.get("workspace_id") else None
+    if run_workspace_id and run_workspace_id != scope.workspace_id:
+        return False
+
+    run_company_id = _parse_positive_int(str(run.get("company_id") or "")) if run.get("company_id") else None
+    if run_company_id:
+        if run_company_id != scope.company_id:
+            return False
+    else:
+        run_company_name = _normalize_scope_text(run.get("company_name"))
+        if run_company_name and run_company_name != _normalize_scope_text(scope.company_name):
+            return False
+        if not run_company_name:
+            return False
+
+    scope_gstin = _normalize_scope_gstin(scope.entity_gstin or scope.company_gstin)
+    run_gstin = _normalize_scope_gstin(
+        run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
+    )
+    if scope_gstin:
+        if not run_gstin:
+            return False
+        if run_gstin != scope_gstin:
+            return False
+
+    run_gstin_id = _parse_positive_int(str(run.get("entity_gstin_id") or "")) if run.get("entity_gstin_id") else None
+    if run_gstin_id and scope.entity_gstin_id and run_gstin_id != scope.entity_gstin_id:
+        return False
+
+    return True
 
 
 def _create_automation_run(payload: GstAutomationFetchRequest, user: LocalAuthUser) -> dict:
@@ -2846,8 +3057,21 @@ async def _open_cash_ledger_page(run_id: str, page):
     _update_automation_run(run_id, status="navigating", progress=56, message="Opening Electronic Cash Ledger...")
     active_page = await _open_ledger_page_from_services_menu(run_id, page, ledger_type="cash")
     if not active_page:
-        debug_path = await _capture_page_debug(run_id, page, "cash_ledger_menu_navigation_failed")
-        raise RuntimeError(f"Unable to open Electronic Cash Ledger via Services -> Ledgers. Debug saved: {debug_path}")
+        _update_automation_run(run_id, message="Services menu did not open cash ledger. Trying direct cash ledger URL...")
+        opened_direct = await _open_authenticated_gst_url(
+            run_id,
+            page,
+            GST_PORTAL_CASH_LEDGER_DETAIL_URL,
+            label="Electronic Cash Ledger",
+        )
+        if opened_direct:
+            current_url = (page.url or "").lower()
+            date_scope = await _wait_for_ledger_date_scope(page, timeout_seconds=8)
+            if "payment/auth/ledger/detailedledger" in current_url or date_scope:
+                active_page = page
+        if not active_page:
+            debug_path = await _capture_page_debug(run_id, page, "cash_ledger_menu_navigation_failed")
+            raise RuntimeError(f"Unable to open Electronic Cash Ledger via Services -> Ledgers. Debug saved: {debug_path}")
 
     if "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
         clicked_cash = await _click_first(
@@ -3124,39 +3348,8 @@ async def _run_gst_ledger_automation_async(run_id: str, payload: GstLedgerAutoma
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
 
             _update_automation_run(run_id, status="login", progress=25, message="Filling Username...")
-            username_ok = await _fill_first(
-                page,
-                [
-                    "input[name='username']",
-                    "input[id='username']",
-                    "input[name='user_name']",
-                    "input[id*='user' i]",
-                    "input[placeholder*='username' i]",
-                    "input[autocomplete='username']",
-                ],
-                payload.username,
-                timeout=10000,
-            )
-            if not username_ok:
-                username_ok = await _fill_login_input_from_dom(page, "username", payload.username)
-
             _update_automation_run(run_id, message="Filling Password...")
-            password_ok = await _fill_first(
-                page,
-                [
-                    "input[name='user_pass']",
-                    "input[id='user_pass']",
-                    "input[type='password']",
-                    "input[name='password']",
-                    "input[id*='password' i]",
-                    "input[placeholder*='password' i]",
-                    "input[autocomplete='current-password']",
-                ],
-                payload.password,
-                timeout=10000,
-            )
-            if not password_ok:
-                password_ok = await _fill_login_input_from_dom(page, "password", payload.password)
+            username_ok, password_ok = await _fill_login_credentials_fast(page, payload.username, payload.password)
 
             if not username_ok:
                 raise RuntimeError("GST Portal username field not found.")
@@ -3359,6 +3552,85 @@ async def _is_access_denied_page(page) -> bool:
             "click here to login",
         ],
         timeout=400,
+    )
+
+
+def _is_gst_welcome_url(url: str | None) -> bool:
+    return GST_PORTAL_WELCOME_URL_FRAGMENT in (url or "").lower()
+
+
+async def _open_authenticated_gst_url(
+    run_id: str,
+    page,
+    url: str,
+    *,
+    label: str,
+    networkidle_timeout: int = 15000,
+) -> bool:
+    _update_automation_run(run_id, message=f"Opening {label} directly...")
+    try:
+        await page.goto(url, wait_until="domcontentloaded", timeout=120000)
+    except Exception as exc:
+        _update_automation_run(run_id, message=f"Direct {label} navigation failed: {exc.__class__.__name__}")
+        return False
+    try:
+        await page.wait_for_load_state("networkidle", timeout=networkidle_timeout)
+    except Exception:
+        pass
+    await asyncio.sleep(1.5)
+    if await _session_expired_on_page(page):
+        _update_automation_run(run_id, message=f"Session expired after opening {label}.")
+        return False
+    if await _is_access_denied_page(page):
+        _update_automation_run(run_id, message=f"Access denied after direct {label} navigation.")
+        return False
+    return True
+
+
+async def _advance_from_gst_welcome_page(
+    run_id: str,
+    page,
+    *,
+    preferred_url: str | None = None,
+    label: str = "GST dashboard",
+) -> bool:
+    if not _is_gst_welcome_url(page.url):
+        return True
+
+    _update_automation_run(run_id, message="GST welcome page detected. Continuing to authenticated page...")
+    clicked_dashboard = await _click_link_by_text_or_href_dom(
+        page,
+        ["Dashboard", "Continue to Dashboard", "Return Dashboard", "Returns Dashboard", "Services"],
+        ["services/auth/dashboard", "returns/auth/dashboard", "returns/auth/efiledreturns"],
+    )
+    if not clicked_dashboard:
+        clicked_dashboard = await _click_visible_text_with_mouse(
+            page,
+            ["Dashboard", "Continue to Dashboard", "Return Dashboard", "Returns Dashboard", "Services"],
+            exact=False,
+            top_band_only=False,
+        )
+    if clicked_dashboard:
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+        try:
+            await page.wait_for_load_state("networkidle", timeout=12000)
+        except Exception:
+            pass
+        await asyncio.sleep(1.5)
+        if not _is_gst_welcome_url(page.url) and not await _is_access_denied_page(page):
+            return True
+
+    if preferred_url and await _open_authenticated_gst_url(run_id, page, preferred_url, label=label):
+        return True
+
+    return await _open_authenticated_gst_url(
+        run_id,
+        page,
+        GST_PORTAL_SERVICES_DASHBOARD_URL,
+        label="GST services dashboard",
     )
 
 
@@ -4329,6 +4601,46 @@ async def _login_input_has_value(page, field: Literal["username", "password"]) -
         return False
 
 
+async def _fill_login_credentials_fast(page, username: str, password: str) -> tuple[bool, bool]:
+    username_ok = await _fill_login_input_from_dom(page, "username", username)
+    password_ok = await _fill_login_input_from_dom(page, "password", password)
+
+    if not username_ok or not await _login_input_has_value(page, "username"):
+        username_ok = await _fill_first(
+            page,
+            [
+                "input[name='username']",
+                "input[id='username']",
+                "input[name='user_name']",
+                "input[id*='user' i]",
+                "input[placeholder*='username' i]",
+                "input[autocomplete='username']",
+            ],
+            username,
+            timeout=1200,
+        ) or username_ok
+
+    if not password_ok or not await _login_input_has_value(page, "password"):
+        password_ok = await _fill_first(
+            page,
+            [
+                "input[name='user_pass']",
+                "input[id='user_pass']",
+                "input[type='password']",
+                "input[name='password']",
+                "input[id*='password' i]",
+                "input[placeholder*='password' i]",
+                "input[autocomplete='current-password']",
+            ],
+            password,
+            timeout=1200,
+        ) or password_ok
+
+    username_ok = username_ok and await _login_input_has_value(page, "username")
+    password_ok = password_ok and await _login_input_has_value(page, "password")
+    return username_ok, password_ok
+
+
 async def _captcha_input_has_value_dom(page) -> bool:
     try:
         return bool(
@@ -4396,7 +4708,36 @@ async def _wait_for_login_dom(page, timeout: int = 60000) -> bool:
         return False
 
 
+async def _login_form_present_dom(page) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().toLowerCase();
+                    const isVisible = (item) => !!(item && (item.offsetWidth || item.offsetHeight || item.getClientRects().length));
+                    return Array.from(document.querySelectorAll('input')).some((item) => {
+                        if (!isVisible(item) || item.disabled) return false;
+                        const type = normalize(item.getAttribute('type') || item.type);
+                        const name = normalize(item.getAttribute('name'));
+                        const id = normalize(item.getAttribute('id'));
+                        const placeholder = normalize(item.getAttribute('placeholder'));
+                        const haystack = `${type} ${name} ${id} ${placeholder}`;
+                        return type !== 'password' && (
+                            haystack.includes('user_name') ||
+                            haystack.includes('username') ||
+                            haystack.includes('enter username')
+                        );
+                    });
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
 async def _login_form_visible(page, timeout: int = 2500) -> bool:
+    if await _login_form_present_dom(page):
+        return True
     return await _wait_for_login_dom(page, timeout=timeout) or await _wait_for_any_visible(
         page,
         [
@@ -4458,36 +4799,43 @@ async def _open_gst_login_page(run_id: str, page) -> None:
             raise RuntimeError(
                 f"Unable to open GST Portal. Home error: {home_error}. Login error: {login_error}"
             )
+    if await _login_form_present_dom(page):
+        return
     try:
-        await page.wait_for_load_state("networkidle", timeout=12000)
+        await page.wait_for_load_state("networkidle", timeout=2500)
     except Exception:
         pass
 
-    if await _login_form_visible(page, timeout=3000):
+    if await _login_form_visible(page, timeout=1200):
         return
 
     _update_automation_run(run_id, message="Clicking GST Portal LOGIN...")
     clicked_login = await _click_public_gst_login(page)
     if clicked_login:
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=25000)
+            await page.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
+        if await _login_form_visible(page, timeout=2500):
+            return
         try:
-            await page.wait_for_load_state("networkidle", timeout=20000)
+            await page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:
             pass
-        if await _login_form_visible(page, timeout=15000):
+        if await _login_form_visible(page, timeout=4000):
             return
 
     _update_automation_run(run_id, message="Opening GST Login page...")
     login_error = await _goto_with_retry(page, GST_PORTAL_LOGIN_URL, wait_until="domcontentloaded", timeout=120000, attempts=2)
     if login_error:
         raise RuntimeError(f"Unable to open GST Login page: {login_error}")
+    if await _login_form_present_dom(page):
+        return
     try:
-        await page.wait_for_load_state("networkidle", timeout=20000)
+        await page.wait_for_load_state("networkidle", timeout=5000)
     except Exception:
         pass
+    await _login_form_visible(page, timeout=3000)
 
 
 async def _capture_page_debug(run_id: str, page, label: str) -> str:
@@ -7036,7 +7384,7 @@ async def _select_financial_year_from_dashboard(
 
 async def _login_transition_detected(page) -> bool:
     current_url = page.url.lower()
-    if "/auth/" in current_url or "dashboard" in current_url:
+    if "/auth/" in current_url or "dashboard" in current_url or _is_gst_welcome_url(current_url):
         return True
     return await _has_visible_text(page, ["logout", "dashboard", "return dashboard"], timeout=300)
 
@@ -7230,7 +7578,7 @@ async def _wait_for_dashboard_or_view_filed(page, timeout_ms: int = 30000) -> Li
             return "view_filed_returns"
         if "returns/auth/dashboard" in current_url:
             return "dashboard"
-        if "services/auth/dashboard" in current_url:
+        if "services/auth/dashboard" in current_url or _is_gst_welcome_url(current_url):
             return "services_dashboard"
         if "error/accessdenied" in current_url:
             return "access_denied"
@@ -7326,6 +7674,14 @@ async def _wait_for_gst_dashboard_interactive(run_id: str, page, *, force_delay:
     current_url = (page.url or "").lower()
     if "returns/auth/dashboard" in current_url or "returns/auth/efiledreturns" in current_url:
         return True
+    if _is_gst_welcome_url(current_url):
+        if not await _advance_from_gst_welcome_page(run_id, page):
+            return False
+        current_url = (page.url or "").lower()
+        if "returns/auth/dashboard" in current_url or "returns/auth/efiledreturns" in current_url:
+            return True
+        if _is_gst_welcome_url(current_url):
+            return False
 
     _update_automation_run(run_id, message="GST Dashboard Detected...")
     _update_automation_run(run_id, message="Waiting Dashboard Initialization...")
@@ -7364,6 +7720,11 @@ async def _ensure_returns_dashboard_after_login(run_id: str, page) -> None:
     current_url = (page.url or "").lower()
     if "returns/auth/" in current_url:
         return
+    if _is_gst_welcome_url(current_url):
+        await _advance_from_gst_welcome_page(run_id, page)
+        current_url = (page.url or "").lower()
+        if "returns/auth/" in current_url:
+            return
     if "services/auth/dashboard" in current_url:
         await _wait_for_gst_dashboard_interactive(run_id, page, force_delay=True)
         return
@@ -7380,7 +7741,7 @@ async def _ensure_returns_dashboard_after_login(run_id: str, page) -> None:
     if redirect_state in {"dashboard", "view_filed_returns", "access_denied"}:
         return
 
-    if "services/auth/fowelcome" in current_url or await _has_visible_text(
+    if _is_gst_welcome_url(current_url) or await _has_visible_text(
         page,
         ["continue to dashboard", "return dashboard"],
         timeout=1000,
@@ -7398,9 +7759,12 @@ async def _ensure_returns_dashboard_after_login(run_id: str, page) -> None:
 
 async def _open_services_menu_from_dashboard(run_id: str, page, *, attempt: int) -> bool:
     current_url = (page.url or "").lower()
+    if _is_gst_welcome_url(current_url):
+        await _advance_from_gst_welcome_page(run_id, page)
+        current_url = (page.url or "").lower()
     if attempt == 1:
         await _wait_for_gst_dashboard_interactive(run_id, page, force_delay=True)
-    elif "services/auth/dashboard" in current_url or current_url.startswith("https://www.gst.gov.in"):
+    elif "services/auth/dashboard" in current_url or _is_gst_welcome_url(current_url) or current_url.startswith("https://www.gst.gov.in"):
         _update_automation_run(run_id, message="Refreshing GST Dashboard before Services retry...")
         try:
             await page.reload(wait_until="domcontentloaded", timeout=30000)
@@ -7634,12 +7998,48 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
     return False
 
 
+async def _open_view_filed_returns_direct(run_id: str, page) -> bool:
+    opened = await _open_authenticated_gst_url(
+        run_id,
+        page,
+        GST_PORTAL_VIEW_FILED_RETURNS_URL,
+        label="View Filed Returns",
+    )
+    if not opened:
+        return False
+    current_url = (page.url or "").lower()
+    if "returns/auth/efiledreturns" in current_url:
+        return True
+    if await _has_visible_text(page, ["view filed forms", "view filed returns"], timeout=2000):
+        return True
+    return False
+
+
 async def _open_view_filed_forms(run_id: str, page, *, force_menu: bool = False) -> None:
     _update_automation_run(run_id, status="navigating", progress=55, message="Opening View Filed Returns...")
     try:
         await page.wait_for_load_state("networkidle", timeout=10000)
     except Exception:
         pass
+
+    if not force_menu and await _open_view_filed_returns_direct(run_id, page):
+        _update_automation_run(run_id, message="View Filed Returns opened.")
+        return
+
+    if not force_menu and _is_gst_welcome_url(page.url):
+        await _advance_from_gst_welcome_page(
+            run_id,
+            page,
+            preferred_url=GST_PORTAL_VIEW_FILED_RETURNS_URL,
+            label="View Filed Returns",
+        )
+        if "returns/auth/efiledreturns" in (page.url or "").lower() or await _has_visible_text(
+            page,
+            ["view filed forms", "view filed returns"],
+            timeout=1200,
+        ):
+            _update_automation_run(run_id, message="View Filed Returns opened.")
+            return
 
     await _ensure_returns_dashboard_after_login(run_id, page)
 
@@ -7686,10 +8086,37 @@ async def _is_returns_dashboard_filter_page(page, timeout: int = 1200) -> bool:
     )
 
 
+async def _open_returns_dashboard_direct(run_id: str, page) -> bool:
+    opened = await _open_authenticated_gst_url(
+        run_id,
+        page,
+        GST_PORTAL_RETURNS_DASHBOARD_URL,
+        label="Returns Dashboard",
+    )
+    if not opened:
+        return False
+    if await _is_returns_dashboard_filter_page(page, timeout=3500):
+        _update_automation_run(run_id, message="Returns Dashboard opened.")
+        return True
+    return False
+
+
 async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool:
     if await _is_returns_dashboard_filter_page(page, timeout=800):
         _update_automation_run(run_id, message="Returns Dashboard opened.")
         return True
+    if await _open_returns_dashboard_direct(run_id, page):
+        return True
+    if _is_gst_welcome_url(page.url):
+        await _advance_from_gst_welcome_page(
+            run_id,
+            page,
+            preferred_url=GST_PORTAL_RETURNS_DASHBOARD_URL,
+            label="Returns Dashboard",
+        )
+        if await _is_returns_dashboard_filter_page(page, timeout=1200):
+            _update_automation_run(run_id, message="Returns Dashboard opened.")
+            return True
 
     for attempt in range(1, 4):
         if await _session_expired_on_page(page):
@@ -13260,44 +13687,8 @@ async def _run_gst_portal_automation_async(run_id: str, payload: GstAutomationFe
                 debug_path = await _capture_page_debug(run_id, page, "login_form_not_found")
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
             _update_automation_run(run_id, status="login", progress=25, message="Filling Username...")
-            username_ok = await _fill_first(
-                page,
-                [
-                    "input[name='username']",
-                    "input[id='username']",
-                    "input[name='user_name']",
-                    "input[id*='user' i]",
-                    "input[placeholder*='username' i]",
-                    "input[autocomplete='username']",
-                ],
-                payload.username,
-                timeout=10000,
-            )
-            if not username_ok:
-                username_ok = await _fill_login_input_from_dom(page, "username", payload.username)
-            else:
-                await _fill_login_input_from_dom(page, "username", payload.username)
             _update_automation_run(run_id, message="Filling Password...")
-            password_ok = await _fill_first(
-                page,
-                [
-                    "input[name='user_pass']",
-                    "input[id='user_pass']",
-                    "input[type='password']",
-                    "input[name='password']",
-                    "input[id*='password' i]",
-                    "input[placeholder*='password' i]",
-                    "input[autocomplete='current-password']",
-                ],
-                payload.password,
-                timeout=10000,
-            )
-            if not password_ok:
-                password_ok = await _fill_login_input_from_dom(page, "password", payload.password)
-            else:
-                await _fill_login_input_from_dom(page, "password", payload.password)
-            username_ok = username_ok and await _login_input_has_value(page, "username")
-            password_ok = password_ok and await _login_input_has_value(page, "password")
+            username_ok, password_ok = await _fill_login_credentials_fast(page, payload.username, payload.password)
             if not username_ok:
                 debug_path = await _capture_page_debug(run_id, page, "username_fill_failed")
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
@@ -13432,46 +13823,8 @@ async def _run_gst_einvoice_automation_async(run_id: str, payload: GstEinvoiceAu
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
 
             _update_automation_run(run_id, status="login", progress=24, message="Filling Username...")
-            username_ok = await _fill_first(
-                page,
-                [
-                    "input[id='username']",
-                    "input[name='username']",
-                    "input[name='user_name']",
-                    "input[id*='user' i]",
-                    "input[placeholder*='username' i]",
-                    "input[autocomplete='username']",
-                ],
-                payload.username,
-                timeout=10000,
-            )
-            if not username_ok:
-                username_ok = await _fill_login_input_from_dom(page, "username", payload.username)
-            else:
-                await _fill_login_input_from_dom(page, "username", payload.username)
-
             _update_automation_run(run_id, message="Filling Password...")
-            password_ok = await _fill_first(
-                page,
-                [
-                    "input[id='user_pass']",
-                    "input[name='user_pass']",
-                    "input[type='password']",
-                    "input[name='password']",
-                    "input[id*='password' i]",
-                    "input[placeholder*='password' i]",
-                    "input[autocomplete='current-password']",
-                ],
-                payload.password,
-                timeout=10000,
-            )
-            if not password_ok:
-                password_ok = await _fill_login_input_from_dom(page, "password", payload.password)
-            else:
-                await _fill_login_input_from_dom(page, "password", payload.password)
-
-            username_ok = username_ok and await _login_input_has_value(page, "username")
-            password_ok = password_ok and await _login_input_has_value(page, "password")
+            username_ok, password_ok = await _fill_login_credentials_fast(page, payload.username, payload.password)
             if not username_ok:
                 debug_path = await _capture_page_debug(run_id, page, "einvoice_username_fill_failed")
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
@@ -13769,13 +14122,12 @@ async def start_gst_portal_fetch(
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict:
     scope = _resolve_scope(db, request, user)
-    username = (payload.username or "").strip()
-    password = payload.password or ""
-    if not username or not password.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="GST portal username/password missing. Save credentials in Workspace -> Companies & Branches.",
-        )
+    username, password, credentials_source = _resolve_gst_portal_login_credentials(
+        db,
+        scope,
+        payload_username=payload.username,
+        payload_password=payload.password,
+    )
 
     company_name, gstin = _resolve_company_and_gstin_for_automation(db, request, user)
 
@@ -13837,8 +14189,13 @@ async def start_gst_portal_fetch(
     normalized_payload = GstAutomationFetchRequest(**payload_data)
 
     run = _create_automation_run(normalized_payload, user)
+    _tag_automation_run_scope(run["id"], scope)
     _update_automation_run(run["id"], status="queued", progress=3, message="Preparing GST automation...")
     _update_automation_run(run["id"], message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
+    if credentials_source == "entity_gstin":
+        _update_automation_run(run["id"], message="Using GST Portal login saved in selected GSTIN settings.")
+    elif credentials_source == "legacy_workspace":
+        _update_automation_run(run["id"], message="Using saved GST Portal credentials from Workspace settings.")
     _update_automation_run(run["id"], message="Reading Financial Year from GSTPORTAL...")
     _update_automation_run(run["id"], message=f"Returns tab raw Financial Year: {returns_tab_financial_year}")
     if selected_financial_year_id and selected_financial_year_label and not _financial_year_labels_match(returns_tab_financial_year, selected_financial_year_label):
@@ -13876,30 +14233,12 @@ async def start_gst_portal_einvoice_fetch(
 ) -> dict:
     scope = _resolve_scope(db, request, user)
     payload_data = _einvoice_payload_to_dict(payload)
-    username = str(payload_data.get("username") or "").strip()
-    password = str(payload_data.get("password") or "")
-    used_saved_credentials = False
-    if not username or not password.strip():
-        with _credentials_lock:
-            store = _read_credentials_store_locked()
-            credentials = store.get("credentials", {})
-            if isinstance(credentials, dict):
-                for key in _credentials_fallback_keys(scope):
-                    row = credentials.get(key)
-                    if not isinstance(row, dict):
-                        continue
-                    scoped_username = str(row.get("username") or "").strip()
-                    scoped_password = str(row.get("password") or "")
-                    if scoped_username and scoped_password.strip():
-                        username = scoped_username
-                        password = scoped_password
-                        used_saved_credentials = True
-                        break
-    if not username or not password.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="GST portal username/password missing. Save credentials in Workspace -> Companies & Branches.",
-        )
+    username, password, credentials_source = _resolve_gst_portal_login_credentials(
+        db,
+        scope,
+        payload_username=str(payload_data.get("username") or ""),
+        payload_password=str(payload_data.get("password") or ""),
+    )
 
     company_name, gstin = _resolve_company_and_gstin_for_automation(db, request, user)
     if not (payload_data.get("company_name") or "").strip():
@@ -13951,9 +14290,12 @@ async def start_gst_portal_einvoice_fetch(
         quarter_key=quarter_key,
         months=list(quarter_months),
     )
+    _tag_automation_run_scope(run["id"], scope)
     _update_automation_run(run["id"], status="queued", progress=3, message="Preparing E-Invoice automation...")
     _update_automation_run(run["id"], message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
-    if used_saved_credentials:
+    if credentials_source == "entity_gstin":
+        _update_automation_run(run["id"], message="Using GST Portal login saved in selected GSTIN settings.")
+    elif credentials_source == "legacy_workspace":
         _update_automation_run(run["id"], message="Using saved GST Portal credentials from Workspace settings.")
     _update_automation_run(run["id"], message=f"Selected Financial Year: {requested_financial_year}")
     if selected_financial_year_id and selected_financial_year_label and not _financial_year_labels_match(raw_financial_year, selected_financial_year_label):
@@ -14042,13 +14384,20 @@ async def list_gst_portal_fetch_history(
     user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     _load_automation_store()
+    try:
+        scope = _resolve_scope(db, request, user)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_400_BAD_REQUEST:
+            raise
+        scope = None
+
     with _automation_lock:
         run_ids = list(_automation_history)
     runs: list[dict] = []
     existing_file_paths: set[str] = set()
     for run_id in run_ids:
         run = _run_snapshot(run_id)
-        if run.get("created_by") == user.username:
+        if run.get("created_by") == user.username and (scope is None or _run_matches_scope(run, scope)):
             runs.append(run)
             for file_path in run.get("downloaded_files", []):
                 if not file_path:
@@ -14066,20 +14415,16 @@ async def list_gst_portal_fetch_history(
                 except Exception:
                     existing_file_paths.add(str(file_path))
 
-    try:
-        scope = _resolve_scope(db, request, user)
-    except HTTPException as exc:
-        if exc.status_code != status.HTTP_400_BAD_REQUEST:
-            raise
-        scope = None
     if scope and scope.company_name:
-        runs.extend(
-            _filesystem_download_history_runs(
-                company_name=scope.company_name,
-                created_by=user.username,
-                existing_file_paths=existing_file_paths,
-            )
+        filesystem_runs = _filesystem_download_history_runs(
+            company_name=scope.company_name,
+            created_by=user.username,
+            existing_file_paths=existing_file_paths,
         )
+        for run in filesystem_runs:
+            run.update(_scope_metadata(scope))
+            if _run_matches_scope(run, scope):
+                runs.append(run)
     return sorted(runs, key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)[
         :AUTOMATION_HISTORY_MAX_ITEMS
     ]
@@ -14112,14 +14457,14 @@ async def start_gst_portal_ledger_fetch(
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> dict:
+    scope = _resolve_scope(db, request, user)
     payload_data = _ledger_payload_to_dict(payload)
-    username = (payload_data.get("username") or "").strip()
-    password = str(payload_data.get("password") or "")
-    if not username or not password.strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="GST portal username/password missing. Save credentials in Workspace -> Companies & Branches.",
-        )
+    username, password, credentials_source = _resolve_gst_portal_login_credentials(
+        db,
+        scope,
+        payload_username=str(payload_data.get("username") or ""),
+        payload_password=str(payload_data.get("password") or ""),
+    )
 
     from_date = str(payload_data.get("from_date") or "").strip()
     to_date = str(payload_data.get("to_date") or "").strip()
@@ -14136,10 +14481,16 @@ async def start_gst_portal_ledger_fetch(
         payload_data["company_name"] = company_name
     if not (payload_data.get("gstin") or "").strip():
         payload_data["gstin"] = gstin
+    payload_data.update({"username": username, "password": password})
 
     normalized_payload = GstLedgerAutomationRequest(**payload_data)
     run = _create_ledger_automation_run(normalized_payload, user)
+    _tag_automation_run_scope(run["id"], scope)
     _update_automation_run(run["id"], status="queued", progress=3, message="Preparing ledger automation...")
+    if credentials_source == "entity_gstin":
+        _update_automation_run(run["id"], message="Using GST Portal login saved in selected GSTIN settings.")
+    elif credentials_source == "legacy_workspace":
+        _update_automation_run(run["id"], message="Using saved GST Portal credentials from Workspace settings.")
     _update_automation_run(
         run["id"],
         message=f"Selected Ledger: Electronic {'Cash' if normalized_payload.ledger_type == 'cash' else 'Credit'} Ledger",

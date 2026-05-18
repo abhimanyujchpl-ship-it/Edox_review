@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Deque
 import re
+import unicodedata
 
 from sqlalchemy import or_, func as sqlfunc
 from sqlalchemy.orm import Session
@@ -61,6 +62,100 @@ def _normalize(value: str | None) -> str:
     # Normalize case and collapse variable whitespace to avoid key mismatches
     # between stock master names and voucher inventory names.
     return re.sub(r"\s+", " ", (value or "").strip().lower())
+
+
+def _item_alias_key(value: str | None) -> str:
+    """Return a stricter item identity key for degraded Tally item names.
+
+    Some synced voucher rows contain renamed stock items or corrupted
+    separators, while the stock master and Tally stock summary use the current
+    stock item name. This fallback key intentionally ignores punctuation and
+    spacing, but is only used when it maps to exactly one stock master.
+    """
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = text.replace("\u00a0", " ").replace("\ufffd", " ")
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def _item_display_name(value: str | None) -> str:
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = text.replace("\u00a0", " ").replace("\ufffd", " ")
+    text = re.sub(r"\s+", " ", text).strip()
+    # Tally occasionally stores a no-break/corrupt separator before year-style
+    # cut-piece suffixes; keep the UI/export name aligned with the stock report.
+    text = re.sub(r"\b(Cut Pcs)(20\d{2})\b", r"\1 \2", text, flags=re.IGNORECASE)
+    return text
+
+
+@dataclass
+class ItemKeyResolver:
+    exact_to_key: dict[str, str] = field(default_factory=dict)
+    alias_to_key: dict[str, str] = field(default_factory=dict)
+    display_by_key: dict[str, str] = field(default_factory=dict)
+
+    def key_for(self, value: str | None) -> str:
+        normalized = _normalize(value)
+        if not normalized:
+            return ""
+        exact = self.exact_to_key.get(normalized)
+        if exact:
+            return exact
+        alias = _item_alias_key(value)
+        if alias:
+            mapped = self.alias_to_key.get(alias)
+            if mapped:
+                return mapped
+        return normalized
+
+    def display_name_for(self, item_key: str, fallback: str | None = None) -> str:
+        return self.display_by_key.get(item_key) or _item_display_name(fallback)
+
+
+def _build_item_key_resolver(db: Session, company_id: int) -> ItemKeyResolver:
+    resolver = ItemKeyResolver()
+    alias_candidates: dict[str, set[str]] = defaultdict(set)
+
+    for (name,) in (
+        db.query(StockItemMaster.name)
+        .filter(StockItemMaster.company_id == company_id)
+        .all()
+    ):
+        item_name = str(name or "").strip()
+        if not item_name:
+            continue
+        item_key = _normalize(item_name)
+        if not item_key:
+            continue
+        resolver.exact_to_key[item_key] = item_key
+        resolver.display_by_key.setdefault(item_key, _item_display_name(item_name))
+
+        alias = _item_alias_key(item_name)
+        if alias:
+            alias_candidates[alias].add(item_key)
+
+    for alias, item_keys in alias_candidates.items():
+        if len(item_keys) == 1:
+            resolver.alias_to_key[alias] = next(iter(item_keys))
+
+    return resolver
+
+
+def _item_matches_filter(
+    raw_item_name: str | None,
+    item_key: str,
+    item_filter_norm: str,
+    item_filter_alias: str,
+) -> bool:
+    if not item_filter_norm and not item_filter_alias:
+        return True
+    if item_filter_norm and item_filter_norm in item_key:
+        return True
+    raw_norm = _normalize(raw_item_name)
+    if item_filter_norm and item_filter_norm in raw_norm:
+        return True
+    if item_filter_alias and item_filter_alias in _item_alias_key(raw_item_name):
+        return True
+    return False
 
 
 def _as_float(value: Decimal, places: int = 2) -> float:
@@ -753,6 +848,8 @@ def _items_with_nonzero_amount_movement(
     godown_filter_norm: str | None = None,
 ) -> set[str]:
     """Return normalized item names that have any non-zero amount movement in the window."""
+    item_filter_norm = _normalize(item_search)
+    item_filter_alias = _item_alias_key(item_search)
     q = (
         db.query(
             VoucherHeader.voucher_type,
@@ -767,8 +864,6 @@ def _items_with_nonzero_amount_movement(
         .filter(VoucherHeader.is_cancelled == False)
         .filter(VoucherHeader.is_optional == False)
     )
-    if item_search:
-        q = q.filter(VoucherInventoryLine.item_name.ilike(f"%{item_search.strip()}%"))
     if godown_filter_norm:
         q = q.filter(VoucherInventoryLine.godown.ilike(f"%{godown_filter_norm}%"))
 
@@ -777,6 +872,9 @@ def _items_with_nonzero_amount_movement(
         if not _is_stock_affecting_voucher(voucher_type):
             continue
         if not item_name:
+            continue
+        item_key = _normalize(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
             continue
         if godown_filter_norm:
             if godown_filter_norm not in _normalize(godown_name):
@@ -1408,6 +1506,8 @@ def compute_stock_reconciliation(
 
     godown_filter_norm = _normalize(godown)
     item_filter_norm = _normalize(item_search)
+    item_filter_alias = _item_alias_key(item_search)
+    item_resolver = _build_item_key_resolver(db, company_id)
     apply_pre_period_rollforward = bool(godown_filter_norm) or (start_date != _financial_year_start(start_date))
     nonzero_amount_items_in_period: set[str] = set()
     if not godown_filter_norm:
@@ -1419,6 +1519,10 @@ def compute_stock_reconciliation(
             item_search=item_search,
             godown_filter_norm=None,
         )
+        nonzero_amount_items_in_period = {
+            item_resolver.key_for(item_name)
+            for item_name in nonzero_amount_items_in_period
+        }
 
     # Active keys from pre-aggregated cache (fast discovery).
     dsm_q = db.query(DailyStockMovement.item_name, DailyStockMovement.godown).filter(
@@ -1432,19 +1536,20 @@ def compute_stock_reconciliation(
     for item_name, godown_name in dsm_q.distinct().all():
         if not item_name:
             continue
-        key = (_normalize(item_name), _normalize(godown_name) if godown_filter_norm else "all")
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
+            continue
+        key = (item_key, _normalize(godown_name) if godown_filter_norm else "all")
         key_display.setdefault(
             key,
             {
-                "item_name": item_name,
+                "item_name": item_resolver.display_name_for(item_key, item_name),
                 "godown": (godown_name or "Main Location") if godown_filter_norm else "All Godowns",
                 "unit": None,
             },
         )
 
     stock_query = db.query(StockItemMaster).filter(StockItemMaster.company_id == company_id)
-    if item_search:
-        stock_query = stock_query.filter(StockItemMaster.name.ilike(f"%{item_search.strip()}%"))
     if not include_zero_rows and not godown_filter_norm:
         stock_query = stock_query.filter(
             or_(
@@ -1455,7 +1560,10 @@ def compute_stock_reconciliation(
     stock_items = stock_query.all()
     if not godown_filter_norm:
         for item in stock_items:
-            key = (_normalize(item.name), "all")
+            item_key = item_resolver.key_for(item.name)
+            if item_filter_norm and not _item_matches_filter(item.name, item_key, item_filter_norm, item_filter_alias):
+                continue
+            key = (item_key, "all")
             item_opening_qty = _to_decimal(item.opening_balance_qty)
             item_opening_value = abs(_to_decimal(item.opening_balance_value))
             # Some masters carry non-valued opening qty that belongs to later periods.
@@ -1464,7 +1572,7 @@ def compute_stock_reconciliation(
             if item_opening_value == ZERO and key[0] in nonzero_amount_items_in_period:
                 item_opening_qty = ZERO
             key_display[key] = {
-                "item_name": item.name,
+                "item_name": item_resolver.display_name_for(item_key, item.name),
                 "godown": "All Godowns",
                 "unit": item.base_unit,
             }
@@ -1474,17 +1582,20 @@ def compute_stock_reconciliation(
             )
     else:
         for item in stock_items:
+            item_key = item_resolver.key_for(item.name)
+            if item_filter_norm and not _item_matches_filter(item.name, item_key, item_filter_norm, item_filter_alias):
+                continue
             godown_map = _godown_opening_map_from_extra(item.extra)
             if not godown_map:
                 continue
             for godown_norm, (godown_name, qty, value) in godown_map.items():
                 if godown_filter_norm not in godown_norm:
                     continue
-                key = (_normalize(item.name), godown_norm)
+                key = (item_key, godown_norm)
                 key_display.setdefault(
                     key,
                     {
-                        "item_name": item.name,
+                        "item_name": item_resolver.display_name_for(item_key, item.name),
                         "godown": godown_name,
                         "unit": item.base_unit,
                     },
@@ -1523,7 +1634,8 @@ def compute_stock_reconciliation(
             continue
         if not item_name:
             continue
-        if item_filter_norm and item_filter_norm not in _normalize(item_name):
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
             continue
 
         godown_name = (row_godown or "Main Location").strip()
@@ -1542,11 +1654,11 @@ def compute_stock_reconciliation(
         direction = extra_direction or _classify_direction(voucher_type, qty, amt)
         if qty == ZERO:
             direction = _value_only_direction(voucher_type, direction)
-        key = (_normalize(item_name), godown_norm if godown_filter_norm else "all")
+        key = (item_key, godown_norm if godown_filter_norm else "all")
         key_display.setdefault(
             key,
             {
-                "item_name": item_name,
+                "item_name": item_resolver.display_name_for(item_key, item_name),
                 "godown": godown_name if godown_filter_norm else "All Godowns",
                 "unit": unit,
             },
@@ -1738,6 +1850,8 @@ def compute_stock_valuation_report(
 
     godown_filter_norm = _normalize(godown)
     item_filter_norm = _normalize(item_search)
+    item_filter_alias = _item_alias_key(item_search)
+    item_resolver = _build_item_key_resolver(db, company_id)
     apply_pre_period_rollforward = bool(godown_filter_norm) or (start_date != _financial_year_start(start_date))
     nonzero_amount_items_in_period: set[str] = set()
     if not godown_filter_norm:
@@ -1749,6 +1863,10 @@ def compute_stock_valuation_report(
             item_search=item_search,
             godown_filter_norm=None,
         )
+        nonzero_amount_items_in_period = {
+            item_resolver.key_for(item_name)
+            for item_name in nonzero_amount_items_in_period
+        }
 
     dsm_q = db.query(DailyStockMovement.item_name, DailyStockMovement.godown).filter(
         DailyStockMovement.company_id == company_id,
@@ -1761,19 +1879,20 @@ def compute_stock_valuation_report(
     for item_name, godown_name in dsm_q.distinct().all():
         if not item_name:
             continue
-        key = (_normalize(item_name), _normalize(godown_name) if godown_filter_norm else "all")
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
+            continue
+        key = (item_key, _normalize(godown_name) if godown_filter_norm else "all")
         key_display.setdefault(
             key,
             {
-                "item_name": item_name,
+                "item_name": item_resolver.display_name_for(item_key, item_name),
                 "godown": (godown_name or "Main Location") if godown_filter_norm else "All Godowns",
                 "unit": None,
             },
         )
 
     stock_query = db.query(StockItemMaster).filter(StockItemMaster.company_id == company_id)
-    if item_search:
-        stock_query = stock_query.filter(StockItemMaster.name.ilike(f"%{item_search.strip()}%"))
     if not include_zero_rows and not godown_filter_norm:
         stock_query = stock_query.filter(
             or_(
@@ -1784,30 +1903,36 @@ def compute_stock_valuation_report(
     stock_items = stock_query.all()
     if not godown_filter_norm:
         for item in stock_items:
-            key = (_normalize(item.name), "all")
+            item_key = item_resolver.key_for(item.name)
+            if item_filter_norm and not _item_matches_filter(item.name, item_key, item_filter_norm, item_filter_alias):
+                continue
+            key = (item_key, "all")
             item_opening_qty = _to_decimal(item.opening_balance_qty)
             item_opening_value = abs(_to_decimal(item.opening_balance_value))
             if item_opening_value == ZERO and key[0] in nonzero_amount_items_in_period:
                 item_opening_qty = ZERO
             key_display[key] = {
-                "item_name": item.name,
+                "item_name": item_resolver.display_name_for(item_key, item.name),
                 "godown": "All Godowns",
                 "unit": item.base_unit,
             }
             openings[key] = (item_opening_qty, item_opening_value)
     else:
         for item in stock_items:
+            item_key = item_resolver.key_for(item.name)
+            if item_filter_norm and not _item_matches_filter(item.name, item_key, item_filter_norm, item_filter_alias):
+                continue
             godown_map = _godown_opening_map_from_extra(item.extra)
             if not godown_map:
                 continue
             for godown_norm, (godown_name, qty, value) in godown_map.items():
                 if godown_filter_norm not in godown_norm:
                     continue
-                key = (_normalize(item.name), godown_norm)
+                key = (item_key, godown_norm)
                 key_display.setdefault(
                     key,
                     {
-                        "item_name": item.name,
+                        "item_name": item_resolver.display_name_for(item_key, item.name),
                         "godown": godown_name,
                         "unit": item.base_unit,
                     },
@@ -1862,7 +1987,8 @@ def compute_stock_valuation_report(
             continue
         if not item_name:
             continue
-        if item_filter_norm and item_filter_norm not in _normalize(item_name):
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
             continue
 
         godown_name = (row_godown or "Main Location").strip()
@@ -1881,11 +2007,11 @@ def compute_stock_valuation_report(
         direction = extra_direction or _classify_direction(voucher_type, qty, amt)
         if qty == ZERO:
             direction = _value_only_direction(voucher_type, direction)
-        key = (_normalize(item_name), godown_norm if godown_filter_norm else "all")
+        key = (item_key, godown_norm if godown_filter_norm else "all")
         key_display.setdefault(
             key,
             {
-                "item_name": item_name,
+                "item_name": item_resolver.display_name_for(item_key, item_name),
                 "godown": godown_name if godown_filter_norm else "All Godowns",
                 "unit": unit,
             },
@@ -2137,7 +2263,8 @@ def stock_valuation_explain(
         metric = "value"
 
     godown_filter_norm = _normalize(godown)
-    item_key = _normalize(item_name)
+    item_resolver = _build_item_key_resolver(db, company_id)
+    item_key = item_resolver.key_for(item_name)
     apply_pre_period_rollforward = bool(godown_filter_norm) or (start_date != _financial_year_start(start_date))
 
     opening_qty = ZERO
@@ -2150,12 +2277,15 @@ def stock_valuation_explain(
         item_search=item_name,
         godown_filter_norm=godown_filter_norm or None,
     )
-    sm = (
-        db.query(StockItemMaster)
-        .filter(StockItemMaster.company_id == company_id)
-        .filter(StockItemMaster.name.ilike(item_name))
-        .first()
-    )
+    nonzero_amount_for_item = {
+        item_resolver.key_for(candidate)
+        for candidate in nonzero_amount_for_item
+    }
+    sm = None
+    for candidate in db.query(StockItemMaster).filter(StockItemMaster.company_id == company_id).all():
+        if item_resolver.key_for(candidate.name) == item_key:
+            sm = candidate
+            break
     if sm:
         if godown_filter_norm:
             godown_map = _godown_opening_map_from_extra(sm.extra)
@@ -2188,7 +2318,6 @@ def stock_valuation_explain(
         .filter(VoucherHeader.voucher_date <= end_date)
         .filter(VoucherHeader.is_cancelled == False)
         .filter(VoucherHeader.is_optional == False)
-        .filter(VoucherInventoryLine.item_name.ilike(item_name))
         .order_by(VoucherHeader.voucher_date.asc(), VoucherHeader.id.asc(), VoucherInventoryLine.id.asc())
         .all()
     )
@@ -2198,7 +2327,7 @@ def stock_valuation_explain(
     for voucher_id, voucher_date, voucher_type, voucher_number, party_name, narration, row_item_name, row_godown, quantity, amount, line_extra in inv_rows:
         if not _is_stock_affecting_voucher(voucher_type):
             continue
-        if _normalize(row_item_name) != item_key:
+        if item_resolver.key_for(row_item_name) != item_key:
             continue
         godown_name = (row_godown or "Main Location").strip()
         godown_norm = _normalize(godown_name)
@@ -2325,7 +2454,7 @@ def stock_valuation_explain(
             "method_label": METHOD_LABELS[method],
             "section": section,
             "metric": metric,
-            "item_name": item_name,
+            "item_name": item_resolver.display_name_for(item_key, item_name),
             "godown": godown or "All Godowns",
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
@@ -2371,7 +2500,8 @@ def stock_reconciliation_drilldown(
         method = "fifo_perpetual"
 
     godown_filter_norm = _normalize(godown)
-    item_key = _normalize(item_name)
+    item_resolver = _build_item_key_resolver(db, company_id)
+    item_key = item_resolver.key_for(item_name)
     apply_pre_period_rollforward = bool(godown_filter_norm) or (start_date != _financial_year_start(start_date))
 
     opening_qty = ZERO
@@ -2384,12 +2514,15 @@ def stock_reconciliation_drilldown(
         item_search=item_name,
         godown_filter_norm=godown_filter_norm or None,
     )
-    sm = (
-        db.query(StockItemMaster)
-        .filter(StockItemMaster.company_id == company_id)
-        .filter(StockItemMaster.name.ilike(item_name))
-        .first()
-    )
+    nonzero_amount_for_item = {
+        item_resolver.key_for(candidate)
+        for candidate in nonzero_amount_for_item
+    }
+    sm = None
+    for candidate in db.query(StockItemMaster).filter(StockItemMaster.company_id == company_id).all():
+        if item_resolver.key_for(candidate.name) == item_key:
+            sm = candidate
+            break
     if sm:
         if godown_filter_norm:
             godown_map = _godown_opening_map_from_extra(sm.extra)
@@ -2422,7 +2555,6 @@ def stock_reconciliation_drilldown(
         .filter(VoucherHeader.voucher_date <= end_date)
         .filter(VoucherHeader.is_cancelled == False)
         .filter(VoucherHeader.is_optional == False)
-        .filter(VoucherInventoryLine.item_name.ilike(item_name))
         .order_by(VoucherHeader.voucher_date.asc(), VoucherHeader.id.asc(), VoucherInventoryLine.id.asc())
         .all()
     )
@@ -2433,7 +2565,7 @@ def stock_reconciliation_drilldown(
     for voucher_id, voucher_date, voucher_type, voucher_number, party_name, narration, row_item_name, row_godown, quantity, amount, line_extra in inv_rows:
         if not _is_stock_affecting_voucher(voucher_type):
             continue
-        if _normalize(row_item_name) != item_key:
+        if item_resolver.key_for(row_item_name) != item_key:
             continue
         godown_name = (row_godown or "Main Location").strip()
         godown_norm = _normalize(godown_name)
@@ -2522,7 +2654,7 @@ def stock_reconciliation_drilldown(
     return {
         "meta": {
             "method": method,
-            "item_name": item_name,
+            "item_name": item_resolver.display_name_for(item_key, item_name),
             "godown": godown or "All Godowns",
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
@@ -2555,6 +2687,8 @@ def compute_voucher_wise_stock_movement_report(
     item_filter_norm = _normalize(item_search)
     apply_pre_period_rollforward = bool(godown_filter_norm) or (start_date != _financial_year_start(start_date))
     method_for_running = "fifo_perpetual"
+    item_filter_alias = _item_alias_key(item_search)
+    item_resolver = _build_item_key_resolver(db, company_id)
     nonzero_amount_items_in_period: set[str] = set()
     if not godown_filter_norm:
         nonzero_amount_items_in_period = _items_with_nonzero_amount_movement(
@@ -2565,6 +2699,10 @@ def compute_voucher_wise_stock_movement_report(
             item_search=item_search,
             godown_filter_norm=None,
         )
+        nonzero_amount_items_in_period = {
+            item_resolver.key_for(item_name)
+            for item_name in nonzero_amount_items_in_period
+        }
 
     item_master_rows = (
         db.query(
@@ -2583,11 +2721,11 @@ def compute_voucher_wise_stock_movement_report(
     opening_value_by_key: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
     key_display: dict[tuple[str, str], dict[str, str]] = {}
     for item_name, parent, opening_qty, opening_value, extra in item_master_rows:
-        name = (str(item_name or "").strip())
+        name = _item_display_name(item_name)
         if not name:
             continue
-        item_key = _normalize(name)
-        if item_filter_norm and item_filter_norm not in item_key:
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
             continue
         item_group_by_key[item_key] = str(parent or "").strip()
 
@@ -2675,8 +2813,8 @@ def compute_voucher_wise_stock_movement_report(
         if not item_name:
             continue
 
-        item_key = _normalize(item_name)
-        if item_filter_norm and item_filter_norm not in item_key:
+        item_key = item_resolver.key_for(item_name)
+        if item_filter_norm and not _item_matches_filter(item_name, item_key, item_filter_norm, item_filter_alias):
             continue
 
         godown_name = (str(row_godown or "").strip() or "Main Location")
@@ -2702,7 +2840,7 @@ def compute_voucher_wise_stock_movement_report(
         key_display.setdefault(
             key,
             {
-                "item_name": item_name,
+                "item_name": item_resolver.display_name_for(item_key, item_name),
                 "item_group": item_group_by_key.get(item_key, ""),
                 "godown": godown_name if godown_filter_norm else "All Godowns",
             },

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib import import_module
 import sys
 from pathlib import Path
 
@@ -10,29 +11,51 @@ if str(ROOT) not in sys.path:
     sys.path.append(str(ROOT))
 
 router = APIRouter()
+TdsRecord = None
 
-try:
-    from modules.Compliance_TDS.backend.tds_module import TdsRecord, router as tds_router  # noqa: E402,F401
-    from modules.Compliance_TDS.backend.filing import router as filing_router  # noqa: E402
-    from modules.Compliance_TDS.backend.form3cd import router as form3cd_router  # noqa: E402
 
-    router.include_router(tds_router)
-    router.include_router(filing_router)
-    router.include_router(form3cd_router)
-except ModuleNotFoundError:
+def _is_missing_requested_module(exc: ModuleNotFoundError, requested: str) -> bool:
+    missing = (exc.name or "").lower()
+    expected = requested.lower()
+    return expected == missing or expected.startswith(f"{missing}.") or missing.startswith(f"{expected}.")
+
+
+def _load_local_tds_package(package: str):
+    tds_module_name = f"{package}.backend.tds_module"
     try:
-        from modules.compliance_tds.backend.tds_module import TdsRecord, router as tds_router  # type: ignore[import-not-found] # noqa: E402,F401
+        tds_module = import_module(tds_module_name)
+    except ModuleNotFoundError as exc:
+        if _is_missing_requested_module(exc, tds_module_name):
+            return None
+        raise
 
-        router.include_router(tds_router)
-    except ModuleNotFoundError:
-        # Local fallback when the optional compliance_tds package is not checked out.
-        from app.modules.compliance.api.tds_proxy import router as proxy_router  # noqa: E402
+    router.include_router(tds_module.router)
+    for submodule in ("filing", "form3cd"):
+        module_name = f"{package}.backend.{submodule}"
+        try:
+            module = import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if _is_missing_requested_module(exc, module_name):
+                continue
+            raise
+        router.include_router(module.router)
+    return tds_module.TdsRecord
 
-        router.include_router(proxy_router)
 
-        class TdsRecord:  # noqa: D401
-            """Placeholder record type for local proxy mode."""
+for package_name in ("modules.compliance_tds", "modules.Compliance_TDS"):
+    TdsRecord = _load_local_tds_package(package_name)
+    if TdsRecord is not None:
+        break
 
-            pass
+if TdsRecord is None:
+    # Local fallback when the optional compliance_tds package is not checked out.
+    from app.modules.compliance.api.tds_proxy import router as proxy_router  # noqa: E402
+
+    router.include_router(proxy_router)
+
+    class TdsRecord:  # noqa: D401
+        """Placeholder record type for local proxy mode."""
+
+        pass
 
 __all__ = ["router", "TdsRecord"]

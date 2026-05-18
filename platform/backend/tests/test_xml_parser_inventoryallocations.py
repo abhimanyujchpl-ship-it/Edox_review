@@ -36,3 +36,41 @@ def test_parse_voucher_inventoryallocations_fallback_extracts_inventory_lines() 
     assert line["amount"] == Decimal("586950.00")
     assert isinstance(line.get("extra"), dict)
     assert line["extra"].get("source") == "INVENTORYALLOCATIONS.LIST"
+
+
+def test_parse_voucher_inventoryallocations_keeps_parent_ledger_context() -> None:
+    xml = """<ENVELOPE>
+<BODY><DATA><COLLECTION>
+  <VOUCHER>
+    <DATE>20250430</DATE>
+    <VOUCHERNUMBER>349</VOUCHERNUMBER>
+    <VOUCHERTYPENAME>U-3 Journal</VOUCHERTYPENAME>
+    <ALLLEDGERENTRIES.LIST>
+      <LEDGERNAME>Import Charges @18%</LEDGERNAME>
+      <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+      <AMOUNT>-280028.00</AMOUNT>
+      <INVENTORYALLOCATIONS.LIST>
+        <STOCKITEMNAME>5 X 2000 X 4000 - 5754 H114 (Imp) Alu Chq</STOCKITEMNAME>
+        <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+        <AMOUNT>-167382.90</AMOUNT>
+        <BATCHALLOCATIONS.LIST>
+          <GODOWNNAME>U-3 Kumbalgodu</GODOWNNAME>
+          <AMOUNT>-167382.90</AMOUNT>
+        </BATCHALLOCATIONS.LIST>
+      </INVENTORYALLOCATIONS.LIST>
+    </ALLLEDGERENTRIES.LIST>
+  </VOUCHER>
+</COLLECTION></DATA></BODY>
+</ENVELOPE>"""
+
+    vouchers = xml_parser.parse_vouchers(xml)
+
+    inventory = vouchers[0]["inventory_lines"]
+    assert len(inventory) == 1
+    line = inventory[0]
+    assert line["amount"] == Decimal("-167382.90")
+    assert isinstance(line.get("extra"), dict)
+    assert line["extra"].get("allocation_ledger_name") == "Import Charges @18%"
+    assert line["extra"].get("allocation_ledger_amount") == 280028.0
+    assert line["extra"].get("allocation_ledger_is_debit") is True
+    assert line["extra"].get("allocation_parent_source") == "ALLLEDGERENTRIES.LIST"

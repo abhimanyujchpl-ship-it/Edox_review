@@ -53,10 +53,60 @@ class PermissionCoreTests(unittest.TestCase):
             "compliance.run_workflow",
         )
 
+    def test_tds_upload_config_master_name_does_not_require_import(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/masters/upload_config", "GET"),
+            "compliance.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/masters/upload_config/save", "POST"),
+            "compliance.run_workflow",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/masters/upload-config/save", "POST"),
+            "compliance.run_workflow",
+        )
+
+    def test_tds_master_upload_operations_still_require_import(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/masters/upload_config/upload-preview", "POST"),
+            "compliance.import",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/masters/deductee/upload-file", "POST"),
+            "compliance.import",
+        )
+
+    def test_tds_section_mapping_routes_do_not_require_configure(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/mapping/transactions", "GET"),
+            "compliance.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/mapping/auto-apply", "POST"),
+            "compliance.run_workflow",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/mapping/assign-bulk", "POST"),
+            "compliance.run_workflow",
+        )
+
     def test_export_route_prefers_export_action_on_get(self):
         self.assertEqual(
             _required_permission_for_request("/api/export/trial-balance", "GET"),
             "finance_reporting.export",
+        )
+
+    def test_sync_connection_probe_maps_to_view_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/sync/test-connection", "POST"),
+            "connectors.view",
+        )
+
+    def test_sync_trigger_keeps_create_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/sync/trigger", "POST"),
+            "connectors.create",
         )
 
 

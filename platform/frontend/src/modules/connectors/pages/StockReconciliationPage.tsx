@@ -6,6 +6,7 @@ import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
+import { useSelectedCompanyId } from "../lib/selection";
 
 type RecoItem = {
   item_name: string;
@@ -110,6 +111,7 @@ function readParam(params: URLSearchParams, key: string, fallback: string): stri
 export default function StockReconciliationPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const selectedCompanyId = useSelectedCompanyId();
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<RecoItem[]>([]);
   const [totalRows, setTotalRows] = useState(0);
@@ -140,10 +142,27 @@ export default function StockReconciliationPage() {
   });
 
   async function load() {
+    if (!selectedCompanyId) {
+      setItems([]);
+      setTotalRows(0);
+      setTotals({
+        opening_qty: 0,
+        opening_value: 0,
+        inward_qty: 0,
+        inward_value: 0,
+        outward_qty: 0,
+        outward_value: 0,
+        closing_qty: 0,
+        closing_value: 0
+      });
+      setNote("Select a company to run stock reconciliation.");
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get<RecoResponse>("/reports/stock-reconciliation", {
         params: {
+          company_id: selectedCompanyId,
           date_from: filters.date_from,
           date_to: filters.date_to,
           method: filters.method,
@@ -163,12 +182,14 @@ export default function StockReconciliationPage() {
   }
 
   async function fetchAllRowsForExport(): Promise<RecoItem[]> {
+    if (!selectedCompanyId) return [];
     const chunk = 2000;
     let nextPage = 1;
     const allRows: RecoItem[] = [];
     while (true) {
       const response = await api.get<RecoResponse>("/reports/stock-reconciliation", {
         params: {
+          company_id: selectedCompanyId,
           date_from: filters.date_from,
           date_to: filters.date_to,
           method: filters.method,
@@ -207,6 +228,10 @@ export default function StockReconciliationPage() {
   const exportBase = useMemo(() => `stock_reconciliation_${new Date().toISOString().slice(0, 10)}`, []);
 
   function runReport() {
+    if (!selectedCompanyId) {
+      setNote("Select a company to run stock reconciliation.");
+      return;
+    }
     setHasRun(true);
     setPage(1);
     const next = new URLSearchParams();
@@ -230,9 +255,10 @@ export default function StockReconciliationPage() {
     if (!hasRun) return;
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize]);
+  }, [page, pageSize, selectedCompanyId]);
 
   async function openDrilldown(row: RecoItem) {
+    if (!selectedCompanyId) return;
     setSelectedRow(row);
     setDrilldownLoading(true);
     setDrilldownRows([]);
@@ -247,6 +273,7 @@ export default function StockReconciliationPage() {
       while (currentPage <= 100) {
         const response = await api.get<RecoDrilldownResponse>("/reports/stock-reconciliation/drilldown", {
           params: {
+            company_id: selectedCompanyId,
             item_name: row.item_name,
             godown: row.godown === "All Godowns" ? undefined : row.godown,
             date_from: filters.date_from,
@@ -343,6 +370,7 @@ export default function StockReconciliationPage() {
 
             <button
               onClick={runReport}
+              disabled={!selectedCompanyId}
               className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition"
             >
               Run
@@ -351,7 +379,7 @@ export default function StockReconciliationPage() {
             <ExportButtons
               onExportCsv={async () => exportCsv(exportBase, exportColumns, await fetchAllRowsForExport())}
               onExportExcel={async () => exportExcel(exportBase, exportColumns, await fetchAllRowsForExport())}
-              disabled={loading || totalRows === 0}
+              disabled={loading || totalRows === 0 || !selectedCompanyId}
             />
           </div>
           {note ? <div className="mt-2 text-[11px] text-slate-500">{note}</div> : null}

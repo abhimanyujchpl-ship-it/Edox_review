@@ -129,6 +129,55 @@ function normalizeGstin(value) {
   return token;
 }
 
+async function resolveSelectedGstin(db, clientId, ...candidates) {
+  for (const candidate of candidates) {
+    const normalized = normalizeGstin(candidate);
+    if (normalized) return normalized;
+  }
+
+  const clientResult = await db.query(
+    `SELECT gstin
+     FROM clients
+     WHERE id = $1
+     LIMIT 1`,
+    [clientId]
+  );
+  const clientGstin = normalizeGstin(clientResult.rows[0]?.gstin);
+  if (clientGstin) return clientGstin;
+
+  const gstinResult = await db.query(
+    `SELECT gstin
+     FROM client_gstins
+     WHERE client_id = $1
+       AND COALESCE(is_active, true) = true
+     ORDER BY is_primary DESC, id ASC
+     LIMIT 1`,
+    [clientId]
+  );
+  return normalizeGstin(gstinResult.rows[0]?.gstin);
+}
+
+async function resolveGstPortalCredentials(db, req, clientId, selectedGstin) {
+  let username = String(req.headers['x-gstn-username'] || '').trim();
+  let password = String(req.headers['x-gstn-password'] || '').trim();
+
+  if ((!username || !password) && selectedGstin) {
+    const credentialResult = await db.query(
+      `SELECT gstn_username
+       FROM client_gstins
+       WHERE client_id = $1
+         AND gstin = $2
+       LIMIT 1`,
+      [clientId, selectedGstin]
+    );
+    if (!username) {
+      username = String(credentialResult.rows[0]?.gstn_username || '').trim();
+    }
+  }
+
+  return { username, password };
+}
+
 function resolveClientIdFromRequest(req) {
   return (
     toPositiveInt(req?.params?.clientId) ||
@@ -1200,15 +1249,32 @@ const handlePortalCaptcha = async (req, res) => {
       return res.status(400).json({ success: false, message: 'financialYearId is required.' });
     }
 
-    const gstnUsername = String(req.headers['x-gstn-username'] || '').trim();
-    const gstnPassword = String(req.headers['x-gstn-password'] || '').trim();
+    const selectedGstin = await resolveSelectedGstin(
+      pool,
+      clientId,
+      req.headers['x-selected-gstin'],
+      req.headers['x-company-gstin'],
+      req.query?.gstin
+    );
+    if (!selectedGstin) {
+      return res.status(400).json({
+        success: false,
+        message: 'No valid GSTIN found for selected entity. Select entity GSTIN and retry.',
+      });
+    }
+
+    const { username: gstnUsername, password: gstnPassword } = await resolveGstPortalCredentials(
+      pool,
+      req,
+      clientId,
+      selectedGstin
+    );
     if (!gstnUsername || !gstnPassword) {
       return res.status(400).json({
         success: false,
         message: 'GST portal username/password not configured for selected GSTIN. Update GSTN credentials in Client GSTIN settings.',
       });
     }
-    const selectedGstin = normalizeGstin(req.headers['x-selected-gstin'] || req.query?.gstin);
 
     const captchaSession = await createGstPortalCaptchaSession({
       timeoutMs: PORTAL_PLAYWRIGHT_TIMEOUT_MS,
@@ -1292,7 +1358,14 @@ const handleFetchPortal = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Client not found.' });
     }
 
-    const selectedGstin = normalizeGstin(req.headers['x-selected-gstin'] || req.body?.gstin || req.query?.gstin);
+    const selectedGstin = await resolveSelectedGstin(
+      db,
+      clientId,
+      req.headers['x-selected-gstin'],
+      req.headers['x-company-gstin'],
+      req.body?.gstin,
+      req.query?.gstin
+    );
     selectedGstinForLogs = selectedGstin;
     if (!selectedGstin) {
       return res.status(400).json({
@@ -1301,8 +1374,12 @@ const handleFetchPortal = async (req, res) => {
       });
     }
 
-    const gstnUsername = String(req.headers['x-gstn-username'] || '').trim();
-    const gstnPassword = String(req.headers['x-gstn-password'] || '').trim();
+    const { username: gstnUsername, password: gstnPassword } = await resolveGstPortalCredentials(
+      db,
+      req,
+      clientId,
+      selectedGstin
+    );
     if (!gstnUsername || !gstnPassword) {
       return res.status(400).json({
         success: false,
@@ -1502,7 +1579,14 @@ const handleFetchPortalInteractive = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Client not found.' });
     }
 
-    const selectedGstin = normalizeGstin(req.headers['x-selected-gstin'] || req.body?.gstin || req.query?.gstin);
+    const selectedGstin = await resolveSelectedGstin(
+      db,
+      clientId,
+      req.headers['x-selected-gstin'],
+      req.headers['x-company-gstin'],
+      req.body?.gstin,
+      req.query?.gstin
+    );
     selectedGstinForLogs = selectedGstin;
     if (!selectedGstin) {
       return res.status(400).json({
@@ -1511,8 +1595,12 @@ const handleFetchPortalInteractive = async (req, res) => {
       });
     }
 
-    const gstnUsername = String(req.headers['x-gstn-username'] || '').trim();
-    const gstnPassword = String(req.headers['x-gstn-password'] || '').trim();
+    const { username: gstnUsername, password: gstnPassword } = await resolveGstPortalCredentials(
+      db,
+      req,
+      clientId,
+      selectedGstin
+    );
     if (!gstnUsername || !gstnPassword) {
       return res.status(400).json({
         success: false,
@@ -2226,7 +2314,14 @@ const handlePushPortalInteractive = async (req, res) => {
       return res.status(400).json({ success: false, message: 'clientId and financialYearId are required.' });
     }
 
-    const selectedGstin = normalizeGstin(req.headers['x-selected-gstin'] || req.body?.gstin || req.query?.gstin);
+    const selectedGstin = await resolveSelectedGstin(
+      pool,
+      clientId,
+      req.headers['x-selected-gstin'],
+      req.headers['x-company-gstin'],
+      req.body?.gstin,
+      req.query?.gstin
+    );
     selectedGstinForLogs = selectedGstin;
     if (!selectedGstin) {
       return res.status(400).json({
@@ -2235,8 +2330,12 @@ const handlePushPortalInteractive = async (req, res) => {
       });
     }
 
-    const gstnUsername = String(req.headers['x-gstn-username'] || '').trim();
-    const gstnPassword = String(req.headers['x-gstn-password'] || '').trim();
+    const { username: gstnUsername, password: gstnPassword } = await resolveGstPortalCredentials(
+      pool,
+      req,
+      clientId,
+      selectedGstin
+    );
     if (!gstnUsername || !gstnPassword) {
       return res.status(400).json({
         success: false,

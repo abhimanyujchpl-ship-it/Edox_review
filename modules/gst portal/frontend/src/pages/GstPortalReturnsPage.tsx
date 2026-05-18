@@ -146,7 +146,7 @@ type GstFetchPayload = {
   financial_year: string;
   return_type: ReturnType;
   return_types: BaseReturnType[];
-  automation_kind: "returns" | "gstr1_dashboard" | "einvoice";
+  automation_kind: "returns" | "gstr1_dashboard" | "gstr2_dashboard" | "einvoice";
   active_return_tab: ReturnTypeTab;
   process_mode: "single_period" | "all_periods";
   months: MonthName[];
@@ -157,6 +157,7 @@ type GstFetchPayload = {
 const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
 const GST_PORTAL_HISTORY_CACHE_KEY = "gst_portal_returns_download_history";
 const GST_PORTAL_HISTORY_CACHE_LIMIT = 150;
+const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const FETCH_RETURN_TYPES: BaseReturnType[] = ["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"];
 const RETURN_TYPE_TABS: { key: ReturnTypeTab; label: string; mappedReturnType: BaseReturnType }[] = [
   { key: "EINVOICE", label: "E-Invoice", mappedReturnType: "GSTR1" },
@@ -809,7 +810,7 @@ export default function GstPortalReturnsPage() {
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState("");
   const [run, setRun] = useState<AutomationRun | null>(null);
-  const [historyRuns, setHistoryRuns] = useState<AutomationRun[]>(() => readCachedHistoryRuns());
+  const [historyRuns, setHistoryRuns] = useState<AutomationRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
   const [activeReturnLogsType, setActiveReturnLogsType] = useState<SupportedReturnType | null>(null);
@@ -822,11 +823,9 @@ export default function GstPortalReturnsPage() {
     try {
       const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history");
       const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
-      setHistoryRuns((current) => {
-        const merged = mergeAutomationRuns(rows, current);
-        writeCachedHistoryRuns(merged);
-        return merged;
-      });
+      const scopedRows = mergeAutomationRuns(rows);
+      setHistoryRuns(scopedRows);
+      writeCachedHistoryRuns(scopedRows);
     } catch (err: any) {
       if (showErrorToast) {
         toast.error(err?.response?.data?.detail || "Failed to load download history.");
@@ -869,6 +868,21 @@ export default function GstPortalReturnsPage() {
 
   useEffect(() => {
     void loadHistory();
+  }, []);
+
+  useEffect(() => {
+    const handleCompanyChange = () => {
+      setRun(null);
+      setFetching(false);
+      setHistoryRuns([]);
+      setFileSizeByPath({});
+      writeCachedHistoryRuns([]);
+      void loadHistory();
+    };
+    window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -1195,14 +1209,6 @@ export default function GstPortalReturnsPage() {
       return;
     }
 
-    const credentials = await loadCredentialsFromWorkspace();
-    if (!credentials?.username || !credentials.password) {
-      const message = "GST credentials not found. Save username/password in Workspace -> Companies & Branches.";
-      setError(message);
-      toast.error(message);
-      return;
-    }
-
     if (!selectedReturnTypeList.length) {
       const message = "Select at least one GST Return Type.";
       setError(message);
@@ -1211,8 +1217,8 @@ export default function GstPortalReturnsPage() {
     }
 
     const payload: GstFetchPayload = {
-      username: credentials.username,
-      password: credentials.password,
+      username: "",
+      password: "",
       gstin: "",
       company_name: "",
       financial_year_id: selectedFinancialYearId ? Number(selectedFinancialYearId) : null,

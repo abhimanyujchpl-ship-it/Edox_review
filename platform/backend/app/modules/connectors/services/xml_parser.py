@@ -147,6 +147,32 @@ def _direction_from_deemed_positive(inv) -> str | None:
     return None
 
 
+def _inventory_allocation_parent_ledger(inv) -> Dict[str, Any]:
+    """Return ledger context for stock allocations nested under ledger rows."""
+    try:
+        parent = inv.getparent()
+    except Exception:
+        parent = None
+
+    while parent is not None:
+        tag = getattr(parent, "tag", "") or ""
+        if tag in {"ALLLEDGERENTRIES.LIST", "LEDGERENTRIES.LIST", "ACCOUNTINGALLOCATIONS.LIST"}:
+            amount = _decimal(parent, "AMOUNT") or Decimal("0")
+            return {
+                "allocation_ledger_name": _text(parent, "LEDGERNAME") or None,
+                "allocation_ledger_amount": float(abs(amount)),
+                "allocation_ledger_is_debit": amount < 0,
+                "allocation_parent_source": tag,
+            }
+        if tag == "VOUCHER":
+            break
+        try:
+            parent = parent.getparent()
+        except Exception:
+            parent = None
+    return {}
+
+
 def _extract_unit_from_qty_text(raw: str) -> str | None:
     txt = (raw or "").strip()
     if not txt:
@@ -826,6 +852,7 @@ def parse_vouchers(xml_text: str) -> List[Dict[str, Any]]:
             ])
             item_name = _text_any(inv, ["STOCKITEMNAME", "ITEMNAME"])
             if item_name:
+                parent_ledger_context = _inventory_allocation_parent_ledger(inv)
                 inventory_lines.append({
                     "item_name": item_name,
                     "quantity": quantity_value,
@@ -842,6 +869,7 @@ def parse_vouchers(xml_text: str) -> List[Dict[str, Any]]:
                         "source": inv.tag or None,
                         "is_deemed_positive": (_text(inv, "ISDEEMEDPOSITIVE") or None),
                         "is_last_deemed_positive": (_text(inv, "ISLASTDEEMEDPOSITIVE") or None),
+                        **{k: v for k, v in parent_ledger_context.items() if v not in (None, "")},
                     },
                 })
             # Extract ACCOUNTINGALLOCATIONS.LIST inside inventory entries

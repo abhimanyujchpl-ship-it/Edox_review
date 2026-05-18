@@ -23,6 +23,7 @@ venv/
 # Local runtime helpers
 .runtime/
 platform/backend/_auth_test.db
+module/compliance_26AS/backend/storage/db.json
 
 # TDS reference runtime/cache
 modules/compliance_tds/.npm-cache/

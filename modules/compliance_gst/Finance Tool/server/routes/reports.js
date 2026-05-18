@@ -262,6 +262,105 @@ function buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date
   return filteredMonths;
 }
 
+function returnPeriodToMonthDate(returnPeriod) {
+  const normalized = normalizeReturnPeriodValue(returnPeriod);
+  if (!normalized) return null;
+  const month = Number(normalized.slice(0, 2));
+  const year = Number(normalized.slice(2));
+  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year)) return null;
+  return `${year}-${String(month).padStart(2, '0')}-01`;
+}
+
+async function findClientFinancialYearByDate(db, clientId, dateValue) {
+  const normalizedDate = parseIsoDateValue(dateValue);
+  if (!normalizedDate) return null;
+  const result = await db.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+       AND $2::date BETWEEN year_start::date AND year_end::date
+     ORDER BY is_active DESC, year_start DESC, id DESC
+     LIMIT 1`,
+    [clientId, normalizedDate]
+  );
+  return result.rows[0] || null;
+}
+
+async function findClientFinancialYearByRange(db, clientId, yearStart, yearEnd) {
+  if (!yearStart || !yearEnd) return null;
+  const result = await db.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+       AND year_start::date = $2::date
+       AND year_end::date = $3::date
+     LIMIT 1`,
+    [clientId, yearStart, yearEnd]
+  );
+  return result.rows[0] || null;
+}
+
+async function findActiveClientFinancialYear(db, clientId) {
+  const result = await db.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE client_id = $1
+     ORDER BY is_active DESC, year_start DESC, id DESC
+     LIMIT 1`,
+    [clientId]
+  );
+  return result.rows[0] || null;
+}
+
+async function resolveFinancialYearForClient(db, clientId, requestedFinancialYearId, filters = {}) {
+  const directResult = await db.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE id = $1 AND client_id = $2
+     LIMIT 1`,
+    [requestedFinancialYearId, clientId]
+  );
+  if (directResult.rows[0]) {
+    return { financialYear: directResult.rows[0], requestedFinancialYearId, wasRemapped: false, reason: 'direct' };
+  }
+
+  const filterDate =
+    returnPeriodToMonthDate(filters.returnPeriod) ||
+    parseIsoDateValue(filters.start_date) ||
+    parseIsoDateValue(filters.end_date);
+  const byFilterDate = await findClientFinancialYearByDate(db, clientId, filterDate);
+  if (byFilterDate) {
+    return { financialYear: byFilterDate, requestedFinancialYearId, wasRemapped: true, reason: 'filter_date' };
+  }
+
+  const requestedResult = await db.query(
+    `SELECT id, client_id, year_start, year_end, name, is_active
+     FROM financial_years
+     WHERE id = $1
+     LIMIT 1`,
+    [requestedFinancialYearId]
+  );
+  const requestedYear = requestedResult.rows[0] || null;
+  if (requestedYear) {
+    const byRange = await findClientFinancialYearByRange(
+      db,
+      clientId,
+      requestedYear.year_start,
+      requestedYear.year_end
+    );
+    if (byRange) {
+      return { financialYear: byRange, requestedFinancialYearId, wasRemapped: true, reason: 'matching_year_range' };
+    }
+  }
+
+  const activeYear = await findActiveClientFinancialYear(db, clientId);
+  if (activeYear) {
+    return { financialYear: activeYear, requestedFinancialYearId, wasRemapped: true, reason: 'client_active_fallback' };
+  }
+
+  return null;
+}
+
 async function logGstActivity({
   clientId,
   financialYearId = null,
@@ -1282,30 +1381,33 @@ router.get('/compliance/:clientId', async (req, res) => {
 router.get('/filing-summary/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const financialYearId = toPositiveInt(req.query.financialYearId);
+    const requestedFinancialYearId = toPositiveInt(req.query.financialYearId);
     const { returnPeriod, start_date, end_date } = req.query;
 
-    if (!financialYearId) {
+    if (!requestedFinancialYearId) {
       return res.status(400).json({ success: false, message: 'financialYearId is required.' });
     }
 
-    const fyResult = await pool.query(
-      `SELECT id, client_id, year_start, year_end, name
-       FROM financial_years
-       WHERE id = $1 AND client_id = $2
-       LIMIT 1`,
-      [financialYearId, clientId]
-    );
-    if (fyResult.rows.length === 0) {
+    const financialYearResolution = await resolveFinancialYearForClient(pool, clientId, requestedFinancialYearId, {
+      returnPeriod,
+      start_date,
+      end_date,
+    });
+    if (!financialYearResolution) {
       return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
     }
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
 
-    const filteredMonths = buildFilteredMonths(fyResult.rows[0], { returnPeriod, start_date, end_date });
+    const filteredMonths = buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date });
     const returnPeriods = filteredMonths.map((row) => row.period);
     if (returnPeriods.length === 0) {
       return res.json({
         success: true,
         data: {
+          financialYearId,
+          requestedFinancialYearId,
+          financialYearRemapped: financialYearResolution.wasRemapped,
           rows: [],
           summary: {
             totalMonths: 0,
@@ -1427,6 +1529,9 @@ router.get('/filing-summary/:clientId', async (req, res) => {
     res.json({
       success: true,
       data: {
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
         rows,
         summary: {
           totalMonths: rows.length,
@@ -1456,32 +1561,41 @@ router.post('/filing-summary/:clientId/fetch-portal', async (req, res) => {
   const db = await pool.connect();
   try {
     const { clientId } = req.params;
-    const financialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
+    const requestedFinancialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
     const returnPeriod = req.body?.returnPeriod || req.query?.returnPeriod || null;
     const start_date = req.body?.start_date || req.query?.start_date || null;
     const end_date = req.body?.end_date || req.query?.end_date || null;
     const actorId = toPositiveInt(req.user?.id);
 
-    if (!financialYearId) {
+    if (!requestedFinancialYearId) {
       return res.status(400).json({ success: false, message: 'financialYearId is required.' });
     }
 
-    const fyResult = await db.query(
-      `SELECT id, client_id, year_start, year_end, name
-       FROM financial_years
-       WHERE id = $1 AND client_id = $2
-       LIMIT 1`,
-      [financialYearId, clientId]
-    );
-    if (fyResult.rows.length === 0) {
+    const financialYearResolution = await resolveFinancialYearForClient(db, clientId, requestedFinancialYearId, {
+      returnPeriod,
+      start_date,
+      end_date,
+    });
+    if (!financialYearResolution) {
       return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
     }
 
-    const financialYear = fyResult.rows[0];
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
     const filteredMonths = buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date });
     const returnPeriods = filteredMonths.map((row) => row.period);
     if (returnPeriods.length === 0) {
-      return res.json({ success: true, message: 'No periods matched filters.', data: { upserted: 0, entries: 0 } });
+      return res.json({
+        success: true,
+        message: 'No periods matched filters.',
+        data: {
+          financialYearId,
+          requestedFinancialYearId,
+          financialYearRemapped: financialYearResolution.wasRemapped,
+          upserted: 0,
+          entries: 0,
+        },
+      });
     }
 
     const headerGstin = String(req.headers['x-selected-gstin'] || '').trim().toUpperCase();
@@ -1580,6 +1694,9 @@ router.post('/filing-summary/:clientId/fetch-portal', async (req, res) => {
       details: {
         gstin: selectedGstin,
         method: 'PLAYWRIGHT',
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        financialYearRemapReason: financialYearResolution.reason,
         attempts: toPositiveInt(portalResult?.attemptsUsed) || 1,
         portalRows: portalRows.length,
         mappedRows: portalEntries.length,
@@ -1593,6 +1710,9 @@ router.post('/filing-summary/:clientId/fetch-portal', async (req, res) => {
       success: true,
       message: `Fetched filing summary from GST portal for ${selectedGstin}.`,
       data: {
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
         gstin: selectedGstin,
         periods: returnPeriods.length,
         method: 'PLAYWRIGHT',
@@ -1623,32 +1743,42 @@ router.post('/filing-summary/:clientId/rebuild', async (req, res) => {
   const db = await pool.connect();
   try {
     const { clientId } = req.params;
-    const financialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
+    const requestedFinancialYearId = toPositiveInt(req.body?.financialYearId || req.query?.financialYearId);
     const returnPeriod = req.body?.returnPeriod || req.query?.returnPeriod || null;
     const start_date = req.body?.start_date || req.query?.start_date || null;
     const end_date = req.body?.end_date || req.query?.end_date || null;
     const overwrite = Boolean(req.body?.overwrite);
     const actorId = toPositiveInt(req.user?.id);
 
-    if (!financialYearId) {
+    if (!requestedFinancialYearId) {
       return res.status(400).json({ success: false, message: 'financialYearId is required.' });
     }
 
-    const fyResult = await db.query(
-      `SELECT id, client_id, year_start, year_end, name
-       FROM financial_years
-       WHERE id = $1 AND client_id = $2
-       LIMIT 1`,
-      [financialYearId, clientId]
-    );
-    if (fyResult.rows.length === 0) {
+    const financialYearResolution = await resolveFinancialYearForClient(db, clientId, requestedFinancialYearId, {
+      returnPeriod,
+      start_date,
+      end_date,
+    });
+    if (!financialYearResolution) {
       return res.status(404).json({ success: false, message: 'Financial year not found for selected client.' });
     }
+    const financialYear = financialYearResolution.financialYear;
+    const financialYearId = financialYear.id;
 
-    const filteredMonths = buildFilteredMonths(fyResult.rows[0], { returnPeriod, start_date, end_date });
+    const filteredMonths = buildFilteredMonths(financialYear, { returnPeriod, start_date, end_date });
     const returnPeriods = filteredMonths.map((row) => row.period);
     if (returnPeriods.length === 0) {
-      return res.json({ success: true, message: 'No periods matched filters.', data: { upserted: 0, skipped: 0 } });
+      return res.json({
+        success: true,
+        message: 'No periods matched filters.',
+        data: {
+          financialYearId,
+          requestedFinancialYearId,
+          financialYearRemapped: financialYearResolution.wasRemapped,
+          upserted: 0,
+          skipped: 0,
+        },
+      });
     }
 
     const [existingResult, gstr1Result, gstr3bResult] = await Promise.all([
@@ -1768,14 +1898,28 @@ router.post('/filing-summary/:clientId/rebuild', async (req, res) => {
       severity: 'info',
       entityType: 'filing_summary',
       entityIds: returnPeriods,
-      details: { upserted, skipped, overwrite },
+      details: {
+        upserted,
+        skipped,
+        overwrite,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        financialYearRemapReason: financialYearResolution.reason,
+      },
       createdBy: actorId,
     });
 
     return res.json({
       success: true,
       message: `Filing summary rebuilt for ${returnPeriods.length} period(s).`,
-      data: { upserted, skipped, periods: returnPeriods.length },
+      data: {
+        financialYearId,
+        requestedFinancialYearId,
+        financialYearRemapped: financialYearResolution.wasRemapped,
+        upserted,
+        skipped,
+        periods: returnPeriods.length,
+      },
     });
   } catch (error) {
     await db.query('ROLLBACK');

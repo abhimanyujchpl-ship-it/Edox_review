@@ -6,6 +6,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import hashlib
 import json
+from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError
 from app.core.database import SessionLocal
@@ -171,6 +172,21 @@ def _summarize_sync_exception(exc: Exception) -> str:
     return text[:1000] if text else "Sync failed"
 
 
+def _count_vouchers_for_run(db: Session, run: SyncRun) -> int:
+    q = db.query(sqlfunc.count(VoucherHeader.id)).filter(
+        VoucherHeader.company_id == run.company_id,
+        VoucherHeader.sync_run_id == run.id,
+        VoucherHeader.is_cancelled == False,  # noqa: E712
+        VoucherHeader.is_optional == False,  # noqa: E712
+    )
+    try:
+        d_from, d_to = _normalize_date_range(run.date_from, run.date_to)
+        q = q.filter(VoucherHeader.voucher_date >= d_from, VoucherHeader.voucher_date <= d_to)
+    except Exception:
+        pass
+    return int(q.scalar() or 0)
+
+
 def _build_cost_centre_source_hash(
     voucher_id: int,
     line_index: int,
@@ -245,7 +261,7 @@ def execute_sync(sync_run_id: int):
             return
 
         resume_inplace = (run.triggered_by or "").strip().lower().startswith("resume-inplace:")
-        base_processed = int(run.records_processed or 0) if resume_inplace else 0
+        base_processed = _count_vouchers_for_run(db, run) if resume_inplace else 0
         base_failed = int(run.records_failed or 0) if resume_inplace else 0
 
         run.status = "running"
@@ -326,6 +342,8 @@ def execute_sync(sync_run_id: int):
         # Re-read status — user may have cancelled while sync was running
         db.refresh(run)
         if run.status != "cancelled":
+            if (run.module or "all").strip().lower() == "vouchers":
+                total_processed = _count_vouchers_for_run(db, run)
             run.records_processed = total_processed
             run.records_failed = total_failed
             run.error_summary = "; ".join(errors[:10]) if errors else None
@@ -382,6 +400,40 @@ def _set_checkpoint(db, run, token: dict) -> None:
     run.checkpoint_token = json.dumps(token, ensure_ascii=True)
     run.last_activity_at = datetime.now(timezone.utc)
     db.commit()
+
+
+_STOCK_OPENING_EXTRA_KEYS = {
+    "opening_qty_text",
+    "opening_rate_text",
+    "opening_rate_value",
+    "opening_rate_unit",
+    "opening_qty_primary",
+    "opening_qty_primary_unit",
+    "opening_qty_alt",
+    "opening_qty_alt_unit",
+    "godown_openings",
+    "godown_opening_batches",
+}
+
+
+def _update_existing_stock_item_master(existing: StockItemMaster, item: dict, now: datetime) -> None:
+    """Refresh stock-item metadata without drifting the opening-stock baseline."""
+    existing_extra = dict(existing.extra or {})
+    incoming_extra = dict(item.get("extra") or {})
+    for key in _STOCK_OPENING_EXTRA_KEYS:
+        if key in existing_extra:
+            incoming_extra[key] = existing_extra[key]
+        else:
+            incoming_extra.pop(key, None)
+
+    payload = dict(item)
+    payload.pop("opening_balance_qty", None)
+    payload.pop("opening_balance_value", None)
+    payload["extra"] = {k: v for k, v in incoming_extra.items() if v not in (None, "")}
+    for key, value in payload.items():
+        if value is not None:
+            setattr(existing, key, value)
+    existing.last_synced_at = now
 
 
 def _is_stalled(run, threshold_minutes: int = 8) -> bool:
@@ -499,10 +551,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
                 StockItemMaster.name == item["name"]
             ).first()
             if existing:
-                for k, v in item.items():
-                    if v is not None:
-                        setattr(existing, k, v)
-                existing.last_synced_at = now
+                _update_existing_stock_item_master(existing, item, now)
             else:
                 db.add(StockItemMaster(company_id=company.id, last_synced_at=now, **item))
         db.commit()
@@ -963,6 +1012,7 @@ def _upsert_vouchers_from_parsed(
     for v_data in vouchers:
         try:
             h = v_data["header"]
+            excluded_from_txn_count = bool(h.get("is_cancelled") or h.get("is_optional"))
             voucher_date = _parse_tally_date(h.get("voucher_date", ""))
             effective_date = _parse_tally_date(h.get("effective_date", "")) if h.get("effective_date") else None
 
@@ -973,6 +1023,7 @@ def _upsert_vouchers_from_parsed(
                     VoucherHeader.company_id == company.id,
                     VoucherHeader.tally_guid == h["tally_guid"]
                 ).first()
+            already_counted_for_run = bool(existing and existing.sync_run_id == run.id)
 
             if existing:
                 for k, v in h.items():
@@ -1083,7 +1134,8 @@ def _upsert_vouchers_from_parsed(
             for tl in v_data.get("tax_lines", []):
                 db.add(VoucherTaxLine(voucher_id=voucher_id, **tl))
 
-            processed += 1
+            if not already_counted_for_run and not excluded_from_txn_count:
+                processed += 1
 
         except Exception as e:
             failed += 1

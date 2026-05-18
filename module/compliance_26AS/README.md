@@ -33,6 +33,14 @@ npm install
 npm run dev
 ```
 
+### Backend persistence
+- 26AS backend now persists data in PostgreSQL/Supabase (table: `compliance_26as_state` by default).
+- Configure one of:
+  - `COMPLIANCE_26AS_DATABASE_URL`
+  - `DATABASE_URL`
+- It checks `module/compliance_26AS/backend/.env` first, then falls back to `platform/backend/.env`.
+- Local JSON persistence file `backend/storage/db.json` is no longer used.
+
 ## Run frontend
 ```bash
 cd module/compliance_26AS/frontend

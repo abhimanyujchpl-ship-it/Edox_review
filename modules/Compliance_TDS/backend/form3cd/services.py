@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from modules.Compliance_TDS.backend.tds_module import (
+from ..tds_module import (
     ComplianceTracesDeductee,
     ComplianceTracesFile,
     TdsRecord,

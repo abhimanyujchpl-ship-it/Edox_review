@@ -217,6 +217,8 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
         selected_gstin = (gstin_row.gstin or "").strip().upper() or None
         gstn_username = (gstin_row.gstn_username or "").strip() or None
         gstn_password = decrypt_gstn_password(gstin_row.gstn_password_encrypted)
+        if not company_gstin:
+            company_gstin = selected_gstin
 
     if not company_gstin and company:
         fallback_gstin_row = (
@@ -228,6 +230,10 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
         )
         if fallback_gstin_row:
             company_gstin = (fallback_gstin_row.gstin or "").strip().upper() or None
+            if not selected_gstin_id:
+                selected_gstin_id = int(fallback_gstin_row.id)
+            if not selected_gstin:
+                selected_gstin = company_gstin
             if not gstn_username:
                 gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
             if not gstn_password:
@@ -241,6 +247,10 @@ def _resolve_scope(db: Session, request: Request, user: LocalAuthUser) -> ScopeS
             .first()
         )
         if fallback_gstin_row:
+            if not selected_gstin_id:
+                selected_gstin_id = int(fallback_gstin_row.id)
+            if not selected_gstin:
+                selected_gstin = (fallback_gstin_row.gstin or "").strip().upper() or None
             if not gstn_username:
                 gstn_username = (fallback_gstin_row.gstn_username or "").strip() or None
             if not gstn_password:

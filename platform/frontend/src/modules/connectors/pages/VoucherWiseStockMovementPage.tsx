@@ -5,6 +5,7 @@ import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
 import VoucherDetailDrawer from "../components/VoucherDetailDrawer";
+import { useSelectedCompanyId } from "../lib/selection";
 
 type VoucherMovementItem = {
   voucher_id: number | null;
@@ -87,6 +88,7 @@ function Metric({
 
 export default function VoucherWiseStockMovementPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const selectedCompanyId = useSelectedCompanyId();
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<VoucherMovementItem[]>([]);
   const [totalRows, setTotalRows] = useState(0);
@@ -112,10 +114,26 @@ export default function VoucherWiseStockMovementPage() {
   });
 
   async function load(nextPage = page, nextPageSize = pageSize) {
+    if (!selectedCompanyId) {
+      setItems([]);
+      setTotalRows(0);
+      setTotals({
+        opening_qty: 0,
+        opening_value: 0,
+        inward_qty: 0,
+        inward_value: 0,
+        outward_qty: 0,
+        outward_value: 0,
+        closing_qty: 0,
+        closing_value: 0
+      });
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get<VoucherMovementResponse>("/reports/voucher-wise-stock-movement", {
         params: {
+          company_id: selectedCompanyId,
           date_from: filters.date_from,
           date_to: filters.date_to,
           godown: filters.godown || undefined,
@@ -133,12 +151,14 @@ export default function VoucherWiseStockMovementPage() {
   }
 
   async function fetchAllRowsForExport(): Promise<VoucherMovementItem[]> {
+    if (!selectedCompanyId) return [];
     const chunk = 5000;
     let nextPage = 1;
     const allRows: VoucherMovementItem[] = [];
     while (true) {
       const response = await api.get<VoucherMovementResponse>("/reports/voucher-wise-stock-movement", {
         params: {
+          company_id: selectedCompanyId,
           date_from: filters.date_from,
           date_to: filters.date_to,
           godown: filters.godown || undefined,
@@ -177,6 +197,7 @@ export default function VoucherWiseStockMovementPage() {
   const exportBase = useMemo(() => `voucher_wise_stock_movement_${new Date().toISOString().slice(0, 10)}`, []);
 
   function runReport() {
+    if (!selectedCompanyId) return;
     setHasRun(true);
     setPage(1);
     const next = new URLSearchParams();
@@ -199,7 +220,7 @@ export default function VoucherWiseStockMovementPage() {
     if (!hasRun) return;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize]);
+  }, [page, pageSize, selectedCompanyId]);
 
   return (
     <div className="h-full min-h-0 max-w-[2200px] flex flex-col gap-3 overflow-hidden">
@@ -249,6 +270,7 @@ export default function VoucherWiseStockMovementPage() {
             </div>
             <button
               onClick={runReport}
+              disabled={!selectedCompanyId}
               className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 transition"
             >
               Run
@@ -256,7 +278,7 @@ export default function VoucherWiseStockMovementPage() {
             <ExportButtons
               onExportCsv={async () => exportCsv(exportBase, exportColumns, await fetchAllRowsForExport())}
               onExportExcel={async () => exportExcel(exportBase, exportColumns, await fetchAllRowsForExport())}
-              disabled={loading || items.length === 0}
+              disabled={loading || items.length === 0 || !selectedCompanyId}
             />
           </div>
         </div>

@@ -166,12 +166,49 @@ ROUTE_MODULE_RULES = [
 ]
 
 
+def _is_tds_upload_config_master_path(path: str) -> bool:
+    normalized = (path or "").lower()
+    return normalized.startswith("/api/compliance/tds/masters/upload_config") or normalized.startswith(
+        "/api/compliance/tds/masters/upload-config"
+    )
+
+
+def _is_tds_section_mapping_path(path: str) -> bool:
+    return (path or "").lower().startswith("/api/compliance/tds/mapping/")
+
+
+def _is_actual_upload_operation(path: str) -> bool:
+    segments = [segment for segment in (path or "").lower().split("/") if segment]
+    upload_actions = {
+        "upload",
+        "upload-file",
+        "upload_file",
+        "upload-preview",
+        "upload_preview",
+        "upload-commit",
+        "upload_commit",
+        "manual-upload",
+        "manual_upload",
+    }
+    return any(segment in upload_actions for segment in segments)
+
+
 def _action_from_request(module: str, method: str, path: str) -> str:
     m = (method or "GET").upper()
     p = path.lower()
+    if module == "compliance" and _is_tds_upload_config_master_path(p) and not _is_actual_upload_operation(p):
+        if m in {"GET", "HEAD", "OPTIONS"}:
+            return "view"
+        if m == "POST":
+            return "run_workflow"
+    if module == "compliance" and _is_tds_section_mapping_path(p):
+        if m in {"GET", "HEAD", "OPTIONS"}:
+            return "view"
+        if m == "POST":
+            return "run_workflow"
     if "export" in p:
         return "export"
-    if "import" in p or "upload" in p:
+    if "import" in p or _is_actual_upload_operation(p):
         return "import"
     if "approve" in p:
         return "approve"
@@ -195,6 +232,8 @@ def _action_from_request(module: str, method: str, path: str) -> str:
 def _required_permission_for_request(path: str, method: str) -> str | None:
     if path.startswith("/api/auth"):
         return None
+    if path.startswith("/api/sync/test-connection"):
+        return "connectors.view"
     for rule in ROUTE_MODULE_RULES:
         if path.startswith(rule.prefix):
             action = _action_from_request(rule.module, method, path)
