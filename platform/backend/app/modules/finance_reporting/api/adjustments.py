@@ -14,6 +14,10 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.adjustment import AdjustmentEntry, AdjustmentLine, AdjustmentLog
 from app.models.masters import LedgerMaster
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
 
 router = APIRouter(prefix="/api/adjustments", tags=["Adjustments"])
 
@@ -30,6 +34,7 @@ class AdjLineIn(BaseModel):
 
 class AdjCreateRequest(BaseModel):
     company_id: int
+    financial_basis: str = DEFAULT_FINANCIAL_BASIS
     period_id: Optional[int] = None
     entry_date: date
     narration: Optional[str] = None
@@ -56,6 +61,7 @@ class AdjLineOut(BaseModel):
 class AdjOut(BaseModel):
     id: int
     company_id: int
+    financial_basis: str
     period_id: Optional[int] = None
     entry_number: str
     entry_date: date
@@ -281,13 +287,21 @@ def _parse_import_line(raw: dict[str, object], row_no: int) -> dict[str, Any]:
 @router.get("/list", response_model=List[AdjOut])
 def list_adjustments(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     period_id: Optional[int] = None,
     status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """List adjustment entries for a company."""
-    q = db.query(AdjustmentEntry).filter(AdjustmentEntry.company_id == company_id)
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    q = db.query(AdjustmentEntry).filter(
+        AdjustmentEntry.company_id == company_id,
+        AdjustmentEntry.financial_basis == basis_key,
+    )
     if period_id:
         q = q.filter(AdjustmentEntry.period_id == period_id)
     if status:
@@ -302,6 +316,10 @@ def create_adjustment(
     current_user=Depends(get_current_user),
 ):
     """Create a new adjustment entry with debit/credit lines."""
+    try:
+        basis_key = normalize_financial_basis(req.financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     if len(req.lines) < 2:
         raise HTTPException(400, "At least 2 lines required (debit and credit)")
 
@@ -314,13 +332,17 @@ def create_adjustment(
     # Generate entry number
     count = (
         db.query(func.count(AdjustmentEntry.id))
-        .filter(AdjustmentEntry.company_id == req.company_id)
+        .filter(
+            AdjustmentEntry.company_id == req.company_id,
+            AdjustmentEntry.financial_basis == basis_key,
+        )
         .scalar() or 0
     )
     entry_number = f"ADJ-{count + 1:04d}"
 
     entry = AdjustmentEntry(
         company_id=req.company_id,
+        financial_basis=basis_key,
         period_id=req.period_id,
         entry_number=entry_number,
         entry_date=req.entry_date,
@@ -361,18 +383,24 @@ def create_adjustment(
         "entry_number": entry.entry_number,
         "total_amount": float(entry.total_amount),
         "status": entry.status,
+        "financial_basis": entry.financial_basis,
     }
 
 
 @router.post("/import")
 async def import_adjustments(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     period_id: Optional[int] = Query(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """Bulk import adjustment entries from .xlsx or .csv file."""
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     filename = file.filename or ""
     content = await file.read()
     if not content:
@@ -434,7 +462,10 @@ async def import_adjustments(
 
     next_sequence = (
         db.query(func.count(AdjustmentEntry.id))
-        .filter(AdjustmentEntry.company_id == company_id)
+        .filter(
+            AdjustmentEntry.company_id == company_id,
+            AdjustmentEntry.financial_basis == basis_key,
+        )
         .scalar() or 0
     ) + 1
 
@@ -457,6 +488,7 @@ async def import_adjustments(
         next_sequence += 1
         entry = AdjustmentEntry(
             company_id=company_id,
+            financial_basis=basis_key,
             period_id=period_id,
             entry_number=entry_number,
             entry_date=group["entry_date"],
@@ -502,6 +534,7 @@ async def import_adjustments(
 
     db.commit()
     return {
+        "financial_basis": basis_key,
         "rows_processed": rows_processed,
         "groups_processed": len(grouped),
         "created": len(created_entries),
@@ -524,6 +557,7 @@ def get_adjustment(
     return {
         "id": entry.id,
         "company_id": entry.company_id,
+        "financial_basis": entry.financial_basis,
         "period_id": entry.period_id,
         "entry_number": entry.entry_number,
         "entry_date": str(entry.entry_date),
@@ -711,11 +745,16 @@ def get_adjustment_logs(
 @router.get("/impact/summary")
 def adjustment_impact(
     company_id: int = Query(...),
+    financial_basis: str = Query(DEFAULT_FINANCIAL_BASIS),
     period_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
     """Show original vs adjusted numbers per ledger."""
+    try:
+        basis_key = normalize_financial_basis(financial_basis)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     q = (
         db.query(
             AdjustmentLine.ledger_name,
@@ -735,6 +774,7 @@ def adjustment_impact(
         .join(AdjustmentEntry, AdjustmentLine.adjustment_id == AdjustmentEntry.id)
         .filter(
             AdjustmentEntry.company_id == company_id,
+            AdjustmentEntry.financial_basis == basis_key,
             AdjustmentEntry.status == "posted",
         )
     )

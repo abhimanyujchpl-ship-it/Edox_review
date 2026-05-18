@@ -7,6 +7,15 @@ const deriveFileType = (file) => {
   return ext || (file.mimetype ? file.mimetype.toUpperCase() : null);
 };
 
+const toNullableInt = (value) => {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) ? parsed : null;
+};
+
 const createUploadRecord = async ({
   clientId,
   financialYearId,
@@ -96,20 +105,32 @@ const recordValidationErrors = async (uploadId, errors = []) => {
   const params = [];
   let idx = 1;
   errors.slice(0, 100).forEach((err) => {
+    const rawRowRef = err.row_number ?? err.row ?? err.invoice ?? null;
+    const rowNumber = toNullableInt(rawRowRef);
+    const rowRefText =
+      rowNumber === null && rawRowRef !== null && rawRowRef !== undefined
+        ? String(rawRowRef).trim()
+        : null;
+    const fieldName = err.field_name || (rowRefText ? 'row_ref' : null);
+    const fieldValue = err.error_value || err.field_value || rowRefText || null;
     values.push(`($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++})`);
     params.push(
       uploadId,
-      err.row_number || err.row || err.invoice || null,
-      err.field_name || null,
-      err.error_value || err.field_value || null,
+      rowNumber,
+      fieldName,
+      fieldValue,
       err.error || err.error_message || String(err)
     );
   });
-  await pool.query(
-    `INSERT INTO upload_validations (upload_id, row_number, field_name, field_value, error_message)
-     VALUES ${values.join(',')}`,
-    params
-  );
+  try {
+    await pool.query(
+      `INSERT INTO upload_validations (upload_id, row_number, field_name, field_value, error_message)
+       VALUES ${values.join(',')}`,
+      params
+    );
+  } catch (error) {
+    console.error('recordValidationErrors failed:', error);
+  }
 };
 
 module.exports = {

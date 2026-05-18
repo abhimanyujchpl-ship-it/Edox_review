@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2, Pencil, Check, X, RefreshCw, FilePlus2, Columns3 } from 'lucide-react';
 import PeriodSelector from '../components/PeriodSelector';
 import { useAnnexures, useNotes, type Annexure, type FinancialStandard } from '../hooks/useFinancials';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 interface AnnexuresPageProps {
   standard?: FinancialStandard;
@@ -19,6 +20,7 @@ export default function AnnexuresPage({
   showPeriodSelector = true,
   refreshSignal,
 }: AnnexuresPageProps) {
+  const { financialBasis } = useFinancialBasisContext();
   const [localPeriodId, setLocalPeriodId] = useState<number | null>(null);
   const isExternallyControlled = externalPeriodId !== undefined;
   const periodId = isExternallyControlled ? (externalPeriodId ?? null) : localPeriodId;
@@ -131,7 +133,13 @@ export default function AnnexuresPage({
       </div>
 
       {showPeriodSelector && (
-        <PeriodSelector periodId={periodId} onSelect={setPeriodId} onComputed={refetch} standard={standard} />
+        <PeriodSelector
+          periodId={periodId}
+          onSelect={setPeriodId}
+          onComputed={refetch}
+          standard={standard}
+          financialBasis={financialBasis}
+        />
       )}
 
       {periodId && (

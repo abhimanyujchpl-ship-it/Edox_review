@@ -6,6 +6,7 @@ import api from '../lib/api';
 import { useCompany } from '../contexts/CompanyContext';
 import FinancialScopeSelector from '../components/FinancialScopeSelector';
 import { FINANCIAL_SCOPE_CHANGED_EVENT, readFinancialScope } from '../hooks/useFinancials';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 type FinancialPeriod = {
   id: number;
@@ -65,6 +66,7 @@ function fmtDate(value?: string | null): string {
 
 export default function CostCentresPage() {
   const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
   const [periods, setPeriods] = useState<FinancialPeriod[]>([]);
   const [periodId, setPeriodId] = useState<number | null>(null);
   const [dateFrom, setDateFrom] = useState('');
@@ -126,7 +128,7 @@ export default function CostCentresPage() {
     }
     try {
       const response = await api.get<FinancialPeriod[]>('/financials/periods', {
-        params: { company_id: selectedCompanyId },
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
       });
       const list = Array.isArray(response.data) ? response.data : [];
       setPeriods(list);
@@ -140,7 +142,7 @@ export default function CostCentresPage() {
       setPeriods([]);
       setPeriodId(null);
     }
-  }, [selectedCompanyId, periodId]);
+  }, [selectedCompanyId, periodId, financialBasis]);
 
   useEffect(() => {
     void loadPeriods();

@@ -18,6 +18,7 @@ class DisclosureChecklist(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_basis = Column(String(40), nullable=False, default="general_mis_fin", index=True)  # ind_as_fin | as_fin | general_mis_fin
     period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     checklist_type = Column(String(50), nullable=False)  # ind_as / as / companies_act

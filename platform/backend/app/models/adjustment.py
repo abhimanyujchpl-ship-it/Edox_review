@@ -19,6 +19,7 @@ class AdjustmentEntry(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_basis = Column(String(40), nullable=False, default="general_mis_fin", index=True)  # ind_as_fin | as_fin | general_mis_fin
     period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="CASCADE"), nullable=True, index=True)
     entry_number = Column(String(50), nullable=False)
     entry_date = Column(Date, nullable=False)
@@ -37,6 +38,7 @@ class AdjustmentEntry(Base):
 
     __table_args__ = (
         Index("ix_adj_company_date", "company_id", "entry_date"),
+        Index("ix_adj_company_basis_date", "company_id", "financial_basis", "entry_date"),
     )
 
 

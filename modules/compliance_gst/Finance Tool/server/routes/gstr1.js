@@ -5,42 +5,16 @@ const path = require('path');
 const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
+const { createFingerprint, safeUnlink, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
+const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
-// Ensure filing metadata columns exist (lazy - only runs once)
-let gstr1ColumnsEnsured = false;
-const ensureGstr1Columns = async () => {
-  if (gstr1ColumnsEnsured) return;
-  gstr1ColumnsEnsured = true;
-  await pool.query(`
-    DO $$ 
-    BEGIN 
-        IF to_regclass('public.gstr1_data') IS NOT NULL THEN
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'filing_date') THEN
-            ALTER TABLE gstr1_data ADD COLUMN filing_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'arn') THEN
-            ALTER TABLE gstr1_data ADD COLUMN arn VARCHAR(50);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'gstin_id') THEN
-            ALTER TABLE gstr1_data ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'party_gstin') THEN
-            ALTER TABLE gstr1_data ADD COLUMN party_gstin VARCHAR(15);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr1_data' AND column_name = 'fingerprint') THEN
-            ALTER TABLE gstr1_data ADD COLUMN fingerprint VARCHAR(255);
-          END IF;
-        END IF;
-      END $$;
-    `);
-  };
-
-// Run lazily - don't block startup
-setTimeout(() => ensureGstr1Columns().catch(e => console.error('ensureGstr1Columns:', e.message)), 5000);
+// Column guarantees are now handled by centralized schema migrations during server startup.
 
 const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
   if (gstin) {
@@ -57,6 +31,20 @@ const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
   );
   return primary.rows[0]?.id || null;
 };
+
+const buildGstr1Fingerprint = (record) =>
+  createFingerprint([
+    record.invoice_type,
+    record.receiver_gstin || record.party_gstin || '',
+    record.invoice_number,
+    record.invoice_date || '',
+    record.taxable_value || 0,
+    record.igst || 0,
+    record.cgst || 0,
+    record.sgst || 0,
+    record.cess || 0,
+    record.invoice_value || 0,
+  ]);
 
 // Configure multer for file uploads
 const storage = multer.diskStorage({
@@ -451,8 +439,15 @@ router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const requestedLimit = Number.parseInt(String(req.query.limit || '0'), 10) || 0;
+    const limit = requestedLimit > 0 ? Math.min(1000, requestedLimit) : 0;
+    const offset = limit > 0 ? (page - 1) * limit : 0;
 
-    const periodDateExpr = `COALESCE(to_date(g.return_period, 'MMYYYY'), g.invoice_date)`;
+    const periodDateExpr = `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`;
     let query = `SELECT
         g.*,
         COALESCE(NULLIF(g.supplier_gstin, ''), NULLIF(cg.gstin, ''), NULLIF(c.gstin, '')) AS supplier_gstin_fallback,
@@ -486,12 +481,15 @@ router.get('/client/:clientId', async (req, res) => {
       query += ` AND ${periodDateExpr} <= $${params.length}::date`;
     }
 
-    if (financialYearId) {
-      params.push(financialYearId);
-      query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
-    }
+    params.push(financialYearId);
+    query += ` AND (g.financial_year_id = $${params.length} OR g.financial_year_id IS NULL)`;
 
     query += ` ORDER BY ${periodDateExpr} DESC NULLS LAST, invoice_date DESC`;
+    if (limit > 0) {
+      params.push(limit);
+      params.push(offset);
+      query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    }
 
     // Build summary query with same filters
     let summaryQuery = `SELECT
@@ -521,17 +519,33 @@ router.get('/client/:clientId', async (req, res) => {
       summaryQuery += ` AND ${periodDateExpr} <= $${summaryParams.length}::date`;
     }
 
-    if (financialYearId) {
-      summaryParams.push(financialYearId);
-      summaryQuery += ` AND (g.financial_year_id = $${summaryParams.length} OR g.financial_year_id IS NULL)`;
-    }
+    summaryParams.push(financialYearId);
+    summaryQuery += ` AND (g.financial_year_id = $${summaryParams.length} OR g.financial_year_id IS NULL)`;
 
     summaryQuery += ` GROUP BY invoice_type`;
 
-    // Run data and summary queries in parallel
-    const [data, summary] = await Promise.all([
+    let countQuery = `SELECT COUNT(*)::int AS total FROM gstr1_data g WHERE g.client_id = $1`;
+    const countParams = [clientId];
+    if (returnPeriod) {
+      countParams.push(returnPeriod);
+      countQuery += ` AND g.return_period = $${countParams.length}`;
+    }
+    if (start_date) {
+      countParams.push(start_date);
+      countQuery += ` AND ${periodDateExpr} >= $${countParams.length}::date`;
+    }
+    if (end_date) {
+      countParams.push(end_date);
+      countQuery += ` AND ${periodDateExpr} <= $${countParams.length}::date`;
+    }
+    countParams.push(financialYearId);
+    countQuery += ` AND (g.financial_year_id = $${countParams.length} OR g.financial_year_id IS NULL)`;
+
+    // Run data/summary/count queries in parallel
+    const [data, summary, countResult] = await Promise.all([
       pool.query(query, params),
-      pool.query(summaryQuery, summaryParams)
+      pool.query(summaryQuery, summaryParams),
+      pool.query(countQuery, countParams),
     ]);
 
     const records = data.rows.map((row) => {
@@ -551,12 +565,19 @@ router.get('/client/:clientId', async (req, res) => {
       };
     });
 
+    const totalRecords = Number(data.rowCount != null && limit === 0 ? data.rowCount : countResult.rows[0]?.total || 0);
     res.json({
       success: true,
       data: {
         records,
         summary: summary.rows,
-        total: records.length,
+        total: totalRecords,
+        pagination: {
+          page,
+          limit: limit || totalRecords || records.length,
+          totalRecords,
+          totalPages: limit > 0 ? Math.max(1, Math.ceil(totalRecords / limit)) : 1,
+        },
       },
     });
   } catch (error) {
@@ -579,6 +600,21 @@ router.get('/client/:clientId', async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Client ID is required.',
+      });
+    }
+
+    if (!financialYearId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Financial year is required.',
+      });
+    }
+
+    const financialYear = await loadFinancialYearById(pool, financialYearId);
+    if (!financialYear) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid financial year.',
       });
     }
 
@@ -627,32 +663,71 @@ router.get('/client/:clientId', async (req, res) => {
           message: 'Return period could not be determined from the JSON file.',
         });
       }
-      
-      // Import each record
-      for (const record of records) {
-        try {
-          await pool.query(
-            `INSERT INTO gstr1_data (
-              client_id, financial_year_id, return_period, invoice_type,
-              receiver_gstin, receiver_name, invoice_number, invoice_date,
-              invoice_value, place_of_supply, reverse_charge, taxable_value,
-              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
-            [
-              clientId, financialYearId, finalReturnPeriod, record.invoice_type,
-              record.receiver_gstin, record.receiver_name, record.invoice_number,
-              record.invoice_date || null, record.invoice_value, record.place_of_supply,
-              record.reverse_charge, record.taxable_value, record.igst, record.cgst,
-              record.sgst, record.cess, record.rate, filingDate || null, null, JSON.stringify(record.raw_data),
-              resolvedGstinId,
-            ]
-          );
-          importedCount++;
-        } catch (err) {
-          errors.push({ row: record.invoice_number || record.invoice_type, error: err.message });
+
+      if (!isReturnPeriodInFinancialYear(finalReturnPeriod, financialYear)) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: `Return period ${finalReturnPeriod} is outside financial year ${financialYear.name}.`,
+            returnPeriod: finalReturnPeriod,
+          });
         }
+        return res.status(400).json({
+          success: false,
+          message: `Return period ${finalReturnPeriod} is outside financial year ${financialYear.name}.`,
+        });
       }
       
+      // Import each record transactionally with idempotent upsert keys.
+      await withDbTransaction(pool, async (db) => {
+        for (const record of records) {
+          try {
+            const fingerprint = buildGstr1Fingerprint(record);
+            const insertResult = await db.query(
+              `INSERT INTO gstr1_data (
+                client_id, financial_year_id, return_period, invoice_type,
+                receiver_gstin, receiver_name, invoice_number, invoice_date,
+                invoice_value, place_of_supply, reverse_charge, taxable_value,
+                igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+              ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+              WHERE fingerprint IS NOT NULL
+              DO NOTHING`,
+              [
+                clientId,
+                financialYearId,
+                finalReturnPeriod,
+                record.invoice_type,
+                record.receiver_gstin,
+                record.receiver_name,
+                record.invoice_number,
+                record.invoice_date || null,
+                record.invoice_value,
+                record.place_of_supply,
+                record.reverse_charge,
+                record.taxable_value,
+                record.igst,
+                record.cgst,
+                record.sgst,
+                record.cess,
+                record.rate,
+                filingDate || null,
+                null,
+                JSON.stringify(record.raw_data),
+                resolvedGstinId,
+                fingerprint,
+              ]
+            );
+            importedCount += insertResult.rowCount || 0;
+          } catch (err) {
+            errors.push({ row: record.invoice_number || record.invoice_type, error: err.message });
+          }
+        }
+      });
+
       if (uploadRecord?.id) {
         await recordValidationErrors(uploadRecord.id, errors);
         await finalizeUpload(uploadRecord.id, {
@@ -696,91 +771,115 @@ router.get('/client/:clientId', async (req, res) => {
         });
       }
 
+      if (!isReturnPeriodInFinancialYear(returnPeriod, financialYear)) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: `Return period ${returnPeriod} is outside financial year ${financialYear.name}.`,
+            returnPeriod,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `Return period ${returnPeriod} is outside financial year ${financialYear.name}.`,
+        });
+      }
+
       const resolvedGstinId = await resolveGstinId(clientId, null, requestedGstinId);
 
     const sheets = parseExcelFile(filePath);
 
-    // Process B2B sheet
+    // Process normalized sheets transactionally and idempotently.
     const b2bSheet = sheets['B2B'] || sheets['b2b'] || sheets['B2B Invoices'] || [];
-    if (b2bSheet.length > 0) {
-      const b2bData = normalizeGSTR1B2B(b2bSheet);
+    const b2cSheet = sheets['B2C'] || sheets['b2c'] || sheets['B2CL'] || sheets['B2CS'] || [];
+    const cdnrSheet = sheets['CDNR'] || sheets['cdnr'] || sheets['Credit/Debit Notes'] || [];
+    const b2bData = b2bSheet.length > 0 ? normalizeGSTR1B2B(b2bSheet) : [];
+    const b2cData = b2cSheet.length > 0 ? normalizeGSTR1B2C(b2cSheet) : [];
+    const cdnrData = cdnrSheet.length > 0 ? normalizeGSTR1CDNR(cdnrSheet) : [];
+
+    await withDbTransaction(pool, async (db) => {
       for (const record of b2bData) {
         try {
-          await pool.query(
+          const fingerprint = buildGstr1Fingerprint(record);
+          const insertResult = await db.query(
             `INSERT INTO gstr1_data (
               client_id, financial_year_id, return_period, invoice_type,
               receiver_gstin, receiver_name, invoice_number, invoice_date,
               invoice_value, place_of_supply, reverse_charge, taxable_value,
-              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING`,
             [
               clientId, financialYearId, returnPeriod, record.invoice_type,
               record.receiver_gstin, record.receiver_name, record.invoice_number,
               record.invoice_date || null, record.invoice_value, record.place_of_supply,
               record.reverse_charge, record.taxable_value, record.igst, record.cgst,
               record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
-              resolvedGstinId,
+              resolvedGstinId, fingerprint,
             ]
           );
-          importedCount++;
+          importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: record.invoice_number, error: err.message });
         }
       }
-    }
 
-    // Process B2C sheet
-    const b2cSheet = sheets['B2C'] || sheets['b2c'] || sheets['B2CL'] || sheets['B2CS'] || [];
-    if (b2cSheet.length > 0) {
-      const b2cData = normalizeGSTR1B2C(b2cSheet);
       for (const record of b2cData) {
         try {
-          await pool.query(
+          const fingerprint = buildGstr1Fingerprint(record);
+          const insertResult = await db.query(
             `INSERT INTO gstr1_data (
               client_id, financial_year_id, return_period, invoice_type,
-              place_of_supply, taxable_value, igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+              place_of_supply, taxable_value, igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING`,
             [
               clientId, financialYearId, returnPeriod, record.invoice_type,
               record.place_of_supply, record.taxable_value, record.igst, record.cgst,
               record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
-              resolvedGstinId,
+              resolvedGstinId, fingerprint,
             ]
           );
-          importedCount++;
+          importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: 'B2C', error: err.message });
         }
       }
-    }
 
-    // Process CDNR sheet
-    const cdnrSheet = sheets['CDNR'] || sheets['cdnr'] || sheets['Credit/Debit Notes'] || [];
-    if (cdnrSheet.length > 0) {
-      const cdnrData = normalizeGSTR1CDNR(cdnrSheet);
       for (const record of cdnrData) {
         try {
-          await pool.query(
+          const fingerprint = buildGstr1Fingerprint(record);
+          const insertResult = await db.query(
             `INSERT INTO gstr1_data (
               client_id, financial_year_id, return_period, invoice_type,
               receiver_gstin, receiver_name, invoice_number, invoice_date,
-              invoice_value, place_of_supply, taxable_value, igst, cgst, sgst, cess, filing_date, arn, raw_data, gstin_id
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+              invoice_value, place_of_supply, taxable_value, igst, cgst, sgst, cess, filing_date, arn, raw_data, gstin_id, fingerprint
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING`,
             [
               clientId, financialYearId, returnPeriod, record.invoice_type,
               record.receiver_gstin, record.receiver_name, record.invoice_number,
               record.invoice_date || null, record.invoice_value, record.place_of_supply,
               record.taxable_value, record.igst, record.cgst, record.sgst, record.cess,
               null, null, JSON.stringify(record),
-              resolvedGstinId,
+              resolvedGstinId, fingerprint,
             ]
           );
-          importedCount++;
+          importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: record.invoice_number, error: err.message });
         }
       }
-    }
+    });
 
     if (uploadRecord?.id) {
       await recordValidationErrors(uploadRecord.id, errors);
@@ -818,6 +917,8 @@ router.get('/client/:clientId', async (req, res) => {
     }
     console.error('Import GSTR-1 error:', error);
     res.status(500).json({ success: false, message: 'Server error during import.' });
+  } finally {
+    safeUnlink(req.file?.path);
   }
 });
 

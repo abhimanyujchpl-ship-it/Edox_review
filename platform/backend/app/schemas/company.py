@@ -220,12 +220,17 @@ class GstinCreate(BaseModel):
     gstin: str
     state_name: Optional[str] = None
     registration_type: Optional[str] = None
+    gstn_username: Optional[str] = None
+    gstn_password: Optional[str] = None
     is_active: bool = True
 
 
 class GstinUpdate(BaseModel):
     state_name: Optional[str] = None
     registration_type: Optional[str] = None
+    gstn_username: Optional[str] = None
+    gstn_password: Optional[str] = None
+    clear_gstn_password: Optional[bool] = None
     is_active: Optional[bool] = None
 
 
@@ -237,6 +242,8 @@ class GstinOut(BaseModel):
     state_code: Optional[str] = None
     state_name: Optional[str] = None
     registration_type: Optional[str] = None
+    gstn_username: Optional[str] = None
+    has_gstn_password: bool = False
     is_active: bool
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

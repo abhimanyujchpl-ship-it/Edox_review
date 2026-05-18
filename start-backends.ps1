@@ -6,7 +6,7 @@ param(
     [int]$TrackerPort = 5101,
     [int]$BuilderPort = 5201,
     [int]$Compliance26AsPort = 3210,
-    [int]$StartupTimeoutSeconds = 60,
+    [int]$StartupTimeoutSeconds = 180,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
     [bool]$AllowTrackerFailure = $true,

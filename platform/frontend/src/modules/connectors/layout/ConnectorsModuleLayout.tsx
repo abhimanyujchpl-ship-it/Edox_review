@@ -21,7 +21,8 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/connectors/masters/voucher-map", label: "Voucher Map", icon: FileStack },
       { to: "/module/connectors/masters/ledger-tax-map", label: "Ledger Tax Map", icon: FileStack },
       { to: "/module/connectors/masters/stock-items", label: "Stock Items", icon: Package },
-      { to: "/module/connectors/masters/ledgers", label: "Ledgers", icon: BookOpen }
+      { to: "/module/connectors/masters/ledgers", label: "Ledgers", icon: BookOpen },
+      { to: "/module/connectors/masters/cost-centres", label: "Cost Centres", icon: Table2 }
     ]
   },
   {
@@ -33,7 +34,11 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/connectors/reports/registers", label: "Registers", icon: BookOpen },
       { to: "/module/connectors/reports/data", label: "Data", icon: Table2 },
       { to: "/module/connectors/reports/duties-taxes", label: "Duties & Taxes", icon: ReceiptText },
-      { to: "/module/connectors/reports/stock-reco", label: "Stock Reco", icon: Scale }
+      { to: "/module/connectors/reports/stock-reco", label: "Stock Reco", icon: Scale },
+      { to: "/module/connectors/reports/stock-valuation", label: "Stock Valuation", icon: Scale },
+      { to: "/module/connectors/reports/stock-valuation-adjusted", label: "Stock Valuation Adj.", icon: Scale },
+      { to: "/module/connectors/reports/stock-valuation-adjusted-godown", label: "Stock Valuation Adj. Godown", icon: Scale },
+      { to: "/module/connectors/reports/voucher-wise-stock-movement", label: "Voucher Wise Stock Movement", icon: Table2 }
     ]
   }
 ];
@@ -51,6 +56,7 @@ export default function ConnectorsModuleLayout() {
       primaryItems={PRIMARY_ITEMS}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
+      showBookSelector
     />
   );
 }

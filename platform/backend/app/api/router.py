@@ -14,6 +14,8 @@ from app.modules.finance_reporting.api import (
     export_api,
     financials,
     mapping_api,
+    metalco_mis,
+    retail_mis,
     schedules,
     search_api,
     trial_balance as trial_balance_api,
@@ -44,6 +46,8 @@ api_router.include_router(analytics_api.router, dependencies=protected)
 api_router.include_router(search_api.router, dependencies=protected)
 api_router.include_router(export_api.router, dependencies=protected)
 api_router.include_router(cost_centres.router, dependencies=protected)
+api_router.include_router(retail_mis.router, dependencies=protected)
+api_router.include_router(metalco_mis.router, dependencies=protected)
 api_router.include_router(tds_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)
 api_router.include_router(gst_proxy.router, dependencies=protected)

@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.models.financial import (
     FinancialPeriod, FinancialLineItem, FinancialNote,
 )
+from app.models.trial_balance import TrialBalance, TrialBalanceLine
 from app.models.company import Company
 from app.models.masters import LedgerMaster, GroupMaster
 from app.models.voucher import VoucherHeader, VoucherLedgerLine
@@ -28,6 +29,13 @@ from app.core.company_scope import get_company_scope_ids, in_scope
 from app.modules.finance_reporting.services.indas_engine import (
     IND_AS_GROUP_MAP,
     IND_AS_PRIMARY_GROUP_FALLBACK,
+)
+from app.modules.finance_reporting.services.financial_basis import (
+    DEFAULT_FINANCIAL_BASIS,
+    normalize_financial_basis,
+)
+from app.modules.finance_reporting.services.mapping_storage import (
+    get_custom_mapping_for_basis,
 )
 from app.modules.finance_reporting.services.notes_engine import enrich_notes
 
@@ -360,25 +368,27 @@ def _resolve_mapping(
     group_map: dict[str, dict],
     primary_group_fallback: dict[str, dict],
     note_config: dict[str, object] | None = None,
+    financial_basis: str | None = None,
 ) -> dict | None:
     """Resolve a ledger to its Schedule III mapping â€” checks custom override first,
     then parent, then walks up the group hierarchy, then falls back to primary_group."""
     # 0. Custom override stored in ledger.extra.financial_mapping
-    if ledger.extra and isinstance(ledger.extra, dict):
-        custom = ledger.extra.get("financial_mapping")
-        if custom and all(k in custom for k in ("note_ref", "statement", "sign")):
-            resolved = {
-                "note_ref": custom["note_ref"],
-                "statement": custom["statement"],
-                "sign": int(custom["sign"]),
-                "is_custom": True,
-            }
-            # Optional note-row-level targeting metadata used by notes auto-population.
-            for field in ("note_identifier", "note_section", "note_row_key", "note_row_label"):
-                value = custom.get(field)
-                if isinstance(value, str) and value.strip():
-                    resolved[field] = value.strip()
-            return _normalize_mapping_sign(resolved, note_config)
+    custom = get_custom_mapping_for_basis(
+        ledger.extra,
+        financial_basis=financial_basis or DEFAULT_FINANCIAL_BASIS,
+    )
+    if custom:
+        resolved = {
+            "note_ref": custom["note_ref"],
+            "statement": custom["statement"],
+            "sign": int(custom["sign"]),
+            "is_custom": True,
+        }
+        for field in ("note_identifier", "note_section", "note_row_key", "note_row_label"):
+            value = custom.get(field)
+            if isinstance(value, str) and value.strip():
+                resolved[field] = value.strip()
+        return _normalize_mapping_sign(resolved, note_config)
 
     # 1. Direct parent match
     parent = ledger.parent or ""
@@ -637,6 +647,61 @@ def _query_ledger_movement_map(
     return movement_map
 
 
+def _load_trial_balance_source(
+    db: Session,
+    *,
+    trial_balance_id: int,
+    company_ids: list[int],
+    period: FinancialPeriod,
+    period_basis: str,
+) -> tuple[TrialBalance, dict[int, dict[str, Decimal]], dict[str, dict[str, Decimal]]]:
+    """Load trial-balance snapshot lines and validate period/basis/company compatibility."""
+    tb = db.query(TrialBalance).filter(TrialBalance.id == int(trial_balance_id)).first()
+    if not tb:
+        raise ValueError("Selected trial balance not found.")
+
+    if int(tb.company_id) not in [int(cid) for cid in company_ids]:
+        raise ValueError("Selected trial balance is outside the selected company scope.")
+
+    tb_basis = normalize_financial_basis(getattr(tb, "financial_basis", None))
+    if tb_basis != period_basis:
+        raise ValueError("Selected trial balance basis does not match financial period basis.")
+
+    if tb.from_date != period.start_date or tb.to_date != period.end_date:
+        raise ValueError("Selected trial balance period does not match the selected financial period dates.")
+
+    lines = (
+        db.query(TrialBalanceLine)
+        .filter(TrialBalanceLine.trial_balance_id == tb.id)
+        .all()
+    )
+    if not lines:
+        raise ValueError("Selected trial balance has no lines.")
+
+    by_ledger_id: dict[int, dict[str, Decimal]] = {}
+    by_ledger_name: dict[str, dict[str, Decimal]] = {}
+
+    for line in lines:
+        opening = Decimal(str(line.opening_debit or 0)) - Decimal(str(line.opening_credit or 0))
+        dr = Decimal(str(line.period_debit or 0))
+        cr = Decimal(str(line.period_credit or 0))
+        payload = {
+            "opening": opening,
+            "dr": dr,
+            "cr": cr,
+            "net": dr - cr,
+        }
+
+        if line.ledger_id is not None:
+            by_ledger_id[int(line.ledger_id)] = payload
+
+        ledger_name = str(line.ledger_name or "").strip()
+        if ledger_name and ledger_name not in by_ledger_name:
+            by_ledger_name[ledger_name] = payload
+
+    return tb, by_ledger_id, by_ledger_name
+
+
 def _ledger_period_opening(
     ledger: LedgerMaster,
     pre_period_movement_map: dict[tuple[int, str], dict[str, Decimal]],
@@ -662,6 +727,7 @@ def compute_financials(
     branch_id: int | None = None,
     entity_gstin_id: int | None = None,
     entity_book_id: int | None = None,
+    trial_balance_id: int | None = None,
 ) -> dict:
     """Compute financial statements for a period from Tally data.
 
@@ -670,6 +736,7 @@ def compute_financials(
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
         raise ValueError("Period not found")
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
 
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
@@ -699,25 +766,44 @@ def compute_financials(
     )
     group_parents: dict[str, str] = {g.name: (g.parent or "") for g in groups}
 
-    # â”€â”€ 3. Fetch voucher-wise net movements per ledger â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    #    Only vouchers within the period date range
-    movement_map = _query_ledger_movement_map(
-        db,
-        company_ids,
-        start_date=period.start_date,
-        end_date=period.end_date,
-        branch_id=branch_id,
-        entity_gstin_id=entity_gstin_id,
-        entity_book_id=entity_book_id,
-    )
-    pre_period_movement_map = _query_ledger_movement_map(
-        db,
-        company_ids,
-        before_date=period.start_date,
-        branch_id=branch_id,
-        entity_gstin_id=entity_gstin_id,
-        entity_book_id=entity_book_id,
-    )
+    # â”€â”€ 3. Fetch movements from source (voucher stream OR TB snapshot) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    source_mode = "vouchers"
+    source_trial_balance_id: int | None = None
+    source_tb_by_ledger_id: dict[int, dict[str, Decimal]] = {}
+    source_tb_by_ledger_name: dict[str, dict[str, Decimal]] = {}
+
+    if trial_balance_id is not None:
+        if scoped_view:
+            raise ValueError("Trial balance source cannot be used with branch/GSTIN/book scope filters.")
+        source_mode = "trial_balance"
+        source_tb, source_tb_by_ledger_id, source_tb_by_ledger_name = _load_trial_balance_source(
+            db,
+            trial_balance_id=trial_balance_id,
+            company_ids=company_ids,
+            period=period,
+            period_basis=period_basis,
+        )
+        source_trial_balance_id = int(source_tb.id)
+        movement_map: dict[tuple[int, str], dict[str, Decimal]] = {}
+        pre_period_movement_map: dict[tuple[int, str], dict[str, Decimal]] = {}
+    else:
+        movement_map = _query_ledger_movement_map(
+            db,
+            company_ids,
+            start_date=period.start_date,
+            end_date=period.end_date,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
+        pre_period_movement_map = _query_ledger_movement_map(
+            db,
+            company_ids,
+            before_date=period.start_date,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
 
     # â”€â”€ 4. Compute per-ledger closing balance & map to Schedule III â”€â”€â”€â”€â”€â”€
     # note_ref â†’ { amount (signed for display), ledger_details [] }
@@ -735,17 +821,32 @@ def compute_financials(
     split_line_counts: dict[str, int] = defaultdict(int)
 
     for ledger in ledgers:
-        mv = movement_map.get(
-            (int(ledger.company_id), str(ledger.name or "").strip()),
-            {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0)},
-        )
-        # Tally stores OB as credit-positive (negative = debit balance).
-        # Negate to convert to debit-positive convention so it aligns with
-        # net_movement (= total_dr âˆ’ total_cr, also debit-positive).
-        opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
-        net_movement = mv["net"]
+        if source_mode == "trial_balance":
+            from_tb = source_tb_by_ledger_id.get(int(ledger.id))
+            if from_tb is None:
+                from_tb = source_tb_by_ledger_name.get(str(ledger.name or "").strip())
+            mv = from_tb or {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0), "opening": Decimal(0)}
+            opening = mv.get("opening", Decimal(0))
+            net_movement = mv["net"]
+        else:
+            mv = movement_map.get(
+                (int(ledger.company_id), str(ledger.name or "").strip()),
+                {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0)},
+            )
+            # Tally stores OB as credit-positive (negative = debit balance).
+            # Negate to convert to debit-positive convention so it aligns with
+            # net_movement (= total_dr - total_cr, also debit-positive).
+            opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
+            net_movement = mv["net"]
 
-        mapping = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
+        mapping = _resolve_mapping(
+            ledger,
+            group_parents,
+            group_map,
+            primary_group_fallback,
+            note_config,
+            period_basis,
+        )
         if not mapping:
             # Skip ledgers with no balance & no movement
             if opening == 0 and net_movement == 0:
@@ -950,6 +1051,8 @@ def compute_financials(
         "unmapped_ledgers": unmapped_ledgers[:20],
         "items_updated": items_updated,
         "notes_updated": notes_updated,
+        "source": source_mode,
+        "trial_balance_id": source_trial_balance_id,
         "scope": {
             "branch_id": branch_id,
             "entity_gstin_id": entity_gstin_id,
@@ -969,12 +1072,14 @@ def get_computation_preview(
     branch_id: int | None = None,
     entity_gstin_id: int | None = None,
     entity_book_id: int | None = None,
+    trial_balance_id: int | None = None,
 ) -> dict:
     """Return a preview of what the computation would produce â€” without saving."""
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
         raise ValueError("Period not found")
 
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
     note_config = _get_note_config(standard_key)
@@ -998,36 +1103,71 @@ def get_computation_preview(
     )
     group_parents = {g.name: (g.parent or "") for g in groups}
 
-    movement_map = _query_ledger_movement_map(
-        db,
-        company_ids,
-        start_date=period.start_date,
-        end_date=period.end_date,
-        branch_id=branch_id,
-        entity_gstin_id=entity_gstin_id,
-        entity_book_id=entity_book_id,
-    )
-    pre_period_movement_map = _query_ledger_movement_map(
-        db,
-        company_ids,
-        before_date=period.start_date,
-        branch_id=branch_id,
-        entity_gstin_id=entity_gstin_id,
-        entity_book_id=entity_book_id,
-    )
+    source_mode = "vouchers"
+    source_trial_balance_id: int | None = None
+    source_tb_by_ledger_id: dict[int, dict[str, Decimal]] = {}
+    source_tb_by_ledger_name: dict[str, dict[str, Decimal]] = {}
+
+    if trial_balance_id is not None:
+        if scoped_view:
+            raise ValueError("Trial balance source cannot be used with branch/GSTIN/book scope filters.")
+        source_mode = "trial_balance"
+        source_tb, source_tb_by_ledger_id, source_tb_by_ledger_name = _load_trial_balance_source(
+            db,
+            trial_balance_id=trial_balance_id,
+            company_ids=company_ids,
+            period=period,
+            period_basis=period_basis,
+        )
+        source_trial_balance_id = int(source_tb.id)
+        movement_map: dict[tuple[int, str], dict[str, Decimal]] = {}
+        pre_period_movement_map: dict[tuple[int, str], dict[str, Decimal]] = {}
+    else:
+        movement_map = _query_ledger_movement_map(
+            db,
+            company_ids,
+            start_date=period.start_date,
+            end_date=period.end_date,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
+        pre_period_movement_map = _query_ledger_movement_map(
+            db,
+            company_ids,
+            before_date=period.start_date,
+            branch_id=branch_id,
+            entity_gstin_id=entity_gstin_id,
+            entity_book_id=entity_book_id,
+        )
 
     mapped = []
     unmapped = []
     for ledger in ledgers:
-        mv = movement_map.get(
-            (int(ledger.company_id), str(ledger.name or "").strip()),
-            {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0)},
-        )
-        # Negate: Tally credit-positive â†’ debit-positive convention
-        opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
-        net_movement = mv["net"]
+        if source_mode == "trial_balance":
+            from_tb = source_tb_by_ledger_id.get(int(ledger.id))
+            if from_tb is None:
+                from_tb = source_tb_by_ledger_name.get(str(ledger.name or "").strip())
+            mv = from_tb or {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0), "opening": Decimal(0)}
+            opening = mv.get("opening", Decimal(0))
+            net_movement = mv["net"]
+        else:
+            mv = movement_map.get(
+                (int(ledger.company_id), str(ledger.name or "").strip()),
+                {"dr": Decimal(0), "cr": Decimal(0), "net": Decimal(0)},
+            )
+            # Negate: Tally credit-positive â†’ debit-positive convention
+            opening = _ledger_period_opening(ledger, pre_period_movement_map, scoped_view=scoped_view)
+            net_movement = mv["net"]
 
-        mapping = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
+        mapping = _resolve_mapping(
+            ledger,
+            group_parents,
+            group_map,
+            primary_group_fallback,
+            note_config,
+            period_basis,
+        )
         entry = {
             "ledger": ledger.name,
             "company_id": int(ledger.company_id),
@@ -1064,7 +1204,9 @@ def get_computation_preview(
     return {
         "period": {"id": period.id, "name": period.name, "start": str(period.start_date), "end": str(period.end_date)},
         "total_ledgers": len(ledgers),
-        "total_voucher_lines": len(movement_map),
+        "total_voucher_lines": len(movement_map) if source_mode == "vouchers" else len(source_tb_by_ledger_id),
+        "source": source_mode,
+        "trial_balance_id": source_trial_balance_id,
         "standard": standard_key,
         "scope": {
             "branch_id": branch_id,
@@ -1688,6 +1830,7 @@ def get_ledger_mapping_with_movements(
     company_id: int,
     period_id: int | None = None,
     standard: str = DEFAULT_STANDARD,
+    financial_basis: str | None = None,
     include_movements: bool = True,
 ) -> list[dict]:
     """Return all ledgers for a company with their current Schedule III mapping
@@ -1702,6 +1845,7 @@ def get_ledger_mapping_with_movements(
     standard_key = normalize_financial_standard(standard)
     group_map, primary_group_fallback = _get_mapping_tables(standard_key)
     note_config = _get_note_config(standard_key)
+    basis_key = normalize_financial_basis(financial_basis)
     company_ids = get_company_scope_ids(db, int(company_id), active_only=False)
     company_name_map = {
         int(c.id): (str(c.display_name or c.tally_company_name or f"Company {c.id}").strip())
@@ -1727,13 +1871,19 @@ def get_ledger_mapping_with_movements(
         if period_id:
             period = (
                 db.query(FinancialPeriod)
-                .filter(FinancialPeriod.id == period_id)
+                .filter(
+                    FinancialPeriod.id == period_id,
+                    FinancialPeriod.financial_basis == basis_key,
+                )
                 .first()
             )
         else:
             period = (
                 db.query(FinancialPeriod)
-                .filter(FinancialPeriod.company_id == int(company_id))
+                .filter(
+                    FinancialPeriod.company_id == int(company_id),
+                    FinancialPeriod.financial_basis == basis_key,
+                )
                 .order_by(FinancialPeriod.start_date.desc(), FinancialPeriod.id.desc())
                 .first()
             )
@@ -1778,20 +1928,12 @@ def get_ledger_mapping_with_movements(
         closing = float(ledger.closing_balance or 0)
 
         # Determine custom override
-        custom_mapping = None
-        if ledger.extra and isinstance(ledger.extra, dict):
-            cm = ledger.extra.get("financial_mapping")
-            if cm and all(k in cm for k in ("note_ref", "statement", "sign")):
-                custom_mapping = {
-                    "note_ref": cm["note_ref"],
-                    "statement": cm["statement"],
-                    "sign": int(cm["sign"]),
-                }
-                for field in ("note_identifier", "note_section", "note_row_key", "note_row_label"):
-                    value = cm.get(field)
-                    if isinstance(value, str) and value.strip():
-                        custom_mapping[field] = value.strip()
-                custom_mapping = _normalize_mapping_sign(custom_mapping, note_config)
+        custom_mapping = get_custom_mapping_for_basis(
+            ledger.extra,
+            financial_basis=basis_key,
+        )
+        if custom_mapping:
+            custom_mapping = _normalize_mapping_sign(custom_mapping, note_config)
 
         # Determine auto mapping (by group hierarchy, ignoring custom)
         auto_mapping = None
@@ -1884,6 +2026,7 @@ def compute_monthly(
     period = db.query(FinancialPeriod).filter(FinancialPeriod.id == period_id).first()
     if not period:
         raise ValueError("Period not found")
+    period_basis = normalize_financial_basis(getattr(period, "financial_basis", None))
     effective_start = range_start or period.start_date
     effective_end = range_end or period.end_date
 
@@ -1977,7 +2120,14 @@ def compute_monthly(
     note_opening: dict[str, Decimal] = defaultdict(Decimal)
     split_line_opening: dict[str, Decimal] = defaultdict(Decimal)
     for ledger in ledgers:
-        l_map = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
+        l_map = _resolve_mapping(
+            ledger,
+            group_parents,
+            group_map,
+            primary_group_fallback,
+            note_config,
+            period_basis,
+        )
         if not l_map or l_map["statement"] != "balance_sheet":
             continue
         # Negate: Tally credit-positive â†’ debit-positive convention
@@ -2002,7 +2152,14 @@ def compute_monthly(
         ledger = ledger_by_key.get((int(row_company_id), str(ledger_name or "").strip()))
         if not ledger:
             continue
-        mapping = _resolve_mapping(ledger, group_parents, group_map, primary_group_fallback, note_config)
+        mapping = _resolve_mapping(
+            ledger,
+            group_parents,
+            group_map,
+            primary_group_fallback,
+            note_config,
+            period_basis,
+        )
         if not mapping:
             continue
 

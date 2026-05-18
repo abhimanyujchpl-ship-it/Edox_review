@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -12,6 +12,9 @@ import {
 } from "lucide-react";
 import api from "../../../lib/api";
 import { formatDateTime } from "../../../lib/utils";
+import { useToast } from "../../../contexts/ToastContext";
+import ConfirmDialog from "../components/ConfirmDialog";
+import { SELECTED_BOOK_EVENT, SELECTED_BOOK_KEY, SELECTED_COMPANY_EVENT, SELECTED_COMPANY_KEY } from "../lib/selection";
 
 type Company = {
   id: number;
@@ -58,6 +61,8 @@ type SyncRun = {
   checkpoint_token: string | null;
 };
 
+type SyncStrategy = "hybrid" | "offline_only" | "live_only";
+
 type OfflineSource = {
   id: number;
   company_id: number;
@@ -98,11 +103,28 @@ type PairResetResult = {
   company_scope_count: number;
 };
 
-const SELECTED_COMPANY_KEY = "selected_company_id";
-const SELECTED_BOOK_KEY = "selected_book_id";
+type TestConnectionResult = {
+  connected: boolean;
+  error?: string;
+  company_loaded?: boolean | null;
+  ledgers_found?: number;
+  companies_found?: string[];
+  raw_snippet?: string;
+  resolved_tally_company_name?: string;
+  resolved_tally_host?: string;
+  resolved_tally_port?: number;
+  resolved_entity_book_id?: number | null;
+};
 
 function getStoredCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getStoredBookId(): number | null {
+  const raw = localStorage.getItem(SELECTED_BOOK_KEY);
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -164,19 +186,20 @@ function suggestedResumeFrom(run: SyncRun): string {
 }
 
 export default function SyncPage() {
+  const toast = useToast();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
   const [books, setBooks] = useState<Book[]>([]);
-  const [selectedBookId, setSelectedBookId] = useState<number | null>(null);
+  const [selectedBookId, setSelectedBookId] = useState<number | null>(getStoredBookId());
   const [history, setHistory] = useState<SyncRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [triggering, setTriggering] = useState(false);
-  const [testResult, setTestResult] = useState<{ connected: boolean; error?: string } | null>(null);
+  const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [syncFromDate, setSyncFromDate] = useState("");
   const [syncToDate, setSyncToDate] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
-  const [strategy, setStrategy] = useState("hybrid");
+  const [strategy, setStrategy] = useState<SyncStrategy>("hybrid");
   const [offlineFile, setOfflineFile] = useState<File | null>(null);
   const [offlineSource, setOfflineSource] = useState<OfflineSource | null>(null);
   const [uploadingOffline, setUploadingOffline] = useState(false);
@@ -185,7 +208,32 @@ export default function SyncPage() {
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingMessage, setPairingMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [pairResetBusy, setPairResetBusy] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [runActionBusy, setRunActionBusy] = useState<{ runId: number; action: "accept" | "resume" } | null>(null);
+  const [runActionMessage, setRunActionMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<string>("");
+  const [historyModule, setHistoryModule] = useState<string>("");
+  const [historyAgent, setHistoryAgent] = useState<string>("");
+  const [historyDateFrom, setHistoryDateFrom] = useState<string>("");
+  const [historyDateTo, setHistoryDateTo] = useState<string>("");
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const selectedCompany = useMemo(
+    () => companies.find((company) => company.id === selectedCompanyId) || null,
+    [companies, selectedCompanyId]
+  );
+  const selectedBook = useMemo(
+    () => books.find((book) => book.id === selectedBookId) || null,
+    [books, selectedBookId]
+  );
+  const stockEnabled = selectedCompany?.enable_stock !== false;
+  const historyPageSize = 25;
+  const strategyOptions = useMemo(() => {
+    if (stockEnabled) {
+      return ["hybrid", "offline_only"] as const;
+    }
+    return ["hybrid", "live_only"] as const;
+  }, [stockEnabled]);
 
   async function loadCompanies() {
     try {
@@ -204,9 +252,21 @@ export default function SyncPage() {
     if (!silent) setLoading(true);
     try {
       const response = await api.get<SyncRun[]>("/sync/history", {
-        params: { limit: 30, company_id: selectedCompanyId || undefined }
+        params: {
+          limit: historyPageSize,
+          page: historyPage,
+          company_id: selectedCompanyId || undefined,
+          entity_book_id: selectedBookId || undefined,
+          status: historyStatus || undefined,
+          module: historyModule || undefined,
+          agent_id: historyAgent || undefined,
+          date_from: historyDateFrom || undefined,
+          date_to: historyDateTo || undefined
+        }
       });
-      setHistory(response.data || []);
+      const rows = response.data || [];
+      setHistory(rows);
+      setHistoryHasMore(rows.length >= historyPageSize);
       if (selectedCompanyId) {
         const statusResp = await api.get<AgentStatus>(`/sync/agent/status/${selectedCompanyId}`);
         setAgentStatus(statusResp.data);
@@ -224,23 +284,92 @@ export default function SyncPage() {
   }, []);
 
   useEffect(() => {
+    const syncFromStorage = () => {
+      setSelectedCompanyId(getStoredCompanyId());
+      setSelectedBookId(getStoredBookId());
+    };
+    const onSelectedCompanyChange = (event: Event) => {
+      const payload = (event as CustomEvent<{ companyId?: number | null }>).detail;
+      if (payload && typeof payload.companyId === "number") {
+        setSelectedCompanyId(payload.companyId);
+        return;
+      }
+      if (payload && payload.companyId === null) {
+        setSelectedCompanyId(null);
+        return;
+      }
+      syncFromStorage();
+    };
+    const onSelectedBookChange = (event: Event) => {
+      const payload = (event as CustomEvent<{ bookId?: number | null }>).detail;
+      if (payload && typeof payload.bookId === "number") {
+        setSelectedBookId(payload.bookId);
+        return;
+      }
+      if (payload && payload.bookId === null) {
+        setSelectedBookId(null);
+        return;
+      }
+      syncFromStorage();
+    };
+    window.addEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
+    window.addEventListener(SELECTED_BOOK_EVENT, onSelectedBookChange as EventListener);
+    window.addEventListener("storage", syncFromStorage);
+    window.addEventListener("focus", syncFromStorage);
+    return () => {
+      window.removeEventListener(SELECTED_COMPANY_EVENT, onSelectedCompanyChange as EventListener);
+      window.removeEventListener(SELECTED_BOOK_EVENT, onSelectedBookChange as EventListener);
+      window.removeEventListener("storage", syncFromStorage);
+      window.removeEventListener("focus", syncFromStorage);
+    };
+  }, []);
+
+  useEffect(() => {
     if (selectedCompanyId) {
       localStorage.setItem(SELECTED_COMPANY_KEY, String(selectedCompanyId));
+      window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: selectedCompanyId } }));
     } else {
       localStorage.removeItem(SELECTED_COMPANY_KEY);
+      window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: null } }));
     }
     loadBooks(selectedCompanyId);
-    loadHistory();
+    setHistoryPage(1);
+    if (historyPage === 1) {
+      loadHistory();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCompanyId]);
 
   useEffect(() => {
+    if (!selectedCompanyId) return;
+    setHistoryPage(1);
+    if (historyPage === 1) {
+      loadHistory(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBookId]);
+
+  useEffect(() => {
     if (selectedBookId) {
       localStorage.setItem(SELECTED_BOOK_KEY, String(selectedBookId));
+      window.dispatchEvent(new CustomEvent(SELECTED_BOOK_EVENT, { detail: { bookId: selectedBookId } }));
     } else {
       localStorage.removeItem(SELECTED_BOOK_KEY);
+      window.dispatchEvent(new CustomEvent(SELECTED_BOOK_EVENT, { detail: { bookId: null } }));
     }
   }, [selectedBookId]);
+
+  useEffect(() => {
+    if (!selectedCompanyId) return;
+    loadHistory(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyPage, historyStatus, historyModule, historyAgent, historyDateFrom, historyDateTo]);
+
+  useEffect(() => {
+    if (!strategyOptions.some((option) => option === strategy)) {
+      setStrategy(stockEnabled ? "offline_only" : "live_only");
+    }
+  }, [strategy, strategyOptions, stockEnabled]);
 
   useEffect(() => {
     const hasRunning = history.some((run) => run.status === "running" || run.status === "queued");
@@ -254,8 +383,49 @@ export default function SyncPage() {
 
   async function triggerSync(module: string) {
     if (!selectedCompanyId) return;
+    if (module === "all" && strategy === "offline_only") {
+      toast.warning("offline_only strategy is voucher-only. Use Sync Vouchers or switch strategy.");
+      return;
+    }
+    if (stockEnabled && strategy === "live_only") {
+      toast.warning("live_only strategy is available only when stock extraction is disabled.");
+      return;
+    }
+    if (!stockEnabled && strategy === "offline_only") {
+      toast.warning("offline_only strategy is available only when stock extraction is enabled.");
+      return;
+    }
     setTriggering(true);
     try {
+      if (module === "vouchers" && strategy === "offline_only" && !offlineSource?.id) {
+        const probe = await api.post<TestConnectionResult>("/sync/test-connection", null, {
+          params: {
+            company_id: selectedCompanyId,
+            entity_book_id: selectedBookId || undefined,
+          },
+        });
+        const probeData = probe.data || ({} as TestConnectionResult);
+        setTestResult({
+          connected: !!probeData.connected,
+          companies_found: probeData.companies_found || [],
+          company_loaded: probeData.company_loaded,
+          ledgers_found: probeData.ledgers_found,
+          error: probeData.error,
+          raw_snippet: probeData.raw_snippet,
+          resolved_tally_company_name: probeData.resolved_tally_company_name,
+          resolved_tally_host: probeData.resolved_tally_host,
+          resolved_tally_port: probeData.resolved_tally_port,
+          resolved_entity_book_id: probeData.resolved_entity_book_id,
+        });
+        const noLedgers =
+          probeData.company_loaded === false || (typeof probeData.ledgers_found === "number" && probeData.ledgers_found <= 0);
+        if (!probeData.connected || noLedgers) {
+          toast.error(
+            `Selected company/book is not ready in Tally (${probeData.resolved_tally_company_name || "unknown company"}).`
+          );
+          return;
+        }
+      }
       await api.post("/sync/trigger", {
         company_id: selectedCompanyId,
         entity_book_id: selectedBookId || null,
@@ -272,7 +442,7 @@ export default function SyncPage() {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Sync trigger failed.";
-      window.alert(detail);
+      toast.error(detail);
     } finally {
       setTriggering(false);
     }
@@ -293,7 +463,7 @@ export default function SyncPage() {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Offline file upload failed.";
-      window.alert(detail);
+      toast.error(detail);
     } finally {
       setUploadingOffline(false);
     }
@@ -350,7 +520,6 @@ export default function SyncPage() {
 
   async function resetCollectorPairing() {
     if (!selectedCompanyId) return;
-    if (!window.confirm("Reset collector pairing for this company? Active collector token will be revoked.")) return;
     setPairResetBusy(true);
     setPairingMessage(null);
     try {
@@ -382,22 +551,33 @@ export default function SyncPage() {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Cancel failed.";
-      window.alert(detail);
+      toast.error(detail);
     } finally {
       setCancellingId(null);
     }
   }
 
+  async function confirmResetCollectorPairing() {
+    setShowResetConfirm(false);
+    await resetCollectorPairing();
+  }
+
   async function acceptProcessedRun(runId: number) {
     setRunActionBusy({ runId, action: "accept" });
+    setRunActionMessage(null);
     try {
-      await api.post(`/sync/history/${runId}/accept-partial`);
+      const response = await api.post<SyncRun>(`/sync/history/${runId}/accept-partial`);
+      const updated = response.data;
+      setRunActionMessage({
+        kind: "success",
+        text: `Run #${updated.id} marked partial. Processed records kept: ${updated.records_processed.toLocaleString()}.`
+      });
       await loadHistory(true);
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Accept partial failed.";
-      window.alert(detail);
+      setRunActionMessage({ kind: "error", text: detail });
     } finally {
       setRunActionBusy(null);
     }
@@ -405,17 +585,27 @@ export default function SyncPage() {
 
   async function resumeRun(runId: number, dateFrom: string, dateTo: string) {
     setRunActionBusy({ runId, action: "resume" });
+    setRunActionMessage(null);
     try {
-      await api.post(`/sync/history/${runId}/resume`, {
+      const response = await api.post<SyncRun>(`/sync/history/${runId}/resume`, {
         date_from: dateFrom || null,
-        date_to: dateTo || null
+        date_to: dateTo || null,
+        reuse_current_run: true
+      });
+      const resumed = response.data;
+      const resumedInPlace = resumed.id === runId;
+      setRunActionMessage({
+        kind: "success",
+        text: resumedInPlace
+          ? `Resume continued on same run #${resumed.id} for ${resumed.date_from || "-"} to ${resumed.date_to || "-"}.`
+          : `Resume queued as run #${resumed.id} for ${resumed.date_from || "-"} to ${resumed.date_to || "-"}.`
       });
       await loadHistory(true);
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Resume failed.";
-      window.alert(detail);
+      setRunActionMessage({ kind: "error", text: detail });
     } finally {
       setRunActionBusy(null);
     }
@@ -425,15 +615,43 @@ export default function SyncPage() {
     if (!selectedCompanyId) return;
     setTestResult(null);
     try {
-      const response = await api.post("/sync/test-connection", null, {
-        params: { company_id: selectedCompanyId }
+      const response = await api.post<TestConnectionResult>("/sync/test-connection", null, {
+        params: {
+          company_id: selectedCompanyId,
+          entity_book_id: selectedBookId || undefined
+        }
       });
-      setTestResult({ connected: Boolean(response.data?.connected), error: response.data?.error });
+      const data = response.data || ({} as TestConnectionResult);
+      setTestResult({
+        connected: Boolean(data.connected),
+        error: data.error,
+        company_loaded: data.company_loaded,
+        ledgers_found: typeof data.ledgers_found === "number" ? data.ledgers_found : undefined,
+        companies_found: Array.isArray(data.companies_found) ? data.companies_found : [],
+        raw_snippet: data.raw_snippet,
+        resolved_tally_company_name: data.resolved_tally_company_name,
+        resolved_tally_host: data.resolved_tally_host,
+        resolved_tally_port: data.resolved_tally_port,
+        resolved_entity_book_id: data.resolved_entity_book_id
+      });
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || "Test failed.";
       setTestResult({ connected: false, error: detail });
     }
+  }
+
+  function applyHistoryFilters() {
+    setHistoryPage(1);
+  }
+
+  function clearHistoryFilters() {
+    setHistoryStatus("");
+    setHistoryModule("");
+    setHistoryAgent("");
+    setHistoryDateFrom("");
+    setHistoryDateTo("");
+    setHistoryPage(1);
   }
 
   return (
@@ -514,12 +732,14 @@ export default function SyncPage() {
             <label className="block text-[10px] font-medium text-slate-500 mb-1">Strategy</label>
             <select
               value={strategy}
-              onChange={(event) => setStrategy(event.target.value)}
+              onChange={(event) => setStrategy(event.target.value as SyncStrategy)}
               className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
             >
-              <option value="hybrid">hybrid</option>
-              <option value="live_only">live_only</option>
-              <option value="offline_only">offline_only</option>
+              {strategyOptions.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -578,7 +798,7 @@ export default function SyncPage() {
                   {pairingBusy ? "Pairing..." : "Pair Collector"}
                 </button>
                 <button
-                  onClick={resetCollectorPairing}
+                  onClick={() => setShowResetConfirm(true)}
                   disabled={pairResetBusy}
                   className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
                 >
@@ -619,7 +839,8 @@ export default function SyncPage() {
 
           <button
             onClick={() => triggerSync("all")}
-            disabled={triggering || !selectedCompanyId}
+            disabled={triggering || !selectedCompanyId || strategy === "offline_only"}
+            title={strategy === "offline_only" ? "Full Sync is not supported in offline_only mode." : undefined}
             className="h-9 px-4 rounded-lg bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 transition disabled:opacity-50 flex items-center gap-1.5"
           >
             <Play className="w-3 h-3" />
@@ -630,10 +851,55 @@ export default function SyncPage() {
         {testResult && (
           <div
             className={`mt-3 p-3 rounded-lg text-xs ${
-              testResult.connected ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-800"
+              testResult.connected
+                ? testResult.company_loaded === false
+                  ? "bg-amber-50 text-amber-900 border border-amber-200"
+                  : "bg-emerald-50 text-emerald-800"
+                : "bg-red-50 text-red-800"
             }`}
           >
-            {testResult.connected ? "Connection successful." : `Connection failed: ${testResult.error || "Unknown error"}`}
+            {!testResult.connected ? (
+              <>Connection failed: {testResult.error || "Unknown error"}</>
+            ) : testResult.company_loaded === false ? (
+              <>
+                Connected to Tally, but selected company/book is not loaded or returned no master records.
+                {typeof testResult.ledgers_found === "number" ? ` Ledgers found: ${testResult.ledgers_found}.` : ""}
+                {testResult.resolved_tally_company_name ? ` Tally company used: ${testResult.resolved_tally_company_name}.` : ""}
+              </>
+            ) : (
+              <>
+                Connection successful.
+                {typeof testResult.ledgers_found === "number" ? ` Ledgers found: ${testResult.ledgers_found}.` : ""}
+              </>
+            )}
+            {Array.isArray(testResult.companies_found) && testResult.companies_found.length > 0 && (
+              <div className="mt-2">
+                <div className="font-semibold">Companies detected on listener:</div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {testResult.companies_found.slice(0, 10).map((companyName) => (
+                    <span
+                      key={companyName}
+                      className="inline-flex rounded border border-slate-300 bg-white/80 px-2 py-0.5 text-[10px]"
+                    >
+                      {companyName}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {testResult.resolved_entity_book_id &&
+              testResult.resolved_entity_book_id !== selectedBookId &&
+              books.some((book) => book.id === testResult.resolved_entity_book_id) && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedBookId(testResult.resolved_entity_book_id || null)}
+                    className="h-7 px-2 rounded border border-slate-300 bg-white text-[10px] font-medium hover:bg-slate-50"
+                  >
+                    Switch to matched book #{testResult.resolved_entity_book_id}
+                  </button>
+                </div>
+              )}
           </div>
         )}
       </div>
@@ -676,7 +942,14 @@ export default function SyncPage() {
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-800">Sync History</h3>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-800">Sync History</h3>
+            <p className="text-[11px] text-slate-500">
+              Showing: {selectedCompany?.display_name || selectedCompany?.tally_company_name || "-"}
+              {" / "}
+              {selectedBook?.book_name || "All books"}
+            </p>
+          </div>
           <button
             onClick={() => loadHistory()}
             className="text-xs text-slate-400 hover:text-primary-600 transition flex items-center gap-1"
@@ -684,6 +957,92 @@ export default function SyncPage() {
             <RefreshCw className="w-3 h-3" />
             Refresh
           </button>
+        </div>
+        {runActionMessage && (
+          <div
+            className={`mx-4 mt-3 rounded border px-3 py-2 text-xs ${
+              runActionMessage.kind === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-red-200 bg-red-50 text-red-700"
+            }`}
+          >
+            {runActionMessage.text}
+          </div>
+        )}
+        <div className="mx-4 mt-3 rounded border border-slate-200 bg-slate-50/60 p-3">
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Status</label>
+              <select
+                value={historyStatus}
+                onChange={(event) => setHistoryStatus(event.target.value)}
+                className="h-8 px-2 rounded border border-slate-200 text-xs bg-white"
+              >
+                <option value="">All</option>
+                <option value="queued">Queued</option>
+                <option value="running">Running</option>
+                <option value="success">Success</option>
+                <option value="partial">Partial</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Module</label>
+              <select
+                value={historyModule}
+                onChange={(event) => setHistoryModule(event.target.value)}
+                className="h-8 px-2 rounded border border-slate-200 text-xs bg-white"
+              >
+                <option value="">All</option>
+                <option value="all">All</option>
+                <option value="masters">Masters</option>
+                <option value="vouchers">Vouchers</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">From</label>
+              <input
+                type="date"
+                value={historyDateFrom}
+                onChange={(event) => setHistoryDateFrom(event.target.value)}
+                className="h-8 px-2 rounded border border-slate-200 text-xs bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">To</label>
+              <input
+                type="date"
+                value={historyDateTo}
+                onChange={(event) => setHistoryDateTo(event.target.value)}
+                className="h-8 px-2 rounded border border-slate-200 text-xs bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-medium text-slate-500 mb-1">Agent</label>
+              <input
+                type="text"
+                value={historyAgent}
+                onChange={(event) => setHistoryAgent(event.target.value)}
+                placeholder="agent id"
+                className="h-8 px-2 rounded border border-slate-200 text-xs bg-white min-w-[130px]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={applyHistoryFilters}
+              className="h-8 px-3 rounded border border-slate-300 text-xs font-medium bg-white hover:bg-slate-100"
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              onClick={clearHistoryFilters}
+              className="h-8 px-3 rounded border border-slate-300 text-xs font-medium bg-white hover:bg-slate-100"
+            >
+              Clear
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -719,6 +1078,7 @@ export default function SyncPage() {
               ) : (
                 history.map((run) => {
                   const company = companies.find((item) => item.id === run.company_id);
+                  const runBook = books.find((item) => item.id === run.entity_book_id);
                   const hasError = Boolean(run.error_summary) || run.status === "failed" || run.status === "partial";
                   const expanded = expandedRunId === run.id;
 
@@ -727,6 +1087,7 @@ export default function SyncPage() {
                       key={run.id}
                       run={run}
                       companyName={company?.display_name || `#${run.company_id}`}
+                      bookName={runBook?.book_name || (run.entity_book_id ? `Book #${run.entity_book_id}` : "All books")}
                       hasError={hasError}
                       expanded={expanded}
                       onToggle={() => setExpandedRunId(expanded ? null : run.id)}
@@ -742,7 +1103,38 @@ export default function SyncPage() {
             </tbody>
           </table>
         </div>
+        <div className="px-4 py-2 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between text-xs">
+          <div>Page {historyPage}</div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={historyPage <= 1 || loading}
+              onClick={() => setHistoryPage((current) => Math.max(1, current - 1))}
+              className="h-8 px-3 rounded border border-slate-200 bg-white disabled:opacity-40"
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={!historyHasMore || loading}
+              onClick={() => setHistoryPage((current) => current + 1)}
+              className="h-8 px-3 rounded border border-slate-200 bg-white disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
+      <ConfirmDialog
+        open={showResetConfirm}
+        title="Reset Collector Pairing"
+        message="Reset collector pairing for this company? Active collector token will be revoked."
+        confirmLabel="Reset Pairing"
+        destructive
+        busy={pairResetBusy}
+        onCancel={() => setShowResetConfirm(false)}
+        onConfirm={confirmResetCollectorPairing}
+      />
     </div>
   );
 }
@@ -750,6 +1142,7 @@ export default function SyncPage() {
 function FragmentRow({
   run,
   companyName,
+  bookName,
   hasError,
   expanded,
   onToggle,
@@ -761,6 +1154,7 @@ function FragmentRow({
 }: {
   run: SyncRun;
   companyName: string;
+  bookName: string;
   hasError: boolean;
   expanded: boolean;
   onToggle: () => void;
@@ -785,7 +1179,10 @@ function FragmentRow({
         className={`border-b border-slate-50 hover:bg-slate-50/50 ${hasError ? "cursor-pointer" : ""}`}
       >
         <td className="py-2 px-3">#{run.id}</td>
-        <td className="py-2 px-3 text-slate-700">{companyName}</td>
+        <td className="py-2 px-3 text-slate-700">
+          <div className="font-medium">{companyName}</div>
+          <div className="text-[10px] text-slate-500">{bookName}</div>
+        </td>
         <td className="py-2 px-3 capitalize">{run.sync_type}</td>
         <td className="py-2 px-3">{run.module || "all"}</td>
         <td className="py-2 px-3 text-slate-500 whitespace-nowrap">
@@ -803,7 +1200,7 @@ function FragmentRow({
                 title="Cancel this sync"
                 className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 disabled:opacity-50 transition"
               >
-                {cancelling ? "…" : "Cancel"}
+                {cancelling ? "..." : "Cancel"}
               </button>
             )}
           </div>
@@ -901,7 +1298,7 @@ function ProgressStrip({ run }: { run: SyncRun }) {
         </span>
         {run.records_failed > 0 && (
           <span className="text-[11px] text-red-600 font-medium">
-            · {run.records_failed} failed
+            - {run.records_failed} failed
           </span>
         )}
       </div>
@@ -933,6 +1330,4 @@ function ProgressStrip({ run }: { run: SyncRun }) {
     </div>
   );
 }
-
-
 

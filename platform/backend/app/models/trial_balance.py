@@ -20,6 +20,7 @@ class TrialBalance(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_basis = Column(String(40), nullable=False, default="general_mis_fin", index=True)  # ind_as_fin | as_fin | general_mis_fin
     period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     as_on_date = Column(Date, nullable=False)
@@ -38,6 +39,7 @@ class TrialBalance(Base):
 
     __table_args__ = (
         Index("ix_tb_company_date", "company_id", "as_on_date"),
+        Index("ix_tb_company_basis_date", "company_id", "financial_basis", "as_on_date"),
     )
 
 
@@ -85,6 +87,7 @@ class PeriodLock(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_basis = Column(String(40), nullable=False, default="general_mis_fin", index=True)  # ind_as_fin | as_fin | general_mis_fin
     period_year = Column(Integer, nullable=False)
     period_month = Column(Integer, nullable=False)  # 1-12, or 0 for full year lock
     is_locked = Column(Boolean, default=True)
@@ -95,5 +98,5 @@ class PeriodLock(Base):
     reason = Column(Text, nullable=True)
 
     __table_args__ = (
-        Index("ix_pl_company_period", "company_id", "period_year", "period_month", unique=True),
+        Index("ix_pl_company_basis_period", "company_id", "financial_basis", "period_year", "period_month", unique=True),
     )

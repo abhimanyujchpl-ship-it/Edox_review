@@ -15,7 +15,7 @@ from app.api.router import api_router
 from app.connectors.security import connector_secret_is_configured
 from app.core.auth_utils import hash_password
 from app.core.config import get_settings
-from app.core.database import SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine
 from app.core.limiter import limiter
 from app.core.permissions import build_default_permissions
 from app.models import (  # noqa: F401
@@ -28,9 +28,12 @@ from app.models import (  # noqa: F401
     financial,
     mapping,
     masters,
+    metalco_mis,
     raw_xml,
     permissions,
+    retail_mis,
     stock_cache,
+    stock_value_adjustment,
     sync,
     system_setting,
     tenancy,
@@ -47,6 +50,8 @@ logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+
+Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="Tally Data Extractor",
@@ -428,6 +433,75 @@ def apply_schema_migrations() -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_name_ci ON entity_branches (entity_id, lower(branch_name))",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_branches_entity_code_ci ON entity_branches (entity_id, lower(branch_code)) WHERE branch_code IS NOT NULL",
         """
+        CREATE TABLE IF NOT EXISTS entity_gstins (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            gstin VARCHAR(20) NOT NULL,
+            pan VARCHAR(15) NOT NULL,
+            state_code VARCHAR(2),
+            state_name VARCHAR(100),
+            registration_type VARCHAR(50),
+            gstn_username VARCHAR(150),
+            gstn_password_encrypted TEXT,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_username VARCHAR(150)",
+        "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_password_encrypted TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
+        "CREATE INDEX IF NOT EXISTS ix_entity_gstins_entity_id ON entity_gstins (entity_id)",
+        """
+        CREATE TABLE IF NOT EXISTS entity_books (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            book_name VARCHAR(255) NOT NULL,
+            tally_company_name VARCHAR(255),
+            tally_host VARCHAR(255) DEFAULT 'localhost',
+            tally_port INTEGER DEFAULT 9000,
+            is_primary BOOLEAN DEFAULT FALSE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_books_entity_book_name_ci ON entity_books (entity_id, lower(book_name))",
+        "CREATE INDEX IF NOT EXISTS ix_entity_books_entity_id ON entity_books (entity_id)",
+        """
+        CREATE TABLE IF NOT EXISTS branch_gstin_mappings (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
+            gstin_id INTEGER NOT NULL REFERENCES entity_gstins(id) ON DELETE CASCADE,
+            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+            effective_to DATE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_branch_gstin_mappings_entity_id ON branch_gstin_mappings (entity_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_gstin_mappings_branch_active ON branch_gstin_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
+        """
+        CREATE TABLE IF NOT EXISTS branch_book_mappings (
+            id SERIAL PRIMARY KEY,
+            entity_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            branch_id INTEGER NOT NULL REFERENCES entity_branches(id) ON DELETE CASCADE,
+            book_id INTEGER NOT NULL REFERENCES entity_books(id) ON DELETE CASCADE,
+            effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+            effective_to DATE,
+            is_active BOOLEAN DEFAULT TRUE,
+            notes TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_branch_book_mappings_entity_id ON branch_book_mappings (entity_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_branch_book_mappings_branch_active ON branch_book_mappings (branch_id) WHERE is_active = TRUE AND effective_to IS NULL",
+        """
         INSERT INTO workspace_licenses (license_name, owner_username, is_active)
         SELECT 'Default License', 'sai', TRUE
         WHERE NOT EXISTS (
@@ -532,6 +606,77 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_date ON daily_stock_movements (company_id, movement_date)",
         "CREATE INDEX IF NOT EXISTS ix_dsm_company_item_godown ON daily_stock_movements (company_id, item_name, godown)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_dsm_company_date_item_godown ON daily_stock_movements (company_id, movement_date, item_name, godown)",
+        """
+        CREATE TABLE IF NOT EXISTS stock_value_adjustment_tags (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            source_signature_hash VARCHAR(128) NOT NULL,
+            source_signature JSON NOT NULL,
+            mode VARCHAR(20) NOT NULL DEFAULT 'manual',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            notes TEXT,
+            created_by VARCHAR(120),
+            updated_by VARCHAR(120),
+            last_matched_status VARCHAR(30) NOT NULL DEFAULT 'matched',
+            last_matched_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_id ON stock_value_adjustment_tags (company_id)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_source_hash ON stock_value_adjustment_tags (source_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_active ON stock_value_adjustment_tags (company_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_source_active ON stock_value_adjustment_tags (company_id, source_signature_hash, is_active)",
+        """
+        CREATE TABLE IF NOT EXISTS stock_value_adjustment_allocations (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            source_signature_hash VARCHAR(128) NOT NULL,
+            source_signature JSON NOT NULL,
+            target_signature_hash VARCHAR(128) NOT NULL,
+            target_signature JSON NOT NULL,
+            allocation_value NUMERIC(18,2) NOT NULL,
+            tag_id INTEGER REFERENCES stock_value_adjustment_tags(id) ON DELETE SET NULL,
+            mode VARCHAR(20) NOT NULL DEFAULT 'manual',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            notes TEXT,
+            created_by VARCHAR(120),
+            updated_by VARCHAR(120),
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "ALTER TABLE stock_value_adjustment_allocations ADD COLUMN IF NOT EXISTS tag_id INTEGER REFERENCES stock_value_adjustment_tags(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_id ON stock_value_adjustment_allocations (company_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_tag_id ON stock_value_adjustment_allocations (tag_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_source_hash ON stock_value_adjustment_allocations (source_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_target_hash ON stock_value_adjustment_allocations (target_signature_hash)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_active ON stock_value_adjustment_allocations (company_id, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_source_target_active ON stock_value_adjustment_allocations (company_id, source_signature_hash, target_signature_hash, is_active)",
+        "ALTER TABLE financial_periods ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE financial_periods SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE financial_periods ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "ALTER TABLE trial_balance_entries ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE trial_balance_entries SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE trial_balance_entries ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "ALTER TABLE period_locks ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
+        "UPDATE period_locks SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
+        "ALTER TABLE period_locks ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",
+        "DROP INDEX IF EXISTS ix_pl_company_period",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_pl_company_basis_period ON period_locks (company_id, financial_basis, period_year, period_month)",
+        """
+        CREATE TABLE IF NOT EXISTS retail_mis_structure_order_audit (
+            id SERIAL PRIMARY KEY,
+            company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            statement_type VARCHAR(40) NOT NULL,
+            order_snapshot JSON,
+            created_by VARCHAR(120),
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_order_audit_company_stmt_created ON retail_mis_structure_order_audit (company_id, statement_type, created_at)",
+        "ALTER TABLE retail_mis_structure_library_item ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0",
+        "CREATE INDEX IF NOT EXISTS ix_retail_mis_library_company_stmt_order ON retail_mis_structure_library_item (company_id, statement_type, display_order)",
         """
         CREATE TABLE IF NOT EXISTS lower_no_deduction (
             id SERIAL PRIMARY KEY,

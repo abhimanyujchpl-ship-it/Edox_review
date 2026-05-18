@@ -4,6 +4,7 @@ import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate } from "../../../lib/utils";
+import { useSelectedBookId, useSelectedCompanyId } from "../lib/selection";
 
 type DataBookRow = {
   line_id: number;
@@ -48,16 +49,9 @@ const VOUCHER_TYPES = [
   { value: "order", label: "Order" },
   { value: "proforma", label: "Proforma" }
 ];
-const SELECTED_COMPANY_KEY = "selected_company_id";
-
-function getStoredCompanyId(): number | null {
-  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
 export default function DataBookPage() {
+  const selectedCompanyId = useSelectedCompanyId();
+  const selectedBookId = useSelectedBookId();
   const [rows, setRows] = useState<DataBookRow[]>([]);
   const [total, setTotal] = useState(0);
   const [totals, setTotals] = useState({ dr_amount: 0, cr_amount: 0 });
@@ -79,8 +73,8 @@ export default function DataBookPage() {
       page: nextPage,
       page_size: nextPageSize
     };
-    const selectedCompanyId = getStoredCompanyId();
     if (selectedCompanyId) params.company_id = selectedCompanyId;
+    if (selectedBookId) params.entity_book_id = selectedBookId;
     if (filters.search) params.search = filters.search;
     if (filters.account_search) params.account_search = filters.account_search;
     if (filters.voucher_type) params.voucher_type = filters.voucher_type;
@@ -90,6 +84,13 @@ export default function DataBookPage() {
   }
 
   async function load(nextPage = page, nextPageSize = pageSize) {
+    if (!selectedCompanyId) {
+      setRows([]);
+      setTotal(0);
+      setTotals({ dr_amount: 0, cr_amount: 0 });
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const response = await api.get<DataBookResponse>("/reports/book-data", {
@@ -104,9 +105,9 @@ export default function DataBookPage() {
   }
 
   useEffect(() => {
-    load();
+    void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize]);
+  }, [page, pageSize, selectedCompanyId, selectedBookId]);
 
   function applyFilters() {
     setPage(1);
@@ -179,7 +180,12 @@ export default function DataBookPage() {
     <div className="space-y-4 max-w-[1600px]">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">Books Data</h1>
-        <div className="text-xs text-slate-500">{total} line(s)</div>
+        <div className="text-right">
+          <div className="text-xs text-slate-500">{total} line(s)</div>
+          <div className="text-[10px] text-slate-400">
+            Scope: Company {selectedCompanyId || "-"} / Book {selectedBookId || "All"}
+          </div>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-3">
@@ -252,7 +258,11 @@ export default function DataBookPage() {
           >
             Clear
           </button>
-          <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || total === 0} />
+          <ExportButtons
+            onExportCsv={onExportCsv}
+            onExportExcel={onExportExcel}
+            disabled={loading || total === 0 || !selectedCompanyId}
+          />
         </div>
       </div>
 

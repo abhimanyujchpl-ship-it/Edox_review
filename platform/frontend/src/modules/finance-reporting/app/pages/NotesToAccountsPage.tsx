@@ -13,6 +13,7 @@ import { cn } from '../lib/utils';
 import { exportCsv, exportExcel, type ExportColumn } from '../lib/export';
 import api from '../lib/api';
 import { useCompany } from '../contexts/CompanyContext';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 import {
   FINANCIAL_SCOPE_CHANGED_EVENT, fmt, readFinancialScope, useNotes,
   type FinancialNote, type FinancialStandard, type NoteTableRow,
@@ -794,6 +795,7 @@ export default function NotesToAccountsPage({
     ? (onExternalViewModeChange ?? (() => {}))
     : setLocalViewMode;
   const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
   const { notes, loading, updateNote, addNote, deleteNote, validateNotes, getNotePolicyText, refetch } = useNotes(periodId, standard);
 
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
@@ -902,7 +904,9 @@ export default function NotesToAccountsPage({
 
     (async () => {
       try {
-        const r = await api.get('/financials/periods', { params: { company_id: selectedCompanyId } });
+        const r = await api.get('/financials/periods', {
+          params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+        });
         const periods = Array.isArray(r.data) ? r.data : [];
         const current = periods.find((item: any) => Number(item?.id) === Number(periodId));
         if (!alive) return;
@@ -921,7 +925,7 @@ export default function NotesToAccountsPage({
     })();
 
     return () => { alive = false; };
-  }, [selectedCompanyId, periodId]);
+  }, [selectedCompanyId, periodId, financialBasis]);
 
   useEffect(() => {
     if (!requestedPeriodToken || requestedPeriodToken === appliedLinkPeriodToken) return;
@@ -1325,6 +1329,7 @@ export default function NotesToAccountsPage({
               onSelect={id => { setPeriodId(id); setSelectedNoteId(null); }}
               onComputed={handleAfterCompute}
               standard={standard}
+              financialBasis={financialBasis}
             />
           )}
           {showViewModeToggle && (

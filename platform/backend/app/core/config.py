@@ -6,9 +6,9 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
-    DATABASE_POOL_SIZE: int = 3
-    DATABASE_MAX_OVERFLOW: int = 2
-    DATABASE_POOL_TIMEOUT_SECONDS: int = 30
+    DATABASE_POOL_SIZE: int = 8
+    DATABASE_MAX_OVERFLOW: int = 8
+    DATABASE_POOL_TIMEOUT_SECONDS: int = 60
     DATABASE_POOL_RECYCLE_SECONDS: int = 1800
     SECRET_KEY: str = "dev-only-change-me"
     ALGORITHM: str = "HS256"
@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
     ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
     ENVIRONMENT: str = "development"
+    BACKEND_AUTO_RELOAD: bool = False
     LOG_LEVEL: str = "INFO"
     AGENT_SHARED_TOKEN: str = "change-me-agent-token"
     AGENT_HEARTBEAT_TIMEOUT_MINUTES: int = 20

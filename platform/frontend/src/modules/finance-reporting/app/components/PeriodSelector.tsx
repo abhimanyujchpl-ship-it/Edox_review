@@ -3,29 +3,42 @@ import { useEffect, useState } from 'react';
 import { CalendarRange, Plus, Trash2, Sparkles, RefreshCw, Calculator, Eye, Pencil } from 'lucide-react';
 import { usePeriods, fmtDate, fmt, type ComputeResult, type ComputePreview, type FinancialStandard } from '../hooks/useFinancials';
 import { useCompany } from '../contexts/CompanyContext';
+import { useFinancialBasisContext, type FinancialBasis } from '../lib/financialBasis';
 import FinancialScopeSelector from './FinancialScopeSelector';
+import api from '../lib/api';
 
 interface Props {
   periodId: number | null;
   onSelect: (id: number | null) => void;
   onComputed?: () => void;
   standard?: FinancialStandard;
+  financialBasis?: FinancialBasis;
   variant?: 'card' | 'compact';
   className?: string;
+  allowPeriodManagement?: boolean;
+  showComputationControls?: boolean;
 }
 
 export default function PeriodSelector({
   periodId,
   onSelect,
   onComputed,
-  standard = 'schedule_iii',
+  standard,
+  financialBasis,
   variant = 'card',
   className,
+  allowPeriodManagement = false,
+  showComputationControls = true,
 }: Props) {
-  const { periods, loading, createPeriod, updatePeriod, seedPeriod, deletePeriod, computePeriod, previewComputation, refetch } = usePeriods();
+  const routeFinancialContext = useFinancialBasisContext();
+  const resolvedFinancialBasis = financialBasis ?? routeFinancialContext.financialBasis;
+  const resolvedStandard = standard ?? routeFinancialContext.standard;
+  const { periods, loading, createPeriod, updatePeriod, seedPeriod, deletePeriod, computePeriod, previewComputation, refetch } = usePeriods(resolvedFinancialBasis);
   const { selectedCompanyId } = useCompany();
-  const standardLabel = standard === 'ind_as' ? 'Ind AS' : 'Schedule III';
-  const periodStorageKey = selectedCompanyId ? `financials:selected-period:${selectedCompanyId}` : null;
+  const standardLabel = resolvedStandard === 'ind_as' ? 'Ind AS' : 'Schedule III';
+  const periodStorageKey = selectedCompanyId
+    ? `financials:selected-period:${selectedCompanyId}:${resolvedFinancialBasis}`
+    : null;
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
   const [start, setStart] = useState('');
@@ -39,6 +52,10 @@ export default function PeriodSelector({
   const [computeResult, setComputeResult] = useState<ComputeResult | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<ComputePreview | null>(null);
+  const [computeSource, setComputeSource] = useState<'vouchers' | 'trial_balance'>('vouchers');
+  const [trialBalanceOptions, setTrialBalanceOptions] = useState<any[]>([]);
+  const [trialBalanceId, setTrialBalanceId] = useState<number | null>(null);
+  const [loadingTrialBalances, setLoadingTrialBalances] = useState(false);
 
   const rememberSelection = (id: number | null) => {
     if (id && periodStorageKey) {
@@ -66,6 +83,46 @@ export default function PeriodSelector({
     }
     rememberSelection(preferredId ?? periods[0].id);
   }, [periodId, periods, periodStorageKey]);
+
+  useEffect(() => {
+    if (!showComputationControls || computeSource !== 'trial_balance' || !selectedCompanyId) {
+      setTrialBalanceOptions([]);
+      setTrialBalanceId(null);
+      setLoadingTrialBalances(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadTrialBalances = async () => {
+      setLoadingTrialBalances(true);
+      try {
+        const { data } = await api.get('/trial-balance/list', {
+          params: { company_id: selectedCompanyId, financial_basis: resolvedFinancialBasis },
+        });
+        if (cancelled) return;
+        const list = Array.isArray(data) ? data : [];
+        const selectedPeriod = periods.find((p) => p.id === periodId) ?? null;
+        const matching = selectedPeriod
+          ? list.filter((tb: any) => tb.from_date === selectedPeriod.start_date && tb.to_date === selectedPeriod.end_date)
+          : [];
+        const options = matching.length > 0 ? matching : list;
+        setTrialBalanceOptions(options);
+        setTrialBalanceId((prev) => (options.some((tb: any) => tb.id === prev) ? prev : (options[0]?.id ?? null)));
+      } catch {
+        if (!cancelled) {
+          setTrialBalanceOptions([]);
+          setTrialBalanceId(null);
+        }
+      } finally {
+        if (!cancelled) setLoadingTrialBalances(false);
+      }
+    };
+
+    loadTrialBalances();
+    return () => {
+      cancelled = true;
+    };
+  }, [showComputationControls, computeSource, selectedCompanyId, resolvedFinancialBasis, periods, periodId]);
 
   const resetForm = () => {
     setName('');
@@ -123,7 +180,7 @@ export default function PeriodSelector({
           previousStartDate || null,
           previousEndDate || null
         );
-        await seedPeriod(p.id, standard);
+        await seedPeriod(p.id, resolvedStandard);
         rememberSelection(p.id);
       }
       onComputed?.();
@@ -138,7 +195,7 @@ export default function PeriodSelector({
   const handleSeed = async (id: number) => {
     setSeeding(id);
     try {
-      await seedPeriod(id, standard);
+      await seedPeriod(id, resolvedStandard);
       onComputed?.();
       await refetch();
     } catch (err: any) {
@@ -146,10 +203,10 @@ export default function PeriodSelector({
       const isAlreadySeeded = detail.toLowerCase().includes('already has line items');
       if (isAlreadySeeded) {
         const shouldReplace = confirm(
-          `This period already has statement rows. Replace them with ${standard === 'ind_as' ? 'Ind AS' : 'Schedule III'} template?`
+          `This period already has statement rows. Replace them with ${resolvedStandard === 'ind_as' ? 'Ind AS' : 'Schedule III'} template?`
         );
         if (shouldReplace) {
-          await seedPeriod(id, standard, true);
+          await seedPeriod(id, resolvedStandard, true);
           onComputed?.();
           await refetch();
         }
@@ -169,10 +226,16 @@ export default function PeriodSelector({
   };
 
   const handleCompute = async (id: number) => {
+    if (computeSource === 'trial_balance' && !trialBalanceId) {
+      alert('Select a Trial Balance snapshot before computing.');
+      return;
+    }
     setComputing(id);
     setComputeResult(null);
     try {
-      const result = await computePeriod(id, standard);
+      const result = await computePeriod(id, resolvedStandard, undefined, {
+        trial_balance_id: computeSource === 'trial_balance' ? trialBalanceId : null,
+      });
       setComputeResult(result);
       onComputed?.();
     } catch (err: any) {
@@ -183,9 +246,15 @@ export default function PeriodSelector({
   };
 
   const handlePreview = async (id: number) => {
+    if (computeSource === 'trial_balance' && !trialBalanceId) {
+      alert('Select a Trial Balance snapshot before preview.');
+      return;
+    }
     setPreviewing(true);
     try {
-      const data = await previewComputation(id, standard);
+      const data = await previewComputation(id, resolvedStandard, undefined, {
+        trial_balance_id: computeSource === 'trial_balance' ? trialBalanceId : null,
+      });
       setPreview(data);
     } catch { /* */ }
     finally { setPreviewing(false); }
@@ -228,49 +297,93 @@ export default function PeriodSelector({
             )}
           </div>
 
-          <button
-            onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-teal-50 text-teal-700 border border-teal-100 hover:bg-teal-100 transition"
-            title="New period"
-            aria-label="New period"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
+          {allowPeriodManagement && (
+            <button
+              onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-teal-50 text-teal-700 border border-teal-100 hover:bg-teal-100 transition"
+              title="New period"
+              aria-label="New period"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-          <button
-            onClick={() => activePeriod && openEditForm(activePeriod)}
-            disabled={!activePeriod}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
-            title="Edit selected period"
-            aria-label="Edit selected period"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </button>
+          {allowPeriodManagement && (
+            <button
+              onClick={() => activePeriod && openEditForm(activePeriod)}
+              disabled={!activePeriod}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
+              title="Edit selected period"
+              aria-label="Edit selected period"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-          <button
-            onClick={() => activePeriod && handleSeed(activePeriod.id)}
-            disabled={!activePeriod || seeding != null}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-teal-600 hover:bg-teal-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
-            title={`Seed ${standardLabel} template`}
-            aria-label={`Seed ${standardLabel} template`}
-          >
-            {seeding === activePeriod?.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-          </button>
+          {allowPeriodManagement && (
+            <button
+              onClick={() => activePeriod && handleSeed(activePeriod.id)}
+              disabled={!activePeriod || seeding != null}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-teal-600 hover:bg-teal-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
+              title={`Seed ${standardLabel} template`}
+              aria-label={`Seed ${standardLabel} template`}
+            >
+              {seeding === activePeriod?.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            </button>
+          )}
 
-          <button
-            onClick={() => activePeriod && handleCompute(activePeriod.id)}
-            disabled={!activePeriod || computing != null}
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
-            title="Compute from Tally data"
-            aria-label="Compute from Tally data"
-          >
-            {computing === activePeriod?.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Calculator className="w-3.5 h-3.5" />}
-          </button>
+          {showComputationControls && (
+            <select
+              value={computeSource}
+              onChange={(e) => setComputeSource((e.target.value as 'vouchers' | 'trial_balance') || 'vouchers')}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700 min-w-[120px]"
+              title="Computation source"
+            >
+              <option value="vouchers">From Vouchers</option>
+              <option value="trial_balance">From Trial Balance</option>
+            </select>
+          )}
 
-          <FinancialScopeSelector variant="compact" onScopeChange={handleScopeChanged} />
+          {showComputationControls && computeSource === 'trial_balance' && (
+            <select
+              value={trialBalanceId ?? ''}
+              onChange={(e) => setTrialBalanceId(e.target.value ? Number(e.target.value) : null)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] text-slate-700 min-w-[220px]"
+              disabled={loadingTrialBalances || trialBalanceOptions.length === 0}
+              title="Trial Balance snapshot"
+            >
+              {trialBalanceOptions.length === 0 ? (
+                <option value="">
+                  {loadingTrialBalances ? 'Loading snapshots...' : 'No TB snapshot found'}
+                </option>
+              ) : (
+                trialBalanceOptions.map((tb: any) => (
+                  <option key={tb.id} value={tb.id}>
+                    #{tb.id} · {tb.name} ({tb.from_date} to {tb.to_date})
+                  </option>
+                ))
+              )}
+            </select>
+          )}
+
+          {showComputationControls && (
+            <button
+              onClick={() => activePeriod && handleCompute(activePeriod.id)}
+              disabled={!activePeriod || computing != null}
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
+              title={computeSource === 'trial_balance' ? 'Compute from selected Trial Balance snapshot' : 'Compute from Tally data'}
+              aria-label={computeSource === 'trial_balance' ? 'Compute from selected Trial Balance snapshot' : 'Compute from Tally data'}
+            >
+              {computing === activePeriod?.id ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Calculator className="w-3.5 h-3.5" />}
+            </button>
+          )}
+
+          {showComputationControls && (
+            <FinancialScopeSelector variant="compact" onScopeChange={handleScopeChanged} />
+          )}
         </div>
 
-        {showForm && (
+        {allowPeriodManagement && showForm && (
           <div className="absolute right-0 mt-2 z-20 w-[380px] rounded-xl border border-slate-200 bg-white shadow-lg p-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="sm:col-span-2">
@@ -348,18 +461,59 @@ export default function PeriodSelector({
             <p className="text-[11px] text-slate-400">Select or create a period. Use Sparkles to apply {standardLabel} template.</p>
           </div>
         </div>
-        <button
-          onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
-          className="h-7 px-3 flex items-center gap-1.5 rounded-lg text-[11px] font-medium bg-teal-50 text-teal-700 hover:bg-teal-100 transition"
-        >
-          <Plus className="w-3 h-3" /> New Period
-        </button>
+        {allowPeriodManagement && (
+          <button
+            onClick={() => (showForm ? setShowForm(false) : openCreateForm())}
+            className="h-7 px-3 flex items-center gap-1.5 rounded-lg text-[11px] font-medium bg-teal-50 text-teal-700 hover:bg-teal-100 transition"
+          >
+            <Plus className="w-3 h-3" /> New Period
+          </button>
+        )}
       </div>
 
-      <FinancialScopeSelector onScopeChange={handleScopeChanged} />
+      {showComputationControls && <FinancialScopeSelector onScopeChange={handleScopeChanged} />}
+
+      {showComputationControls && (
+        <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/40">
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="text-[11px] font-semibold text-slate-500">Compute Source</label>
+            <select
+              value={computeSource}
+              onChange={(e) => setComputeSource((e.target.value as 'vouchers' | 'trial_balance') || 'vouchers')}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 min-w-[150px]"
+            >
+              <option value="vouchers">From Vouchers</option>
+              <option value="trial_balance">From Trial Balance</option>
+            </select>
+            {computeSource === 'trial_balance' && (
+              <select
+                value={trialBalanceId ?? ''}
+                onChange={(e) => setTrialBalanceId(e.target.value ? Number(e.target.value) : null)}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 min-w-[360px]"
+                disabled={loadingTrialBalances || trialBalanceOptions.length === 0}
+              >
+                {trialBalanceOptions.length === 0 ? (
+                  <option value="">{loadingTrialBalances ? 'Loading snapshots...' : 'No TB snapshot found'}</option>
+                ) : (
+                  trialBalanceOptions.map((tb: any) => (
+                    <option key={tb.id} value={tb.id}>
+                      #{tb.id} · {tb.name} ({tb.from_date} to {tb.to_date})
+                    </option>
+                  ))
+                )}
+              </select>
+            )}
+            <span className="text-[10px] text-slate-400">
+              {computeSource === 'trial_balance'
+                ? 'Financial statements will be computed from the selected TB snapshot.'
+                : 'Financial statements will be computed from voucher data.'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Period creation form */}
-      {showForm && (
+      {allowPeriodManagement && showForm && (
         <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/50">
           <div className="flex items-end gap-3 flex-wrap">
             <div>
@@ -419,7 +573,11 @@ export default function PeriodSelector({
             <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Loading periodsâ€¦
           </div>
         ) : periods.length === 0 ? (
-          <p className="text-xs text-slate-400 py-2">No financial periods yet. Create one above to get started.</p>
+          <p className="text-xs text-slate-400 py-2">
+            {allowPeriodManagement
+              ? 'No financial periods yet. Create one above to get started.'
+              : 'No financial periods yet. Create one from Trial Balance tab.'}
+          </p>
         ) : (
           <div className="flex flex-wrap gap-2">
             {periods.map(p => (
@@ -437,45 +595,55 @@ export default function PeriodSelector({
                 {p.status === 'draft' && (
                   <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-700">Draft</span>
                 )}
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleSeed(p.id); }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-teal-200/50 transition"
-                  title={`Seed ${standardLabel} template`}
-                >
-                  {seeding === p.id ? <RefreshCw className="w-3 h-3 animate-spin text-teal-500" /> : <Sparkles className="w-3 h-3 text-teal-500" />}
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleCompute(p.id); }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-emerald-200/50 transition"
-                  title="Compute from Tally data"
-                >
-                  {computing === p.id ? <RefreshCw className="w-3 h-3 animate-spin text-emerald-600" /> : <Calculator className="w-3 h-3 text-emerald-600" />}
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); openEditForm(p); }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-slate-100 transition"
-                  title="Edit period"
-                >
-                  <Pencil className="w-3 h-3 text-slate-500" />
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); handlePreview(p.id); }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-blue-100 transition"
-                  title="Preview mapping"
-                >
-                  {previewing ? (
-                    <RefreshCw className="w-3 h-3 animate-spin text-blue-500" />
-                  ) : (
-                    <Eye className="w-3 h-3 text-blue-500" />
-                  )}
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleDelete(p.id); }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 transition"
-                  title="Delete period"
-                >
-                  <Trash2 className="w-3 h-3 text-red-400" />
-                </button>
+                {allowPeriodManagement && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleSeed(p.id); }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-teal-200/50 transition"
+                    title={`Seed ${standardLabel} template`}
+                  >
+                    {seeding === p.id ? <RefreshCw className="w-3 h-3 animate-spin text-teal-500" /> : <Sparkles className="w-3 h-3 text-teal-500" />}
+                  </button>
+                )}
+                {showComputationControls && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleCompute(p.id); }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-emerald-200/50 transition"
+                    title={computeSource === 'trial_balance' ? 'Compute from selected Trial Balance snapshot' : 'Compute from Tally data'}
+                  >
+                    {computing === p.id ? <RefreshCw className="w-3 h-3 animate-spin text-emerald-600" /> : <Calculator className="w-3 h-3 text-emerald-600" />}
+                  </button>
+                )}
+                {allowPeriodManagement && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); openEditForm(p); }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-slate-100 transition"
+                    title="Edit period"
+                  >
+                    <Pencil className="w-3 h-3 text-slate-500" />
+                  </button>
+                )}
+                {showComputationControls && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handlePreview(p.id); }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-blue-100 transition"
+                    title="Preview mapping"
+                  >
+                    {previewing ? (
+                      <RefreshCw className="w-3 h-3 animate-spin text-blue-500" />
+                    ) : (
+                      <Eye className="w-3 h-3 text-blue-500" />
+                    )}
+                  </button>
+                )}
+                {allowPeriodManagement && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleDelete(p.id); }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-red-100 transition"
+                    title="Delete period"
+                  >
+                    <Trash2 className="w-3 h-3 text-red-400" />
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -483,12 +651,17 @@ export default function PeriodSelector({
       </div>
 
       {/* Compute Result Banner */}
-      {computeResult && (
+      {showComputationControls && computeResult && (
         <div className="mx-5 mb-3 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200">
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-xs font-bold text-emerald-800">Computation Complete</h4>
             <button onClick={() => setComputeResult(null)} className="text-emerald-400 hover:text-emerald-600 text-xs">âœ•</button>
           </div>
+          {(computeResult.source || computeResult.trial_balance_id) && (
+            <p className="text-[10px] text-emerald-700 mb-2">
+              Source: {computeResult.source === 'trial_balance' ? `Trial Balance #${computeResult.trial_balance_id}` : 'Vouchers'}
+            </p>
+          )}
           <div className="grid grid-cols-4 gap-3 text-[11px]">
             <div>
               <span className="text-emerald-500 font-medium">Ledgers</span>
@@ -517,11 +690,13 @@ export default function PeriodSelector({
       )}
 
       {/* Preview Panel */}
-      {preview && (
+      {showComputationControls && preview && (
         <div className="mx-5 mb-3 px-4 py-3 rounded-xl bg-blue-50 border border-blue-200 max-h-80 overflow-y-auto">
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-xs font-bold text-blue-800">
-              Mapping Preview â€” {preview.period.name} ({preview.total_ledgers} ledgers, {preview.total_voucher_lines} accounts with transactions)
+              Mapping Preview â€” {preview.period.name} (
+              {preview.total_ledgers} ledgers, {preview.total_voucher_lines}{' '}
+              {preview.source === 'trial_balance' ? 'trial-balance lines' : 'accounts with transactions'})
             </h4>
             <button onClick={() => setPreview(null)} className="text-blue-400 hover:text-blue-600 text-xs">âœ•</button>
           </div>

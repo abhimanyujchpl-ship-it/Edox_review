@@ -3,6 +3,9 @@ import { useState, useEffect, useCallback } from 'react';
 import { useCompany } from '../contexts/CompanyContext';
 import api from '../lib/api';
 import { RefreshCw, Download, Lock, Unlock, ChevronDown, ChevronRight, Filter } from 'lucide-react';
+import { useFinancialBasisContext } from '../lib/financialBasis';
+import PeriodSelector from '../components/PeriodSelector';
+import { usePeriods } from '../hooks/useFinancials';
 
 type DisplayFormat = 'full' | 'thousands' | 'lakhs' | 'millions' | 'crores';
 
@@ -22,6 +25,9 @@ function formatAmount(amount: number, format: DisplayFormat, decimals: number): 
 
 export default function TrialBalancePage() {
   const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
+  const standard = financialBasis === 'ind_as_fin' ? 'ind_as' : 'schedule_iii';
+  const { periods } = usePeriods(financialBasis);
   const [loading, setLoading] = useState(false);
   const [tbData, setTbData] = useState<any>(null);
   const [displayFormat, setDisplayFormat] = useState<DisplayFormat>('lakhs');
@@ -36,12 +42,33 @@ export default function TrialBalancePage() {
   const [showVersions, setShowVersions] = useState(false);
   const [showLocks, setShowLocks] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [periodId, setPeriodId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (periods.length === 0) {
+      setPeriodId(null);
+      return;
+    }
+    if (periodId && periods.some((p) => Number(p.id) === Number(periodId))) return;
+    setPeriodId(Number(periods[0].id));
+  }, [periods, periodId]);
+
+  useEffect(() => {
+    if (!periodId) return;
+    const selectedPeriod = periods.find((p) => Number(p.id) === Number(periodId));
+    if (!selectedPeriod) return;
+    setPeriodStart(selectedPeriod.start_date);
+    setPeriodEnd(selectedPeriod.end_date);
+    setAsOfDate(selectedPeriod.end_date);
+  }, [periodId, periods]);
 
   const loadExistingTB = useCallback(async () => {
     if (!selectedCompanyId) return;
     setLoading(true);
     try {
-      const { data: list } = await api.get('/trial-balance/list', { params: { company_id: selectedCompanyId } });
+      const { data: list } = await api.get('/trial-balance/list', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       if (list.length > 0) {
         const latestTb = list[0];
         const { data: fullTb } = await api.get(`/trial-balance/${latestTb.id}`);
@@ -66,7 +93,7 @@ export default function TrialBalancePage() {
       }
     } catch (e) { console.error(e); }
     setLoading(false);
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   const fetchTB = useCallback(async () => {
     if (!selectedCompanyId) return;
@@ -75,6 +102,7 @@ export default function TrialBalancePage() {
       // POST to generate, which creates a TB record and returns its ID
       const { data: result } = await api.post('/trial-balance/generate', {
         company_id: selectedCompanyId,
+        financial_basis: financialBasis,
         from_date: periodStart,
         to_date: periodEnd,
         name: `TB ${periodStart} to ${periodEnd}`,
@@ -104,7 +132,9 @@ export default function TrialBalancePage() {
       console.error('Failed to generate TB', e);
       // If generation fails (e.g. period locked), try loading the latest existing TB
       try {
-        const { data: list } = await api.get('/trial-balance/list', { params: { company_id: selectedCompanyId } });
+        const { data: list } = await api.get('/trial-balance/list', {
+          params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+        });
         if (list.length > 0) {
           const latestTb = list[0];
           const { data: fullTb } = await api.get(`/trial-balance/${latestTb.id}`);
@@ -131,23 +161,27 @@ export default function TrialBalancePage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedCompanyId, periodStart, periodEnd]);
+  }, [selectedCompanyId, periodStart, periodEnd, financialBasis]);
 
   const fetchVersions = useCallback(async () => {
     if (!selectedCompanyId) return;
     try {
-      const { data: list } = await api.get('/trial-balance/list', { params: { company_id: selectedCompanyId } });
+      const { data: list } = await api.get('/trial-balance/list', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       setVersions(list);
     } catch (e) { console.error(e); }
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   const fetchLocks = useCallback(async () => {
     if (!selectedCompanyId) return;
     try {
-      const { data } = await api.get('/trial-balance/period-locks/list', { params: { company_id: selectedCompanyId } });
+      const { data } = await api.get('/trial-balance/period-locks/list', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       setLocks(data);
     } catch (e) { console.error(e); }
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   useEffect(() => { loadExistingTB(); }, [loadExistingTB]);
   useEffect(() => { fetchVersions(); fetchLocks(); }, [fetchVersions, fetchLocks]);
@@ -158,6 +192,7 @@ export default function TrialBalancePage() {
     try {
       await api.post('/trial-balance/generate', {
         company_id: selectedCompanyId,
+        financial_basis: financialBasis,
         from_date: periodStart,
         to_date: periodEnd,
         name: `TB Snapshot ${new Date().toISOString().slice(0,10)}`,
@@ -170,7 +205,12 @@ export default function TrialBalancePage() {
   const lockPeriod = async (year: number, month: number) => {
     if (!selectedCompanyId) return;
     try {
-      await api.post('/trial-balance/period-locks', { company_id: selectedCompanyId, period_year: year, period_month: month });
+      await api.post('/trial-balance/period-locks', {
+        company_id: selectedCompanyId,
+        financial_basis: financialBasis,
+        period_year: year,
+        period_month: month,
+      });
       fetchLocks();
     } catch (e) { console.error(e); }
   };
@@ -178,7 +218,7 @@ export default function TrialBalancePage() {
   const exportExcel = () => {
     if (!selectedCompanyId) return;
     window.open(
-      `/api/export/trial-balance/excel?company_id=${selectedCompanyId}&as_of_date=${asOfDate}&period_start=${periodStart}&period_end=${periodEnd}&display_format=${displayFormat}&decimals=${decimals}`,
+      `/api/export/trial-balance/excel?company_id=${selectedCompanyId}&financial_basis=${financialBasis}&as_of_date=${asOfDate}&period_start=${periodStart}&period_end=${periodEnd}&display_format=${displayFormat}&decimals=${decimals}`,
       '_blank'
     );
   };
@@ -225,6 +265,15 @@ export default function TrialBalancePage() {
           </button>
         </div>
       </div>
+
+      <PeriodSelector
+        periodId={periodId}
+        onSelect={setPeriodId}
+        standard={standard}
+        financialBasis={financialBasis}
+        allowPeriodManagement
+        showComputationControls={false}
+      />
 
       {/* Controls */}
       <div className="flex flex-wrap items-end gap-3 bg-white rounded-xl border border-slate-200 p-4">

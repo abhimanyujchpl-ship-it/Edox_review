@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Edit2, GitBranch, Layers, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 
 import api from "../../../lib/api";
 import { useToast } from "../../../contexts/ToastContext";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 type TabKey = "groups" | "entities" | "branches" | "gstins" | "books" | "mappings";
 
@@ -69,6 +70,8 @@ type Gstin = {
   state_code: string | null;
   state_name: string | null;
   registration_type: string | null;
+  gstn_username: string | null;
+  has_gstn_password: boolean;
   is_active: boolean;
 };
 
@@ -138,6 +141,9 @@ type GstinForm = {
   gstin: string;
   state_name: string;
   registration_type: string;
+  gstn_username: string;
+  gstn_password: string;
+  clear_gstn_password: boolean;
 };
 
 type BookForm = {
@@ -196,7 +202,10 @@ const EMPTY_BRANCH_FORM: BranchForm = {
 const EMPTY_GSTIN_FORM: GstinForm = {
   gstin: "",
   state_name: "",
-  registration_type: ""
+  registration_type: "",
+  gstn_username: "",
+  gstn_password: "",
+  clear_gstn_password: false,
 };
 
 const EMPTY_BOOK_FORM: BookForm = {
@@ -245,12 +254,15 @@ export default function CompaniesPage() {
   const [branchLoading, setBranchLoading] = useState(false);
 
   const [showGstinModal, setShowGstinModal] = useState(false);
+  const [editingGstin, setEditingGstin] = useState<Gstin | null>(null);
   const [gstinForm, setGstinForm] = useState<GstinForm>(EMPTY_GSTIN_FORM);
   const [gstinSaving, setGstinSaving] = useState(false);
   const [gstinError, setGstinError] = useState("");
   const [gstinLoading, setGstinLoading] = useState(false);
+  const [showGstinPassword, setShowGstinPassword] = useState(false);
 
   const [showBookModal, setShowBookModal] = useState(false);
+  const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [bookForm, setBookForm] = useState<BookForm>(EMPTY_BOOK_FORM);
   const [bookSaving, setBookSaving] = useState(false);
   const [bookError, setBookError] = useState("");
@@ -260,6 +272,9 @@ export default function CompaniesPage() {
   const [mappingSavingBranchId, setMappingSavingBranchId] = useState<number | null>(null);
   const [mappingDraftGstin, setMappingDraftGstin] = useState<Record<number, string>>({});
   const [mappingDraftBook, setMappingDraftBook] = useState<Record<number, string>>({});
+  const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const confirmActionRef = useRef<(() => Promise<void> | void) | null>(null);
 
   const selectedEntity = useMemo(
     () => entities.find((entity) => entity.id === selectedEntityId) || null,
@@ -277,6 +292,31 @@ export default function CompaniesPage() {
 
   function notifyEntitiesUpdated() {
     window.dispatchEvent(new Event(ENTITIES_UPDATED_EVENT));
+  }
+
+  function openConfirm(message: string, action: () => Promise<void> | void) {
+    confirmActionRef.current = action;
+    setConfirmMessage(message);
+  }
+
+  function closeConfirm() {
+    setConfirmMessage(null);
+    confirmActionRef.current = null;
+  }
+
+  async function handleConfirm() {
+    const action = confirmActionRef.current;
+    if (!action) {
+      closeConfirm();
+      return;
+    }
+    setConfirmBusy(true);
+    try {
+      await action();
+      closeConfirm();
+    } finally {
+      setConfirmBusy(false);
+    }
   }
 
   async function getWithRetry<T>(url: string, attempts = 2): Promise<T> {
@@ -501,24 +541,24 @@ export default function CompaniesPage() {
   }
 
   async function deleteGroup(groupId: number) {
-    const confirmed = window.confirm("Delete this group?");
-    if (!confirmed) return;
-    try {
-      await api.delete(`/companies/groups/${groupId}`);
-      await loadBaseData();
-      notifyEntitiesUpdated();
-      toast.success("Group deleted.");
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to delete group.";
-      toast.error(detail);
-    }
+    openConfirm("Delete this group?", async () => {
+      try {
+        await api.delete(`/companies/groups/${groupId}`);
+        await loadBaseData();
+        notifyEntitiesUpdated();
+        toast.success("Group deleted.");
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          "Failed to delete group.";
+        toast.error(detail);
+      }
+    });
   }
 
   function openCreateEntityModal() {
     if (groups.length === 0) {
-      window.alert("Create at least one group first.");
+      toast.warning("Create at least one group first.");
       return;
     }
     setEditingEntity(null);
@@ -601,27 +641,27 @@ export default function CompaniesPage() {
   }
 
   async function deleteEntity(entityId: number) {
-    const confirmed = window.confirm("Delete this entity and all synced data?");
-    if (!confirmed) return;
-    try {
-      await api.delete(`/companies/${entityId}`);
-      if (selectedEntityId === entityId) {
-        setSelectedEntityId(null);
+    openConfirm("Delete this entity and all synced data?", async () => {
+      try {
+        await api.delete(`/companies/${entityId}`);
+        if (selectedEntityId === entityId) {
+          setSelectedEntityId(null);
+        }
+        await loadBaseData();
+        notifyEntitiesUpdated();
+        toast.success("Entity deleted.");
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          "Failed to delete entity.";
+        toast.error(detail);
       }
-      await loadBaseData();
-      notifyEntitiesUpdated();
-      toast.success("Entity deleted.");
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to delete entity.";
-      toast.error(detail);
-    }
+    });
   }
 
   function openCreateBranchModal() {
     if (!selectedEntityId) {
-      window.alert("Select an entity in Branches tab first.");
+      toast.warning("Select an entity in Branches tab first.");
       return;
     }
     setBranchError("");
@@ -684,19 +724,19 @@ export default function CompaniesPage() {
 
   async function deleteBranch(branchId: number) {
     if (!selectedEntityId) return;
-    const confirmed = window.confirm("Delete this branch?");
-    if (!confirmed) return;
-    try {
-      await api.delete(`/companies/${selectedEntityId}/branches/${branchId}`);
-      await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
-      notifyEntitiesUpdated();
-      toast.success("Branch deleted.");
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to delete branch.";
-      toast.error(detail);
-    }
+    openConfirm("Delete this branch?", async () => {
+      try {
+        await api.delete(`/companies/${selectedEntityId}/branches/${branchId}`);
+        await Promise.all([refreshSelectedEntityData(selectedEntityId), loadBaseData()]);
+        notifyEntitiesUpdated();
+        toast.success("Branch deleted.");
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          "Failed to delete branch.";
+        toast.error(detail);
+      }
+    });
   }
 
   function openEntityInBranchTab(entityId: number) {
@@ -713,43 +753,74 @@ export default function CompaniesPage() {
 
   function openCreateGstinModal() {
     if (!selectedEntityId) {
-      window.alert("Select an entity first.");
+      toast.warning("Select an entity first.");
       return;
     }
+    setEditingGstin(null);
+    setShowGstinPassword(false);
     setGstinError("");
     setGstinForm(EMPTY_GSTIN_FORM);
     setShowGstinModal(true);
   }
 
+  function openEditGstinModal(gstin: Gstin) {
+    if (!selectedEntityId) {
+      toast.warning("Select an entity first.");
+      return;
+    }
+    setEditingGstin(gstin);
+    setShowGstinPassword(false);
+    setGstinError("");
+    setGstinForm({
+      gstin: gstin.gstin || "",
+      state_name: gstin.state_name || "",
+      registration_type: gstin.registration_type || "",
+      gstn_username: gstin.gstn_username || "",
+      gstn_password: "",
+      clear_gstn_password: false,
+    });
+    setShowGstinModal(true);
+  }
+
   function closeGstinModal() {
     setShowGstinModal(false);
+    setEditingGstin(null);
     setGstinSaving(false);
+    setShowGstinPassword(false);
     setGstinError("");
     setGstinForm(EMPTY_GSTIN_FORM);
   }
 
-  async function createGstin() {
+  async function saveGstin() {
     if (!selectedEntityId) return;
     setGstinSaving(true);
     setGstinError("");
     try {
+      const gstnPasswordTrimmed = gstinForm.gstn_password.trim();
       const payload = {
         gstin: gstinForm.gstin.trim().toUpperCase(),
         state_name: gstinForm.state_name.trim() || null,
         registration_type: gstinForm.registration_type.trim() || null,
+        gstn_username: gstinForm.gstn_username.trim() || null,
+        ...(gstnPasswordTrimmed ? { gstn_password: gstnPasswordTrimmed } : {}),
+        ...(editingGstin ? { clear_gstn_password: gstinForm.clear_gstn_password } : {}),
       };
       if (!payload.gstin) {
         setGstinError("GSTIN is required.");
         return;
       }
-      await api.post(`/companies/${selectedEntityId}/gstins`, payload);
+      if (editingGstin) {
+        await api.put(`/companies/${selectedEntityId}/gstins/${editingGstin.id}`, payload);
+      } else {
+        await api.post(`/companies/${selectedEntityId}/gstins`, payload);
+      }
       closeGstinModal();
       await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId), loadBaseData()]);
-      toast.success("GSTIN created.");
+      toast.success(editingGstin ? "GSTIN updated." : "GSTIN created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to create GSTIN.";
+        (editingGstin ? "Failed to update GSTIN." : "Failed to create GSTIN.");
       setGstinError(detail);
       toast.error(detail);
     } finally {
@@ -759,38 +830,57 @@ export default function CompaniesPage() {
 
   async function deleteGstin(gstinId: number) {
     if (!selectedEntityId) return;
-    const confirmed = window.confirm("Delete this GSTIN?");
-    if (!confirmed) return;
-    try {
-      await api.delete(`/companies/${selectedEntityId}/gstins/${gstinId}`);
-      await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId)]);
-      toast.success("GSTIN deleted.");
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to delete GSTIN.";
-      toast.error(detail);
-    }
+    openConfirm("Delete this GSTIN?", async () => {
+      try {
+        await api.delete(`/companies/${selectedEntityId}/gstins/${gstinId}`);
+        await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId)]);
+        toast.success("GSTIN deleted.");
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          "Failed to delete GSTIN.";
+        toast.error(detail);
+      }
+    });
   }
 
   function openCreateBookModal() {
     if (!selectedEntityId) {
-      window.alert("Select an entity first.");
+      toast.warning("Select an entity first.");
       return;
     }
+    setEditingBook(null);
     setBookError("");
     setBookForm(EMPTY_BOOK_FORM);
     setShowBookModal(true);
   }
 
+  function openEditBookModal(book: Book) {
+    if (!selectedEntityId) {
+      toast.warning("Select an entity first.");
+      return;
+    }
+    setEditingBook(book);
+    setBookError("");
+    setBookForm({
+      book_name: book.book_name || "",
+      tally_company_name: book.tally_company_name || "",
+      tally_host: book.tally_host || "localhost",
+      tally_port: Number(book.tally_port || 9000),
+      is_primary: Boolean(book.is_primary),
+    });
+    setShowBookModal(true);
+  }
+
   function closeBookModal() {
     setShowBookModal(false);
+    setEditingBook(null);
     setBookSaving(false);
     setBookError("");
     setBookForm(EMPTY_BOOK_FORM);
   }
 
-  async function createBook() {
+  async function saveBook() {
     if (!selectedEntityId) return;
     setBookSaving(true);
     setBookError("");
@@ -807,14 +897,25 @@ export default function CompaniesPage() {
         setBookError("Book name is required.");
         return;
       }
-      await api.post(`/companies/${selectedEntityId}/books`, payload);
+
+      if (editingBook) {
+        await api.put(`/companies/${selectedEntityId}/books/${editingBook.id}`, {
+          book_name: payload.book_name,
+          tally_company_name: payload.tally_company_name,
+          tally_host: payload.tally_host,
+          tally_port: payload.tally_port,
+          is_primary: payload.is_primary
+        });
+      } else {
+        await api.post(`/companies/${selectedEntityId}/books`, payload);
+      }
       closeBookModal();
       await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
-      toast.success("Book created.");
+      toast.success(editingBook ? "Book updated." : "Book created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to create book.";
+        (editingBook ? "Failed to update book." : "Failed to create book.");
       setBookError(detail);
       toast.error(detail);
     } finally {
@@ -824,18 +925,18 @@ export default function CompaniesPage() {
 
   async function deleteBook(bookId: number) {
     if (!selectedEntityId) return;
-    const confirmed = window.confirm("Delete this book?");
-    if (!confirmed) return;
-    try {
-      await api.delete(`/companies/${selectedEntityId}/books/${bookId}`);
-      await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
-      toast.success("Book deleted.");
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        "Failed to delete book.";
-      toast.error(detail);
-    }
+    openConfirm("Delete this book?", async () => {
+      try {
+        await api.delete(`/companies/${selectedEntityId}/books/${bookId}`);
+        await Promise.all([loadBooks(selectedEntityId), loadMappings(selectedEntityId)]);
+        toast.success("Book deleted.");
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          "Failed to delete book.";
+        toast.error(detail);
+      }
+    });
   }
 
   async function assignBranchMappings(branchId: number) {
@@ -1181,6 +1282,8 @@ export default function CompaniesPage() {
                       <th className="text-left py-2 px-3 font-semibold">PAN</th>
                       <th className="text-left py-2 px-3 font-semibold">State</th>
                       <th className="text-left py-2 px-3 font-semibold">Registration Type</th>
+                      <th className="text-left py-2 px-3 font-semibold">GSTN Username</th>
+                      <th className="text-left py-2 px-3 font-semibold">GSTN Password</th>
                       <th className="text-left py-2 px-3 font-semibold">Status</th>
                       <th className="text-right py-2 px-3 font-semibold">Actions</th>
                     </tr>
@@ -1192,8 +1295,17 @@ export default function CompaniesPage() {
                         <td className="py-2 px-3 text-slate-600">{row.pan}</td>
                         <td className="py-2 px-3 text-slate-600">{row.state_name || row.state_code || "-"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.registration_type || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.gstn_username || "-"}</td>
+                        <td className="py-2 px-3 text-slate-600">{row.has_gstn_password ? "Saved" : "Not Set"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
                         <td className="py-2 px-3 text-right">
+                          <button
+                            onClick={() => openEditGstinModal(row)}
+                            className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                            title="Edit GSTIN"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={() => deleteGstin(row.id)}
                             className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
@@ -1263,6 +1375,13 @@ export default function CompaniesPage() {
                         <td className="py-2 px-3 text-slate-600">{row.is_primary ? "Yes" : "No"}</td>
                         <td className="py-2 px-3 text-slate-600">{row.is_active ? "Active" : "Inactive"}</td>
                         <td className="py-2 px-3 text-right">
+                          <button
+                            onClick={() => openEditBookModal(row)}
+                            className="p-1.5 rounded-lg hover:bg-primary-50 text-slate-400 hover:text-primary-600 transition"
+                            title="Edit Book"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={() => deleteBook(row.id)}
                             className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-500 transition"
@@ -1573,7 +1692,7 @@ export default function CompaniesPage() {
       )}
 
       {showGstinModal && (
-        <Modal title="Add GSTIN" onClose={closeGstinModal}>
+        <Modal title={editingGstin ? "Edit GSTIN" : "Add GSTIN"} onClose={closeGstinModal}>
           {gstinError && <ErrorStrip message={gstinError} />}
           <div className="space-y-3">
             <Field label="GSTIN">
@@ -1598,18 +1717,56 @@ export default function CompaniesPage() {
                 placeholder="Regular / Composition"
               />
             </Field>
+            <Field label="GSTN Username">
+              <input
+                value={gstinForm.gstn_username}
+                onChange={(event) => setGstinForm((prev) => ({ ...prev, gstn_username: event.target.value }))}
+                className={inputClass}
+                placeholder="GST portal username"
+              />
+            </Field>
+            <Field label={editingGstin ? "GSTN Password (leave blank to keep existing)" : "GSTN Password"}>
+              <div className="flex items-center gap-2">
+                <input
+                  type={showGstinPassword ? "text" : "password"}
+                  value={gstinForm.gstn_password}
+                  onChange={(event) => setGstinForm((prev) => ({ ...prev, gstn_password: event.target.value }))}
+                  className={inputClass}
+                  placeholder={editingGstin ? "Enter only if updating password" : "GST portal password"}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGstinPassword((prev) => !prev)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  {showGstinPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </Field>
+            {editingGstin?.has_gstn_password ? (
+              <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={gstinForm.clear_gstn_password}
+                  onChange={(event) =>
+                    setGstinForm((prev) => ({ ...prev, clear_gstn_password: event.target.checked }))
+                  }
+                />
+                Clear saved GSTN password
+              </label>
+            ) : null}
           </div>
           <ModalFooter
             saving={gstinSaving}
-            saveLabel="Create"
-            onSave={createGstin}
+            saveLabel={editingGstin ? "Update" : "Create"}
+            onSave={saveGstin}
             onCancel={closeGstinModal}
           />
         </Modal>
       )}
 
       {showBookModal && (
-        <Modal title="Add Book / Tally" onClose={closeBookModal}>
+        <Modal title={editingBook ? "Edit Book / Tally" : "Add Book / Tally"} onClose={closeBookModal}>
           {bookError && <ErrorStrip message={bookError} />}
           <div className="grid sm:grid-cols-2 gap-3">
             <Field label="Book Name">
@@ -1652,12 +1809,22 @@ export default function CompaniesPage() {
           </div>
           <ModalFooter
             saving={bookSaving}
-            saveLabel="Create"
-            onSave={createBook}
+            saveLabel={editingBook ? "Update" : "Create"}
+            onSave={saveBook}
             onCancel={closeBookModal}
           />
         </Modal>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmMessage)}
+        title="Confirm Action"
+        message={confirmMessage || ""}
+        confirmLabel="Confirm"
+        destructive
+        busy={confirmBusy}
+        onCancel={closeConfirm}
+        onConfirm={handleConfirm}
+      />
     </div>
   );
 }

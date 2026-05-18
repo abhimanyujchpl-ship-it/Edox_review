@@ -26,6 +26,13 @@ function sanitizeDisplayName(value, fallback) {
   return txt || fallback;
 }
 
+function normalizeGstin(value) {
+  const txt = String(value || '').trim().toUpperCase();
+  if (!txt) return null;
+  if (!/^[0-9A-Z]{15}$/.test(txt)) return null;
+  return txt;
+}
+
 function normalizeWorkspaceRole(value) {
   const role = String(value || '').trim().toLowerCase();
   if (role === 'owner') return 'owner';
@@ -44,7 +51,9 @@ function toEmailLocalToken(value) {
 
 function isTrustedGatewayRequest(req) {
   const expected = String(
-    process.env.TRUSTED_GATEWAY_TOKEN || process.env.COMPLIANCE_GST_GATEWAY_TOKEN || 'change-me-gst-gateway-token'
+    process.env.TRUSTED_GATEWAY_TOKEN ||
+      process.env.COMPLIANCE_GST_GATEWAY_TOKEN ||
+      'change-me-gst-gateway-token'
   ).trim();
   if (!expected) return false;
   const provided = readHeader(req, 'x-platform-gateway-token');
@@ -89,6 +98,7 @@ async function ensureGatewayTenantContext(req) {
   const clientName = clientId
     ? sanitizeDisplayName(readHeader(req, 'x-company-name'), `Entity ${clientId}`)
     : null;
+  const companyGstin = normalizeGstin(readHeader(req, 'x-company-gstin') || readHeader(req, 'x-selected-gstin'));
 
   const headerEmail = normalizeEmail(readHeader(req, 'x-user-email'));
   const fallbackToken = toEmailLocalToken(readHeader(req, 'x-user-id') || readHeader(req, 'x-user-name'));
@@ -142,17 +152,43 @@ async function ensureGatewayTenantContext(req) {
     if (clientId) {
       await client.query(
         `
-          INSERT INTO clients (id, workspace_id, name, is_active, updated_at)
-          VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP)
+          INSERT INTO clients (id, workspace_id, name, gstin, is_active, updated_at)
+          VALUES ($1, $2, $3, $4, true, CURRENT_TIMESTAMP)
           ON CONFLICT (id)
           DO UPDATE SET
             workspace_id = EXCLUDED.workspace_id,
             name = EXCLUDED.name,
+            gstin = COALESCE(NULLIF(EXCLUDED.gstin, ''), clients.gstin),
             is_active = true,
             updated_at = CURRENT_TIMESTAMP
         `,
-        [clientId, workspaceId, clientName]
+        [clientId, workspaceId, clientName, companyGstin]
       );
+
+      if (companyGstin) {
+        const gstinTableResult = await client.query(`SELECT to_regclass('public.client_gstins') AS table_name`);
+        if (gstinTableResult.rows[0]?.table_name) {
+          await client.query(
+            `
+              INSERT INTO client_gstins (client_id, gstin, trade_name, is_primary, is_active, updated_at)
+              VALUES ($1, $2, $3, true, true, CURRENT_TIMESTAMP)
+              ON CONFLICT (client_id, gstin)
+              DO UPDATE SET
+                trade_name = COALESCE(NULLIF(EXCLUDED.trade_name, ''), client_gstins.trade_name),
+                is_primary = true,
+                is_active = true,
+                updated_at = CURRENT_TIMESTAMP
+            `,
+            [clientId, companyGstin, clientName]
+          );
+          await client.query(
+            `UPDATE client_gstins
+             SET is_primary = (gstin = $2)
+             WHERE client_id = $1`,
+            [clientId, companyGstin]
+          );
+        }
+      }
     }
 
     await syncSequence(client, 'workspaces', 'id');

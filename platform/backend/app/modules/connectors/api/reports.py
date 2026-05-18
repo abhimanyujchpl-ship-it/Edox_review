@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.company import Company
-from app.models.masters import LedgerMaster, StockItemMaster, VoucherTypeMaster
+from app.models.masters import GroupMaster, LedgerMaster, StockItemMaster, VoucherTypeMaster
 from app.models.raw_xml import RawXmlStore
 from app.models.sync import SyncRun
 from app.models.tenancy import EntityBook, EntityBranch, EntityGstin
@@ -19,11 +19,29 @@ from app.models.voucher import (
     VoucherTaxLine,
 )
 from app.modules.connectors.services.stock_reconciliation import (
+    compute_stock_valuation_report,
     compute_stock_reconciliation,
+    compute_voucher_wise_stock_movement_report,
+    stock_valuation_explain,
     stock_reconciliation_drilldown,
+)
+from app.modules.connectors.services.stock_valuation_adjusted import (
+    collect_stock_value_adjustment_candidates,
+    compute_stock_valuation_adjusted_godown_report,
+    compute_stock_valuation_adjusted_report,
+    create_or_update_stock_value_adjustment_allocation,
+    create_or_update_stock_value_adjustment_allocation_by_voucher,
+    delete_stock_value_adjustment_allocation,
+    list_stock_value_adjustment_allocations,
+    list_unallocated_value_only_vouchers,
+    rebuild_stock_value_adjustment_tag_links,
+    run_stock_value_adjustment_auto_tag,
+    stock_valuation_adjusted_explain,
+    update_stock_value_adjustment_allocation,
 )
 from app.modules.connectors.services.stock_movement_cache import rebuild_daily_stock_movements_for_range
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from app.schemas.sync import (
     DashboardStats,
     SyncRunOut,
@@ -97,6 +115,51 @@ def _normalize_voucher_category(value: Optional[str]) -> Optional[str]:
     }
     txt = aliases.get(txt, txt)
     return txt if txt in _VOUCHER_CATEGORIES else None
+
+
+def _normalize_group_key(value: Optional[str]) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _is_root_primary_group(value: Optional[str]) -> bool:
+    return _normalize_group_key(value) in {"primary", "primary group"}
+
+
+def _resolve_primary_group(
+    parent_name: Optional[str],
+    parent_by_key: dict[str, str],
+    display_by_key: dict[str, str],
+    explicit_primary_by_key: dict[str, str],
+) -> Optional[str]:
+    current = (parent_name or "").strip()
+    if not current:
+        return None
+
+    seen: set[str] = set()
+    fallback = current
+    while current:
+        key = _normalize_group_key(current)
+        if not key or key in seen:
+            break
+        seen.add(key)
+        fallback = display_by_key.get(key) or current
+
+        explicit = (explicit_primary_by_key.get(key) or "").strip()
+        if explicit and not _is_root_primary_group(explicit):
+            return explicit
+
+        next_parent = (parent_by_key.get(key) or "").strip()
+        if not next_parent:
+            return fallback
+
+        next_key = _normalize_group_key(next_parent)
+        if not next_key or next_key == key:
+            return fallback
+        if _is_root_primary_group(next_parent):
+            return fallback
+        current = display_by_key.get(next_key) or next_parent
+
+    return fallback
 
 
 def _suggest_voucher_category(voucher_type: Optional[str], parent: Optional[str]) -> Optional[str]:
@@ -1203,6 +1266,25 @@ def list_ledgers(
         q = q.filter(LedgerMaster.name.ilike(f"%{search}%"))
     total = q.count()
     items = q.order_by(LedgerMaster.name).offset((page - 1) * page_size).limit(page_size).all()
+
+    parent_by_key: dict[str, str] = {}
+    display_by_key: dict[str, str] = {}
+    explicit_primary_by_key: dict[str, str] = {}
+    if company_id and any(not (l.primary_group or "").strip() for l in items):
+        group_rows = db.query(GroupMaster).filter(GroupMaster.company_id == company_id).all()
+        for grp in group_rows:
+            name = (grp.name or "").strip()
+            if not name:
+                continue
+            key = _normalize_group_key(name)
+            if not key:
+                continue
+            display_by_key[key] = name
+            if (grp.parent or "").strip():
+                parent_by_key[key] = grp.parent.strip()
+            if (grp.primary_group or "").strip():
+                explicit_primary_by_key[key] = grp.primary_group.strip()
+
     return {
         "total": total,
         "page": page,
@@ -1212,7 +1294,15 @@ def list_ledgers(
                 "id": l.id,
                 "name": l.name,
                 "parent": l.parent,
-                "primary_group": l.primary_group,
+                "primary_group": (
+                    (l.primary_group or "").strip()
+                    or _resolve_primary_group(
+                        l.parent,
+                        parent_by_key,
+                        display_by_key,
+                        explicit_primary_by_key,
+                    )
+                ),
                 "gstin": l.gstin,
                 "opening_balance": float(l.opening_balance or 0),
                 "closing_balance": float(l.closing_balance or 0),
@@ -1494,6 +1584,425 @@ def stock_reconciliation_item_drilldown(
     end = start + page_size
     return {
         "meta": result.get("meta", {}),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": all_rows[start:end],
+    }
+
+
+@router.get("/stock-valuation")
+def stock_valuation(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    if page < 1:
+        page = 1
+    if page_size < 1:
+        page_size = 100
+    page_size = min(page_size, 2000)
+
+    result = compute_stock_valuation_report(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+    )
+    all_rows = result.get("rows", [])
+    total = len(all_rows)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "meta": result.get("meta", {}),
+        "totals": result.get("totals", {}),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": all_rows[start:end],
+    }
+
+
+@router.get("/stock-valuation/explain")
+def stock_valuation_explanation(
+    company_id: int,
+    item_name: str,
+    date_from: str,
+    date_to: str,
+    method: str,
+    section: str = "closing",
+    metric: str = "value",
+    godown: Optional[str] = None,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_explain(
+        db=db,
+        company_id=company_id,
+        item_name=item_name,
+        date_from=date_from,
+        date_to=date_to,
+        method=method,
+        section=section,
+        metric=metric,
+        godown=godown,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+    )
+
+
+@router.get("/stock-valuation-adjusted")
+def stock_valuation_adjusted(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    if page < 1:
+        page = 1
+    if page_size < 1:
+        page_size = 100
+    page_size = min(page_size, 2000)
+
+    result = compute_stock_valuation_adjusted_report(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+    )
+    all_rows = result.get("rows", [])
+    total = len(all_rows)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "meta": result.get("meta", {}),
+        "totals": result.get("totals", {}),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": all_rows[start:end],
+    }
+
+
+@router.get("/stock-valuation-adjusted-godown")
+def stock_valuation_adjusted_godown(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    if page < 1:
+        page = 1
+    if page_size < 1:
+        page_size = 100
+    page_size = min(page_size, 2000)
+
+    result = compute_stock_valuation_adjusted_godown_report(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+    )
+    all_rows = result.get("rows", [])
+    total = len(all_rows)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "meta": result.get("meta", {}),
+        "totals": result.get("totals", {}),
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": all_rows[start:end],
+    }
+
+
+@router.get("/stock-valuation-adjusted/explain")
+def stock_valuation_adjusted_explanation(
+    company_id: int,
+    item_name: str,
+    date_from: str,
+    date_to: str,
+    method: str,
+    section: str = "closing",
+    metric: str = "value",
+    godown: Optional[str] = None,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    adjusted: bool = False,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_explain(
+        db=db,
+        company_id=company_id,
+        item_name=item_name,
+        date_from=date_from,
+        date_to=date_to,
+        method=method,
+        section=section,
+        metric=metric,
+        godown=godown,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        adjusted=adjusted,
+    )
+
+
+@router.get("/stock-valuation-adjusted/unallocated-value-only")
+def stock_valuation_adjusted_unallocated_value_only(
+    company_id: int,
+    item_name: str,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    try:
+        return list_unallocated_value_only_vouchers(
+            db=db,
+            company_id=company_id,
+            item_name=item_name,
+            date_from=date_from,
+            date_to=date_to,
+            godown=godown,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/stock-valuation-adjusted/candidates")
+def stock_valuation_adjusted_candidates(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return collect_stock_value_adjustment_candidates(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+    )
+
+
+@router.post("/stock-valuation-adjusted/auto-tag")
+def stock_valuation_adjusted_auto_tag(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return run_stock_value_adjustment_auto_tag(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+    )
+
+
+@router.post("/stock-valuation-adjusted/rebuild-tag-links")
+def stock_valuation_adjusted_rebuild_tag_links(
+    company_id: int,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user_name: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return rebuild_stock_value_adjustment_tag_links(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        user_name=(user_name.strip() if isinstance(user_name, str) and user_name.strip() else None),
+    )
+
+
+@router.get("/stock-valuation-adjusted/tags")
+def stock_valuation_adjusted_tags(
+    company_id: int,
+    active_only: bool = True,
+    db: Session = Depends(get_db),
+):
+    return {
+        "items": list_stock_value_adjustment_allocations(
+            db=db,
+            company_id=company_id,
+            active_only=active_only,
+        )
+    }
+
+
+@router.post("/stock-valuation-adjusted/tags")
+def stock_valuation_adjusted_create_tag(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    company_id = int(payload.get("company_id") or 0)
+    source_line_id = int(payload.get("source_line_id") or 0)
+    target_line_id = int(payload.get("target_line_id") or 0)
+    source_voucher_id = int(payload.get("source_voucher_id") or 0)
+    target_voucher_id = int(payload.get("target_voucher_id") or 0)
+    if company_id <= 0:
+        raise HTTPException(status_code=400, detail="company_id is required")
+    by_voucher = source_voucher_id > 0 and target_voucher_id > 0
+    if not by_voucher and (source_line_id <= 0 or target_line_id <= 0):
+        raise HTTPException(
+            status_code=400,
+            detail="Either source_line_id+target_line_id or source_voucher_id+target_voucher_id are required",
+        )
+
+    allocation_raw = payload.get("allocation_value")
+    allocation_value: Decimal | None = None
+    if allocation_raw not in (None, ""):
+        try:
+            allocation_value = Decimal(str(allocation_raw))
+        except (InvalidOperation, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid allocation_value") from exc
+
+    try:
+        if by_voucher:
+            result = create_or_update_stock_value_adjustment_allocation_by_voucher(
+                db=db,
+                company_id=company_id,
+                source_voucher_id=source_voucher_id,
+                target_voucher_id=target_voucher_id,
+                date_from=(str(payload.get("date_from") or "").strip() or None),
+                date_to=(str(payload.get("date_to") or "").strip() or None),
+                notes=(str(payload.get("notes") or "").strip() or None),
+                user_name=(str(payload.get("user_name") or "").strip() or None),
+            )
+        else:
+            result = create_or_update_stock_value_adjustment_allocation(
+                db=db,
+                company_id=company_id,
+                source_line_id=source_line_id,
+                target_line_id=target_line_id,
+                allocation_value=allocation_value,
+                date_from=(str(payload.get("date_from") or "").strip() or None),
+                date_to=(str(payload.get("date_to") or "").strip() or None),
+                notes=(str(payload.get("notes") or "").strip() or None),
+                user_name=(str(payload.get("user_name") or "").strip() or None),
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
+
+
+@router.put("/stock-valuation-adjusted/tags/{allocation_id}")
+def stock_valuation_adjusted_update_tag(
+    allocation_id: int,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    company_id = int(payload.get("company_id") or 0)
+    if company_id <= 0:
+        raise HTTPException(status_code=400, detail="company_id is required")
+    allocation_raw = payload.get("allocation_value")
+    if allocation_raw in (None, ""):
+        raise HTTPException(status_code=400, detail="allocation_value is required")
+    try:
+        allocation_value = Decimal(str(allocation_raw))
+    except (InvalidOperation, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid allocation_value") from exc
+    try:
+        return update_stock_value_adjustment_allocation(
+            db=db,
+            company_id=company_id,
+            allocation_id=allocation_id,
+            allocation_value=allocation_value,
+            notes=(str(payload.get("notes") or "").strip() or None),
+            user_name=(str(payload.get("user_name") or "").strip() or None),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/stock-valuation-adjusted/tags/{allocation_id}")
+def stock_valuation_adjusted_delete_tag(
+    allocation_id: int,
+    company_id: int,
+    user_name: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    deleted = delete_stock_value_adjustment_allocation(
+        db=db,
+        company_id=company_id,
+        allocation_id=allocation_id,
+        user_name=user_name,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Tag allocation not found")
+    return {"ok": True}
+
+
+@router.get("/voucher-wise-stock-movement")
+def voucher_wise_stock_movement(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    if page < 1:
+        page = 1
+    if page_size < 1:
+        page_size = 100
+    page_size = min(page_size, 5000)
+
+    result = compute_voucher_wise_stock_movement_report(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+    )
+    all_rows = result.get("rows", [])
+    total = len(all_rows)
+    start = (page - 1) * page_size
+    end = start + page_size
+    return {
+        "meta": result.get("meta", {}),
+        "totals": result.get("totals", {}),
         "total": total,
         "page": page,
         "page_size": page_size,

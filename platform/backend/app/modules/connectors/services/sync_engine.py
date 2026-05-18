@@ -7,6 +7,7 @@ from decimal import Decimal
 import hashlib
 import json
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import OperationalError
 from app.core.database import SessionLocal
 from app.models.sync import SyncOfflineSource, SyncRun
 from app.models.raw_xml import RawXmlStore
@@ -34,6 +35,11 @@ logger = logging.getLogger(__name__)
 _COST_CENTRE_TXN_ENTITY_NAMES = {"bcivpl - tg"}
 _COST_CENTRE_EXTRACTION_VERSION = "v1.0"
 _COST_CENTRE_TOLERANCE = Decimal("1.00")
+_INTERRUPTED_ERROR_TOKENS = (
+    "server restarted while sync was in progress",
+    "stalled or interrupted while worker was inactive",
+    "stalled after partial import while worker was inactive",
+)
 
 
 def _is_cost_centre_txn_enabled(company: Company) -> bool:
@@ -55,6 +61,114 @@ def _to_decimal(value) -> Decimal:
         return Decimal(str(value))
     except Exception:
         return Decimal("0")
+
+
+def _normalize_group_key(value: str | None) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _is_root_primary_group(value: str | None) -> bool:
+    return _normalize_group_key(value) in {"primary", "primary group"}
+
+
+def _resolve_primary_group_from_parent(
+    parent_name: str | None,
+    parent_by_key: dict[str, str],
+    display_by_key: dict[str, str],
+    explicit_primary_by_key: dict[str, str],
+) -> str:
+    current = (parent_name or "").strip()
+    if not current:
+        return ""
+
+    seen: set[str] = set()
+    fallback = current
+    while current:
+        key = _normalize_group_key(current)
+        if not key or key in seen:
+            break
+        seen.add(key)
+        fallback = display_by_key.get(key) or current
+
+        explicit = (explicit_primary_by_key.get(key) or "").strip()
+        if explicit and not _is_root_primary_group(explicit):
+            return explicit
+
+        next_parent = (parent_by_key.get(key) or "").strip()
+        if not next_parent:
+            return fallback
+
+        next_key = _normalize_group_key(next_parent)
+        if not next_key or next_key == key:
+            return fallback
+        if _is_root_primary_group(next_parent):
+            return fallback
+
+        current = display_by_key.get(next_key) or next_parent
+
+    return fallback
+
+
+def _backfill_ledger_primary_groups(db: Session, company_id: int, now: datetime) -> int:
+    groups = db.query(GroupMaster).filter(GroupMaster.company_id == company_id).all()
+    if not groups:
+        return 0
+
+    parent_by_key: dict[str, str] = {}
+    display_by_key: dict[str, str] = {}
+    explicit_primary_by_key: dict[str, str] = {}
+    for grp in groups:
+        name = (grp.name or "").strip()
+        if not name:
+            continue
+        key = _normalize_group_key(name)
+        if not key:
+            continue
+        display_by_key[key] = name
+        if (grp.parent or "").strip():
+            parent_by_key[key] = grp.parent.strip()
+        if (grp.primary_group or "").strip():
+            explicit_primary_by_key[key] = grp.primary_group.strip()
+
+    if not display_by_key:
+        return 0
+
+    updated = 0
+    ledgers = db.query(LedgerMaster).filter(LedgerMaster.company_id == company_id).all()
+    for ledger in ledgers:
+        if (ledger.primary_group or "").strip():
+            continue
+        resolved = _resolve_primary_group_from_parent(
+            ledger.parent,
+            parent_by_key,
+            display_by_key,
+            explicit_primary_by_key,
+        )
+        if not resolved:
+            continue
+        ledger.primary_group = resolved[:255]
+        ledger.last_synced_at = now
+        updated += 1
+    return updated
+
+
+def _looks_like_interrupted_error(message: str | None) -> bool:
+    txt = (message or "").strip().lower()
+    if not txt:
+        return False
+    return any(token in txt for token in _INTERRUPTED_ERROR_TOKENS)
+
+
+def _summarize_sync_exception(exc: Exception) -> str:
+    """Return a short user-facing error summary for sync failures."""
+    text = str(exc or "").strip()
+    lowered = text.lower()
+    if isinstance(exc, OperationalError) and "deadlock detected" in lowered:
+        return (
+            "Database lock conflict detected during sync (deadlock). "
+            "Please retry; if partial data exists, use Resume from checkpoint."
+        )
+    return text[:1000] if text else "Sync failed"
 
 
 def _build_cost_centre_source_hash(
@@ -130,6 +244,10 @@ def execute_sync(sync_run_id: int):
         if run.status == "cancelled":
             return
 
+        resume_inplace = (run.triggered_by or "").strip().lower().startswith("resume-inplace:")
+        base_processed = int(run.records_processed or 0) if resume_inplace else 0
+        base_failed = int(run.records_failed or 0) if resume_inplace else 0
+
         run.status = "running"
         run.started_at = datetime.now(timezone.utc)
         run.last_activity_at = datetime.now(timezone.utc)
@@ -139,6 +257,9 @@ def execute_sync(sync_run_id: int):
             run.load_mode = "full"
         run.stage = "init"
         run.stage_status = "running"
+        if not resume_inplace:
+            run.records_processed = 0
+            run.records_failed = 0
         db.commit()
 
         company = db.query(Company).filter(Company.id == run.company_id).first()
@@ -171,8 +292,8 @@ def execute_sync(sync_run_id: int):
         )
 
         connector = TallyConnector(tally_host, tally_port, timeout=300)
-        total_processed = 0
-        total_failed = 0
+        total_processed = base_processed
+        total_failed = base_failed
         errors = []
 
         module = run.module or "all"
@@ -215,13 +336,23 @@ def execute_sync(sync_run_id: int):
     except Exception as e:
         logger.error(f"Sync run {sync_run_id} failed: {traceback.format_exc()}")
         try:
+            try:
+                db.rollback()
+            except Exception:
+                pass
             run = db.query(SyncRun).filter(SyncRun.id == sync_run_id).first()
             if run:
                 run.status = "failed"
-                run.error_summary = str(e)[:1000]
+                run.stage_status = "failed"
+                run.error_summary = _summarize_sync_exception(e)
                 run.finished_at = datetime.now(timezone.utc)
+                run.last_activity_at = datetime.now(timezone.utc)
                 db.commit()
         except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
             pass
     finally:
         db.close()
@@ -276,9 +407,36 @@ def _normalize_date_range(from_date: str, to_date: str) -> tuple[date, date]:
     return d_from, d_to
 
 
+def _max_voucher_date_iso(vouchers: list[dict]) -> str | None:
+    latest: date | None = None
+    for voucher in vouchers or []:
+        if not isinstance(voucher, dict):
+            continue
+        header = voucher.get("header") or {}
+        if not isinstance(header, dict):
+            continue
+        candidate = _parse_tally_date(header.get("voucher_date", "")) or _parse_tally_date(header.get("effective_date", ""))
+        if candidate is None:
+            continue
+        if latest is None or candidate > latest:
+            latest = candidate
+    return latest.isoformat() if latest else None
+
+
 def _sync_masters(db, connector, company, tally_company_name, run, total_processed, total_failed, errors):
     """Sync all master data types."""
     now = datetime.now(timezone.utc)
+    initial_failed = total_failed
+    master_counts = {
+        "ledgers": 0,
+        "stock_items": 0,
+        "groups": 0,
+        "voucher_types": 0,
+        "godowns": 0,
+        "cost_centres": 0,
+        "units": 0,
+    }
+    _set_stage(db, run, "masters", "running", note="Masters - sync started")
 
     # Ledgers
     _update_progress(db, run, "Masters · Fetching Ledgers…")
@@ -286,6 +444,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_ledgers(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "ledgers", "", raw_xml)
         items = xml_parser.parse_ledgers(raw_xml)
+        master_counts["ledgers"] = len(items)
         for item in items:
             existing = db.query(LedgerMaster).filter(
                 LedgerMaster.company_id == company.id,
@@ -319,6 +478,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_stock_items(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "stock_items", "", raw_xml)
         items = xml_parser.parse_stock_items(raw_xml)
+        master_counts["stock_items"] = len(items)
         for item in items:
             parent = (item.get("parent") or "").strip()
             sg = stock_group_map.get(parent) if parent else None
@@ -358,6 +518,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_groups(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "groups", "", raw_xml)
         items = xml_parser.parse_groups(raw_xml)
+        master_counts["groups"] = len(items)
         for item in items:
             existing = db.query(GroupMaster).filter(
                 GroupMaster.company_id == company.id,
@@ -372,6 +533,11 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
                 db.add(GroupMaster(company_id=company.id, last_synced_at=now, **item))
         db.commit()
         total_processed += len(items)
+
+        # Backfill ledgers where Tally does not emit PRIMARYGROUP in ledger export.
+        refreshed = _backfill_ledger_primary_groups(db, company.id, now)
+        if refreshed:
+            db.commit()
     except Exception as e:
         errors.append(f"Groups: {str(e)[:200]}")
         total_failed += 1
@@ -383,6 +549,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_voucher_types(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "voucher_types", "", raw_xml)
         items = xml_parser.parse_voucher_types(raw_xml)
+        master_counts["voucher_types"] = len(items)
         for item in items:
             existing = db.query(VoucherTypeMaster).filter(
                 VoucherTypeMaster.company_id == company.id,
@@ -408,6 +575,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_godowns(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "godowns", "", raw_xml)
         items = xml_parser.parse_godowns(raw_xml)
+        master_counts["godowns"] = len(items)
         for item in items:
             existing = db.query(GodownMaster).filter(
                 GodownMaster.company_id == company.id,
@@ -434,6 +602,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         _save_raw_xml(db, company.id, run.id, "cost_centres", "", raw_xml)
         items = xml_parser.parse_cost_centres(raw_xml)
         category_names = set()
+        master_counts["cost_centres"] = len(items)
         for item in items:
             existing = db.query(CostCentreMaster).filter(
                 CostCentreMaster.company_id == company.id,
@@ -467,6 +636,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
                 ))
 
         db.commit()
+        master_counts["cost_centres"] = len(items) + len(category_names)
         total_processed += len(items) + len(category_names)
     except Exception as e:
         errors.append(f"CostCentres: {str(e)[:200]}")
@@ -479,6 +649,7 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         raw_xml = connector.fetch_units(tally_company_name)
         _save_raw_xml(db, company.id, run.id, "units", "", raw_xml)
         items = xml_parser.parse_units(raw_xml)
+        master_counts["units"] = len(items)
         for item in items:
             existing = db.query(UnitMaster).filter(
                 UnitMaster.company_id == company.id,
@@ -497,6 +668,20 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
         errors.append(f"Units: {str(e)[:200]}")
         total_failed += 1
         db.rollback()
+
+    masters_total = sum(master_counts.values())
+    if masters_total == 0:
+        msg = (
+            "Masters sync returned 0 records from Tally for selected company/book. "
+            "Verify Tally company context and mapping (company name, host, port, and selected book)."
+        )
+        errors.append(msg)
+        total_failed += 1
+        _set_stage(db, run, "masters", "failed", note="Masters - 0 records returned", fallback_reason=msg)
+    elif total_failed > initial_failed:
+        _set_stage(db, run, "masters", "failed", note="Masters - completed with errors")
+    else:
+        _set_stage(db, run, "masters", "success", note=f"Masters - completed ({masters_total:,} records)")
 
     return total_processed, total_failed, errors
 
@@ -763,6 +948,7 @@ def _upsert_vouchers_from_parsed(
     run,
     raw_id,
     enable_cost_centre_txn: bool = False,
+    include_stock: bool = True,
 ):
     """Insert/update parsed vouchers into the DB. Returns (processed, failed, errors)."""
     processed = 0
@@ -891,8 +1077,9 @@ def _upsert_vouchers_from_parsed(
                             source_hash=source_hash,
                             extra=alloc.get("extra"),
                         ))
-            for il in v_data.get("inventory_lines", []):
-                db.add(VoucherInventoryLine(voucher_id=voucher_id, **il))
+            if include_stock:
+                for il in v_data.get("inventory_lines", []):
+                    db.add(VoucherInventoryLine(voucher_id=voucher_id, **il))
             for tl in v_data.get("tax_lines", []):
                 db.add(VoucherTaxLine(voucher_id=voucher_id, **tl))
 
@@ -909,6 +1096,7 @@ def _upsert_vouchers_from_parsed(
 
 def _sync_vouchers(db, connector, company, tally_company_name, run, total_processed, total_failed, errors):
     """Hybrid voucher sync with stage machine, checkpointing, and offline fallback."""
+    starting_processed = int(total_processed or 0)
     from_date = run.date_from or company.sync_from_date or _current_fy_start()
     to_date = run.date_to or datetime.now().strftime("%Y-%m-%d")
     d_from, d_to = _normalize_date_range(from_date, to_date)
@@ -921,6 +1109,7 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
     run.load_mode = load_mode
 
     cost_centre_txn_enabled = _is_cost_centre_txn_enabled(company)
+    stock_enabled = bool(getattr(company, "enable_stock", True))
     month_windows = list(_month_chunks(d_from.isoformat(), d_to.isoformat()))
     run.total_records = len(month_windows)
     run.windows_done = 0
@@ -930,6 +1119,21 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
         nonlocal total_processed, total_failed, errors
         batch_size = 250
         for i in range(0, len(vouchers), batch_size):
+            current = (
+                db.query(SyncRun.status, SyncRun.error_summary)
+                .filter(SyncRun.id == run.id)
+                .first()
+            )
+            if current:
+                current_status, current_error = current
+                if current_status == "cancelled":
+                    return
+                if current_status in ("failed", "partial") and _looks_like_interrupted_error(current_error):
+                    run.status = "running"
+                    run.stage_status = "running"
+                    run.finished_at = None
+                    run.error_summary = None
+
             batch = vouchers[i:i + batch_size]
             p, f, errs = _upsert_vouchers_from_parsed(
                 db,
@@ -938,13 +1142,18 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
                 run,
                 raw_id,
                 enable_cost_centre_txn=(cost_centre_txn_enabled and load_mode == "full"),
+                include_stock=stock_enabled,
             )
             total_processed += p
             total_failed += f
             errors.extend(errs)
             run.records_processed = total_processed
             run.records_failed = total_failed
-            _set_checkpoint(db, run, {**cp_prefix, "processed": total_processed, "failed": total_failed, "batch_index": i})
+            cp = {**cp_prefix, "processed": total_processed, "failed": total_failed, "batch_index": i}
+            last_date = _max_voucher_date_iso(batch)
+            if last_date:
+                cp["last_voucher_date"] = last_date
+            _set_checkpoint(db, run, cp)
             _update_progress(db, run, f"{stage_label} ({total_processed:,} txns)")
 
     def _run_live_stage(stage_name: str) -> bool:
@@ -962,8 +1171,9 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
                     tally_company_name,
                     m_start,
                     m_end,
-                    force_compact=False,
+                    force_compact=(not stock_enabled),
                     force_legacy=False,
+                    include_stock=stock_enabled,
                 )
                 parsed_vouchers = xml_parser.parse_vouchers_mode(raw_xml, mode=parse_mode)
                 window_start = _parse_tally_date(m_start) or d_from
@@ -1032,7 +1242,13 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
                 total_failed += 1
                 _set_stage(db, run, "offline_import", "failed", fallback_reason=msg)
                 return False
-            xml_text = connector.fetch_all_vouchers(tally_company_name, compact=False, timeout=1200)
+            # Non-stock entities do not need inventory-heavy payloads.
+            xml_text = connector.fetch_all_vouchers(
+                tally_company_name,
+                compact=(not stock_enabled),
+                timeout=1200,
+                include_stock=stock_enabled,
+            )
             req_type = "offline_auto_dump_full"
 
         parse_mode = "full"
@@ -1077,7 +1293,12 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
                 if source:
                     xml_text = source.xml_content or ""
             if not xml_text:
-                xml_text = connector.fetch_all_vouchers(tally_company_name, compact=False, timeout=1200)
+                xml_text = connector.fetch_all_vouchers(
+                    tally_company_name,
+                    compact=False,
+                    timeout=1200,
+                    include_stock=stock_enabled,
+                )
 
             raw = RawXmlStore(
                 sync_run_id=run.id,
@@ -1112,34 +1333,53 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
 
     live_success = False
     if strategy != "offline_only":
+        if strategy == "live_only" and not stock_enabled:
+            _set_stage(
+                db,
+                run,
+                "live_primary",
+                "queued",
+                note="Vouchers - compact monthly live import (stock disabled)",
+            )
         live_success = _run_live_stage("live_primary")
         if not live_success and strategy == "hybrid":
             _set_stage(db, run, "live_retry", "running", note="Vouchers - live_retry started")
             live_success = _run_live_stage("live_retry")
 
     if strategy == "live_only":
-        if not live_success:
+        live_only_fallback_ran = False
+        if (not stock_enabled) and (total_processed - starting_processed) == 0:
+            run.fallback_reason = "monthly live path returned zero vouchers; switching to full-dump live path"
+            db.commit()
+            live_only_fallback_ran = _run_offline_stage()
+        if not live_success and not live_only_fallback_ran:
             errors.append("Live-only strategy failed before completion")
         _run_enrich_stage()
+        if stock_enabled:
+            try:
+                _update_progress(db, run, "Vouchers - Rebuilding daily stock cache...")
+                cache_rows = rebuild_daily_stock_movements_for_range(db, company.id, d_from, d_to)
+                _update_progress(db, run, f"Vouchers - Daily stock cache ready ({cache_rows:,} rows)")
+            except Exception as e:
+                errors.append(f"StockCache: {str(e)[:200]}")
+        else:
+            _update_progress(db, run, "Vouchers - Stock cache skipped (stock disabled)")
+        return total_processed, total_failed, errors
+
+    if not live_success or (total_processed - starting_processed) == 0:
+        run.fallback_reason = "live stages produced no progress"
+        db.commit()
+        _run_offline_stage()
+
+    _run_enrich_stage()
+    if stock_enabled:
         try:
             _update_progress(db, run, "Vouchers - Rebuilding daily stock cache...")
             cache_rows = rebuild_daily_stock_movements_for_range(db, company.id, d_from, d_to)
             _update_progress(db, run, f"Vouchers - Daily stock cache ready ({cache_rows:,} rows)")
         except Exception as e:
             errors.append(f"StockCache: {str(e)[:200]}")
-        return total_processed, total_failed, errors
-
-    if not live_success or total_processed == 0:
-        run.fallback_reason = "live stages produced no progress"
-        db.commit()
-        _run_offline_stage()
-
-    _run_enrich_stage()
-    try:
-        _update_progress(db, run, "Vouchers - Rebuilding daily stock cache...")
-        cache_rows = rebuild_daily_stock_movements_for_range(db, company.id, d_from, d_to)
-        _update_progress(db, run, f"Vouchers - Daily stock cache ready ({cache_rows:,} rows)")
-    except Exception as e:
-        errors.append(f"StockCache: {str(e)[:200]}")
+    else:
+        _update_progress(db, run, "Vouchers - Stock cache skipped (stock disabled)")
     return total_processed, total_failed, errors
 

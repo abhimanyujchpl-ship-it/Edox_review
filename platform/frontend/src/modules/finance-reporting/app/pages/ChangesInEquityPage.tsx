@@ -5,6 +5,7 @@ import StatementTable from '../components/StatementTable';
 import MonthlyGrid from '../components/MonthlyGrid';
 import { useLineItems, usePeriods, type FinancialStandard } from '../hooks/useFinancials';
 import { useCompany } from '../contexts/CompanyContext';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 
 interface ChangesInEquityPageProps {
   standard?: FinancialStandard;
@@ -30,7 +31,8 @@ export default function ChangesInEquityPage({
   showViewModeToggle = true,
 }: ChangesInEquityPageProps) {
   const { companies, selectedCompanyId } = useCompany();
-  const { periods } = usePeriods();
+  const { financialBasis } = useFinancialBasisContext();
+  const { periods } = usePeriods(financialBasis);
   const [localPeriodId, setLocalPeriodId] = useState<number | null>(null);
   const [localViewMode, setLocalViewMode] = useState<'annual' | 'monthly'>('annual');
   const isExternallyControlled = externalPeriodId !== undefined;
@@ -85,7 +87,13 @@ export default function ChangesInEquityPage({
       </div>
 
       {showPeriodSelector && (
-        <PeriodSelector periodId={periodId} onSelect={setPeriodId} onComputed={refetch} standard={standard} />
+        <PeriodSelector
+          periodId={periodId}
+          onSelect={setPeriodId}
+          onComputed={refetch}
+          standard={standard}
+          financialBasis={financialBasis}
+        />
       )}
 
       {periodId && viewMode === 'annual' && (

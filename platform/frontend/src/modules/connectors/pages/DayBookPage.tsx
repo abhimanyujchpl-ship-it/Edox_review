@@ -6,6 +6,7 @@ import api from "../../../lib/api";
 import ExportButtons from "../../../components/ExportButtons";
 import { exportCsv, exportExcel, type ExportColumn } from "../../../lib/export";
 import { formatCurrency, formatDate, formatNumber } from "../../../lib/utils";
+import { useSelectedBookId, useSelectedCompanyId } from "../lib/selection";
 
 type Voucher = {
   id: number;
@@ -114,15 +115,6 @@ const VOUCHER_TYPES = [
   { value: "proforma", label: "Proforma" }
 ];
 
-const SELECTED_COMPANY_KEY = "selected_company_id";
-
-function getStoredCompanyId(): number | null {
-  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
 function voucherTypeLabel(value: string): string {
   const hit = VOUCHER_TYPES.find((row) => row.value === value);
   if (hit) return hit.label;
@@ -132,6 +124,8 @@ function voucherTypeLabel(value: string): string {
 }
 
 export default function DayBookPage() {
+  const selectedCompanyId = useSelectedCompanyId();
+  const selectedBookId = useSelectedBookId();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<VoucherResponse>({ items: [], total: 0 });
@@ -167,8 +161,8 @@ export default function DayBookPage() {
       page,
       page_size: pageSize
     };
-    const selectedCompanyId = getStoredCompanyId();
     if (selectedCompanyId) params.company_id = selectedCompanyId;
+    if (selectedBookId) params.entity_book_id = selectedBookId;
     if (type) params.voucher_type = type;
     if (search) params.search = search;
     if (dateFrom) params.date_from = dateFrom;
@@ -177,13 +171,18 @@ export default function DayBookPage() {
   }
 
   useEffect(() => {
+    if (!selectedCompanyId) {
+      setData({ items: [], total: 0 });
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     api
       .get<VoucherResponse>("/reports/vouchers", { params: buildFilters() })
       .then((response) => setData(response.data))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, type, search, dateFrom, dateTo]);
+  }, [page, type, search, dateFrom, dateTo, selectedCompanyId, selectedBookId]);
 
   useEffect(() => {
     if (!selectedVoucherId) {
@@ -194,7 +193,12 @@ export default function DayBookPage() {
     setDetailLoading(true);
     setDetailError(null);
     api
-      .get<VoucherDetail>(`/reports/vouchers/${selectedVoucherId}`)
+      .get<VoucherDetail>(`/reports/vouchers/${selectedVoucherId}`, {
+        params: {
+          company_id: selectedCompanyId || undefined,
+          entity_book_id: selectedBookId || undefined,
+        },
+      })
       .then((response) => setDetail(response.data))
       .catch((err: unknown) => {
         const message =
@@ -203,7 +207,7 @@ export default function DayBookPage() {
         setDetailError(message);
       })
       .finally(() => setDetailLoading(false));
-  }, [selectedVoucherId]);
+  }, [selectedVoucherId, selectedCompanyId, selectedBookId]);
 
   useEffect(() => {
     if (openVoucherParam > 0) {
@@ -257,7 +261,12 @@ export default function DayBookPage() {
     <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-slate-900">{title}</h1>
-        <span className="text-xs text-slate-500">{data.total} records</span>
+        <div className="text-right">
+          <div className="text-xs text-slate-500">{data.total} records</div>
+          <div className="text-[10px] text-slate-400">
+            Scope: Company {selectedCompanyId || "-"} / Book {selectedBookId || "All"}
+          </div>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-3">
@@ -299,7 +308,11 @@ export default function DayBookPage() {
             className="h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-primary-500"
           />
 
-          <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || data.total === 0} />
+          <ExportButtons
+            onExportCsv={onExportCsv}
+            onExportExcel={onExportExcel}
+            disabled={loading || data.total === 0 || !selectedCompanyId}
+          />
         </div>
       </div>
 

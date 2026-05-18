@@ -541,9 +541,9 @@ export default function LedgersPage() {
         onExportFullCsv={onExportMovementFullCsv}
         onExportFullExcel={onExportMovementFullExcel}
         onOpenVoucher={(voucherId) => {
-          const returnTo = "/reports/ledgers";
+          const returnTo = "/module/connectors/masters/ledgers";
           navigate(
-            `/day-book?page=1&from=${encodeURIComponent(movementFilters.date_from)}&to=${encodeURIComponent(
+            `/module/connectors/reports/day-book?page=1&from=${encodeURIComponent(movementFilters.date_from)}&to=${encodeURIComponent(
               movementFilters.date_to
             )}&open_voucher=${voucherId}&return_to=${encodeURIComponent(returnTo)}`
           );

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, Save, Search, Sparkles, Trash2 } from "lucide-react";
 import api from "../../../lib/api";
+import { useToast } from "../../../contexts/ToastContext";
+import ConfirmDialog from "../components/ConfirmDialog";
 
 type Company = {
   id: number;
@@ -42,6 +44,7 @@ function labelizeCategory(value: string | null | undefined): string {
 }
 
 export default function VoucherTypeMappingPage() {
+  const toast = useToast();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
   const [loadingCompanies, setLoadingCompanies] = useState(true);
@@ -51,6 +54,7 @@ export default function VoucherTypeMappingPage() {
   const [search, setSearch] = useState("");
   const [payload, setPayload] = useState<MappingResponse | null>(null);
   const [editedMap, setEditedMap] = useState<Record<string, string>>({});
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   async function loadCompanies() {
     setLoadingCompanies(true);
@@ -156,9 +160,13 @@ export default function VoucherTypeMappingPage() {
   }
 
   function clearAllMappings() {
-    const confirmed = window.confirm("Clear all manual mappings for this company?");
-    if (!confirmed) return;
+    setShowClearConfirm(true);
+  }
+
+  function confirmClearAllMappings() {
+    setShowClearConfirm(false);
     setEditedMap({});
+    toast.info("Manual mapping entries cleared. Save to persist changes.");
   }
 
   async function saveMappings() {
@@ -323,6 +331,15 @@ export default function VoucherTypeMappingPage() {
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        open={showClearConfirm}
+        title="Clear Voucher Mapping"
+        message="Clear all manual mappings for this company?"
+        confirmLabel="Clear All"
+        destructive
+        onCancel={() => setShowClearConfirm(false)}
+        onConfirm={confirmClearAllMappings}
+      />
     </div>
   );
 }

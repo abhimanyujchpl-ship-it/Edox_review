@@ -38,7 +38,12 @@ engine = create_engine(
     pool_use_lifo=True,
 )
 pool_desc = f"QueuePool(pool_size={pool_size}, max_overflow={max_overflow})"
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine,
+    expire_on_commit=False,
+)
 Base = declarative_base()
 
 logging.getLogger(__name__).info(

@@ -5,96 +5,16 @@ const path = require('path');
 const fs = require('fs');
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
+const { createFingerprint, safeUnlink, withDbTransaction } = require('../utils/importUtils');
 const { createUploadRecord, finalizeUpload, recordValidationErrors } = require('../utils/uploadTracking');
+const { loadFinancialYearById, isReturnPeriodInFinancialYear } = require('../utils/financialYearPeriod');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
-// Ensure generated_date column exists (lazy - only runs once)
-let gstr2bColumnsEnsured = false;
-const ensureGstr2bColumns = async () => {
-  if (gstr2bColumnsEnsured) return;
-  gstr2bColumnsEnsured = true;
-  await pool.query(`
-    DO $$ 
-      BEGIN 
-        IF to_regclass('public.gstr2b_data') IS NOT NULL THEN
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'generated_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN generated_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'document_type') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN document_type VARCHAR(20);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'is_rejected') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN is_rejected BOOLEAN DEFAULT false;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'trade_name') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN trade_name VARCHAR(255);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'supplier_filing_period') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN supplier_filing_period VARCHAR(20);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'supplier_filing_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN supplier_filing_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'irn') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN irn VARCHAR(100);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'irn_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN irn_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'source_type') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN source_type VARCHAR(50);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'ims_status') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN ims_status VARCHAR(50);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'note_type') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN note_type VARCHAR(20);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'note_number') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN note_number VARCHAR(100);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'note_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN note_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'original_invoice_number') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN original_invoice_number VARCHAR(100);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'original_invoice_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN original_invoice_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'port_code') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN port_code VARCHAR(20);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'boe_number') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN boe_number VARCHAR(100);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'boe_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN boe_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'isd_doc_number') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN isd_doc_number VARCHAR(100);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'isd_doc_date') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN isd_doc_date DATE;
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'isd_doc_type') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN isd_doc_type VARCHAR(50);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'gstin_id') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN gstin_id INTEGER REFERENCES client_gstins(id);
-          END IF;
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'gstr2b_data' AND column_name = 'fingerprint') THEN
-            ALTER TABLE gstr2b_data ADD COLUMN fingerprint VARCHAR(255);
-          END IF;
-        END IF;
-      END $$;
-    `);
-  };
-
-// Run lazily - don't block startup
-setTimeout(() => ensureGstr2bColumns().catch(e => console.error('ensureGstr2bColumns:', e.message)), 8000);
+// Column guarantees are now handled by centralized schema migrations during server startup.
 
 const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
   if (gstin) {
@@ -111,6 +31,21 @@ const resolveGstinId = async (clientId, gstin, requestedGstinId) => {
   );
   return primary.rows[0]?.id || null;
 };
+
+const buildGstr2bFingerprint = (record) =>
+  createFingerprint([
+    record.document_type,
+    record.supplier_gstin,
+    record.invoice_number,
+    record.invoice_date || '',
+    record.taxable_value || 0,
+    record.igst || 0,
+    record.cgst || 0,
+    record.sgst || 0,
+    record.cess || 0,
+    record.invoice_value || 0,
+    record.note_number || '',
+  ]);
 
 // State code to state name mapping
 const stateCodeToName = {
@@ -234,6 +169,20 @@ const parseGSTR2BJson = (jsonData) => {
   const returnPeriod = data.rtnprd || '';
   const gstin = data.gstin || '';
   const generatedDate = parseDate(data.gendt);
+  const resolveImsStatus = (source) => {
+    if (!source || typeof source !== 'object') return null;
+    const raw =
+      source.imsStatus ??
+      source.ims_status ??
+      source.imsstatus ??
+      source.imsSts ??
+      source.ims_sts ??
+      source.actionStatus ??
+      source.action_status ??
+      source.action;
+    const value = String(raw || '').trim();
+    return value || null;
+  };
 
   // Helper to process B2B invoices
   const processB2BInvoices = (suppliers, documentType, isRejected = false) => {
@@ -270,7 +219,7 @@ const parseGSTR2BJson = (jsonData) => {
           irn: inv.irn || null,
           irn_date: parseDate(inv.irngendate),
           source_type: inv.srctyp || 'GSTR-1',
-          ims_status: inv.imsStatus || null,
+          ims_status: resolveImsStatus(inv),
           raw_data: inv,
         });
       }
@@ -314,6 +263,7 @@ const parseGSTR2BJson = (jsonData) => {
           reason: nt.rsn || '',
           original_invoice_number: nt.inum || '',
           original_invoice_date: parseDate(nt.idt),
+          ims_status: resolveImsStatus(nt),
           raw_data: nt,
         });
       }
@@ -348,6 +298,7 @@ const parseGSTR2BJson = (jsonData) => {
           sgst: parseFloat(doc.sgst || 0),
           cess: parseFloat(doc.cess || 0),
           itc_availability: doc.itcavl || 'Y',
+          ims_status: resolveImsStatus(doc),
           raw_data: doc,
         });
       }
@@ -374,6 +325,7 @@ const parseGSTR2BJson = (jsonData) => {
         sgst: 0,
         cess: parseFloat(imp.cess || 0),
         itc_availability: imp.itcavl || 'Y',
+        ims_status: resolveImsStatus(imp),
         raw_data: imp,
       });
     }
@@ -606,6 +558,14 @@ router.get('/client/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, document_type, is_rejected, start_date, end_date } = req.query;
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const requestedLimit = Number.parseInt(String(req.query.limit || '0'), 10) || 0;
+    const limit = requestedLimit > 0 ? Math.min(1000, requestedLimit) : 0;
+    const offset = limit > 0 ? (page - 1) * limit : 0;
+    const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
 
     let query = `SELECT * FROM gstr2b_data WHERE client_id = $1`;
     const params = [clientId];
@@ -617,18 +577,16 @@ router.get('/client/:clientId', async (req, res) => {
 
     if (start_date) {
       params.push(start_date);
-      query += ` AND to_date(return_period, 'MMYYYY') >= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
     }
 
     if (end_date) {
       params.push(end_date);
-      query += ` AND to_date(return_period, 'MMYYYY') <= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
     }
 
-    if (financialYearId) {
-      params.push(financialYearId);
-      query += ` AND financial_year_id = $${params.length}`;
-    }
+    params.push(financialYearId);
+    query += ` AND financial_year_id = $${params.length}`;
 
     if (document_type) {
       params.push(document_type);
@@ -640,7 +598,12 @@ router.get('/client/:clientId', async (req, res) => {
       query += ` AND is_rejected = $${params.length}`;
     }
 
-    query += ` ORDER BY document_type, invoice_date DESC`;
+    query += ` ORDER BY document_type, ${periodDateExpr} DESC NULLS LAST`;
+    if (limit > 0) {
+      params.push(limit);
+      params.push(offset);
+      query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+    }
 
     // Build summary query with same filters
     let summaryQuery = `SELECT 
@@ -663,33 +626,64 @@ router.get('/client/:clientId', async (req, res) => {
 
     if (start_date) {
       summaryParams.push(start_date);
-      summaryQuery += ` AND to_date(return_period, 'MMYYYY') >= $${summaryParams.length}::date`;
+      summaryQuery += ` AND ${periodDateExpr} >= $${summaryParams.length}::date`;
     }
 
     if (end_date) {
       summaryParams.push(end_date);
-      summaryQuery += ` AND to_date(return_period, 'MMYYYY') <= $${summaryParams.length}::date`;
+      summaryQuery += ` AND ${periodDateExpr} <= $${summaryParams.length}::date`;
     }
 
-    if (financialYearId) {
-      summaryParams.push(financialYearId);
-      summaryQuery += ` AND financial_year_id = $${summaryParams.length}`;
-    }
+    summaryParams.push(financialYearId);
+    summaryQuery += ` AND financial_year_id = $${summaryParams.length}`;
 
     summaryQuery += ` GROUP BY document_type, is_rejected ORDER BY document_type`;
 
-    // Run data and summary queries in parallel
-    const [data, summary] = await Promise.all([
+    let countQuery = `SELECT COUNT(*)::int AS total FROM gstr2b_data WHERE client_id = $1`;
+    const countParams = [clientId];
+    if (returnPeriod) {
+      countParams.push(returnPeriod);
+      countQuery += ` AND return_period = $${countParams.length}`;
+    }
+    if (start_date) {
+      countParams.push(start_date);
+      countQuery += ` AND ${periodDateExpr} >= $${countParams.length}::date`;
+    }
+    if (end_date) {
+      countParams.push(end_date);
+      countQuery += ` AND ${periodDateExpr} <= $${countParams.length}::date`;
+    }
+    countParams.push(financialYearId);
+    countQuery += ` AND financial_year_id = $${countParams.length}`;
+    if (document_type) {
+      countParams.push(document_type);
+      countQuery += ` AND document_type = $${countParams.length}`;
+    }
+    if (is_rejected !== undefined) {
+      countParams.push(is_rejected === 'true');
+      countQuery += ` AND is_rejected = $${countParams.length}`;
+    }
+
+    // Run data/summary/count queries in parallel
+    const [data, summary, countResult] = await Promise.all([
       pool.query(query, params),
-      pool.query(summaryQuery, summaryParams)
+      pool.query(summaryQuery, summaryParams),
+      pool.query(countQuery, countParams),
     ]);
+    const totalRecords = Number(data.rowCount != null && limit === 0 ? data.rowCount : countResult.rows[0]?.total || 0);
 
     res.json({
       success: true,
       data: {
         records: data.rows,
         summary: summary.rows,
-        total: data.rowCount,
+        total: totalRecords,
+        pagination: {
+          page,
+          limit: limit || totalRecords || data.rows.length,
+          totalRecords,
+          totalPages: limit > 0 ? Math.max(1, Math.ceil(totalRecords / limit)) : 1,
+        },
       },
     });
   } catch (error) {
@@ -703,6 +697,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
   let uploadRecord;
   try {
     const { clientId, returnPeriod, financialYearId, gstinId: requestedGstinId } = req.body;
+    const requestedUploadType = String(req.body?.uploadType || '').trim().toLowerCase();
+    const uploadType = requestedUploadType === 'ims' ? 'ims' : 'gstr2b';
     
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No file uploaded.' });
@@ -712,11 +708,20 @@ router.post('/import', upload.single('file'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Client ID is required.' });
     }
 
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+
+    const financialYear = await loadFinancialYearById(pool, financialYearId);
+    if (!financialYear) {
+      return res.status(400).json({ success: false, message: 'Invalid financial year.' });
+    }
+
     uploadRecord = await createUploadRecord({
       clientId,
       financialYearId,
       userId: req.user?.id,
-      uploadType: 'gstr2b',
+      uploadType,
       returnPeriod: returnPeriod || null,
       file: req.file,
     });
@@ -759,6 +764,23 @@ router.post('/import', upload.single('file'), async (req, res) => {
           message: 'Return period not found in JSON and not provided.',
         });
       }
+
+      if (!isReturnPeriodInFinancialYear(detectedReturnPeriod, financialYear)) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: `Return period ${detectedReturnPeriod} is outside financial year ${financialYear.name}.`,
+            returnPeriod: detectedReturnPeriod,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `Return period ${detectedReturnPeriod} is outside financial year ${financialYear.name}.`,
+        });
+      }
     } else {
       // Excel/CSV processing
       if (!returnPeriod) {
@@ -776,47 +798,71 @@ router.post('/import', upload.single('file'), async (req, res) => {
           message: 'Return period is required for Excel imports.',
         });
       }
+
+      if (!isReturnPeriodInFinancialYear(returnPeriod, financialYear)) {
+        if (uploadRecord?.id) {
+          await finalizeUpload(uploadRecord.id, {
+            status: 'error',
+            processed: 0,
+            success: 0,
+            failed: 1,
+            errorMessage: `Return period ${returnPeriod} is outside financial year ${financialYear.name}.`,
+            returnPeriod,
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `Return period ${returnPeriod} is outside financial year ${financialYear.name}.`,
+        });
+      }
       
       const parsed = parseExcelGSTR2B(filePath);
       records = parsed.records;
       generatedDate = parsed.generatedDate || null;
     }
 
-    // Insert records
-    for (const record of records) {
-      try {
-        await pool.query(
-          `INSERT INTO gstr2b_data (
-            client_id, financial_year_id, return_period, generated_date, document_type, is_rejected,
-            supplier_gstin, supplier_name, trade_name, supplier_filing_period, supplier_filing_date,
-            invoice_number, invoice_date, invoice_value, place_of_supply, reverse_charge,
-            taxable_value, igst, cgst, sgst, cess, itc_availability, reason,
-            irn, irn_date, source_type, ims_status, note_type, note_number, note_date,
-            original_invoice_number, original_invoice_date, port_code, boe_number, boe_date,
-            isd_doc_number, isd_doc_date, isd_doc_type, raw_data, gstin_id
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40)`,
-          [
-            clientId, financialYearId, detectedReturnPeriod, generatedDate, record.document_type, record.is_rejected || false,
-            record.supplier_gstin || null, record.supplier_name || null, record.trade_name || null, 
-            record.supplier_filing_period || null, record.supplier_filing_date || null,
-            record.invoice_number || null, record.invoice_date || null, record.invoice_value || 0, 
-            record.place_of_supply || null, record.reverse_charge || 'N',
-            record.taxable_value || 0, record.igst || 0, record.cgst || 0, record.sgst || 0, record.cess || 0, 
-            record.itc_availability || 'Y', record.reason || null,
-            record.irn || null, record.irn_date || null, record.source_type || null, record.ims_status || null, 
-            record.note_type || null, record.note_number || null, record.note_date || null,
-            record.original_invoice_number || null, record.original_invoice_date || null, 
-            record.port_code || null, record.boe_number || null, record.boe_date || null,
-            record.isd_doc_number || null, record.isd_doc_date || null, record.isd_doc_type || null, 
-            JSON.stringify(record.raw_data || record),
-            resolvedGstinId,
-          ]
-        );
-        importedCount++;
-      } catch (err) {
-        errors.push({ invoice: record.invoice_number, error: err.message });
+    // Insert records transactionally with dedupe fingerprint guard.
+    await withDbTransaction(pool, async (db) => {
+      for (const record of records) {
+        try {
+          const fingerprint = buildGstr2bFingerprint(record);
+          const insertResult = await db.query(
+            `INSERT INTO gstr2b_data (
+              client_id, financial_year_id, return_period, generated_date, document_type, is_rejected,
+              supplier_gstin, supplier_name, trade_name, supplier_filing_period, supplier_filing_date,
+              invoice_number, invoice_date, invoice_value, place_of_supply, reverse_charge,
+              taxable_value, igst, cgst, sgst, cess, itc_availability, reason,
+              irn, irn_date, source_type, ims_status, note_type, note_number, note_date,
+              original_invoice_number, original_invoice_date, port_code, boe_number, boe_date,
+              isd_doc_number, isd_doc_date, isd_doc_type, raw_data, gstin_id, fingerprint
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41)
+            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+            WHERE fingerprint IS NOT NULL
+            DO NOTHING`,
+            [
+              clientId, financialYearId, detectedReturnPeriod, generatedDate, record.document_type, record.is_rejected || false,
+              record.supplier_gstin || null, record.supplier_name || null, record.trade_name || null,
+              record.supplier_filing_period || null, record.supplier_filing_date || null,
+              record.invoice_number || null, record.invoice_date || null, record.invoice_value || 0,
+              record.place_of_supply || null, record.reverse_charge || 'N',
+              record.taxable_value || 0, record.igst || 0, record.cgst || 0, record.sgst || 0, record.cess || 0,
+              record.itc_availability || 'Y', record.reason || null,
+              record.irn || null, record.irn_date || null, record.source_type || null, record.ims_status || null,
+              record.note_type || null, record.note_number || null, record.note_date || null,
+              record.original_invoice_number || null, record.original_invoice_date || null,
+              record.port_code || null, record.boe_number || null, record.boe_date || null,
+              record.isd_doc_number || null, record.isd_doc_date || null, record.isd_doc_type || null,
+              JSON.stringify(record.raw_data || record),
+              resolvedGstinId,
+              fingerprint,
+            ]
+          );
+          importedCount += insertResult.rowCount || 0;
+        } catch (err) {
+          errors.push({ invoice: record.invoice_number, error: err.message });
+        }
       }
-    }
+    });
 
     if (uploadRecord?.id) {
       await recordValidationErrors(uploadRecord.id, errors);
@@ -856,6 +902,8 @@ router.post('/import', upload.single('file'), async (req, res) => {
     }
     console.error('Import GSTR-2B error:', error);
     res.status(500).json({ success: false, message: 'Server error during import: ' + error.message });
+  } finally {
+    safeUnlink(req.file?.path);
   }
 });
 
@@ -898,6 +946,7 @@ router.get('/client/:clientId/document-summary', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+    const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
 
     let query = `
       SELECT 
@@ -921,12 +970,12 @@ router.get('/client/:clientId/document-summary', async (req, res) => {
 
     if (start_date) {
       params.push(start_date);
-      query += ` AND to_date(return_period, 'MMYYYY') >= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
     }
 
     if (end_date) {
       params.push(end_date);
-      query += ` AND to_date(return_period, 'MMYYYY') <= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
     }
 
     if (financialYearId) {
@@ -953,6 +1002,7 @@ router.get('/client/:clientId/supplier-summary', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { returnPeriod, financialYearId, start_date, end_date } = req.query;
+    const periodDateExpr = `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`;
 
     let query = `
       SELECT 
@@ -975,12 +1025,12 @@ router.get('/client/:clientId/supplier-summary', async (req, res) => {
 
     if (start_date) {
       params.push(start_date);
-      query += ` AND to_date(return_period, 'MMYYYY') >= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} >= $${params.length}::date`;
     }
 
     if (end_date) {
       params.push(end_date);
-      query += ` AND to_date(return_period, 'MMYYYY') <= $${params.length}::date`;
+      query += ` AND ${periodDateExpr} <= $${params.length}::date`;
     }
 
     if (financialYearId) {

@@ -2,12 +2,23 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../config/database');
 const authMiddleware = require('../middleware/auth');
+const { enforceClientAccess } = require('../middleware/clientAccess');
 
 // Apply auth middleware to all routes
 router.use(authMiddleware);
+router.use(enforceClientAccess());
 
-const appendPeriodFilters = (query, params, returnPeriod, startDate, endDate, prefix = '') => {
+const appendPeriodFilters = (
+  query,
+  params,
+  returnPeriod,
+  startDate,
+  endDate,
+  prefix = '',
+  dateExprOverride = ''
+) => {
   const col = prefix ? `${prefix}.return_period` : 'return_period';
+  const dateExpr = dateExprOverride || `to_date(${col}, 'MMYYYY')`;
   let nextQuery = query;
   if (returnPeriod) {
     params.push(returnPeriod);
@@ -15,11 +26,11 @@ const appendPeriodFilters = (query, params, returnPeriod, startDate, endDate, pr
   }
   if (startDate) {
     params.push(startDate);
-    nextQuery += ` AND to_date(${col}, 'MMYYYY') >= date_trunc('month', $${params.length}::date)`;
+    nextQuery += ` AND ${dateExpr} >= $${params.length}::date`;
   }
   if (endDate) {
     params.push(endDate);
-    nextQuery += ` AND to_date(${col}, 'MMYYYY') <= date_trunc('month', $${params.length}::date)`;
+    nextQuery += ` AND ${dateExpr} <= $${params.length}::date`;
   }
   return nextQuery;
 };
@@ -51,7 +62,15 @@ router.get('/sales/:clientId', async (req, res) => {
        FROM gstr1_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr1Params = [clientId, financialYearId];
-    gstr1Query = appendPeriodFilters(gstr1Query, gstr1Params, returnPeriod, start_date, end_date);
+    gstr1Query = appendPeriodFilters(
+      gstr1Query,
+      gstr1Params,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     gstr1Query += ` ORDER BY invoice_number`;
 
     let booksQuery = `SELECT id, invoice_number, invoice_date, book_date, customer_gstin, place_of_supply,
@@ -60,7 +79,15 @@ router.get('/sales/:clientId', async (req, res) => {
        FROM books_sales
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     booksQuery += ` ORDER BY invoice_number`;
 
     let tagsQuery = `
@@ -71,8 +98,24 @@ router.get('/sales/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'g');
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'b');
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
 
     // Run all 3 queries in parallel for better performance
     const [gstr1Result, booksResult, tagsResult] = await Promise.all([
@@ -277,7 +320,15 @@ router.get('/einvoice/:clientId', async (req, res) => {
        FROM e_invoice_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const einvoiceParams = [clientId, financialYearId];
-    einvoiceQuery = appendPeriodFilters(einvoiceQuery, einvoiceParams, returnPeriod, start_date, end_date);
+    einvoiceQuery = appendPeriodFilters(
+      einvoiceQuery,
+      einvoiceParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     einvoiceQuery += ` ORDER BY invoice_number`;
     const einvoiceResult = await pool.query(einvoiceQuery, einvoiceParams);
 
@@ -288,7 +339,15 @@ router.get('/einvoice/:clientId', async (req, res) => {
        FROM books_sales
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     booksQuery += ` ORDER BY invoice_number`;
     const booksResult = await pool.query(booksQuery, booksParams);
 
@@ -319,8 +378,24 @@ router.get('/einvoice/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'e');
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'b');
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'e',
+      `COALESCE(e.invoice_date, to_date(e.return_period, 'MMYYYY'))`
+    );
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
     const tagsResult = await pool.query(tagsQuery, tagsParams);
 
     const taggedEinvoiceIds = new Set();
@@ -467,7 +542,15 @@ router.get('/purchases/:clientId', async (req, res) => {
        FROM gstr2b_data
        WHERE client_id = $1 AND financial_year_id = $2`;
     const gstr2bParams = [clientId, financialYearId];
-    gstr2bQuery = appendPeriodFilters(gstr2bQuery, gstr2bParams, returnPeriod, start_date, end_date);
+    gstr2bQuery = appendPeriodFilters(
+      gstr2bQuery,
+      gstr2bParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     gstr2bQuery += ` ORDER BY supplier_gstin, invoice_number`;
 
     let booksQuery = `SELECT id, supplier_gstin, supplier_name, invoice_number, invoice_date, book_voucher_date,
@@ -476,7 +559,15 @@ router.get('/purchases/:clientId', async (req, res) => {
        FROM books_purchases
        WHERE client_id = $1 AND financial_year_id = $2`;
     const booksParams = [clientId, financialYearId];
-    booksQuery = appendPeriodFilters(booksQuery, booksParams, returnPeriod, start_date, end_date);
+    booksQuery = appendPeriodFilters(
+      booksQuery,
+      booksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_voucher_date, invoice_date, to_date(return_period, 'MMYYYY'))`
+    );
     booksQuery += ` ORDER BY supplier_gstin, invoice_number`;
 
     let tagsQuery = `
@@ -487,8 +578,24 @@ router.get('/purchases/:clientId', async (req, res) => {
       WHERE t.client_id = $1 AND t.financial_year_id = $2 AND t.is_confirmed = true
     `;
     const tagsParams = [clientId, financialYearId];
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'g');
-    tagsQuery = appendPeriodFilters(tagsQuery, tagsParams, returnPeriod, start_date, end_date, 'b');
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'g',
+      `COALESCE(g.invoice_date, to_date(g.return_period, 'MMYYYY'))`
+    );
+    tagsQuery = appendPeriodFilters(
+      tagsQuery,
+      tagsParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      'b',
+      `COALESCE(b.book_voucher_date, b.invoice_date, to_date(b.return_period, 'MMYYYY'))`
+    );
 
     // Run all 3 queries in parallel for better performance
     const [gstr2bResult, booksResult, tagsResult] = await Promise.all([

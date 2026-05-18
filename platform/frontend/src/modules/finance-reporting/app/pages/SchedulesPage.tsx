@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useCompany } from '../contexts/CompanyContext';
 import api from '../lib/api';
+import { useFinancialBasisContext } from '../lib/financialBasis';
 import {
   Download, RefreshCw, Table, Landmark, TrendingDown, Wallet,
   PiggyBank, ShieldCheck, Clock, Receipt, Building2, Users,
@@ -37,6 +38,7 @@ function getMeta(key: string) { return TAB_META[key] || { ...FALLBACK_META, labe
 
 export default function SchedulesPage() {
   const { selectedCompanyId } = useCompany();
+  const { financialBasis } = useFinancialBasisContext();
   const [schedules, setSchedules] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [displayFormat, setDisplayFormat] = useState<DisplayFormat>('lakhs');
@@ -50,11 +52,13 @@ export default function SchedulesPage() {
     if (!selectedCompanyId) return;
     setLoading(true);
     try {
-      const { data } = await api.get('/schedules/generate', { params: { company_id: selectedCompanyId } });
+      const { data } = await api.get('/schedules/generate', {
+        params: { company_id: selectedCompanyId, financial_basis: financialBasis },
+      });
       if (data.error) { setSchedules(null); } else { setSchedules(data); }
     } catch (e) { console.error(e); }
     setLoading(false);
-  }, [selectedCompanyId]);
+  }, [selectedCompanyId, financialBasis]);
 
   useEffect(() => { fetchSchedules(); }, [fetchSchedules]);
 
@@ -69,7 +73,7 @@ export default function SchedulesPage() {
   }, [tabKeys, activeTab]);
 
   const exportExcel = (scheduleType?: string) => {
-    let url = `/api/export/schedules/excel?company_id=${selectedCompanyId}&display_format=${displayFormat}&decimals=${decimals}`;
+    let url = `/api/export/schedules/excel?company_id=${selectedCompanyId}&financial_basis=${financialBasis}&display_format=${displayFormat}&decimals=${decimals}`;
     if (scheduleType) url += `&schedule_type=${scheduleType}`;
     window.open(url, '_blank');
   };

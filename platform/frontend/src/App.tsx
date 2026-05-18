@@ -44,11 +44,19 @@ import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPag
 import {
   GstBooksPurchasesPage,
   GstBooksSalesPage,
+  GstClientsPage,
+  GstDashboardPage,
   GstEinvoicePage,
   GstGstr1Page,
   GstGstr2bPage,
+  GstGstr3bPage,
+  GstImsPage,
   GstLedgersPage,
   GstReconciliationPage,
+  GstReconciliationEinvoicePage,
+  GstReconciliationGstr3bPage,
+  GstReconciliationPurchasesPage,
+  GstReconciliationSalesPage,
   GstReportsPage,
   GstSettingsPage,
   GstTab26asPage,
@@ -67,6 +75,7 @@ import BooksReviewPage from "./modules/finance-reporting/app/pages/BooksReviewPa
 import BooksReviewSectionPage from "./modules/finance-reporting/app/pages/BooksReviewSectionPage";
 import CashFlowPage from "./modules/finance-reporting/app/pages/CashFlowPage";
 import ChangesInEquityPage from "./modules/finance-reporting/app/pages/ChangesInEquityPage";
+import FinanceCostCentresPage from "./modules/finance-reporting/app/pages/CostCentresPage";
 import DisclosureChecklistPage from "./modules/finance-reporting/app/pages/DisclosureChecklistPage";
 import DocumentsPage from "./modules/finance-reporting/app/pages/DocumentsPage";
 import FinancialsLandingPage from "./modules/finance-reporting/app/pages/FinancialsLandingPage";
@@ -74,11 +83,20 @@ import GlobalSearchPage from "./modules/finance-reporting/app/pages/GlobalSearch
 import MappingEnginePage from "./modules/finance-reporting/app/pages/MappingEnginePage";
 import NotesToAccountsPage from "./modules/finance-reporting/app/pages/NotesToAccountsPage";
 import ProfitLossPage from "./modules/finance-reporting/app/pages/ProfitLossPage";
+import RetailMisMappingPage from "./modules/finance-reporting/app/pages/RetailMisMappingPage";
+import RetailMisMastersPage from "./modules/finance-reporting/app/pages/RetailMisMastersPage";
+import RetailMisReportsPage from "./modules/finance-reporting/app/pages/RetailMisReportsPage";
+import RetailMisStructurePage from "./modules/finance-reporting/app/pages/RetailMisStructurePage";
+import MetalcoMisMastersPage from "./modules/finance-reporting/app/pages/MetalcoMisMastersPage";
+import MetalcoMisTransactionsPage from "./modules/finance-reporting/app/pages/MetalcoMisTransactionsPage";
+import MetalcoMisMappingPage from "./modules/finance-reporting/app/pages/MetalcoMisMappingPage";
+import MetalcoMisReportsPage from "./modules/finance-reporting/app/pages/MetalcoMisReportsPage";
 import SchedulesPage from "./modules/finance-reporting/app/pages/SchedulesPage";
 import SignificantAccountingPoliciesPage from "./modules/finance-reporting/app/pages/SignificantAccountingPoliciesPage";
 import TrialBalancePage from "./modules/finance-reporting/app/pages/TrialBalancePage";
 import ValidationDashboardPage from "./modules/finance-reporting/app/pages/ValidationDashboardPage";
 import CompaniesPage from "./modules/connectors/pages/CompaniesPage";
+import ConnectorsCostCentresPage from "./modules/connectors/pages/CostCentresPage";
 import DataBookPage from "./modules/connectors/pages/DataBookPage";
 import DayBookPage from "./modules/connectors/pages/DayBookPage";
 import LedgerTaxMappingPage from "./modules/connectors/pages/LedgerTaxMappingPage";
@@ -87,7 +105,12 @@ import RegistersPage from "./modules/connectors/pages/RegistersPage";
 import ReportsPage from "./modules/connectors/pages/ReportsPage";
 import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
 import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
+import StockValuationExplainPage from "./modules/connectors/pages/StockValuationExplainPage";
+import StockValuationAdjustedPage from "./modules/connectors/pages/StockValuationAdjustedPage";
+import StockValuationAdjustedGodownPage from "./modules/connectors/pages/StockValuationAdjustedGodownPage";
+import StockValuationPage from "./modules/connectors/pages/StockValuationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
+import VoucherWiseStockMovementPage from "./modules/connectors/pages/VoucherWiseStockMovementPage";
 import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
 import BuilderToPortalModuleLayout from "./modules/builder-to-portal/BuilderToPortalModuleLayout";
 import BuilderDashboardPage from "./modules/builder-to-portal/pages/BuilderDashboardPage";
@@ -270,11 +293,17 @@ function AppRoutes() {
         <Route path="masters/ledger-tax-map" element={<LedgerTaxMappingPage />} />
         <Route path="masters/stock-items" element={<StockItemsPage />} />
         <Route path="masters/ledgers" element={<LedgersPage />} />
+        <Route path="masters/cost-centres" element={<ConnectorsCostCentresPage />} />
         <Route path="reports/day-book" element={<DayBookPage />} />
         <Route path="reports/registers" element={<RegistersPage />} />
         <Route path="reports/data" element={<DataBookPage />} />
         <Route path="reports/duties-taxes" element={<ReportsPage />} />
         <Route path="reports/stock-reco" element={<StockReconciliationPage />} />
+        <Route path="reports/stock-valuation" element={<StockValuationPage />} />
+        <Route path="reports/stock-valuation-adjusted" element={<StockValuationAdjustedPage />} />
+        <Route path="reports/stock-valuation-adjusted-godown" element={<StockValuationAdjustedGodownPage />} />
+        <Route path="reports/stock-valuation/explain" element={<StockValuationExplainPage />} />
+        <Route path="reports/voucher-wise-stock-movement" element={<VoucherWiseStockMovementPage />} />
       </Route>
 
       <Route
@@ -295,6 +324,26 @@ function AppRoutes() {
         <Route path="master/customer" element={<CustomerMasterPage />} />
         <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
         <Route index element={<Navigate to="tds/landing" replace />} />
+        <Route path="gst/dashboard" element={<GstDashboardPage />} />
+        <Route path="gst/clients" element={<GstClientsPage />} />
+        <Route path="gst/gstr1" element={<GstGstr1Page />} />
+        <Route path="gst/gstr2b" element={<GstGstr2bPage />} />
+        <Route path="gst/ims" element={<GstImsPage />} />
+        <Route path="gst/gstr3b" element={<GstGstr3bPage />} />
+        <Route path="gst/einvoice" element={<GstEinvoicePage />} />
+        <Route path="gst/books-sales" element={<GstBooksSalesPage />} />
+        <Route path="gst/books-purchases" element={<GstBooksPurchasesPage />} />
+        <Route path="gst/reconciliation" element={<Navigate to="/module/compliance/gst/reconciliation/sales" replace />} />
+        <Route path="gst/reconciliation/sales" element={<GstReconciliationSalesPage />} />
+        <Route path="gst/reconciliation/einvoice" element={<GstReconciliationEinvoicePage />} />
+        <Route path="gst/reconciliation/purchases" element={<GstReconciliationPurchasesPage />} />
+        <Route path="gst/reconciliation/gstr3b" element={<GstReconciliationGstr3bPage />} />
+        <Route path="gst/reports" element={<GstReportsPage />} />
+        <Route path="gst/tagging" element={<Navigate to="/module/compliance/gst/reconciliation/sales" replace />} />
+        <Route path="gst/uploads" element={<GstUploadsPage />} />
+        <Route path="gst/ledgers" element={<GstLedgersPage />} />
+        <Route path="gst/settings" element={<GstSettingsPage />} />
+        <Route path="gst/26as" element={<GstTab26asPage />} />
         <Route path="26as" element={<Navigate to="tax-hub" replace />} />
         <Route path="26as/*" element={<TaxLens26ASBridgePage />} />
       </Route>
@@ -371,29 +420,98 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="financials" replace />} />
+        <Route index element={<Navigate to="general-mis-fin" replace />} />
         <Route path="companies" element={<CompaniesPage />} />
-        <Route path="financials" element={<FinancialsLandingPage />} />
-        <Route path="financials/balance-sheet" element={<BalanceSheetPage />} />
-        <Route path="financials/profit-loss" element={<ProfitLossPage />} />
-        <Route path="financials/changes-in-equity" element={<ChangesInEquityPage />} />
-        <Route path="financials/cash-flow" element={<CashFlowPage />} />
-        <Route path="financials/significant-policies" element={<SignificantAccountingPoliciesPage />} />
-        <Route path="financials/notes-to-accounts" element={<NotesToAccountsPage />} />
-        <Route path="financials/notes" element={<NotesToAccountsPage />} />
-        <Route path="financials/other-notes" element={<AnnexuresPage />} />
-        <Route path="financials/annexures" element={<AnnexuresPage />} />
-        <Route path="financials/trial-balance" element={<TrialBalancePage />} />
-        <Route path="financials/adjustments" element={<AdjustmentsPage />} />
-        <Route path="financials/mapping" element={<MappingEnginePage />} />
-        <Route path="financials/schedules" element={<SchedulesPage />} />
-        <Route path="financials/disclosures" element={<DisclosureChecklistPage />} />
-        <Route path="financials/validation" element={<ValidationDashboardPage />} />
+
+        <Route path="ind-as-fin" element={<Navigate to="/module/finance-reporting/ind-as-fin/balance-sheet" replace />} />
+        <Route path="ind-as-fin/balance-sheet" element={<BalanceSheetPage standard="ind_as" />} />
+        <Route path="ind-as-fin/profit-loss" element={<ProfitLossPage standard="ind_as" />} />
+        <Route path="ind-as-fin/changes-in-equity" element={<ChangesInEquityPage standard="ind_as" />} />
+        <Route path="ind-as-fin/cash-flow" element={<CashFlowPage standard="ind_as" />} />
+        <Route path="ind-as-fin/significant-policies" element={<SignificantAccountingPoliciesPage standard="ind_as" />} />
+        <Route path="ind-as-fin/notes-to-accounts" element={<NotesToAccountsPage standard="ind_as" />} />
+        <Route path="ind-as-fin/notes" element={<NotesToAccountsPage standard="ind_as" />} />
+        <Route path="ind-as-fin/other-notes" element={<AnnexuresPage standard="ind_as" />} />
+        <Route path="ind-as-fin/annexures" element={<AnnexuresPage standard="ind_as" />} />
+        <Route path="ind-as-fin/trial-balance" element={<TrialBalancePage />} />
+        <Route path="ind-as-fin/cost-centres" element={<FinanceCostCentresPage />} />
+        <Route path="ind-as-fin/adjustments" element={<AdjustmentsPage />} />
+        <Route path="ind-as-fin/mapping" element={<MappingEnginePage />} />
+        <Route path="ind-as-fin/schedules" element={<SchedulesPage />} />
+        <Route path="ind-as-fin/disclosures" element={<DisclosureChecklistPage />} />
+        <Route path="ind-as-fin/validation" element={<ValidationDashboardPage />} />
+
+        <Route path="as-fin" element={<Navigate to="/module/finance-reporting/as-fin/balance-sheet" replace />} />
+        <Route path="as-fin/balance-sheet" element={<BalanceSheetPage standard="schedule_iii" />} />
+        <Route path="as-fin/profit-loss" element={<ProfitLossPage standard="schedule_iii" />} />
+        <Route path="as-fin/changes-in-equity" element={<ChangesInEquityPage standard="schedule_iii" />} />
+        <Route path="as-fin/cash-flow" element={<CashFlowPage standard="schedule_iii" />} />
+        <Route path="as-fin/significant-policies" element={<SignificantAccountingPoliciesPage standard="schedule_iii" />} />
+        <Route path="as-fin/notes-to-accounts" element={<NotesToAccountsPage standard="schedule_iii" />} />
+        <Route path="as-fin/notes" element={<NotesToAccountsPage standard="schedule_iii" />} />
+        <Route path="as-fin/other-notes" element={<AnnexuresPage standard="schedule_iii" />} />
+        <Route path="as-fin/annexures" element={<AnnexuresPage standard="schedule_iii" />} />
+        <Route path="as-fin/trial-balance" element={<TrialBalancePage />} />
+        <Route path="as-fin/cost-centres" element={<FinanceCostCentresPage />} />
+        <Route path="as-fin/adjustments" element={<AdjustmentsPage />} />
+        <Route path="as-fin/mapping" element={<MappingEnginePage />} />
+        <Route path="as-fin/schedules" element={<SchedulesPage />} />
+        <Route path="as-fin/disclosures" element={<DisclosureChecklistPage />} />
+        <Route path="as-fin/validation" element={<ValidationDashboardPage />} />
+
+        <Route path="general-mis-fin" element={<Navigate to="/module/finance-reporting/general-mis-fin/balance-sheet" replace />} />
+        <Route path="general-mis-fin/balance-sheet" element={<BalanceSheetPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/profit-loss" element={<ProfitLossPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/changes-in-equity" element={<ChangesInEquityPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/cash-flow" element={<CashFlowPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/significant-policies" element={<SignificantAccountingPoliciesPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/notes-to-accounts" element={<NotesToAccountsPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/notes" element={<NotesToAccountsPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/other-notes" element={<AnnexuresPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/annexures" element={<AnnexuresPage standard="schedule_iii" />} />
+        <Route path="general-mis-fin/trial-balance" element={<TrialBalancePage />} />
+        <Route path="general-mis-fin/cost-centres" element={<FinanceCostCentresPage />} />
+        <Route path="general-mis-fin/adjustments" element={<AdjustmentsPage />} />
+        <Route path="general-mis-fin/mapping" element={<MappingEnginePage />} />
+        <Route path="general-mis-fin/schedules" element={<SchedulesPage />} />
+        <Route path="general-mis-fin/disclosures" element={<DisclosureChecklistPage />} />
+        <Route path="general-mis-fin/validation" element={<ValidationDashboardPage />} />
+
+        <Route path="financials" element={<Navigate to="/module/finance-reporting/general-mis-fin/balance-sheet" replace />} />
+        <Route path="financials/balance-sheet" element={<Navigate to="/module/finance-reporting/general-mis-fin/balance-sheet" replace />} />
+        <Route path="financials/profit-loss" element={<Navigate to="/module/finance-reporting/general-mis-fin/profit-loss" replace />} />
+        <Route path="financials/changes-in-equity" element={<Navigate to="/module/finance-reporting/general-mis-fin/changes-in-equity" replace />} />
+        <Route path="financials/cash-flow" element={<Navigate to="/module/finance-reporting/general-mis-fin/cash-flow" replace />} />
+        <Route path="financials/significant-policies" element={<Navigate to="/module/finance-reporting/general-mis-fin/significant-policies" replace />} />
+        <Route path="financials/notes-to-accounts" element={<Navigate to="/module/finance-reporting/general-mis-fin/notes-to-accounts" replace />} />
+        <Route path="financials/notes" element={<Navigate to="/module/finance-reporting/general-mis-fin/notes-to-accounts" replace />} />
+        <Route path="financials/other-notes" element={<Navigate to="/module/finance-reporting/general-mis-fin/other-notes" replace />} />
+        <Route path="financials/annexures" element={<Navigate to="/module/finance-reporting/general-mis-fin/other-notes" replace />} />
+        <Route path="financials/trial-balance" element={<Navigate to="/module/finance-reporting/general-mis-fin/trial-balance" replace />} />
+        <Route path="financials/cost-centres" element={<Navigate to="/module/finance-reporting/general-mis-fin/cost-centres" replace />} />
+        <Route path="financials/adjustments" element={<Navigate to="/module/finance-reporting/general-mis-fin/adjustments" replace />} />
+        <Route path="financials/mapping" element={<Navigate to="/module/finance-reporting/general-mis-fin/mapping" replace />} />
+        <Route path="financials/schedules" element={<Navigate to="/module/finance-reporting/general-mis-fin/schedules" replace />} />
+        <Route path="financials/disclosures" element={<Navigate to="/module/finance-reporting/general-mis-fin/disclosures" replace />} />
+        <Route path="financials/validation" element={<Navigate to="/module/finance-reporting/general-mis-fin/validation" replace />} />
+        <Route path="financials/landing" element={<FinancialsLandingPage />} />
         <Route path="books-review" element={<BooksReviewPage />} />
         <Route path="books-review/:section" element={<BooksReviewSectionPage />} />
         <Route path="documents" element={<DocumentsPage />} />
         <Route path="analytics" element={<AnalyticsDashboardPage />} />
         <Route path="search" element={<GlobalSearchPage />} />
+        <Route path="retail-mis" element={<Navigate to="/module/finance-reporting/retail-mis/masters" replace />} />
+        <Route path="retail-mis/masters" element={<RetailMisMastersPage />} />
+        <Route path="retail-mis/structure" element={<RetailMisStructurePage />} />
+        <Route path="retail-mis/mapping" element={<RetailMisMappingPage />} />
+        <Route path="retail-mis/reports" element={<RetailMisReportsPage />} />
+
+        <Route path="metalco-mis" element={<Navigate to="/module/finance-reporting/metalco-mis/masters" replace />} />
+        <Route path="metalco-mis/masters" element={<MetalcoMisMastersPage />} />
+        <Route path="metalco-mis/transactions" element={<MetalcoMisTransactionsPage />} />
+        <Route path="metalco-mis/structure" element={<Navigate to="/module/finance-reporting/metalco-mis/mapping" replace />} />
+        <Route path="metalco-mis/mapping" element={<MetalcoMisMappingPage />} />
+        <Route path="metalco-mis/reports" element={<MetalcoMisReportsPage />} />
       </Route>
 
       <Route
