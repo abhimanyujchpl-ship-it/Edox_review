@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 import ModuleShell, { PrimaryNavItem } from "../../components/ModuleShell";
 import { MODULE_OPTIONS } from "./moduleOptions";
 
-const TRACKER_API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const TRACKER_API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/tracker-api";
 const TRACKER_ENTITY_KEY = "tracker_selected_entity_id";
 const TRACKER_ENTITY_EVENT = "tracker-selected-entity-change";
 const TRACKER_ENTITIES_UPDATED_EVENT = "tracker-entities-updated";
@@ -26,6 +26,10 @@ type TrackerEntity = {
   financial_year?: string;
   status?: string;
 };
+
+function isActiveEntityStatus(status: string | undefined) {
+  return String(status || "").trim().toLowerCase() !== "inactive";
+}
 
 function authHeaders() {
   const token = localStorage.getItem("token") || localStorage.getItem("platform_auth_token") || "";
@@ -43,31 +47,39 @@ function getStoredEntityId() {
 function TrackerEntitySelector() {
   const [entities, setEntities] = useState<TrackerEntity[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [selectedEntityId, setSelectedEntityId] = useState(getStoredEntityId());
+  const selectableEntities = useMemo(
+    () => entities.filter((item) => isActiveEntityStatus(item.status)),
+    [entities]
+  );
 
   useEffect(() => {
     async function loadEntities() {
       setLoading(true);
+      setLoadError("");
       try {
-        const response = await fetch(`${TRACKER_API_BASE}/entities?status=active`, {
+        const response = await fetch(`${TRACKER_API_BASE}/entities?status=all`, {
           headers: { ...authHeaders() }
         });
         if (!response.ok) {
-          throw new Error("Failed to load tracker entities");
+          throw new Error(`Failed to load tracker entities (HTTP ${response.status})`);
         }
         const data = (await response.json()) as TrackerEntity[];
-        const activeList = Array.isArray(data) ? data : [];
-        setEntities(activeList);
-        if (!activeList.length) {
+        const allEntities = Array.isArray(data) ? data : [];
+        const activeEntities = allEntities.filter((item) => isActiveEntityStatus(item.status));
+        setEntities(allEntities);
+        if (!activeEntities.length) {
           setSelectedEntityId("");
           return;
         }
         const currentSelection = getStoredEntityId() || selectedEntityId;
-        const exists = activeList.some((item) => String(item.id) === String(currentSelection));
+        const exists = activeEntities.some((item) => String(item.id) === String(currentSelection));
         if (!exists) {
-          setSelectedEntityId("");
+          setSelectedEntityId(String(activeEntities[0].id || ""));
         }
-      } catch {
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : "Tracker service is unavailable.");
         setEntities([]);
         setSelectedEntityId("");
       } finally {
@@ -104,17 +116,29 @@ function TrackerEntitySelector() {
       value={selectedEntityId}
       onChange={(event) => setSelectedEntityId(event.target.value)}
       className="h-8 min-w-[320px] px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
-      disabled={!loading && entities.length === 0}
+      disabled={!loading && selectableEntities.length === 0}
       title={selectedEntityId || "Select entity"}
     >
       {entities.length === 0 ? (
-        <option value="">{loading ? "Loading entities..." : "No entities found for your license"}</option>
+        <option value="">
+          {loading
+            ? "Loading entities..."
+            : (loadError
+              ? "Tracker API unavailable. Start Tracker backend and refresh."
+              : "No entities found for your license")}
+        </option>
       ) : (
         <>
           <option value="">Select entity</option>
           {entities.map((entity) => (
-            <option key={entity.id} value={entity.id}>
-              {entity.entity_name}
+            <option
+              key={entity.id}
+              value={entity.id}
+              disabled={!isActiveEntityStatus(entity.status)}
+            >
+              {isActiveEntityStatus(entity.status)
+                ? entity.entity_name
+                : `${entity.entity_name} (Inactive)`}
             </option>
           ))}
         </>

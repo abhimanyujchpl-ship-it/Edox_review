@@ -8,7 +8,7 @@ export const EXTERNAL_CONNECTORS_PRIMARY_ITEMS: PrimaryNavItem[] = [
     label: "Traces",
     icon: ShieldCheck,
     items: [
-      { to: EXTERNAL_CONNECTORS_ROUTES.tracesDashboard, label: "Dashboard", icon: Home },
+      { to: EXTERNAL_CONNECTORS_ROUTES.tracesDashboard, label: "TRACES Session Manager", icon: Home },
       { to: EXTERNAL_CONNECTORS_ROUTES.tracesDeductor, label: "Deductor", icon: ShieldCheck, matchChildren: true },
       { to: EXTERNAL_CONNECTORS_ROUTES.tracesTaxPayers, label: "TAX Payers", icon: ReceiptText, matchChildren: true }
     ]
@@ -17,7 +17,11 @@ export const EXTERNAL_CONNECTORS_PRIMARY_ITEMS: PrimaryNavItem[] = [
     key: "income-tax",
     label: "Income Tax",
     icon: Landmark,
-    items: [{ to: EXTERNAL_CONNECTORS_ROUTES.incomeTax, label: "Income Tax", icon: Landmark }]
+    items: [
+      { to: EXTERNAL_CONNECTORS_ROUTES.incomeTaxSessionManager, label: "Income TAX Session Manager", icon: Home },
+      { to: EXTERNAL_CONNECTORS_ROUTES.incomeTaxDeductor, label: "Deductor", icon: Landmark, matchChildren: true },
+      { to: EXTERNAL_CONNECTORS_ROUTES.incomeTaxTaxPayers, label: "TAX Payers", icon: ReceiptText, matchChildren: true }
+    ]
   }
 ];
 

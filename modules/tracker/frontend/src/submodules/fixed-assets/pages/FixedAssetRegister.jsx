@@ -1,4 +1,4 @@
-import { Download, FileUp, Plus, Save, XCircle } from "lucide-react";
+import { Download, FileUp, Plus, Save, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { createPortal } from "react-dom";
@@ -14,7 +14,7 @@ import { useColumnVisibility } from "../../common/hooks/useColumnVisibility.js";
 import FarMethodSelector from "../components/FarMethodSelector.jsx";
 import { getFarMethod, subscribeFarMethodChange } from "../services/farMethodState.js";
 
-const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "http://127.0.0.1:5101/api";
+const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/tracker-api";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const MODULE_KEY = "fixed-assets";
 const ROWS_PER_PAGE = 10;
@@ -813,38 +813,98 @@ export default function FixedAssetRegister() {
       </section>
 
       {isModalOpen && createPortal(
-        <div className="modal-overlay" onClick={() => setIsModalOpen(false)}>
-          <div className="modal-card modal-edit-card" onClick={(event) => event.stopPropagation()}>
-            <div className="section-head"><h2>{editingId ? "Edit Asset" : "Add Asset"}</h2><p className="muted">{editingId ? "Update selected asset details." : "Create a new fixed asset record."}</p></div>
-            <form className="stack-form" onSubmit={saveAsset}>
-              <div className="module-form-grid">
-                <label><span className="label-title">Asset No</span><input value={form.assetNo} onChange={(event) => setForm((prev) => ({ ...prev, assetNo: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Asset Code</span><input value={form.assetCode} onChange={(event) => setForm((prev) => ({ ...prev, assetCode: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Category</span><input value={form.category} onChange={(event) => setForm((prev) => ({ ...prev, category: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Sub Category</span><input value={form.subCategory} onChange={(event) => setForm((prev) => ({ ...prev, subCategory: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Description</span><input value={form.description} onChange={(event) => setForm((prev) => ({ ...prev, description: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Location</span><input value={form.location} onChange={(event) => setForm((prev) => ({ ...prev, location: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Person In Charge</span><input value={form.person} onChange={(event) => setForm((prev) => ({ ...prev, person: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Supplier Name</span><input value={form.supplier} onChange={(event) => setForm((prev) => ({ ...prev, supplier: event.target.value }))} required={!isEditMode} /></label>
-                <label><span className="label-title">Invoice Number</span><input value={form.invoiceNo} onChange={(event) => setForm((prev) => ({ ...prev, invoiceNo: event.target.value }))} /></label>
-                <label><span className="label-title">Invoice Date</span><input type="date" value={form.invoiceDate} onChange={(event) => setForm((prev) => ({ ...prev, invoiceDate: event.target.value }))} /></label>
-                <label><span className="label-title">Cost</span><input type="number" step="0.01" value={form.cost} onChange={(event) => setForm((prev) => ({ ...prev, cost: event.target.value }))} /></label>
-                <label><span className="label-title">GST</span><input type="number" step="0.01" value={form.gst} onChange={(event) => setForm((prev) => ({ ...prev, gst: event.target.value }))} /></label>
-                <label><span className="label-title">Capitalisation Date</span><input type="date" value={form.capitalisationDate} onChange={(event) => setForm((prev) => ({ ...prev, capitalisationDate: event.target.value }))} /></label>
-                <label><span className="label-title">Useful Life</span><input type="number" step="0.01" value={form.usefulLife} onChange={(event) => setForm((prev) => ({ ...prev, usefulLife: event.target.value }))} /></label>
-                <label><span className="label-title">GST Claimed</span><select value={form.gstClaimed ? "yes" : "no"} onChange={(event) => setForm((prev) => ({ ...prev, gstClaimed: event.target.value === "yes" }))}><option value="yes">Yes</option><option value="no">No</option></select></label>
-                <label><span className="label-title">Residual %</span><input type="number" step="0.01" min="0" value={form.residualRatePercent} onChange={(event) => setForm((prev) => ({ ...prev, residualRatePercent: event.target.value }))} /></label>
-                <label><span className="label-title">Depreciation Method</span><select value={form.depreciationMethod} onChange={(event) => setForm((prev) => ({ ...prev, depreciationMethod: event.target.value }))}><option value="SLM">SLM</option><option value="WDV">WDV</option></select></label>
-                <label><span className="label-title">Depreciation Rate (%)</span><input type="number" step="0.01" value={form.depreciationRate} onChange={(event) => setForm((prev) => ({ ...prev, depreciationRate: event.target.value }))} /></label>
-                <label><span className="label-title">Residual Value</span><input type="number" step="0.01" value={form.residualValue} onChange={(event) => setForm((prev) => ({ ...prev, residualValue: event.target.value }))} /></label>
-                <label><span className="label-title">Status</span><select value={form.status} onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value }))}><option value="Active">Active</option><option value="Under Repair">Under Repair</option><option value="Disposed">Disposed</option></select></label>
-                <label><span className="label-title">Disposal Date</span><input type="date" value={form.disposalDate} onChange={(event) => setForm((prev) => ({ ...prev, disposalDate: event.target.value }))} disabled={form.status !== "Disposed"} /></label>
-                <label><span className="label-title">Sale Value</span><input type="number" step="0.01" min="0" value={form.saleValue} onChange={(event) => setForm((prev) => ({ ...prev, saleValue: event.target.value }))} disabled={form.status !== "Disposed"} /></label>
-                <label><span className="label-title">Attachment</span><input type="file" onChange={(event) => setForm((prev) => ({ ...prev, attachment: event.target.files?.[0] || null }))} /></label>
+        <div className="modal-overlay tracker-modal-backdrop" onClick={() => setIsModalOpen(false)}>
+          <div className="modal-card modal-edit-card tracker-modal-panel tracker-modal-panel-wide" onClick={(event) => event.stopPropagation()}>
+            <div className="tracker-modal-header">
+              <div className="tracker-modal-title-wrap">
+                <h2>{editingId ? "Edit Asset" : "Add Asset"}</h2>
+                <p className="muted">{editingId ? "Update selected asset details." : "Create a new fixed asset record."}</p>
               </div>
-              <div className="form-actions">
-                <button type="submit" className="primary-btn module-submit-btn" disabled={isSaving || isEntityMissing}><Save size={16} />{isSaving ? "Saving..." : editingId ? "Update Asset" : "Add Asset"}</button>
-                <button type="button" className="outline-btn" onClick={() => setIsModalOpen(false)}><XCircle size={16} />Cancel</button>
+              <button
+                type="button"
+                className="tracker-modal-close"
+                aria-label="Close add asset popup"
+                onClick={() => setIsModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form className="tracker-modal-form" onSubmit={saveAsset}>
+              <div className="tracker-modal-body">
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Basic Asset Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field"><span className="tracker-field-label">Asset No{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.assetNo} onChange={(event) => setForm((prev) => ({ ...prev, assetNo: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Asset Code{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.assetCode} onChange={(event) => setForm((prev) => ({ ...prev, assetCode: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Category{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.category} onChange={(event) => setForm((prev) => ({ ...prev, category: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Sub Category{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.subCategory} onChange={(event) => setForm((prev) => ({ ...prev, subCategory: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field tracker-field--full"><span className="tracker-field-label">Description{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.description} onChange={(event) => setForm((prev) => ({ ...prev, description: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Location{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.location} onChange={(event) => setForm((prev) => ({ ...prev, location: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Person In Charge{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.person} onChange={(event) => setForm((prev) => ({ ...prev, person: event.target.value }))} required={!isEditMode} /></label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Purchase / Invoice Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field"><span className="tracker-field-label">Supplier Name{!isEditMode ? <span className="tracker-field-required">*</span> : null}</span><input className="tracker-form-control" value={form.supplier} onChange={(event) => setForm((prev) => ({ ...prev, supplier: event.target.value }))} required={!isEditMode} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Invoice Number</span><input className="tracker-form-control" value={form.invoiceNo} onChange={(event) => setForm((prev) => ({ ...prev, invoiceNo: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Invoice Date</span><input className="tracker-form-control" type="date" value={form.invoiceDate} onChange={(event) => setForm((prev) => ({ ...prev, invoiceDate: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Cost</span><input className="tracker-form-control" type="number" step="0.01" value={form.cost} onChange={(event) => setForm((prev) => ({ ...prev, cost: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">GST</span><input className="tracker-form-control" type="number" step="0.01" value={form.gst} onChange={(event) => setForm((prev) => ({ ...prev, gst: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">GST Claimed</span><select className="tracker-form-control" value={form.gstClaimed ? "yes" : "no"} onChange={(event) => setForm((prev) => ({ ...prev, gstClaimed: event.target.value === "yes" }))}><option value="yes">Yes</option><option value="no">No</option></select></label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Depreciation Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field"><span className="tracker-field-label">Capitalisation Date</span><input className="tracker-form-control" type="date" value={form.capitalisationDate} onChange={(event) => setForm((prev) => ({ ...prev, capitalisationDate: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Useful Life</span><input className="tracker-form-control" type="number" step="0.01" value={form.usefulLife} onChange={(event) => setForm((prev) => ({ ...prev, usefulLife: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Residual %</span><input className="tracker-form-control" type="number" step="0.01" min="0" value={form.residualRatePercent} onChange={(event) => setForm((prev) => ({ ...prev, residualRatePercent: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Depreciation Method</span><select className="tracker-form-control" value={form.depreciationMethod} onChange={(event) => setForm((prev) => ({ ...prev, depreciationMethod: event.target.value }))}><option value="SLM">SLM</option><option value="WDV">WDV</option></select></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Depreciation Rate (%)</span><input className="tracker-form-control" type="number" step="0.01" value={form.depreciationRate} onChange={(event) => setForm((prev) => ({ ...prev, depreciationRate: event.target.value }))} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Residual Value</span><input className="tracker-form-control" type="number" step="0.01" value={form.residualValue} onChange={(event) => setForm((prev) => ({ ...prev, residualValue: event.target.value }))} /></label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Disposal / Status</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field"><span className="tracker-field-label">Status</span><select className="tracker-form-control" value={form.status} onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value }))}><option value="Active">Active</option><option value="Under Repair">Under Repair</option><option value="Disposed">Disposed</option></select></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Disposal Date</span><input className="tracker-form-control" type="date" value={form.disposalDate} onChange={(event) => setForm((prev) => ({ ...prev, disposalDate: event.target.value }))} disabled={form.status !== "Disposed"} /></label>
+                    <label className="tracker-field"><span className="tracker-field-label">Sale Value</span><input className="tracker-form-control" type="number" step="0.01" min="0" value={form.saleValue} onChange={(event) => setForm((prev) => ({ ...prev, saleValue: event.target.value }))} disabled={form.status !== "Disposed"} /></label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Attachment</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field tracker-field--full">
+                      <span className="tracker-field-label">Attachment</span>
+                      <div className="tracker-upload-box">
+                        <input className="tracker-form-control tracker-file-control" type="file" onChange={(event) => setForm((prev) => ({ ...prev, attachment: event.target.files?.[0] || null }))} />
+                        <span className="tracker-upload-name">{form.attachment?.name || "No file chosen"}</span>
+                      </div>
+                    </label>
+                  </div>
+                </section>
+              </div>
+              <div className="tracker-modal-footer">
+                <div className="tracker-modal-actions">
+                  <button type="button" className="outline-btn" onClick={() => setIsModalOpen(false)}><XCircle size={16} />Cancel</button>
+                  <button type="submit" className="primary-btn module-submit-btn" disabled={isSaving || isEntityMissing}><Save size={16} />{isSaving ? "Saving..." : editingId ? "Update Asset" : "Add Asset"}</button>
+                </div>
               </div>
             </form>
           </div>

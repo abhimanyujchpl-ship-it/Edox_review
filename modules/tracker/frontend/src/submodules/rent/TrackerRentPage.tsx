@@ -45,7 +45,7 @@ type RentForm = {
   attachment: File | null;
 };
 
-const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/tracker-api";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const RENEWAL_STATUS = {
   PENDING: "Renewal Pending",
@@ -1340,31 +1340,108 @@ export default function TrackerRentPage() {
       {activeBatch && null}
 
       {isEditModalOpen && createPortal(
-        <div className="modal-overlay" onClick={() => setIsEditModalOpen(false)}>
-          <div className="modal-card modal-edit-card" onClick={(event) => event.stopPropagation()}>
-            <div className="section-head">
-              <h2>{editingId ? `Edit ${moduleMeta.label} Record` : `Create ${moduleMeta.label} Record`}</h2>
-              <p className="muted">{editingId ? "Update selected record details." : "Create a new record."}</p>
-            </div>
-            <form className="stack-form" onSubmit={submitForm}>
-              <div className="module-form-grid">
-                <label><span className="label-title">Party Name</span><input value={form.partyName} onChange={(e) => setField("partyName", e.target.value)} required /></label>
-                <label><span className="label-title">Address</span><input value={form.address} onChange={(e) => setField("address", e.target.value)} required /></label>
-                <label><span className="label-title">Location</span><input value={form.location} onChange={(e) => setField("location", e.target.value)} required /></label>
-                <label><span className="label-title">Deposit</span><input type="number" step="0.01" value={form.deposit} onChange={(e) => setField("deposit", e.target.value)} required /></label>
-                <label><span className="label-title">Agreement Date</span><input type="date" value={form.agreementDate} onChange={(e) => setField("agreementDate", e.target.value)} required /></label>
-                <label><span className="label-title">Start Date</span><input type="date" value={form.startDate} onChange={(e) => setField("startDate", e.target.value)} required /></label>
-                <label><span className="label-title">End Date</span><input type="date" value={form.endDate} onChange={(e) => setField("endDate", e.target.value)} required /></label>
-                <label><span className="label-title">Rent per month</span><input type="number" step="0.01" value={form.rentPerMonth} onChange={(e) => setField("rentPerMonth", e.target.value)} required /></label>
-                <label><span className="label-title">Increment %</span><input type="number" step="0.01" value={form.incrementPercent} onChange={(e) => setField("incrementPercent", e.target.value)} required /></label>
-                <label>
-                  <span className="label-title">Attachment</span>
-                  <input type="file" onChange={(e) => setField("attachment", e.target.files?.[0] || null)} />
-                </label>
+        <div className="modal-overlay tracker-modal-backdrop" onClick={() => setIsEditModalOpen(false)}>
+          <div className="modal-card modal-edit-card tracker-modal-panel" onClick={(event) => event.stopPropagation()}>
+            <div className="tracker-modal-header">
+              <div className="tracker-modal-title-wrap">
+                <h2>{editingId ? `Edit ${moduleMeta.label} Record` : `Create ${moduleMeta.label}`}</h2>
+                <p className="muted">{editingId ? "Update selected record details." : "Create a new rent record with grouped details."}</p>
               </div>
-              <div className="form-actions">
-                <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
-                <button type="button" className="outline-btn" onClick={clearForm}><XCircle size={16} />Cancel</button>
+              <button
+                type="button"
+                className="tracker-modal-close"
+                aria-label="Close create popup"
+                onClick={() => setIsEditModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form className="tracker-modal-form" onSubmit={submitForm}>
+              <div className="tracker-modal-body">
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Basic Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Party Name<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" value={form.partyName} onChange={(event) => setField("partyName", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field tracker-field--full">
+                      <span className="tracker-field-label">Address<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" value={form.address} onChange={(event) => setField("address", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Location<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" value={form.location} onChange={(event) => setField("location", event.target.value)} required />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Agreement / Period Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Agreement Date<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="date" value={form.agreementDate} onChange={(event) => setField("agreementDate", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Start Date<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="date" value={form.startDate} onChange={(event) => setField("startDate", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">End Date<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="date" value={form.endDate} onChange={(event) => setField("endDate", event.target.value)} required />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Amount / Payment Details</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Deposit<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="number" step="0.01" value={form.deposit} onChange={(event) => setField("deposit", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Rent per month<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="number" step="0.01" value={form.rentPerMonth} onChange={(event) => setField("rentPerMonth", event.target.value)} required />
+                    </label>
+                    <label className="tracker-field">
+                      <span className="tracker-field-label">Increment %<span className="tracker-field-required">*</span></span>
+                      <input className="tracker-form-control" type="number" step="0.01" value={form.incrementPercent} onChange={(event) => setField("incrementPercent", event.target.value)} required />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="tracker-form-section">
+                  <div className="tracker-form-section-head">
+                    <h3>Attachment</h3>
+                  </div>
+                  <div className="tracker-form-grid">
+                    <label className="tracker-field tracker-field--full">
+                      <span className="tracker-field-label">Attachment</span>
+                      <div className="tracker-upload-box">
+                        <input
+                          className="tracker-form-control tracker-file-control"
+                          type="file"
+                          onChange={(event) => setField("attachment", event.target.files?.[0] || null)}
+                        />
+                        <span className="tracker-upload-name">{form.attachment?.name || "No file chosen"}</span>
+                      </div>
+                    </label>
+                  </div>
+                </section>
+              </div>
+              <div className="tracker-modal-footer">
+                <div className="tracker-modal-actions">
+                  <button type="button" className="outline-btn" onClick={clearForm}><XCircle size={16} />Cancel</button>
+                  <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${moduleMeta.label}` : `Create ${moduleMeta.label}`}</button>
+                </div>
               </div>
             </form>
           </div>

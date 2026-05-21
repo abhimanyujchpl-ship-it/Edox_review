@@ -50,7 +50,7 @@ type FieldConfig = {
   showWhen?: (form: Record<string, unknown>) => boolean;
 };
 
-const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "http://127.0.0.1:5101/api";
+const API_BASE = (import.meta.env.VITE_TRACKER_API_BASE_URL as string | undefined) || "/tracker-api";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 const IMPORT_OPTIONS = [
   { value: "overwrite_insert", label: "Add & Update Data", description: "Update existing assets and insert new assets." },
@@ -75,6 +75,18 @@ type ModuleConfig = {
   statusField?: string;
   statusLegend?: Array<{ label: string; value: string; className: string }>;
   filters?: Array<{ key: string; label: string; options: string[] }>;
+};
+
+type FormSectionConfig = {
+  title: string;
+  description?: string;
+  fields: string[];
+};
+
+type ResolvedFormSection = {
+  title: string;
+  description?: string;
+  fields: FieldConfig[];
 };
 
 const MODULE_CONFIG: Record<string, ModuleConfig> = {
@@ -304,6 +316,151 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     displayOnlyFields: ["attachment", "actions"],
     columns: ["provisionName", "typeOfProvision", "startDate", "endDate", "totalProvisionValue", "tbMatch", "renewalStatus"]
   }
+};
+
+const MODULE_FORM_SECTIONS: Record<string, FormSectionConfig[]> = {
+  insurance: [
+    {
+      title: "Basic Policy Details",
+      fields: ["policyNumber", "partyName"]
+    },
+    {
+      title: "Coverage / Period Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Premium / Payment Details",
+      fields: ["premium"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  "prepaid-expenses": [
+    {
+      title: "Basic Expense Details",
+      fields: ["partyName", "invoiceNumber"]
+    },
+    {
+      title: "Period / Amortization Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Amount / Accounting Details",
+      fields: ["amount"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  loans: [
+    {
+      title: "Basic Loan Details",
+      fields: ["lenderName", "loanAccountNumber", "loanType", "typeOfLender"]
+    },
+    {
+      title: "Lender / Borrower Details",
+      fields: ["typeOfDebt", "purposeOfLoan", "chargeStatus", "ledgerName", "loanLedgerBooks"]
+    },
+    {
+      title: "Interest / Tenure Details",
+      fields: ["startDate", "endDate", "interestRate", "emiAmount", "variant"]
+    },
+    {
+      title: "Repayment / Security Details",
+      fields: ["initialAmountTaken", "closingBalance", "securityType"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  investments: [
+    {
+      title: "Basic Investment Details",
+      fields: ["investmentParticulars", "typeOfInvestment", "dateOfInvestment"]
+    },
+    {
+      title: "Instrument / Party Details",
+      fields: ["mutualFundName", "fundType", "ledgerBooks"]
+    },
+    {
+      title: "Amount / Return Details",
+      fields: ["valueOfInvestment", "numberOfUnits", "pricePerUnit", "valueOfUnits"]
+    },
+    {
+      title: "Maturity / Status Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  deposits: [
+    {
+      title: "Basic Deposit Details",
+      fields: ["partyName", "typeOfDeposit", "addressOfParty"]
+    },
+    {
+      title: "Party / Bank Details",
+      fields: ["depositLedgerBooks"]
+    },
+    {
+      title: "Amount / Interest Details",
+      fields: ["depositAmount", "depositPaidDate"]
+    },
+    {
+      title: "Maturity / Status Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  "share-capital": [
+    {
+      title: "Basic Share Capital Details",
+      fields: ["shareholderName", "typeOfShares", "transactionType"]
+    },
+    {
+      title: "Shareholder / Class Details",
+      fields: ["dateOfTransaction", "ledgerBooks"]
+    },
+    {
+      title: "Amount / Shares Details",
+      fields: ["issuePricePerShare", "premiumPricePerShare", "numberOfShares", "totalValueOfShares"]
+    },
+    {
+      title: "Allotment / Status Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ],
+  provisions: [
+    {
+      title: "Basic Provision Details",
+      fields: ["provisionName", "typeOfProvision"]
+    },
+    {
+      title: "Provision Type / Period Details",
+      fields: ["startDate", "endDate"]
+    },
+    {
+      title: "Amount / Accounting Details",
+      fields: ["monthlyProvisionTable", "ledgerBooks"]
+    },
+    {
+      title: "Attachment",
+      fields: ["attachment"]
+    }
+  ]
 };
 
 function authHeaders() {
@@ -665,6 +822,45 @@ function normalizeImportRow(moduleKey: string, row: Record<string, unknown>) {
   };
 }
 
+function isWideModalField(field: FieldConfig) {
+  return field.type === "textarea"
+    || field.type === "monthlyTable"
+    || field.type === "file"
+    || /description|remarks|notes|address|narration|attachment|table/i.test(`${field.key} ${field.label}`);
+}
+
+function buildTrackerModalSections(moduleKey: string, visibleFields: FieldConfig[]): ResolvedFormSection[] {
+  const layout = MODULE_FORM_SECTIONS[moduleKey] || [];
+  const byKey = new Map(visibleFields.map((field) => [field.key, field]));
+  const used = new Set<string>();
+  const sections: ResolvedFormSection[] = [];
+
+  layout.forEach((section) => {
+    const fields = section.fields
+      .map((key) => byKey.get(key))
+      .filter((field): field is FieldConfig => Boolean(field));
+    if (!fields.length) {
+      return;
+    }
+    fields.forEach((field) => used.add(field.key));
+    sections.push({
+      title: section.title,
+      description: section.description,
+      fields
+    });
+  });
+
+  const remaining = visibleFields.filter((field) => !used.has(field.key));
+  if (remaining.length) {
+    sections.push({
+      title: sections.length ? "Additional Details" : "Details",
+      fields: remaining
+    });
+  }
+
+  return sections;
+}
+
 export default function TrackerModulePage() {
   const location = useLocation();
   const moduleKey = useMemo(() => {
@@ -710,6 +906,14 @@ export default function TrackerModulePage() {
   const [openReviewFilter, setOpenReviewFilter] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const reviewFilterWrapRef = useRef<HTMLDivElement | null>(null);
+  const visibleModalFields = useMemo(
+    () => config.fields.filter((field) => !field.showWhen || field.showWhen(form)),
+    [config.fields, form]
+  );
+  const modalSections = useMemo(
+    () => buildTrackerModalSections(moduleKey, visibleModalFields),
+    [moduleKey, visibleModalFields]
+  );
 
   useEffect(() => subscribeTrackerEntityChange((id) => setSelectedEntityId(id)), []);
 
@@ -1477,35 +1681,89 @@ export default function TrackerModulePage() {
       {activeBatch && null}
 
       {isEditModalOpen && createPortal(
-        <div className="modal-overlay" onClick={() => setIsEditModalOpen(false)}>
-          <div className="modal-card modal-edit-card" onClick={(e) => e.stopPropagation()}>
-            <div className="section-head">
-              <h2>{editingId ? `Edit ${config.label} Record` : `Create ${config.label} Record`}</h2>
-              <p className="muted">{editingId ? "Update selected record details." : "Create a new record."}</p>
+        <div className="modal-overlay tracker-modal-backdrop" onClick={() => setIsEditModalOpen(false)}>
+          <div className="modal-card modal-edit-card tracker-modal-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="tracker-modal-header">
+              <div className="tracker-modal-title-wrap">
+                <h2>{editingId ? `Edit ${config.label} Record` : `Create ${config.label}`}</h2>
+                <p className="muted">{editingId ? "Update selected record details." : "Create a new record with grouped details."}</p>
+              </div>
+              <button
+                type="button"
+                className="tracker-modal-close"
+                aria-label="Close create popup"
+                onClick={() => setIsEditModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
             </div>
-            <form className="stack-form" onSubmit={submitForm}>
-              <div className="module-form-grid">
-                {config.fields.filter((field) => !field.showWhen || field.showWhen(form)).map((field) => (
-                  <label key={field.key}>
-                    <span className="label-title">{field.label}</span>
-                    {field.type === "file" ? (
-                      <input type="file" onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.files?.[0] || null }))} required={field.required} />
-                    ) : field.type === "select" ? (
-                      <select value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required}>
-                        <option value="">Select</option>
-                        {(field.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
-                      </select>
-                    ) : field.type === "textarea" || field.type === "monthlyTable" ? (
-                      <textarea value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required} />
-                    ) : (
-                      <input type={field.type} step={field.step} value={String(form[field.key] ?? "")} onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))} required={field.required} />
-                    )}
-                  </label>
+            <form className="tracker-modal-form" onSubmit={submitForm}>
+              <div className="tracker-modal-body">
+                {modalSections.map((section) => (
+                  <section key={section.title} className="tracker-form-section">
+                    <div className="tracker-form-section-head">
+                      <h3>{section.title}</h3>
+                      {section.description ? <p className="muted">{section.description}</p> : null}
+                    </div>
+                    <div className="tracker-form-grid">
+                      {section.fields.map((field) => {
+                        const fieldValue = form[field.key];
+                        const selectedFileName = fieldValue instanceof File ? fieldValue.name : "";
+                        return (
+                          <label key={field.key} className={`tracker-field ${isWideModalField(field) ? "tracker-field--full" : ""}`}>
+                            <span className="tracker-field-label">
+                              {field.label}
+                              {field.required ? <span className="tracker-field-required">*</span> : null}
+                            </span>
+                            {field.type === "file" ? (
+                              <div className="tracker-upload-box">
+                                <input
+                                  type="file"
+                                  className="tracker-form-control tracker-file-control"
+                                  onChange={(event) => setForm((prev) => ({ ...prev, [field.key]: event.target.files?.[0] || null }))}
+                                  required={field.required}
+                                />
+                                <span className="tracker-upload-name">{selectedFileName || "No file chosen"}</span>
+                              </div>
+                            ) : field.type === "select" ? (
+                              <select
+                                className="tracker-form-control"
+                                value={String(form[field.key] ?? "")}
+                                onChange={(event) => setForm((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                                required={field.required}
+                              >
+                                <option value="">Select</option>
+                                {(field.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                              </select>
+                            ) : field.type === "textarea" || field.type === "monthlyTable" ? (
+                              <textarea
+                                className="tracker-form-control tracker-textarea-control"
+                                value={String(form[field.key] ?? "")}
+                                onChange={(event) => setForm((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                                required={field.required}
+                              />
+                            ) : (
+                              <input
+                                className="tracker-form-control"
+                                type={field.type}
+                                step={field.step}
+                                value={String(form[field.key] ?? "")}
+                                onChange={(event) => setForm((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                                required={field.required}
+                              />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </section>
                 ))}
               </div>
-              <div className="form-actions">
-                <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
-                <button type="button" className="outline-btn" onClick={resetForm}><XCircle size={16} />Cancel</button>
+              <div className="tracker-modal-footer">
+                <div className="tracker-modal-actions">
+                  <button type="button" className="outline-btn" onClick={resetForm}><XCircle size={16} />Cancel</button>
+                  <button type="submit" className="primary-btn module-submit-btn" disabled={isEntityMissing}><Save size={16} />{editingId ? `Update ${config.label}` : `Create ${config.label}`}</button>
+                </div>
               </div>
             </form>
           </div>

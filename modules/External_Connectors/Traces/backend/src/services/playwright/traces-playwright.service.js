@@ -1,4 +1,4 @@
-﻿
+
 import fs from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
@@ -48,9 +48,9 @@ const CAPTCHA_POINTS = {
 const CAPTCHA_CLIP = CAPTCHA_POINTS;
 const TAXPAYER_CAPTCHA_CLIP = {
   x: 355,
-  y: 560,
+  y: 565,
   width: 390,
-  height: 95
+  height: 70
 };
 const CAPTCHA_REFRESH_CLICK = {
   x: 580,
@@ -60,11 +60,15 @@ const CAPTCHA_CAPTURE_AFTER_LOAD_DELAY_MS = Number.parseInt(process.env.TRACES_C
 const CAPTCHA_READY_WAIT_TIMEOUT_MS = Number.parseInt(process.env.TRACES_CAPTCHA_READY_WAIT_TIMEOUT_MS || '6000', 10) || 6000;
 const LOGIN_USER_ID_BACKSPACE_COUNT = 16;
 const LOGIN_PASSWORD_BACKSPACE_COUNT = 15;
-const LOGIN_CAPTCHA_BACKSPACE_COUNT = 8;
+const LOGIN_CAPTCHA_BACKSPACE_COUNT = 6;
 const SESSION_TYPES = {
   DEDUCTOR: 'deductor',
   TAXPAYER: 'taxpayer'
 };
+const TAXPAYER_PROFILE_ALERT_MESSAGE = "Alert : Kindly ‘Verify and Update Profile’ information to ensure that you’re able to login to TRACES Portal and to avoid any inconvenience.";
+const TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE = `${TAXPAYER_PROFILE_ALERT_MESSAGE}\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.`;
+const TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE = "Alert : Kindly 'Verify and Update Profile' information to ensure that you're able to login to TRACES Portal and to avoid any inconvenience.";
+const TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE_SAFE = `${TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE}\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.`;
 
 class TracesPlaywrightService {
   constructor() {
@@ -675,10 +679,13 @@ class TracesPlaywrightService {
   }
 
   async buildContext(downloadDir) {
+    const defaultUserAgent = process.env.TRACES_USER_AGENT
+      || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const browser = await chromium.launch({
       headless: false,
       args: [
         '--start-maximized',
+        '--disable-blink-features=AutomationControlled',
         '--disable-dev-shm-usage',
         '--disable-background-networking',
         '--disable-extensions',
@@ -691,7 +698,8 @@ class TracesPlaywrightService {
     const context = await browser.newContext({
       acceptDownloads: true,
       viewport: null,
-      downloadsPath: downloadDir
+      downloadsPath: downloadDir,
+      userAgent: defaultUserAgent
     });
 
     await context.route('**/*', async (route) => {
@@ -800,9 +808,119 @@ class TracesPlaywrightService {
   async refreshCaptcha(userId) {
     const session = await this.requireSession(userId);
     const { page } = session;
-    await page.mouse.click(CAPTCHA_REFRESH_CLICK.x, CAPTCHA_REFRESH_CLICK.y).catch(() => {});
-    await page.waitForTimeout(700);
-    return this.captureCaptchaImage(userId);
+    const isTaxpayerSession = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER;
+
+    if (isTaxpayerSession) {
+      console.log('[traces][captcha-refresh] TAX PAYER Refresh CAPTCHA requested');
+      console.log('[traces][captcha-refresh] Active TAX PAYER Playwright session found');
+
+      const tryClickRefreshControl = async (locator, strategy) => {
+        const count = await locator.count().catch(() => 0);
+        if (!count) return false;
+        await locator.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+        console.log('[traces][captcha-refresh] TRACES captcha refresh button located', { strategy });
+        try {
+          await locator.click({ timeout: 5000 });
+          return true;
+        } catch {
+          const box = await locator.boundingBox().catch(() => null);
+          if (!box) return false;
+          await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2));
+          return true;
+        }
+      };
+
+      let clicked = await tryClickRefreshControl(
+        page.locator('flt-semantics[role="button"][aria-description="This will refresh the captcha."]').first(),
+        'aria-description'
+      );
+
+      if (!clicked) {
+        clicked = await tryClickRefreshControl(
+          page.locator('flt-semantics[role="button"]').filter({ hasText: /Reset captcha Icon Button/i }).first(),
+          'text'
+        );
+      }
+
+      if (!clicked) {
+        clicked = await tryClickRefreshControl(
+          page.getByRole('button', { name: /reset captcha|refresh captcha/i }).first(),
+          'role'
+        );
+      }
+
+      if (!clicked) {
+        throw new Error('TAX PAYER captcha refresh button not found on TRACES page.');
+      }
+      console.log('[traces][captcha-refresh] TRACES captcha refresh button clicked once');
+      console.log('[traces][captcha-refresh] Waiting for captcha update');
+      await page.waitForTimeout(800);
+      const captcha = await this.captureCaptchaImage(userId);
+      console.log('[traces][captcha-refresh] Refreshed captcha screenshot captured');
+      console.log('[traces][captcha-refresh] Refreshed captcha returned to frontend');
+      return captcha;
+    } else {
+      console.log('[traces][captcha-refresh] DEDUCTOR Refresh CAPTCHA requested');
+      console.log('[traces][captcha-refresh] Active DEDUCTOR Playwright session found');
+      console.log('[traces][captcha-refresh] Enabling accessibility before DEDUCTOR captcha refresh');
+      await this.enableAccessibilityIfPresent(page).catch(() => false);
+
+      const tryClickRefreshControl = async (locator, strategy) => {
+        const count = await locator.count().catch(() => 0);
+        if (!count) return false;
+        await locator.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+        console.log('[traces][captcha-refresh] TRACES captcha refresh button located', { strategy });
+        try {
+          await locator.click({ timeout: 5000 });
+          return true;
+        } catch {
+          const box = await locator.boundingBox().catch(() => null);
+          if (!box) return false;
+          await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2));
+          return true;
+        }
+      };
+
+      let clicked = await tryClickRefreshControl(
+        page.locator('flt-semantics[role="button"][aria-description="This will refresh the captcha."]').first(),
+        'aria-description'
+      );
+
+      if (!clicked) {
+        clicked = await tryClickRefreshControl(
+          page.locator('flt-semantics[role="button"]').filter({ hasText: /Reset captcha Icon Button/i }).first(),
+          'text'
+        );
+      }
+
+      if (!clicked) {
+        clicked = await tryClickRefreshControl(
+          page.getByRole('button', { name: /reset captcha|refresh captcha/i }).first(),
+          'role'
+        );
+      }
+
+      if (!clicked) {
+        clicked = await tryClickRefreshControl(
+          page.locator('#flt-semantic-node-49').first(),
+          'id'
+        );
+      }
+
+      if (!clicked) {
+        console.log('[traces][captcha-refresh] TRACES captcha refresh button not found via semantic locators, using coordinate fallback');
+        await page.mouse.click(CAPTCHA_REFRESH_CLICK.x, CAPTCHA_REFRESH_CLICK.y).catch(() => {});
+        clicked = true;
+      }
+
+      console.log('[traces][captcha-refresh] TRACES captcha refresh button clicked once');
+      console.log('[traces][captcha-refresh] Waiting for captcha update');
+      await page.waitForTimeout(800);
+      const captcha = await this.captureCaptchaImage(userId);
+      console.log('[traces][captcha-refresh] Refreshed captcha screenshot captured');
+      console.log('[traces][captcha-refresh] Refreshed captcha returned to frontend');
+      return captcha;
+    }
   }
 
   async pressTabTimes(page, count) {
@@ -877,18 +995,484 @@ class TracesPlaywrightService {
     await page.waitForTimeout(150);
   }
 
-  async prepareTaxpayerLoginMode(page, session) {
-    if (session?.taxpayerInitialNavigationComplete) {
-      return;
+  async enableAccessibilityIfPresent(page) {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const state = await page.evaluate(() => {
+        const hasFields = document.querySelectorAll('input[data-semantics-role="text-field"], input[type="text"], input[type="password"]').length >= 2;
+        const placeholder = document.querySelector('flt-semantics-placeholder[role="button"][aria-label="Enable accessibility"]');
+        if (hasFields) {
+          return { hasFields: true, clicked: false };
+        }
+        if (!placeholder) {
+          return { hasFields: false, clicked: false };
+        }
+
+        placeholder.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+        placeholder.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+        placeholder.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        placeholder.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        placeholder.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        if (typeof placeholder.click === 'function') {
+          placeholder.click();
+        }
+        return { hasFields: false, clicked: true };
+      }).catch(() => ({ hasFields: false, clicked: false }));
+
+      if (state.clicked) {
+        console.log('[traces][login] Enable accessibility prompt detected');
+      }
+
+      const fieldsReady = await this.waitForTaxpayerLoginFields(page, 1000);
+      if (fieldsReady) {
+        return Boolean(state.clicked);
+      }
+
+      await page.waitForTimeout(350);
+    }
+
+    return false;
+  }
+
+  async clickTaxpayerTabIfPresent(page) {
+    const tabCandidates = [
+      page.locator('flt-semantics[role="button"]').filter({ hasText: /taxpayer tab/i }).first(),
+      page.getByRole('button', { name: /taxpayer tab/i }).first(),
+      page.locator('[role="button"]').filter({ hasText: /taxpayer tab/i }).first()
+    ];
+
+    for (const candidate of tabCandidates) {
+      const visible = await candidate.isVisible({ timeout: 1200 }).catch(() => false);
+      if (!visible) {
+        continue;
+      }
+      try {
+        await this.clickWithRedMarker(page, candidate, 'taxpayer-tab');
+        await page.waitForTimeout(500);
+        return true;
+      } catch {
+        // Try next candidate.
+      }
+    }
+
+    const clicked = await page.evaluate(() => {
+      const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
+      const nodes = Array.from(document.querySelectorAll('flt-semantics[role="button"], [role="button"], button, a, div, span'));
+      const tabNode = nodes.find((node) => {
+        const text = normalize(node.textContent || '');
+        return text.includes('taxpayer tab') && !text.includes('menu');
+      });
+      if (!tabNode) {
+        return false;
+      }
+      tabNode.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (typeof tabNode.click === 'function') {
+        tabNode.click();
+      }
+      return true;
+    }).catch(() => false);
+
+    if (clicked) {
+      await page.waitForTimeout(500);
+    }
+    return Boolean(clicked);
+  }
+
+  async clickDeductorTabIfPresent(page) {
+    const tabCandidates = [
+      page.locator('flt-semantics[role="button"]').filter({ hasText: /deductor tab/i }).first(),
+      page.getByRole('button', { name: /deductor tab/i }).first(),
+      page.locator('[role="button"]').filter({ hasText: /deductor tab/i }).first()
+    ];
+
+    for (const candidate of tabCandidates) {
+      const visible = await candidate.isVisible({ timeout: 1200 }).catch(() => false);
+      if (!visible) {
+        continue;
+      }
+      try {
+        await this.clickWithRedMarker(page, candidate, 'deductor-tab');
+        await page.waitForTimeout(500);
+        return true;
+      } catch {
+        // Try next candidate.
+      }
+    }
+
+    const clicked = await page.evaluate(() => {
+      const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
+      const nodes = Array.from(document.querySelectorAll('flt-semantics[role="button"], [role="button"], button, a, div, span'));
+      const tabNode = nodes.find((node) => {
+        const text = normalize(node.textContent || '');
+        return text.includes('deductor tab') && !text.includes('menu');
+      });
+      if (!tabNode) {
+        return false;
+      }
+      tabNode.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (typeof tabNode.click === 'function') {
+        tabNode.click();
+      }
+      return true;
+    }).catch(() => false);
+
+    if (clicked) {
+      await page.waitForTimeout(500);
+    }
+    return Boolean(clicked);
+  }
+
+  async clearAndTypeLocatorValue(page, locator, value, fieldLabel, options = {}) {
+    const safeValue = String(value ?? '');
+    const extraBackspacesRaw = Number.parseInt(String(options?.extraBackspaces ?? 0), 10);
+    const extraBackspaces = Number.isFinite(extraBackspacesRaw) && extraBackspacesRaw > 0 ? extraBackspacesRaw : 0;
+    await locator.waitFor({ state: 'visible', timeout: 10000 });
+    const pressExtraBackspacesOnLocator = async () => {
+      if (!extraBackspaces) return;
+      for (let index = 0; index < extraBackspaces; index += 1) {
+        await locator.press('Backspace').catch(() => {});
+        await page.waitForTimeout(25);
+      }
+    };
+    const pressExtraBackspacesOnPage = async () => {
+      if (!extraBackspaces) return;
+      for (let index = 0; index < extraBackspaces; index += 1) {
+        await page.keyboard.press('Backspace').catch(() => {});
+        await page.waitForTimeout(25);
+      }
+    };
+    const attempts = [
+      async () => {
+        await locator.click({ force: true });
+        await page.waitForTimeout(80);
+        await locator.fill('').catch(() => {});
+        await pressExtraBackspacesOnLocator();
+        if (safeValue.length) {
+          await locator.type(safeValue, { delay: 25 });
+        }
+      },
+      async () => {
+        await locator.click({ force: true });
+        await page.waitForTimeout(80);
+        await locator.press('Control+A').catch(() => {});
+        await locator.press('Backspace').catch(() => {});
+        await pressExtraBackspacesOnLocator();
+        if (safeValue.length) {
+          await locator.type(safeValue, { delay: 35 });
+        }
+      },
+      async () => {
+        await locator.click({ force: true });
+        await page.waitForTimeout(80);
+        await page.keyboard.press('Control+A').catch(() => {});
+        await page.keyboard.press('Backspace').catch(() => {});
+        await pressExtraBackspacesOnPage();
+        if (safeValue.length) {
+          await page.keyboard.type(safeValue, { delay: 35 });
+        }
+      }
+    ];
+
+    let lastError = null;
+    for (const runAttempt of attempts) {
+      try {
+        await runAttempt();
+        await page.waitForTimeout(120);
+        return true;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    throw new Error(`Failed to set ${fieldLabel} value on TRACES login page. ${lastError?.message || ''}`.trim());
+  }
+
+  async resolveTaxpayerInputLocator(page, fieldType) {
+    const byFieldType = {
+      userId: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Your User ID"]').first(),
+        page.locator('input[aria-label*="Enter Your User ID"]').first(),
+        page.locator('input[aria-label*="Enter TAN"]').first(),
+        page.locator('input[aria-label*="Enter PAN"]').first(),
+        page.locator('input[data-semantics-role="text-field"][type="text"]').first()
+      ],
+      password: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Your Password"]').first(),
+        page.locator('input[aria-label*="Enter Your Password"]').first(),
+        page.locator('input[type="password"]').first()
+      ],
+      captcha: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Verification Code"]').first(),
+        page.locator('input[aria-label*="Verification Code"]').first(),
+        page.locator('input[aria-label*="Captcha"]').first(),
+        page.locator('input[data-semantics-role="text-field"][type="text"]').nth(1)
+      ]
+    };
+
+    const candidates = byFieldType[fieldType] || [];
+    for (const candidate of candidates) {
+      const visible = await candidate.isVisible({ timeout: 1200 }).catch(() => false);
+      if (visible) {
+        return candidate;
+      }
+    }
+
+    const semanticTextFields = page.locator('input[data-semantics-role="text-field"]');
+    const semanticCount = await semanticTextFields.count().catch(() => 0);
+    if (semanticCount >= 2) {
+      if (fieldType === 'password') {
+        const passwordField = page.locator('input[data-semantics-role="text-field"][type="password"]').first();
+        if (await passwordField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return passwordField;
+        }
+      }
+      if (fieldType === 'userId') {
+        const userField = page.locator('input[data-semantics-role="text-field"][type="text"]').first();
+        if (await userField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return userField;
+        }
+      }
+      if (fieldType === 'captcha') {
+        const captchaField = page.locator('input[data-semantics-role="text-field"][type="text"]').last();
+        if (await captchaField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return captchaField;
+        }
+      }
+    }
+
+    if (fieldType === 'userId') {
+      const fallbackUser = page.locator('input[data-semantics-role="text-field"][type="text"]').first();
+      if (await fallbackUser.isVisible({ timeout: 500 }).catch(() => false)) {
+        return fallbackUser;
+      }
+    }
+
+    if (fieldType === 'captcha') {
+      const fallbackCaptcha = page.locator('input[data-semantics-role="text-field"][type="text"]').last();
+      if (await fallbackCaptcha.isVisible({ timeout: 500 }).catch(() => false)) {
+        return fallbackCaptcha;
+      }
+    }
+    return null;
+  }
+
+  async fillTaxpayerLoginFields(page, { panNumber, password, captchaValue }) {
+    const userIdField = await this.resolveTaxpayerInputLocator(page, 'userId');
+    const passwordField = await this.resolveTaxpayerInputLocator(page, 'password');
+    const captchaField = await this.resolveTaxpayerInputLocator(page, 'captcha');
+    if (!userIdField || !passwordField || !captchaField) {
+      throw new Error('Unable to locate one or more TAX PAYER login input fields.');
+    }
+
+    await this.clearAndTypeLocatorValue(page, userIdField, panNumber, 'TAX PAYER user id/PAN');
+    await this.clearAndTypeLocatorValue(page, passwordField, password, 'TAX PAYER password', {
+      extraBackspaces: LOGIN_PASSWORD_BACKSPACE_COUNT
+    });
+    await this.clearAndTypeLocatorValue(page, captchaField, captchaValue, 'TAX PAYER captcha', {
+      extraBackspaces: LOGIN_CAPTCHA_BACKSPACE_COUNT
+    });
+  }
+
+  async resolveDeductorInputLocator(page, fieldType) {
+    const byFieldType = {
+      userId: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Your User ID"]').first(),
+        page.locator('input[aria-label*="Enter Your User ID"]').first(),
+        page.locator('input[aria-label*="Enter TAN"]').first(),
+        page.locator('input[data-semantics-role="text-field"][type="text"]').first()
+      ],
+      password: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Your Password"]').first(),
+        page.locator('input[aria-label*="Enter Your Password"]').first(),
+        page.locator('input[type="password"]').first()
+      ],
+      captcha: [
+        page.locator('input[data-semantics-role="text-field"][aria-label*="Enter Verification Code"]').first(),
+        page.locator('input[aria-label*="Verification Code"]').first(),
+        page.locator('input[aria-label*="Captcha"]').first(),
+        page.locator('input[data-semantics-role="text-field"][type="text"]').nth(1)
+      ]
+    };
+
+    const candidates = byFieldType[fieldType] || [];
+    for (const candidate of candidates) {
+      const visible = await candidate.isVisible({ timeout: 1200 }).catch(() => false);
+      if (visible) {
+        return candidate;
+      }
+    }
+
+    const semanticTextFields = page.locator('input[data-semantics-role="text-field"]');
+    const semanticCount = await semanticTextFields.count().catch(() => 0);
+    if (semanticCount >= 2) {
+      if (fieldType === 'password') {
+        const passwordField = page.locator('input[data-semantics-role="text-field"][type="password"]').first();
+        if (await passwordField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return passwordField;
+        }
+      }
+      if (fieldType === 'userId') {
+        const userField = page.locator('input[data-semantics-role="text-field"][type="text"]').first();
+        if (await userField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return userField;
+        }
+      }
+      if (fieldType === 'captcha') {
+        const captchaField = page.locator('input[data-semantics-role="text-field"][type="text"]').last();
+        if (await captchaField.isVisible({ timeout: 500 }).catch(() => false)) {
+          return captchaField;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async fillDeductorLoginFields(page, { tracesUserId, password, captchaValue }) {
+    const userIdField = await this.resolveDeductorInputLocator(page, 'userId');
+    const passwordField = await this.resolveDeductorInputLocator(page, 'password');
+    const captchaField = await this.resolveDeductorInputLocator(page, 'captcha');
+    if (!userIdField || !passwordField || !captchaField) {
+      throw new Error('Unable to locate one or more DEDUCTOR login input fields.');
+    }
+
+    await this.clearAndTypeLocatorValue(page, userIdField, tracesUserId, 'DEDUCTOR user id/TAN');
+    await this.clearAndTypeLocatorValue(page, passwordField, password, 'DEDUCTOR password', {
+      extraBackspaces: LOGIN_PASSWORD_BACKSPACE_COUNT
+    });
+    await this.clearAndTypeLocatorValue(page, captchaField, captchaValue, 'DEDUCTOR captcha', {
+      extraBackspaces: LOGIN_CAPTCHA_BACKSPACE_COUNT
+    });
+  }
+
+  async clickTaxpayerLoginButton(page) {
+    const buttonCandidates = [
+      page.locator('flt-semantics[role="button"]').filter({ hasText: /^login$/i }).first(),
+      page.getByRole('button', { name: /^login$/i }).first(),
+      page.locator('button:has-text("Login"), input[value="Login"]').first()
+    ];
+
+    for (const candidate of buttonCandidates) {
+      const visible = await candidate.isVisible({ timeout: 1500 }).catch(() => false);
+      if (!visible) {
+        continue;
+      }
+      try {
+        await this.clickWithRedMarker(page, candidate, 'taxpayer-login');
+        return true;
+      } catch {
+        // Try next candidate.
+      }
+    }
+
+    const clicked = await page.evaluate(() => {
+      const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
+      const nodes = Array.from(document.querySelectorAll('flt-semantics[role="button"], [role="button"], button, input[type="submit"], input[type="button"]'));
+      const loginNode = nodes.find((node) => normalize(node.textContent || node.getAttribute?.('value') || '') === 'login');
+      if (!loginNode) {
+        return false;
+      }
+      loginNode.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (typeof loginNode.click === 'function') {
+        loginNode.click();
+      }
+      return true;
+    }).catch(() => false);
+    return Boolean(clicked);
+  }
+
+  async clickDeductorLoginButton(page) {
+    return this.clickTaxpayerLoginButton(page);
+  }
+
+  async waitForTaxpayerLoginFields(page, timeout = 10000) {
+    return page.waitForFunction(() => {
+      const fields = Array.from(document.querySelectorAll('input[data-semantics-role="text-field"], input[type="password"], input[type="text"]'));
+      const visibleCount = fields.filter((node) => {
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+      }).length;
+      return visibleCount >= 2;
+    }, null, { timeout }).then(() => true).catch(() => false);
+  }
+
+  async waitForDeductorLoginFields(page, timeout = 10000) {
+    return this.waitForTaxpayerLoginFields(page, timeout);
+  }
+
+  async prepareTaxpayerLoginMode(page, session, options = {}) {
+    const force = Boolean(options?.force);
+    if (session?.taxpayerInitialNavigationComplete && !force) {
+      const fieldsReady = await this.waitForTaxpayerLoginFields(page, 1200);
+      if (fieldsReady) {
+        return;
+      }
     }
 
     await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
-    await this.focusFlutterView(page);
-    await this.pressTabTimes(page, 15);
-    await page.keyboard.press('Enter');
-    await page.waitForTimeout(700);
+    await this.enableAccessibilityIfPresent(page).catch(() => false);
+    const tabSelected = await this.clickTaxpayerTabIfPresent(page);
+    if (tabSelected) {
+      console.log('[traces][taxpayer-login] TAX PAYER tab selected on TRACES login page');
+    } else {
+      console.log('[traces][taxpayer-login] TAX PAYER tab selection was not required or not visible');
+    }
+    const fieldsReady = await this.waitForTaxpayerLoginFields(page, 10000);
+    if (!fieldsReady) {
+      const pageTitle = await page.title().catch(() => '');
+      const pageUrl = page.url();
+      const bodyPreview = await page.locator('body').innerText({ timeout: 1000 }).catch(() => '');
+      console.log('[traces][taxpayer-login] TAX PAYER login fields not ready', {
+        pageTitle,
+        pageUrl,
+        bodyPreview: String(bodyPreview || '').replace(/\s+/g, ' ').trim().slice(0, 280)
+      });
+      await this.saveDebugArtifacts(page, 'taxpayer-login-fields-not-ready').catch(() => {});
+      throw new Error('Unable to prepare TAX PAYER login fields on TRACES login page.');
+    }
+    await this.focusFlutterView(page).catch(() => {});
+    await page.waitForTimeout(400);
     if (session) {
       session.taxpayerInitialNavigationComplete = true;
+    }
+  }
+
+  async prepareDeductorLoginMode(page, session, options = {}) {
+    const force = Boolean(options?.force);
+    if (session?.deductorInitialNavigationComplete && !force) {
+      const fieldsReady = await this.waitForDeductorLoginFields(page, 1200);
+      if (fieldsReady) {
+        return;
+      }
+    }
+
+    await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
+    await this.enableAccessibilityIfPresent(page).catch(() => false);
+    const tabSelected = await this.clickDeductorTabIfPresent(page);
+    if (tabSelected) {
+      console.log('[traces][deductor-login] DEDUCTOR tab selected on TRACES login page');
+    } else {
+      console.log('[traces][deductor-login] DEDUCTOR tab selection was not required or not visible');
+    }
+
+    const fieldsReady = await this.waitForDeductorLoginFields(page, 10000);
+    if (!fieldsReady) {
+      const pageTitle = await page.title().catch(() => '');
+      const pageUrl = page.url();
+      const bodyPreview = await page.locator('body').innerText({ timeout: 1000 }).catch(() => '');
+      console.log('[traces][deductor-login] DEDUCTOR login fields not ready', {
+        pageTitle,
+        pageUrl,
+        bodyPreview: String(bodyPreview || '').replace(/\s+/g, ' ').trim().slice(0, 280)
+      });
+      await this.saveDebugArtifacts(page, 'deductor-login-fields-not-ready').catch(() => {});
+      throw new Error('Unable to prepare DEDUCTOR login fields on TRACES login page.');
+    }
+
+    await this.focusFlutterView(page).catch(() => {});
+    await page.waitForTimeout(400);
+    if (session) {
+      session.deductorInitialNavigationComplete = true;
     }
   }
 
@@ -980,29 +1564,31 @@ class TracesPlaywrightService {
   }
 
   async handleTaxpayerPreviousSessionPopupAfterSubmit(page) {
-    console.time('[taxpayer-login] old-session-detect');
-    let popupLikelyVisible = false;
+    console.log('[traces][taxpayer-login] Checking TAX PAYER previous-session popup');
+    let previousSessionHandled = false;
     try {
-      popupLikelyVisible = await this.detectTaxpayerOldSessionPopup(page);
-    } finally {
-      console.timeEnd('[taxpayer-login] old-session-detect');
-    }
-
-    if (!popupLikelyVisible) {
-      console.log('[traces][taxpayer-login] No old session popup detected');
-      return false;
-    }
-
-    console.log('[traces][taxpayer-login] Old session popup detected, continuing with keyboard flow');
-    try {
-      await page.click('flutter-view', { timeout: 1000 });
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Enter');
-      return true;
+      previousSessionHandled = await this.handlePreviousSessionPopupWithKeyboard(page, { timeout: 1200 });
     } catch (error) {
       throw new Error(`Failed to continue TAX PAYER previous TRACES session: ${error?.message || error}`);
     }
+
+    if (previousSessionHandled) {
+      console.log('[traces][taxpayer-login] TAX PAYER previous-session popup detected');
+      console.log('[traces][taxpayer-login] TAX PAYER Continue clicked or keyboard fallback used');
+    }
+
+    let optionalContinueHandled = false;
+    try {
+      optionalContinueHandled = await this.handleOptionalContinueDialog(page);
+    } catch (error) {
+      console.log('[traces][taxpayer-login] Optional Continue dialog check failed for TAX PAYER flow:', error?.message || error);
+    }
+
+    if (optionalContinueHandled) {
+      console.log('[traces][taxpayer-login] TAX PAYER optional continue dialog handled');
+    }
+
+    return Boolean(previousSessionHandled || optionalContinueHandled);
   }
 
   async waitForLoginDashboard(page, timeout = 120000) {
@@ -1127,12 +1713,98 @@ class TracesPlaywrightService {
     return null;
   }
 
+  normalizeProfileVerificationMessage(rawMessage = '') {
+    const clean = String(rawMessage || '').replace(/\s+/g, ' ').trim();
+    if (clean) {
+      return clean;
+    }
+    return "Go to original TRACES website and verify & update your profile before continuing.";
+  }
+
+  async detectProfileVerificationPopup(page, timeout = 1200) {
+    const profileDialog = page.locator('.ui-dialog:visible').filter({
+      hasText: /verify\s*(?:&|and)\s*update profile|welcome to traces portal|otp will be sent to email/i
+    }).first();
+
+    const dialogVisible = await profileDialog.isVisible({ timeout }).catch(() => false);
+    if (!dialogVisible) {
+      return { required: false, title: null, message: null };
+    }
+
+    const title = await profileDialog.locator('.ui-dialog-title').first().innerText({ timeout: 1000 })
+      .catch(() => 'Verify and Update Profile');
+
+    const dialogContent = await profileDialog.locator('.ui-dialog-content').first().innerText({ timeout: 1000 })
+      .catch(() => '');
+
+    const alertText = await profileDialog.locator('.ui-dialog-content').locator('text=/verify\\s*(?:&|and)\\s*update profile/i').first()
+      .innerText({ timeout: 1000 })
+      .catch(() => '');
+
+    const combinedMessage = [dialogContent, alertText]
+      .map((value) => String(value || '').trim())
+      .filter(Boolean)
+      .join(' ');
+
+    const message = this.normalizeProfileVerificationMessage(combinedMessage);
+    return {
+      required: true,
+      title: String(title || 'Verify and Update Profile').replace(/\s+/g, ' ').trim(),
+      message
+    };
+  }
+
+  async detectTaxpayerProfileVerificationAlert(page, timeout = 5000) {
+    console.log('[traces][taxpayer-login] TAX PAYER profile verification alert check started.');
+    const profileAlert = page
+      .locator('flt-semantics, span, div')
+      .filter({
+        hasText: /Verify and Update Profile|avoid any inconvenience|TRACES Portal/i
+      })
+      .first();
+
+    const isProfileAlertVisible = await profileAlert
+      .isVisible({ timeout })
+      .catch(() => false);
+
+    if (!isProfileAlertVisible) {
+      console.log('[traces][taxpayer-login] TAX PAYER profile verification alert not present.');
+      return {
+        profileVerificationAlert: false
+      };
+    }
+
+    console.log('[traces][taxpayer-login] TAX PAYER profile verification alert detected.');
+    const extracted = await profileAlert.innerText().catch(() => TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE);
+    const profileVerificationMessage = String(extracted || TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE).replace(/\s+/g, ' ').trim()
+      || TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE;
+    console.log('[traces][taxpayer-login] TAX PAYER profile verification alert message extracted.');
+    console.log('[traces][taxpayer-login] TAX PAYER profile verification alert sent to frontend.');
+
+    return {
+      profileVerificationAlert: true,
+      profileVerificationMessage,
+      frontendAlertMessage: TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE_SAFE
+    };
+  }
+
   async waitForLoginSuccessAfterSubmit(page, timeout = 120000) {
     const deadline = Date.now() + timeout;
     let previousSessionHandled = false;
 
     while (Date.now() < deadline) {
       if (await this.hasLoginDashboardSignal(page)) {
+        const profileVerification = await this.detectProfileVerificationPopup(page, 1800);
+        if (profileVerification.required) {
+          console.log('[traces][login] Verify & Update Profile popup detected after login submit.');
+          return {
+            success: true,
+            previousSessionHandled,
+            requiresProfileVerification: true,
+            profileVerificationTitle: profileVerification.title,
+            profileVerificationMessage: profileVerification.message
+          };
+        }
         return { success: true, previousSessionHandled };
       }
 
@@ -1149,6 +1821,17 @@ class TracesPlaywrightService {
       previousSessionHandled = handled || previousSessionHandled;
 
       if (await this.hasLoginDashboardSignal(page)) {
+        const profileVerification = await this.detectProfileVerificationPopup(page, 1800);
+        if (profileVerification.required) {
+          console.log('[traces][login] Verify & Update Profile popup detected after login submit.');
+          return {
+            success: true,
+            previousSessionHandled,
+            requiresProfileVerification: true,
+            profileVerificationTitle: profileVerification.title,
+            profileVerificationMessage: profileVerification.message
+          };
+        }
         return { success: true, previousSessionHandled };
       }
 
@@ -1165,36 +1848,45 @@ class TracesPlaywrightService {
 
   async waitForTaxpayerLoginSuccessAfterSubmit(page, timeout = 15000) {
     let previousSessionHandled = false;
+    const maxWait = Math.max(5000, Number.isFinite(timeout) ? timeout : 15000);
+    const deadline = Date.now() + maxWait;
     console.time('[taxpayer-login] wait-success');
     try {
-      if (await this.hasTaxpayerLoginSuccessSignal(page)) {
-        return { success: true, previousSessionHandled };
+      while (Date.now() < deadline) {
+        if (await this.hasTaxpayerLoginSuccessSignal(page)) {
+          console.log('[traces][taxpayer-login] TAX PAYER login success detected');
+          return { success: true, previousSessionHandled };
+        }
+
+        try {
+          const handled = await this.handleTaxpayerPreviousSessionPopupAfterSubmit(page);
+          previousSessionHandled = handled || previousSessionHandled;
+        } catch (error) {
+          return {
+            success: false,
+            status_code: 400,
+            error: error?.message || 'Failed to continue TAX PAYER previous TRACES session.'
+          };
+        }
+
+        if (await this.hasTaxpayerLoginSuccessSignal(page)) {
+          console.log('[traces][taxpayer-login] TAX PAYER login success detected');
+          return { success: true, previousSessionHandled };
+        }
+
+        const failure = await this.getLoginFailureFromPage(page);
+        if (failure) {
+          return { success: false, status_code: 400, ...failure };
+        }
+
+        await page.waitForTimeout(700);
       }
 
-      try {
-        previousSessionHandled = await this.handleTaxpayerPreviousSessionPopupAfterSubmit(page) || previousSessionHandled;
-      } catch (error) {
-        return {
-          success: false,
-          status_code: 400,
-          error: error?.message || 'Failed to continue TAX PAYER previous TRACES session.'
-        };
-      }
-
-      if (await this.hasTaxpayerLoginSuccessSignal(page)) {
-        return { success: true, previousSessionHandled };
-      }
-
-      const successTimeout = Math.min(Number.isFinite(timeout) ? timeout : 15000, 15000);
-      await page.waitForFunction(() => {
-        const url = window.location.href;
-        return (
-          url.includes('/app/auth/welcome.xhtml')
-          || (url.includes('/app/') && !url.includes('loginScreen'))
-        );
-      }, null, { timeout: successTimeout });
-
-      return { success: true, previousSessionHandled };
+      return {
+        success: false,
+        status_code: 400,
+        error: 'TAX PAYER TRACES login failed.'
+      };
     } catch (error) {
       const failure = await this.getLoginFailureFromPage(page);
       if (failure) {
@@ -1466,6 +2158,32 @@ class TracesPlaywrightService {
       };
     }
 
+    if (loginReady.requiresProfileVerification) {
+      const session = this.getSessionByUser(userId);
+      if (session) {
+        session.complianceReady = false;
+        session.status = 'INACTIVE';
+        session.hasValidSession = false;
+        session.lastActiveAt = new Date().toISOString();
+        this.sessions.set(userId, session);
+      }
+      const sessionState = await this.getSessionState(userId).catch(() => null);
+      const message = this.normalizeProfileVerificationMessage(loginReady.profileVerificationMessage);
+      console.log('[traces][login] Returning profile verification required response to frontend.');
+      return {
+        success: true,
+        requiresProfileVerification: true,
+        dialogType: 'TRACES_PROFILE_UPDATE_REQUIRED',
+        title: loginReady.profileVerificationTitle || 'Verify and Update Profile',
+        message,
+        previousSessionHandled: popupHandled,
+        hasValidSession: false,
+        complianceReady: false,
+        status: 'PROFILE_UPDATE_REQUIRED',
+        sessionState
+      };
+    }
+
     const session = this.getSessionByUser(userId);
     if (session && !session.postLoginInFlight && !(session.complianceReady && session.status === 'ACTIVE')) {
       this.kickoffPostLoginAutomation(userId);
@@ -1567,6 +2285,17 @@ class TracesPlaywrightService {
       };
     }
 
+    const profileAlert = await this.detectTaxpayerProfileVerificationAlert(page, 5000);
+    const profileAlertResponse = profileAlert.profileVerificationAlert
+      ? {
+          profileVerificationAlert: true,
+          profileVerificationMessage: profileAlert.profileVerificationMessage || TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE,
+          frontendAlertMessage: profileAlert.frontendAlertMessage || TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE_SAFE
+        }
+      : {
+          profileVerificationAlert: false
+        };
+
     return {
       success: true,
       status: 'ACTIVE',
@@ -1577,7 +2306,8 @@ class TracesPlaywrightService {
       welcomeCompleted: Boolean(compliance.welcomeCompleted),
       taxCreditPageOpened: Boolean(compliance.taxCreditPageOpened),
       sessionState: state.sessionState,
-      message: popupHandled ? 'Previous session continued successfully.' : successMessage
+      message: popupHandled ? 'Previous session continued successfully.' : successMessage,
+      ...profileAlertResponse
     };
   }
 
@@ -1599,8 +2329,10 @@ class TracesPlaywrightService {
     let previousSessionHandled = false;
     const loginDialogHandler = async (dialog) => {
       try {
+        console.log('[traces][taxpayer-login] TAX PAYER previous-session browser dialog detected');
         await dialog.accept();
         previousSessionHandled = true;
+        console.log('[traces][taxpayer-login] TAX PAYER previous-session dialog accepted if present');
       } catch {
         // The dialog can be accepted by another login watcher.
       }
@@ -1609,18 +2341,20 @@ class TracesPlaywrightService {
     page.on('dialog', loginDialogHandler);
     try {
       await page.waitForSelector('flutter-view', { state: 'visible', timeout: 10000 });
-      await this.prepareTaxpayerLoginMode(page, session);
+      await this.prepareTaxpayerLoginMode(page, session, { force: true });
+      await this.fillTaxpayerLoginFields(page, {
+        panNumber: safePan,
+        password: safePassword,
+        captchaValue: safeCaptcha
+      });
+      console.log('[traces][taxpayer-login] TAX PAYER login fields filled via Playwright locators after clearing previous values');
 
-      await this.pressTabTimes(page, 3);
-      await page.keyboard.type(safePan, { delay: 20 });
-
-      await this.pressTabTimes(page, 2);
-      await page.keyboard.type(safePassword, { delay: 20 });
-
-      await this.pressTabTimes(page, 4);
-      await page.keyboard.type(safeCaptcha, { delay: 20 });
-
-      await this.pressTaxpayerLoginSubmitKeys(page);
+      console.log('[traces][taxpayer-login] Checking TAX PAYER previous-session browser dialog');
+      const loginClicked = await this.clickTaxpayerLoginButton(page);
+      if (!loginClicked) {
+        throw new Error('Failed to click TAX PAYER Login button on TRACES page.');
+      }
+      console.log('[traces][taxpayer-login] TAX PAYER login submitted via Login button click');
 
       return this.completeTaxpayerPostSubmitLoginFlow({
         userId,
@@ -1661,17 +2395,19 @@ class TracesPlaywrightService {
     page.on('dialog', loginDialogHandler);
     try {
       await page.waitForSelector('flutter-view', { state: 'visible', timeout: 10000 });
-      await this.prefillTracesUserId(page, safeTan);
-      await this.focusLoginUserIdForKeyboardFlow(page);
-      await this.replaceFocusedLoginText(page, safeTan, LOGIN_USER_ID_BACKSPACE_COUNT);
+      await this.prepareDeductorLoginMode(page, session, { force: true });
+      await this.fillDeductorLoginFields(page, {
+        tracesUserId: safeTan,
+        password: safePassword,
+        captchaValue: safeCaptcha
+      });
+      console.log('[traces][deductor-login] DEDUCTOR login fields filled via Playwright locators after clearing previous values');
 
-      await this.pressTabTimes(page, 2);
-      await this.replaceFocusedLoginText(page, safePassword, LOGIN_PASSWORD_BACKSPACE_COUNT);
-
-      await this.pressTabTimes(page, 4);
-      await this.replaceFocusedLoginText(page, safeCaptcha, LOGIN_CAPTCHA_BACKSPACE_COUNT);
-
-      await this.pressDeductorLoginSubmitKeys(page);
+      const loginClicked = await this.clickDeductorLoginButton(page);
+      if (!loginClicked) {
+        throw new Error('Failed to click DEDUCTOR Login button on TRACES page.');
+      }
+      console.log('[traces][deductor-login] DEDUCTOR login submitted via Login button click');
 
       return this.completePostSubmitLoginFlow({
         userId,
@@ -2081,38 +2817,20 @@ class TracesPlaywrightService {
   }
 
   async clickTaxpayerComplianceMenu(page) {
-    console.log('[traces][taxpayer] Clicking Compliance menu');
-    console.time('[taxpayer-login] compliance-click');
-    try {
-      const compliance = page.locator('flt-semantics[role="button"]', {
-        hasText: /Compliance under Income-tax Act/i
-      }).first();
-
-      if (await compliance.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await compliance.evaluate((el) => {
-          el.style.outline = '3px solid red';
-          el.style.backgroundColor = '#ffe5e5';
-        }).catch(() => {});
-        await compliance.click({ timeout: 2000 });
-        return true;
-      }
-
-      const matrixFallbackPoint = { x: 678, y: 22, label: 'Taxpayer-Compliance-Matrix' };
-      console.log('[traces][taxpayer] Compliance matrix fallback point:', matrixFallbackPoint);
-      await this.drawRedMarker(page, matrixFallbackPoint.x, matrixFallbackPoint.y, matrixFallbackPoint.label).catch(() => {});
-      await page.mouse.click(matrixFallbackPoint.x, matrixFallbackPoint.y);
-      return true;
-    } finally {
-      console.timeEnd('[taxpayer-login] compliance-click');
+    console.log('[traces][taxpayer-login] TAX PAYER compliance automation started');
+    const clicked = await this.clickComplianceMenu(page);
+    if (clicked) {
+      console.log('[traces][taxpayer-login] TAX PAYER Compliance menu clicked');
     }
+    return clicked;
   }
 
   async acceptTaxpayerComplianceProceedPopup(page) {
-    console.log('[traces][taxpayer] Accepting Compliance Proceed popup with keyboard');
+    console.log('[traces][taxpayer-login] TAX PAYER compliance Proceed clicked using Tab x2 + Enter');
     console.time('[taxpayer-login] proceed-popup');
     try {
       await page.waitForTimeout(300);
-      await page.click('flutter-view', { timeout: 1000 });
+      await page.locator('flutter-view').click({ timeout: 3000 }).catch(() => {});
       await page.keyboard.press('Tab');
       await page.keyboard.press('Tab');
       await page.keyboard.press('Enter');
@@ -3777,6 +4495,23 @@ class TracesPlaywrightService {
         await this.waitForManualLogin(userId);
       }
 
+      if (!isTaxpayerSession) {
+        const profileVerification = await this.detectProfileVerificationPopup(page, 1800);
+        if (profileVerification.required) {
+          const message = this.normalizeProfileVerificationMessage(profileVerification.message);
+          console.log('[traces][login] Verify & Update Profile popup detected during compliance step.');
+          return {
+            success: false,
+            code: 'PROFILE_UPDATE_REQUIRED',
+            requiresProfileVerification: true,
+            dialogType: 'TRACES_PROFILE_UPDATE_REQUIRED',
+            title: profileVerification.title || 'Verify and Update Profile',
+            message,
+            error: message
+          };
+        }
+      }
+
       if (session.complianceReady) {
         return {
           success: true,
@@ -3793,6 +4528,7 @@ class TracesPlaywrightService {
       }
 
       if (isTaxpayerSession) {
+        console.log('[traces][taxpayer-login] TAX PAYER compliance automation started');
         const welcome = await this.completeTaxpayerWelcomePopupIfPresent(page, 3000);
         if (!welcome.success) {
           return {
@@ -3802,9 +4538,13 @@ class TracesPlaywrightService {
           };
         }
         session.taxpayerWelcomeCompleted = Boolean(session.taxpayerWelcomeCompleted || !welcome.skipped);
-      }
-
-      if (!isTaxpayerSession) {
+        await safeStep('Handle TAX PAYER post-login Continue dialog if present', async () => {
+          const handled = await this.handleOptionalContinueDialog(page);
+          if (handled) {
+            console.log('[traces][taxpayer-login] TAX PAYER optional continue dialog handled');
+          }
+        });
+      } else {
         await safeStep('Handle post-login Continue dialog if present', async () => {
           await this.handleOptionalContinueDialog(page);
         });
@@ -3817,6 +4557,16 @@ class TracesPlaywrightService {
 
         await safeStep('Accept TAX PAYER Compliance Proceed popup', async () => {
           await this.acceptTaxpayerComplianceProceedPopup(page);
+        });
+
+        await safeStep('Handle optional TAX PAYER browser dialog after Proceed', async () => {
+          try {
+            const dialog = await page.waitForEvent('dialog', { timeout: 3000 });
+            await dialog.accept();
+            console.log('[traces][taxpayer-login] TAX PAYER post-compliance browser dialog accepted if present');
+          } catch {
+            // No dialog after proceed.
+          }
         });
       } else {
         await safeStep('Click Compliance', async () => {
@@ -3842,6 +4592,9 @@ class TracesPlaywrightService {
         complianceReady: session.complianceReady,
         pageClosed: session.page?.isClosed?.()
       });
+      if (isTaxpayerSession) {
+        console.log('[traces][taxpayer-login] TAX PAYER session marked ACTIVE');
+      }
 
       if (isTaxpayerSession) {
         return {
@@ -4120,6 +4873,8 @@ class TracesPlaywrightService {
       .catch(() => 'Submit Form 26AS/Annual Tax Statement Download Request');
     const message = await dialog.locator('#sbmt_modalExcel, .ui-dialog-content').first().innerText({ timeout: 2000 })
       .catch(() => "This request can only be processed on-demand. Please submit download request for Form 26AS/Annual Tax Statement which would be made available to you in Excel format. Click on Proceed to submit download request for the selected Assessment Year.");
+    console.log(`[traces][taxpayer-tax-credit] request dialog detected for AY=${assessmentYear}, viewType=${viewType}`);
+    console.log('[traces][taxpayer-tax-credit] frontend confirmation required before clicking Proceed.');
     return {
       success: true,
       requiresConfirmation: true,
@@ -4132,30 +4887,47 @@ class TracesPlaywrightService {
   }
 
   async waitForTaxCreditSubmitOutcome(page, options = {}) {
-    const downloadTimeout = Number.isFinite(options.downloadTimeout) ? options.downloadTimeout : 60000;
+    const downloadTimeout = Number.isFinite(options.downloadTimeout) ? options.downloadTimeout : 15000;
     const dialogTimeout = Number.isFinite(options.dialogTimeout) ? options.dialogTimeout : 15000;
-    const overallTimeout = Number.isFinite(options.overallTimeout) ? options.overallTimeout : Math.max(downloadTimeout, dialogTimeout) + 1000;
     const downloadPromise = page.waitForEvent('download', { timeout: downloadTimeout })
-      .then((download) => ({ kind: 'download', download }))
       .catch(() => null);
-    const dialogPromise = page.locator('#sbmt_modalExcel').waitFor({ state: 'visible', timeout: dialogTimeout })
-      .then(() => ({ kind: 'REQUEST_DIALOG' }))
+    const requestDialogPromise = page.locator('#sbmt_modalExcel').waitFor({ state: 'visible', timeout: dialogTimeout })
+      .then(() => 'REQUEST_DIALOG')
       .catch(() => null);
-    const errorDialogPromise = page.locator('.ui-dialog:visible').filter({ hasText: /error|not available|no data|failed/i })
+    const errorDialogPromise = page.locator('.ui-dialog:visible').filter({ hasText: /error|no data|not available|failed|invalid|try again/i })
       .waitFor({ state: 'visible', timeout: dialogTimeout })
-      .then(() => ({ kind: 'ERROR_DIALOG' }))
-      .catch(() => null);
-    const popupPromise = page.waitForEvent('popup', { timeout: dialogTimeout })
-      .then((popup) => ({ kind: 'popup', popup }))
+      .then(() => 'ERROR_DIALOG')
       .catch(() => null);
 
-    const deadline = Date.now() + overallTimeout;
-    const pending = [downloadPromise, dialogPromise, errorDialogPromise, popupPromise];
-    while (Date.now() < deadline && pending.length) {
-      const result = await Promise.race(pending.map((promise, index) => promise.then((value) => ({ value, index }))));
-      pending.splice(result.index, 1);
-      if (result.value) {
-        return result.value;
+    const firstResult = await Promise.race([
+      downloadPromise,
+      requestDialogPromise,
+      errorDialogPromise
+    ]);
+    if (firstResult && typeof firstResult === 'object') {
+      return { kind: 'download', download: firstResult };
+    }
+    if (firstResult === 'REQUEST_DIALOG') {
+      return { kind: 'REQUEST_DIALOG' };
+    }
+    if (firstResult === 'ERROR_DIALOG') {
+      return { kind: 'ERROR_DIALOG' };
+    }
+
+    const settledResults = await Promise.all([
+      downloadPromise,
+      requestDialogPromise,
+      errorDialogPromise
+    ]);
+    for (const settledResult of settledResults) {
+      if (settledResult && typeof settledResult === 'object') {
+        return { kind: 'download', download: settledResult };
+      }
+      if (settledResult === 'REQUEST_DIALOG') {
+        return { kind: 'REQUEST_DIALOG' };
+      }
+      if (settledResult === 'ERROR_DIALOG') {
+        return { kind: 'ERROR_DIALOG' };
       }
     }
 
@@ -4168,9 +4940,25 @@ class TracesPlaywrightService {
       const { page } = session;
       const assessmentYear = String(payload.assessmentYear || payload.assessment_year || '').trim();
       const viewType = String(payload.viewType || payload.view_type || 'Excel').trim();
+      const requestedSessionType = this.normalizeSessionType(payload.sessionType || payload.session_type || SESSION_TYPES.TAXPAYER);
 
       if (this.normalizeSessionType(session.sessionType) !== SESSION_TYPES.TAXPAYER || session.status !== 'ACTIVE') {
         return { success: false, status_code: 400, error: 'TAX PAYER session inactive. Please login again.' };
+      }
+      if (requestedSessionType !== SESSION_TYPES.TAXPAYER) {
+        return { success: false, status_code: 400, error: 'Only TAX PAYER session can confirm Form 26AS request.' };
+      }
+
+      const requestDialog = page.locator('.ui-dialog:visible').filter({
+        has: page.locator('#sbmt_modalExcel')
+      }).first();
+      const hasRequestDialog = await requestDialog.isVisible({ timeout: 10000 }).catch(() => false);
+      if (!hasRequestDialog) {
+        return {
+          success: false,
+          status_code: 400,
+          error: 'Form 26AS on-demand dialog is not visible. Please click View / Download again.',
+        };
       }
 
       const proceedButton = page
@@ -4186,6 +4974,7 @@ class TracesPlaywrightService {
         el.style.backgroundColor = '#ffe5e5';
       }).catch(() => {});
       await proceedButton.click();
+      console.log(`[traces][taxpayer-tax-credit] Proceed clicked after frontend confirmation for AY=${assessmentYear}, viewType=${viewType}`);
 
       const secondDialog = page.locator('.ui-dialog:visible').filter({
         hasText: /Submit Form 26AS\/Annual Tax Statement Request/i
@@ -4193,8 +4982,10 @@ class TracesPlaywrightService {
       await secondDialog.waitFor({ state: 'visible', timeout: 10000 });
 
       const message = await secondDialog.locator('.ui-dialog-content').innerText();
+      console.log(`[traces][taxpayer-tax-credit] second dialog message extracted: ${message.replace(/\s+/g, ' ').trim()}`);
       const requestNumberMatch = message.match(/Request Number is\s+(\d+)/i);
       const requestNumber = requestNumberMatch ? requestNumberMatch[1] : null;
+      console.log(`[traces][taxpayer-tax-credit] request number extracted: ${requestNumber || 'null'}`);
 
       const okButton = secondDialog
         .locator('.ui-dialog-buttonset button')
@@ -4206,6 +4997,7 @@ class TracesPlaywrightService {
         el.style.backgroundColor = '#ffe5e5';
       }).catch(() => {});
       await okButton.click();
+      console.log('[traces][taxpayer-tax-credit] OK clicked on second Form 26AS request dialog.');
 
       session.currentModule = 'taxpayer-tax-credit';
       session.lastActiveAt = new Date().toISOString();
@@ -4281,43 +5073,30 @@ class TracesPlaywrightService {
       const submitButton = page.locator('#btnSubmit').first();
       await submitButton.waitFor({ state: 'visible', timeout: 10000 });
       await this.markLocatorRed(submitButton);
+      console.log(`[traces][taxpayer-tax-credit] prepared #btnSubmit for AY=${assessmentYear}, viewType=${viewType}`);
 
       const normalizedViewType = viewType.toLowerCase();
-      const outcomePromise = this.waitForTaxCreditSubmitOutcome(page, normalizedViewType === 'html'
-        ? { downloadTimeout: 15000, dialogTimeout: 15000, overallTimeout: 16000 }
-        : { downloadTimeout: 60000, dialogTimeout: 15000, overallTimeout: 61000 });
+      const outcomePromise = this.waitForTaxCreditSubmitOutcome(page, { downloadTimeout: 15000, dialogTimeout: 15000 });
       await submitButton.click({ force: true });
+      console.log('[traces][taxpayer-tax-credit] #btnSubmit clicked.');
       const result = await outcomePromise;
 
       if (result?.kind === 'REQUEST_DIALOG') {
+        console.log('[traces][taxpayer-tax-credit] on-demand request dialog detected.');
         session.currentModule = 'taxpayer-tax-credit';
         session.lastActiveAt = new Date().toISOString();
         return this.getTaxpayerForm26asRequestDialogPayload(page, assessmentYear, viewType);
       }
 
       if (result?.kind === 'ERROR_DIALOG') {
+        console.log('[traces][taxpayer-tax-credit] TRACES error/no-data dialog detected.');
         const dialog = page.locator('.ui-dialog:visible').first();
         const message = await dialog.locator('.ui-dialog-content').innerText({ timeout: 2000 }).catch(() => 'Failed to fetch/download Form 26AS.');
         return { success: false, status_code: 400, error: message.replace(/\s+/g, ' ').trim() };
       }
 
-      if (normalizedViewType === 'html') {
-        await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(1500);
-        const rawPayload = await this.collectTaxCreditHtmlPayload(page);
-        session.currentModule = 'taxpayer-tax-credit';
-        session.lastActiveAt = new Date().toISOString();
-        return {
-          success: true,
-          assessmentYear,
-          viewType,
-          panNumber: session.panNumber || session.tracesUserId || null,
-          rawPayload,
-          message: 'Form 26AS request completed successfully.'
-        };
-      }
-
       if (result?.kind === 'download') {
+        console.log('[traces][taxpayer-tax-credit] direct download detected.');
         const download = result.download;
         const suggested = download.suggestedFilename();
         const ext = path.extname(suggested) || (normalizedViewType === 'pdf' ? '.pdf' : normalizedViewType === 'excel' ? '.xls' : '.txt');
@@ -4339,18 +5118,10 @@ class TracesPlaywrightService {
         };
       }
 
-      if (result?.kind === 'popup') {
-        const popup = result.popup;
-        await popup.waitForLoadState('domcontentloaded', { timeout: 30000 }).catch(() => {});
-        const rawPayload = await this.collectTaxCreditHtmlPayload(popup).catch(async () => ({
-          url: popup.url(),
-          title: await popup.title().catch(() => ''),
-          text: '',
-          tables: []
-        }));
-        const tempName = `form-26as-${assessmentYear}-${Date.now()}-${uuidv4()}.html`;
-        const filePath = path.join(downloadDir, tempName);
-        await fs.promises.writeFile(filePath, JSON.stringify(rawPayload, null, 2), 'utf8');
+      if (normalizedViewType === 'html') {
+        await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(1500);
+        const rawPayload = await this.collectTaxCreditHtmlPayload(page);
         session.currentModule = 'taxpayer-tax-credit';
         session.lastActiveAt = new Date().toISOString();
         return {
@@ -4358,15 +5129,16 @@ class TracesPlaywrightService {
           assessmentYear,
           viewType,
           panNumber: session.panNumber || session.tracesUserId || null,
-          filePath,
-          originalFileName: tempName,
-          mimeType: 'text/html',
           rawPayload,
           message: 'Form 26AS request completed successfully.'
         };
       }
 
-      return { success: false, status_code: 400, error: 'Failed to fetch/download Form 26AS.' };
+      return {
+        success: false,
+        status_code: 408,
+        error: 'TRACES did not start a download and no confirmation dialog appeared. Please try again.',
+      };
     });
   }
 
@@ -4381,3 +5153,9 @@ class TracesPlaywrightService {
 }
 
 export const tracesPlaywrightService = new TracesPlaywrightService();
+
+
+
+
+
+

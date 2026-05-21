@@ -30,7 +30,7 @@ export async function listEntities({ status, licenseId } = {}) {
       `SELECT *
        FROM tracker_entities
        WHERE license_id = $1
-         AND status = $2
+         AND lower(trim(coalesce(status, ''))) = $2
        ORDER BY entity_name ASC`,
       [normalizedLicenseId, normalizedStatus]
     );

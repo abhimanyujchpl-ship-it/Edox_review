@@ -5,7 +5,7 @@ import FarMethodSelector from "../components/FarMethodSelector.jsx";
 import { getSelectedTrackerEntityId, subscribeTrackerEntityChange } from "../../common/trackerEntity.js";
 import { getFarMethod, subscribeFarMethodChange } from "../services/farMethodState.js";
 
-const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "http://127.0.0.1:5101/api";
+const API_BASE = import.meta.env.VITE_TRACKER_API_BASE_URL || "/tracker-api";
 const ENTITY_REQUIRED_MESSAGE = "Please select an entity to continue";
 
 function authHeaders() {

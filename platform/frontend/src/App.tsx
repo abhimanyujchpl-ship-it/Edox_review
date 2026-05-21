@@ -98,6 +98,7 @@ import TracesStatementsPaymentsPage from "./modules/external-connectors/pages/tr
 import TracesTaxPayersPage from "./modules/external-connectors/pages/traces/TaxPayersPage";
 import ViewVerifyTaxCreditPage from "./modules/external-connectors/pages/traces/ViewVerifyTaxCreditPage";
 import IncomeTaxPage from "./modules/external-connectors/pages/income-tax/IncomeTaxPage";
+import IncomeTaxSessionManagerPage from "./modules/external-connectors/pages/income-tax/IncomeTaxSessionManagerPage";
 
 function ProtectedRoute({
   children,
@@ -433,7 +434,10 @@ function AppRoutes() {
         <Route path="traces/view-verify-tax-credit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
         <Route path="traces/view-verify-taxcredit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
         <Route path="traces/statements-payments" element={<Navigate to="/module/external-connectors/traces/deductor/statements-payments" replace />} />
-        <Route path="income-tax" element={<IncomeTaxPage />} />
+        <Route path="income-tax" element={<Navigate to="/module/external-connectors/income-tax/session-manager" replace />} />
+        <Route path="income-tax/session-manager" element={<IncomeTaxSessionManagerPage />} />
+        <Route path="income-tax/deductor" element={<IncomeTaxPage workflowType="deductor" />} />
+        <Route path="income-tax/tax-payers" element={<IncomeTaxPage workflowType="tax_payer" />} />
       </Route>
 
       <Route
