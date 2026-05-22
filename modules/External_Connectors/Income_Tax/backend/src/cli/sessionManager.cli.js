@@ -10,6 +10,8 @@ import {
   listAssessmentYearsFromSession,
   openEpayTaxFromSession,
   runAisExportWithSession,
+  runForm26AsDownloadWithSession,
+  runForm26AsPrepareWithSession,
   runForm26AsExportWithSession,
   runItrBulkDownloadWithSession,
   runItrDownloadWithSession,
@@ -110,6 +112,20 @@ async function runCommand(command = {}) {
 
   if (action === "form26as_export") {
     return runForm26AsExportWithSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "form26as_prepare") {
+    return runForm26AsPrepareWithSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "form26as_download") {
+    return runForm26AsDownloadWithSession({
       ...payload,
       onProgress,
     });

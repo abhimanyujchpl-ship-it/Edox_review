@@ -77,9 +77,20 @@ export function useIncomeTaxYears(companyId: string, workflowType: IncomeTaxWork
         setLoading(false);
       }
     }
+
+    const onSessionUpdated = (event: Event) => {
+      const custom = event as CustomEvent<{ workflowType?: string }>;
+      const targetWorkflow = String(custom?.detail?.workflowType || "").trim().toLowerCase();
+      const currentWorkflow = String(workflowType || "").trim().toLowerCase();
+      if (targetWorkflow && targetWorkflow !== currentWorkflow) return;
+      void load();
+    };
+
+    window.addEventListener("income-tax-session-updated", onSessionUpdated as EventListener);
     void load();
     return () => {
       active = false;
+      window.removeEventListener("income-tax-session-updated", onSessionUpdated as EventListener);
     };
   }, [companyId, workflowType]);
 

@@ -906,6 +906,102 @@ export async function getVisibleFiledReturnStartYears(page) {
   return Array.from(years.values()).sort((left, right) => right - left);
 }
 
+export async function collectFiledReturnsAssessmentYearsFromAllPages(page, options = {}) {
+  await waitForFiledReturnsTable(page);
+  await goToFiledReturnsPage(page, 1).catch(() => false);
+
+  const maxPages = Math.max(1, Math.min(FILED_RETURNS_MAX_PAGES, Number(options.maxPages || FILED_RETURNS_MAX_PAGES)));
+  const discoveredYears = new Set();
+  let resolvedTotalPages = Math.max(1, Math.min(maxPages, await getFiledReturnsTotalPages(page)));
+  let scannedPages = 0;
+
+  while (scannedPages < resolvedTotalPages) {
+    await handlePortalPopup(page);
+    await dismissPortalInterruptions(page);
+    await loadAllVisibleFiledReturnRecords(page).catch(() => false);
+
+    const pageNumber = await getFiledReturnsCurrentPageNumber(page);
+    const visibleYears = await page.evaluate(() => {
+      const normalize = (value) => String(value || "")
+        .replace(/\u00a0/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const isVisible = (node) => {
+        if (!(node instanceof HTMLElement)) return false;
+        const style = window.getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+          return false;
+        }
+        return node.getClientRects().length > 0;
+      };
+      const addYearsFromText = (collector, text) => {
+        const normalized = normalize(text);
+        if (!normalized) return;
+        const matches = normalized.match(/\b(20\d{2})\s*-\s*(\d{2})\b/g) || [];
+        for (const match of matches) {
+          const parts = String(match).match(/(20\d{2})\s*-\s*(\d{2})/);
+          if (!parts) continue;
+          collector.add(`A.Y. ${parts[1]}-${parts[2]}`);
+        }
+      };
+
+      const sectionRoots = Array.from(document.querySelectorAll("section.paddingStyle"));
+      const roots = sectionRoots.length > 0 ? sectionRoots : [document.body];
+      const labels = new Set();
+
+      for (const root of roots) {
+        if (!(root instanceof HTMLElement) || !isVisible(root)) continue;
+        const headingNodes = Array.from(root.querySelectorAll("mat-label.contentHeadingText, .contentHeadingText"));
+        for (const node of headingNodes) {
+          if (!isVisible(node)) continue;
+          addYearsFromText(labels, node.textContent || "");
+        }
+
+        // Fallback scan within section for cases where heading label markup changes.
+        const cardNodes = Array.from(root.querySelectorAll("mat-card.contextBox, .mat-mdc-card.contextBox, .contextBox"));
+        for (const node of cardNodes) {
+          if (!isVisible(node)) continue;
+          addYearsFromText(labels, node.textContent || "");
+        }
+      }
+
+      return Array.from(labels.values());
+    }).catch(() => []);
+
+    for (const year of visibleYears) {
+      const match = String(year || "").match(/(20\d{2})\s*-\s*(\d{2})/);
+      if (!match) continue;
+      discoveredYears.add(`A.Y. ${match[1]}-${match[2]}`);
+    }
+
+    if (typeof options.onPageScan === "function") {
+      await Promise.resolve(options.onPageScan({
+        pageNumber: Number(pageNumber || 1),
+        totalPages: Number(resolvedTotalPages || 1),
+        years: [...visibleYears],
+      })).catch(() => {});
+    }
+
+    scannedPages += 1;
+    if (scannedPages >= resolvedTotalPages) {
+      break;
+    }
+
+    const previousState = await getFiledReturnsStateSignature(page);
+    const movedNext = await advanceFiledReturnsPagination(page, previousState, pageNumber, Number(pageNumber || 1) + 1);
+    if (!movedNext) {
+      break;
+    }
+    resolvedTotalPages = Math.max(1, Math.min(maxPages, await getFiledReturnsTotalPages(page)));
+  }
+
+  return [...discoveredYears].sort((left, right) => {
+    const leftYear = extractAssessmentYearStart(left) ?? 0;
+    const rightYear = extractAssessmentYearStart(right) ?? 0;
+    return rightYear - leftYear;
+  });
+}
+
 export function extractAssessmentYearStart(value) {
   const match = String(value || "").match(/\b(20\d{2})-\d{2}\b/);
   return match ? Number(match[1]) : null;
@@ -936,20 +1032,87 @@ export async function findPortalCardContainer(locator) {
   return locator;
 }
 
+export async function extractFieldFromCard(card, labelText = "") {
+  if (!card) return "";
+  const targetLabel = String(labelText || "").trim();
+  if (!targetLabel) return "";
+  return card.evaluate((element, labelTextArg) => {
+    const normalize = (value) => String(value || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const canonical = (value) => normalize(value).replace(/[:\s]/g, "").toLowerCase();
+    const target = canonical(labelTextArg);
+    if (!target) return "";
+
+    const candidates = Array.from(element.querySelectorAll(".topValueBox, .valueBox, div"));
+    for (const candidate of candidates) {
+      const labelNode = candidate.querySelector(".rightsideLabel");
+      if (!labelNode) continue;
+      const labelToken = canonical(labelNode.textContent || "");
+      if (!labelToken || !labelToken.includes(target)) continue;
+
+      const valueNode = candidate.querySelector(".fieldVal");
+      const valueText = normalize(valueNode?.textContent || "");
+      if (valueText) return valueText;
+
+      const siblingText = normalize(labelNode.nextElementSibling?.textContent || "");
+      if (siblingText) return siblingText;
+    }
+    return "";
+  }, targetLabel).catch(() => "");
+}
+
 export async function extractFiledReturnCardDetails(card, assessmentYear = "") {
   if (!card) {
     return {
+      assessmentYearDisplay: "",
       assessmentYear: String(assessmentYear || "").trim(),
+      assessmentYearNormalized: String(assessmentYear || "").trim(),
+      filingType: null,
+      latestStatus: null,
+      latestStatusDate: null,
+      acknowledgementNo: null,
+      filingDate: null,
+      itrType: null,
+      filedBy: null,
+      filingSection: null,
+      statusHistory: [],
     };
   }
   const extracted = await card.evaluate((element) => {
-    const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+    const normalize = (value) => String(value || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const canonical = (value) => normalize(value).replace(/[:\s]/g, "").toLowerCase();
     const readText = (selector) => {
       const node = element.querySelector(selector);
       return normalize(node?.textContent || "");
     };
+
+    const extractFieldByLabel = (labelText) => {
+      const target = canonical(labelText);
+      if (!target) return "";
+      const containers = Array.from(element.querySelectorAll(".topValueBox, .valueBox, div"));
+      for (const container of containers) {
+        const labelNode = container.querySelector(".rightsideLabel");
+        if (!labelNode) continue;
+        const labelToken = canonical(labelNode.textContent || "");
+        if (!labelToken || !labelToken.includes(target)) continue;
+        const valueNode = container.querySelector(".fieldVal");
+        const valueText = normalize(valueNode?.textContent || "");
+        if (valueText) return valueText;
+        const siblingText = normalize(labelNode.nextElementSibling?.textContent || "");
+        if (siblingText) return siblingText;
+      }
+      return "";
+    };
+
     const headingText = readText("mat-label.contentHeadingText");
-    const extractedYear = headingText.match(/\b(20\d{2}\s*-\s*\d{2})\b/)?.[1] || "";
+    const headingMatch = headingText.match(/\b(20\d{2})\s*-\s*(\d{2})\b/);
+    const extractedYear = headingMatch ? `${headingMatch[1]}-${headingMatch[2]}` : "";
+    const displayYear = headingMatch ? `A.Y.  ${headingMatch[1]}-${headingMatch[2]}` : headingText;
 
     const leftLabels = Array.from(element.querySelectorAll("mat-label.contentLabel, mat-label.leftSideVal"));
     let filingType = "";
@@ -964,33 +1127,51 @@ export async function extractFiledReturnCardDetails(card, assessmentYear = "") {
       }
     }
 
-    const rightLabels = Array.from(element.querySelectorAll("mat-label.rightsideLabel"));
-    const rightValues = Array.from(element.querySelectorAll("mat-label.fieldVal"));
-    const pairs = rightLabels.map((labelNode, index) => ({
-      label: normalize(labelNode.textContent || ""),
-      value: normalize(rightValues[index]?.textContent || ""),
-    }));
-    const valueByLabel = (pattern) => {
-      const row = pairs.find((item) => pattern.test(item.label));
-      return normalize(row?.value || "");
-    };
+    const statusNodes = Array.from(element.querySelectorAll(".matStepStatus, .mat-step .matStepStatus"));
+    const dateNodes = Array.from(element.querySelectorAll(".matStepDate, .mat-step .matStepDate"));
+    const statusHistory = [];
+    for (let index = 0; index < statusNodes.length; index += 1) {
+      const statusText = normalize(statusNodes[index]?.textContent || "");
+      const dateText = normalize(dateNodes[index]?.textContent || "");
+      if (!statusText && !dateText) continue;
+      statusHistory.push({
+        status: statusText || "",
+        date: dateText || "",
+        order: index + 1,
+      });
+    }
+
+    const latestStatus = String(statusHistory[0]?.status || "").trim() || extractFieldByLabel("Latest Status");
+    const latestStatusDate = String(statusHistory[0]?.date || "").trim() || extractFieldByLabel("Status Date");
 
     return {
+      assessmentYearDisplay: displayYear,
       assessmentYear: extractedYear,
       filingType,
-      itrType: valueByLabel(/^itr\b/i),
-      acknowledgementNo: valueByLabel(/acknowledgement\s*no/i),
-      filedBy: valueByLabel(/filed by/i),
-      filingDate: valueByLabel(/filing date/i),
-      filingSection: valueByLabel(/filing section/i),
-      latestStatus: valueByLabel(/latest status/i),
-      latestStatusDate: valueByLabel(/status date/i),
+      itrType: extractFieldByLabel("ITR"),
+      acknowledgementNo: extractFieldByLabel("Acknowledgement No"),
+      filedBy: extractFieldByLabel("Filed By"),
+      filingDate: extractFieldByLabel("Filing Date"),
+      filingSection: extractFieldByLabel("Filing Section"),
+      latestStatus,
+      latestStatusDate,
+      statusHistory,
     };
   }).catch(() => ({}));
   const normalizeYear = (value) => String(value || "").replace(/\s+/g, "").trim();
 
+  const fallbackAssessmentYear = normalizeYear(assessmentYear);
+  const matchedYear = String(extracted.assessmentYear || "").match(/\b(20\d{2})\s*-\s*(\d{2})\b/);
+  const normalizedYear = matchedYear
+    ? `${matchedYear[1]}-${matchedYear[2]}`
+    : fallbackAssessmentYear;
+  const displayYear = String(extracted.assessmentYearDisplay || "").trim()
+    || (normalizedYear ? `A.Y.  ${normalizedYear}` : "");
+
   return {
-    assessmentYear: normalizeYear(extracted.assessmentYear) || normalizeYear(assessmentYear),
+    assessmentYearDisplay: displayYear || null,
+    assessmentYear: normalizedYear || null,
+    assessmentYearNormalized: normalizedYear || null,
     filingType: String(extracted.filingType || "").trim() || null,
     itrType: String(extracted.itrType || "").trim() || null,
     acknowledgementNo: String(extracted.acknowledgementNo || "").trim() || null,
@@ -999,7 +1180,72 @@ export async function extractFiledReturnCardDetails(card, assessmentYear = "") {
     filingSection: String(extracted.filingSection || "").trim() || null,
     latestStatus: String(extracted.latestStatus || "").trim() || null,
     latestStatusDate: String(extracted.latestStatusDate || "").trim() || null,
+    statusHistory: Array.isArray(extracted.statusHistory)
+      ? extracted.statusHistory.map((row, index) => ({
+        status: String(row?.status || "").trim(),
+        date: String(row?.date || "").trim(),
+        order: Number(row?.order || index + 1),
+      }))
+      : [],
   };
+}
+
+export async function collectFiledReturnCardsFromAllPages(page, options = {}) {
+  await waitForFiledReturnsTable(page);
+  await goToFiledReturnsPage(page, 1).catch(() => false);
+  await expandGlobalViewMoreUntilStable(page, { maxAttempts: 10 }).catch(() => false);
+
+  const maxPages = Math.max(1, Math.min(FILED_RETURNS_MAX_PAGES, Number(options.maxPages || FILED_RETURNS_MAX_PAGES)));
+  let resolvedTotalPages = Math.max(1, Math.min(maxPages, await getFiledReturnsTotalPages(page)));
+  let scannedPages = 0;
+  let globalCardIndex = 0;
+  const output = [];
+
+  while (scannedPages < resolvedTotalPages) {
+    await handlePortalPopup(page);
+    await dismissPortalInterruptions(page);
+    await loadAllVisibleFiledReturnRecords(page).catch(() => false);
+
+    const pageNumber = await getFiledReturnsCurrentPageNumber(page);
+    const cards = page.locator("mat-card.contextBox, .mat-mdc-card.contextBox, .contextBox");
+    const cardCount = await cards.count().catch(() => 0);
+
+    let pageCardCounter = 0;
+    for (let index = 0; index < cardCount; index += 1) {
+      const card = cards.nth(index);
+      if (!await card.isVisible().catch(() => false)) continue;
+      pageCardCounter += 1;
+      globalCardIndex += 1;
+      const details = await extractFiledReturnCardDetails(card).catch(() => ({}));
+      output.push({
+        ...details,
+        portalCardIndex: globalCardIndex,
+        pageNumber: Number(pageNumber || 1),
+        pageCardIndex: pageCardCounter,
+      });
+    }
+
+    if (typeof options.onPageScan === "function") {
+      await Promise.resolve(options.onPageScan({
+        pageNumber: Number(pageNumber || 1),
+        totalPages: Number(resolvedTotalPages || 1),
+        cardCount: Number(pageCardCounter || 0),
+      })).catch(() => {});
+    }
+
+    scannedPages += 1;
+    if (scannedPages >= resolvedTotalPages) {
+      break;
+    }
+    const previousState = await getFiledReturnsStateSignature(page);
+    const movedNext = await advanceFiledReturnsPagination(page, previousState, Number(pageNumber || 1), Number(pageNumber || 1) + 1);
+    if (!movedNext) {
+      break;
+    }
+    resolvedTotalPages = Math.max(1, Math.min(maxPages, await getFiledReturnsTotalPages(page)));
+  }
+
+  return output;
 }
 
 export async function searchFiledReturnsByAssessmentYear(page = null, assessmentYear = "") {

@@ -7,6 +7,9 @@ type SavedFilesPanelProps = {
   loading?: boolean;
   sessionStatus?: string;
   sessionTime?: string | null;
+  viewLoadingFileId?: string | null;
+  downloadLoadingFileId?: string | null;
+  deleteLoadingFileId?: string | null;
   onView: (fileId: string) => void;
   onDownload: (fileId: string) => void;
   onDelete: (fileId: string) => void;
@@ -39,6 +42,9 @@ export default function SavedFilesPanel({
   loading = false,
   sessionStatus = "inactive",
   sessionTime = null,
+  viewLoadingFileId = null,
+  downloadLoadingFileId = null,
+  deleteLoadingFileId = null,
   onView,
   onDownload,
   onDelete,
@@ -72,6 +78,9 @@ export default function SavedFilesPanel({
             <tbody>
               {files.map((file, index) => {
                 const fileId = String(file.fileId || file.id || "");
+                const isViewing = Boolean(fileId) && fileId === String(viewLoadingFileId || "");
+                const isDownloading = Boolean(fileId) && fileId === String(downloadLoadingFileId || "");
+                const isDeleting = Boolean(fileId) && fileId === String(deleteLoadingFileId || "");
                 return (
                   <tr key={fileId || `${index}`} className="border-t border-slate-100">
                     <td className="px-3 py-2 text-slate-700">{index + 1}</td>
@@ -83,14 +92,17 @@ export default function SavedFilesPanel({
                     <td className="px-3 py-2 text-slate-700">{formatSize(file.fileSize || file.size)}</td>
                     <td className="px-3 py-2">
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => onView(fileId)} className="h-8 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                          View
+                        <button type="button" disabled={!fileId || isViewing || isDownloading || isDeleting} onClick={() => onView(fileId)} className="h-8 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-60 inline-flex items-center gap-2">
+                          {isViewing ? <span className="inline-block h-3.5 w-3.5 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
+                          {isViewing ? "Opening..." : "View"}
                         </button>
-                        <button type="button" onClick={() => onDownload(fileId)} className="h-8 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50">
-                          Download
+                        <button type="button" disabled={!fileId || isViewing || isDownloading || isDeleting} onClick={() => onDownload(fileId)} className="h-8 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-60 inline-flex items-center gap-2">
+                          {isDownloading ? <span className="inline-block h-3.5 w-3.5 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
+                          {isDownloading ? "Downloading..." : "Download"}
                         </button>
-                        <button type="button" onClick={() => onDelete(fileId)} className="h-8 px-3 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50">
-                          Delete
+                        <button type="button" disabled={!fileId || isViewing || isDownloading || isDeleting} onClick={() => onDelete(fileId)} className="h-8 px-3 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 disabled:opacity-60 inline-flex items-center gap-2">
+                          {isDeleting ? <span className="inline-block h-3.5 w-3.5 rounded-full border-2 border-rose-500/35 border-t-rose-700 animate-spin" aria-hidden="true" /> : null}
+                          {isDeleting ? "Deleting..." : "Delete"}
                         </button>
                       </div>
                     </td>

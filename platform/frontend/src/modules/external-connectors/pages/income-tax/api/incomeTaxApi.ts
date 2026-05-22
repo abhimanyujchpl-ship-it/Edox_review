@@ -9,18 +9,61 @@ export type IncomeTaxFileItem = {
   category?: string;
   source?: string;
   assessmentYear?: string;
+  assessmentYearDisplay?: string;
+  assessmentYearLabel?: string;
+  assessmentYearValue?: string;
   financialYear?: string;
   documentKind?: string;
   documentType?: string;
+  sourceModule?: string;
+  downloadStatus?: string;
+  filingType?: string;
+  latestStatus?: string;
+  latestStatusDate?: string;
+  acknowledgementNo?: string;
+  filingDate?: string;
+  itrType?: string;
+  filedBy?: string;
+  filingSection?: string;
+  portalCardIndex?: number | null;
+  returnRecordUid?: string | null;
+  statusHistory?: Array<{ status?: string; date?: string; order?: number }>;
   viewAs?: string;
   fileName?: string;
   originalFileName?: string;
   storedFileName?: string;
   mimeType?: string;
+  fileType?: string;
   fileSize?: number;
   size?: number;
   downloadedAt?: string;
   createdAt?: string;
+};
+
+export type IncomeTaxFiledReturnRow = IncomeTaxFileItem & {
+  fileId: string;
+  assessmentYear?: string;
+  assessmentYearDisplay?: string;
+  documentType?: string;
+  downloadStatus?: string;
+};
+
+export type IncomeTaxFiledReturnGroup = {
+  assessmentYear: string;
+  assessmentYearDisplay?: string | null;
+  latestRow: IncomeTaxFiledReturnRow | null;
+  otherRows: IncomeTaxFiledReturnRow[];
+  rowCount: number;
+  hasMore: boolean;
+};
+
+export type IncomeTaxFiledReturnsResponse = {
+  workflowType?: IncomeTaxWorkflowType;
+  groupedRows: IncomeTaxFiledReturnGroup[];
+  allRows: IncomeTaxFiledReturnRow[];
+  totalGroups: number;
+  totalRows: number;
+  entity_id?: string;
 };
 
 export type IncomeTaxFileFilters = {
@@ -132,6 +175,27 @@ export type IncomeTaxEpayTaxRowsResponse = {
   workflowType?: IncomeTaxWorkflowType;
 };
 
+export type IncomeTaxForm26AsOption = {
+  value: string;
+  label: string;
+};
+
+export type IncomeTaxForm26AsPrepareResponse = {
+  workflowType?: IncomeTaxWorkflowType;
+  status?: string;
+  assessmentYears: IncomeTaxForm26AsOption[];
+  viewTypes: IncomeTaxForm26AsOption[];
+};
+
+export type IncomeTaxForm26AsDownloadResponse = {
+  workflowType?: IncomeTaxWorkflowType;
+  status?: string;
+  assessmentYearValue?: string;
+  assessmentYearLabel?: string;
+  viewType?: string;
+  file?: IncomeTaxFileItem | Record<string, unknown>;
+};
+
 export type IncomeTaxApiEnvelope<T> = {
   success: boolean;
   data: T;
@@ -224,6 +288,16 @@ export async function start26AsExport(payload: Record<string, unknown>) {
   return unwrap(response.data);
 }
 
+export async function prepare26As(payload: Record<string, unknown>) {
+  const response = await api.post<ApiResponse<IncomeTaxForm26AsPrepareResponse>>(`${BASE_PATH}/26as/prepare`, payload);
+  return unwrap(response.data);
+}
+
+export async function download26As(payload: Record<string, unknown>) {
+  const response = await api.post<ApiResponse<IncomeTaxForm26AsDownloadResponse>>(`${BASE_PATH}/26as/download`, payload);
+  return unwrap(response.data);
+}
+
 export async function get26AsExportStatus(jobId: string, companyId: string, workflowType: IncomeTaxWorkflowType) {
   const response = await api.get<ApiResponse<Record<string, unknown>>>(`${BASE_PATH}/26as/export-status/${jobId}`, {
     params: { company_id: companyId, workflowType },
@@ -243,15 +317,56 @@ export async function listFiles(companyId: string, workflowType: IncomeTaxWorkfl
   return unwrap(response.data);
 }
 
+export async function listFiledReturns(
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  filters: {
+    assessmentYear?: string;
+    documentKind?: string;
+  } = {},
+) {
+  const response = await api.get<ApiResponse<IncomeTaxFiledReturnsResponse>>(`${BASE_PATH}/filed-returns`, {
+    params: {
+      company_id: companyId,
+      workflowType,
+      ...filters,
+    },
+  });
+  return unwrap(response.data);
+}
+
 async function fetchFileBlob(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType, mode: "view" | "download") {
-  const response = await api.get<Blob>(`${BASE_PATH}/files/${fileId}`, {
-    params: { company_id: companyId, workflowType, mode },
+  const response = await api.get<Blob>(buildIncomeTaxFileUrl(fileId, companyId, workflowType, mode), {
     responseType: "blob",
   });
   const fileName = extractFileName(response.headers["content-disposition"], `income-tax-${fileId}`);
   const mimeType = String(response.headers["content-type"] || "application/octet-stream");
   const blob = new Blob([response.data], { type: mimeType });
   return { fileName, mimeType, blob };
+}
+
+export function buildIncomeTaxFileUrl(
+  fileId: string,
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  mode: "view" | "download" = "download",
+) {
+  const params = new URLSearchParams({
+    company_id: String(companyId || "").trim(),
+    workflowType: String(workflowType || "").trim(),
+    mode,
+  });
+  return `${BASE_PATH}/files/${encodeURIComponent(String(fileId || "").trim())}?${params.toString()}`;
+}
+
+export function buildIncomeTaxFileBrowserUrl(
+  fileId: string,
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  mode: "view" | "download" = "download",
+) {
+  const apiBase = String(import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/+$/, "");
+  return `${apiBase}${buildIncomeTaxFileUrl(fileId, companyId, workflowType, mode)}`;
 }
 
 export async function viewFile(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType) {

@@ -7,6 +7,7 @@ import {
 } from "./portalLogin.service.js";
 import { capturePortalDiagnostics } from "./portalDiagnostics.service.js";
 import {
+  collectFiledReturnsAssessmentYearsFromAllPages,
   expandGlobalViewMoreUntilStable,
   getVisibleFiledReturnStartYears,
   navigateToFiledReturns,
@@ -21,7 +22,11 @@ import {
   waitForPortalDashboard,
 } from "./portalNavigation.service.js";
 import { bulkDownloadItrDocuments, downloadItrDocument, normalizeItrDownloadKind } from "./itrDownload.service.js";
-import { exportForm26AsPdf } from "./form26asDownload.service.js";
+import {
+  downloadForm26AsFromSession,
+  exportForm26AsPdf,
+  prepareForm26AsFromSession,
+} from "./form26asDownload.service.js";
 import { exportAisOrTis } from "./aisDownload.service.js";
 import { logError, logInfo, logWarn } from "../../utils/logger.js";
 import { normalizeSafeFileName } from "../../utils/safePath.js";
@@ -940,6 +945,52 @@ export async function runForm26AsExportWithSession(options = {}) {
   });
 }
 
+export async function runForm26AsPrepareWithSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => prepareForm26AsFromSession({
+      ...options,
+      workflowType,
+      userId: session.edoxUserId,
+      entityId: session.companyId,
+      companyId: session.companyId,
+      company_id: session.companyId,
+      portalUserId: "",
+      portalPassword: "",
+      context: session.context,
+      page: session.page,
+      profilePath: session.profileDir,
+      reuseActiveSession: true,
+      skipPortalLogin: true,
+    }),
+  });
+}
+
+export async function runForm26AsDownloadWithSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => downloadForm26AsFromSession({
+      ...options,
+      workflowType,
+      userId: session.edoxUserId,
+      entityId: session.companyId,
+      companyId: session.companyId,
+      company_id: session.companyId,
+      portalUserId: "",
+      portalPassword: "",
+      context: session.context,
+      page: session.page,
+      profilePath: session.profileDir,
+      reuseActiveSession: true,
+      skipPortalLogin: true,
+    }),
+  });
+}
+
 export async function runAisExportWithSession(options = {}) {
   const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
   return runWithIncomeTaxSessionLock({
@@ -988,10 +1039,24 @@ export async function listAssessmentYearsFromSession(options = {}) {
       await emitProgress(options.onProgress, { step: "expanding_view_more" });
       await expandGlobalViewMoreUntilStable(page, { maxAttempts: 10 }).catch(() => false);
 
-      const startYears = await getVisibleFiledReturnStartYears(page).catch(() => []);
-      const years = sortAndDedupeAssessmentYears(
-        Array.isArray(startYears) ? startYears.map((value) => formatAssessmentYearFromStartYear(value)) : [],
-      );
+      await emitProgress(options.onProgress, { step: "reading_filed_returns" });
+      let years = await collectFiledReturnsAssessmentYearsFromAllPages(page, {
+        maxPages: 100,
+        onPageScan: async ({ pageNumber, totalPages }) => {
+          await emitProgress(options.onProgress, {
+            step: "reading_filed_returns",
+            pageNumber: Number(pageNumber || 1),
+            totalPages: Number(totalPages || 1),
+          });
+        },
+      }).catch(() => []);
+
+      if (!Array.isArray(years) || years.length === 0) {
+        const startYears = await getVisibleFiledReturnStartYears(page).catch(() => []);
+        years = sortAndDedupeAssessmentYears(
+          Array.isArray(startYears) ? startYears.map((value) => formatAssessmentYearFromStartYear(value)) : [],
+        );
+      }
 
       return {
         success: true,

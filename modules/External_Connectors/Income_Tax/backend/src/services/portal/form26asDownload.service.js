@@ -17,6 +17,7 @@ import {
   dismissPortalInterruptions,
   handlePortalPopup,
   handlePortalExternalNavigationConfirm,
+  showClickMarker,
 } from "./portalLogin.service.js";
 import { hasPortalCaptchaOrOtpChallenge } from "./captcha.service.js";
 import { waitForPortalDashboard, gotoPortalPage } from "./portalNavigation.service.js";
@@ -27,12 +28,15 @@ import {
   isPortalServerErrorResponse,
   formatPortalServerFailureMessage,
   responseToDownloadLike,
+  extractFilenameFromContentDisposition,
 } from "./portalDownload.service.js";
 import { saveScopedFile } from "../storage/fileStore.service.js";
 import { buildForm26AsFileName } from "../../utils/fileNames.js";
 import { getMimeTypeByFileName } from "../../utils/mimeTypes.js";
 
 const FORM26AS_ALLOWED_VIEW_AS = new Set(["HTML", "TEXT", "PDF"]);
+const FORM26AS_DEFAULT_TIMEOUT_MS = 120000;
+const FORM26AS_TRACES_TIMEOUT_MS = 180000;
 
 function normalizeAssessmentYearLabel(value = "") {
   const compact = String(value || "").replace(/^A\.Y\.\s*/i, "").trim();
@@ -54,6 +58,21 @@ function normalizeViewAs(value = "") {
     throw new Error("viewAs must be one of HTML, TEXT, PDF");
   }
   return normalized;
+}
+
+function normalizeAssessmentYearValue(value = "") {
+  const token = String(value || "").trim();
+  if (!token) return "";
+  const match = token.match(/(20\d{2})/);
+  if (match) return match[1];
+  return token;
+}
+
+function normalizeAssessmentYearLabelForTraces(value = "") {
+  const compact = compactAssessmentYear(value);
+  const match = compact.match(/(20\d{2})-(\d{2})/);
+  if (!match) return compact;
+  return `${match[1]}-${match[2]}`;
 }
 
 function ensureCredentials(portalUserId = "", portalPassword = "") {
@@ -88,6 +107,114 @@ async function reportProgress(onProgress, step, extra = {}) {
   await Promise.resolve(onProgress({ step, at: new Date().toISOString(), ...extra })).catch(() => {});
 }
 
+async function safeWaitForTimeout(target, timeoutMs = 0) {
+  const waitMs = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : 0;
+  if (waitMs <= 0) return;
+  const fallbackSleep = () => new Promise((resolve) => setTimeout(resolve, waitMs));
+  if (!target || typeof target.waitForTimeout !== "function") {
+    await fallbackSleep();
+    return;
+  }
+  try {
+    await target.waitForTimeout(waitMs);
+  } catch {
+    await fallbackSleep();
+  }
+}
+
+async function resolveLivePage(page) {
+  if (page && !(typeof page.isClosed === "function" && page.isClosed())) {
+    await page.bringToFront().catch(() => {});
+    return page;
+  }
+  const context = typeof page?.context === "function" ? page.context() : null;
+  const fallback = context?.pages?.().find((candidate) => !(typeof candidate?.isClosed === "function" && candidate.isClosed())) || null;
+  if (fallback) {
+    await fallback.bringToFront().catch(() => {});
+  }
+  return fallback;
+}
+
+function normalizeTracesSelectOption(option = {}) {
+  return {
+    value: String(option?.value || "").trim(),
+    label: String(option?.label || option?.text || "").replace(/\s+/g, " ").trim(),
+    selected: Boolean(option?.selected),
+    disabled: Boolean(option?.disabled),
+  };
+}
+
+async function findFrameWithSelector(page, selector) {
+  const frames = [page.mainFrame(), ...page.frames().filter((frame) => frame !== page.mainFrame())];
+  for (const frame of frames) {
+    const exists = await frame.evaluate((targetSelector) => Boolean(document.querySelector(targetSelector)), selector).catch(() => false);
+    if (exists) return frame;
+  }
+  return null;
+}
+
+async function readSelectOptionsBySelector(page, selector) {
+  const frame = await findFrameWithSelector(page, selector);
+  if (!frame) return null;
+  const payload = await frame.evaluate((targetSelector) => {
+    const select = document.querySelector(targetSelector);
+    if (!(select instanceof HTMLSelectElement)) return null;
+    const options = Array.from(select.options || []).map((option) => ({
+      value: String(option.value || ""),
+      label: String(option.textContent || option.label || ""),
+      selected: Boolean(option.selected),
+      disabled: Boolean(option.disabled),
+    }));
+    return {
+      value: String(select.value || ""),
+      options,
+    };
+  }, selector).catch(() => null);
+  if (!payload || !Array.isArray(payload.options)) return null;
+  return {
+    frame,
+    value: String(payload.value || "").trim(),
+    options: payload.options.map((option) => normalizeTracesSelectOption(option)),
+  };
+}
+
+function toNonEmptyTracesOptions(options = []) {
+  return options
+    .map((option) => normalizeTracesSelectOption(option))
+    .filter((option) => option.value && option.label && !option.disabled && option.label.toLowerCase() !== "--select--");
+}
+
+async function selectOptionByValueInFrame(frame, selector, value) {
+  const exists = await frame.evaluate((targetSelector) => Boolean(document.querySelector(targetSelector)), selector).catch(() => false);
+  if (!exists) return false;
+
+  const locator = frame.locator(selector).first();
+  const markerPage = frame.page();
+  await showClickMarker(markerPage, locator, "Select").catch(() => {});
+
+  try {
+    await frame.selectOption(selector, { value: String(value || "").trim() });
+    await safeWaitForTimeout(frame, 500);
+    return true;
+  } catch {
+    const changed = await frame.evaluate(({ targetSelector, targetValue }) => {
+      const select = document.querySelector(targetSelector);
+      if (!(select instanceof HTMLSelectElement)) return false;
+      const option = Array.from(select.options || []).find((candidate) => String(candidate.value || "").trim() === String(targetValue || "").trim());
+      if (!option) return false;
+      select.value = String(option.value || "");
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }, { targetSelector: selector, targetValue: String(value || "").trim() }).catch(() => false);
+    if (changed) {
+      await safeWaitForTimeout(frame, 500);
+      return true;
+    }
+  }
+  return false;
+}
+
 async function waitForFirstPortalEvent(page, events, timeoutMs = 3000) {
   if (!events.length) return null;
   return Promise.race([
@@ -95,7 +222,7 @@ async function waitForFirstPortalEvent(page, events, timeoutMs = 3000) {
       if (!value) return new Promise(() => {});
       return { kind, value };
     })),
-    page.waitForTimeout(timeoutMs).then(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
   ]);
 }
 
@@ -227,7 +354,7 @@ export async function hoverPortalMenuControl(page, patterns) {
   }
   await control.hover({ force: true }).catch(() => {});
   await control.click({ timeout: 5000, force: true }).catch(() => {});
-  await page.waitForTimeout(800);
+  await safeWaitForTimeout(page, 800);
   return true;
 }
 
@@ -235,29 +362,29 @@ export async function clickPortalNestedMenuItem(page, parentPatterns, itemPatter
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     const parentOpened = await hoverPortalMenuControl(page, parentPatterns).catch(() => false);
     if (!parentOpened) {
-      await dismissPortalInterruptions(page);
-      await page.waitForTimeout(650);
+      await dismissPortalInterruptions(page).catch(() => {});
+      await safeWaitForTimeout(page, 650);
       continue;
     }
 
-    await page.waitForTimeout(1000);
+    await safeWaitForTimeout(page, 1000);
     const itemClicked = await clickPortalControl(page, itemPatterns, {
       optional: true,
       preferOverlay: true,
     }).catch(() => false);
     if (itemClicked) {
-      await page.waitForTimeout(900);
+      await safeWaitForTimeout(page, 900);
       return true;
     }
 
     const fallbackClicked = await clickPortalControl(page, itemPatterns, { optional: true }).catch(() => false);
     if (fallbackClicked) {
-      await page.waitForTimeout(900);
+      await safeWaitForTimeout(page, 900);
       return true;
     }
 
-    await dismissPortalInterruptions(page);
-    await page.waitForTimeout(700);
+    await dismissPortalInterruptions(page).catch(() => {});
+    await safeWaitForTimeout(page, 700);
   }
   return false;
 }
@@ -412,39 +539,53 @@ export async function waitForTracesPopupFromPage(page, timeoutMs = 4000) {
 }
 
 export async function waitForTraces26AsWindow(page, sourcePage = page) {
+  let activePage = sourcePage;
   const context = sourcePage.context();
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
+    if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
+      const replacement = context.pages().find((candidate) => !(typeof candidate?.isClosed === "function" && candidate.isClosed())) || null;
+      if (!replacement) {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        continue;
+      }
+      activePage = replacement;
+    }
+
     const discoveredPage = await findTraces26AsContextPage(context);
     if (discoveredPage) {
       await discoveredPage.bringToFront().catch(() => {});
       return discoveredPage;
     }
-    if (await isTraces26AsWindow(sourcePage)) {
-      await sourcePage.bringToFront().catch(() => {});
-      return sourcePage;
+    if (await isTraces26AsWindow(activePage)) {
+      await activePage.bringToFront().catch(() => {});
+      return activePage;
     }
-    if (sourcePage.url() !== "about:blank") {
-      const popupPage = await waitForTracesPopupFromPage(sourcePage, 4000).catch(() => null);
+    if (activePage.url() !== "about:blank") {
+      const popupPage = await waitForTracesPopupFromPage(activePage, 4000).catch(() => null);
       if (popupPage) {
         await popupPage.bringToFront().catch(() => {});
         return popupPage;
       }
     }
-    await sourcePage.waitForTimeout(1200);
+    await activePage.waitForTimeout(1200).catch(() => {});
   }
   return null;
 }
 
 export async function openForm26AsDirectly(page) {
+  let activePage = await resolveLivePage(page);
+  if (!activePage) return null;
+
   for (const targetUrl of PORTAL_VIEW_26AS_DIRECT_URLS) {
-    await gotoPortalPage(page, targetUrl).catch(() => {});
-    await page.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
-    await handlePortalPopup(page);
-    await handlePortalExternalNavigationConfirm(page).catch(() => false);
-    await dismissPortalInterruptions(page);
-    if (await isTraces26AsWindow(page) || await isOn26AsStatementSelectionPage(page)) {
-      return page;
+    activePage = await resolveLivePage(activePage) || activePage;
+    await gotoPortalPage(activePage, targetUrl).catch(() => {});
+    await activePage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+    await handlePortalPopup(activePage).catch(() => {});
+    await handlePortalExternalNavigationConfirm(activePage).catch(() => false);
+    await dismissPortalInterruptions(activePage).catch(() => {});
+    if (await isTraces26AsWindow(activePage).catch(() => false) || await isOn26AsStatementSelectionPage(activePage).catch(() => false)) {
+      return activePage;
     }
   }
 
@@ -457,21 +598,107 @@ export async function openForm26AsDirectly(page) {
   ];
 
   for (const hashRoute of hashRoutes) {
-    await page.evaluate((targetHash) => {
+    activePage = await resolveLivePage(activePage) || activePage;
+    await activePage.evaluate((targetHash) => {
       if (window.location.hash !== targetHash) {
         window.location.hash = targetHash;
       }
     }, hashRoute).catch(() => {});
-    await page.waitForTimeout(1800);
-    await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
-    await handlePortalPopup(page);
-    await handlePortalExternalNavigationConfirm(page).catch(() => false);
-    await dismissPortalInterruptions(page);
-    if (await isTraces26AsWindow(page) || await isOn26AsStatementSelectionPage(page)) {
-      return page;
+    await activePage.waitForTimeout(1800).catch(() => {});
+    await activePage.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
+    await handlePortalPopup(activePage).catch(() => {});
+    await handlePortalExternalNavigationConfirm(activePage).catch(() => false);
+    await dismissPortalInterruptions(activePage).catch(() => {});
+    if (await isTraces26AsWindow(activePage).catch(() => false) || await isOn26AsStatementSelectionPage(activePage).catch(() => false)) {
+      return activePage;
     }
   }
   return null;
+}
+
+async function findVisibleMenuControl(page, selectors = []) {
+  for (const selector of selectors) {
+    const locator = page.locator(selector).first();
+    const visible = await locator.isVisible().catch(() => false);
+    if (visible) return locator;
+  }
+  return null;
+}
+
+async function clickMenuWithMarker(page, locator, label = "") {
+  if (!locator) return false;
+  await locator.scrollIntoViewIfNeeded().catch(() => {});
+  await showClickMarker(page, locator, label).catch(() => {});
+  await locator.hover({ force: true }).catch(() => {});
+  await page.waitForTimeout(220).catch(() => {});
+  await locator.click({ force: true }).catch(() => {});
+  await page.waitForTimeout(700).catch(() => {});
+  return true;
+}
+
+async function openForm26AsViaStrictMenu(page) {
+  let activePage = await resolveLivePage(page);
+  if (!activePage) {
+    const error = new Error("Portal page is unavailable while opening Form 26AS.");
+    error.code = "SESSION_REQUIRED";
+    throw error;
+  }
+
+  const efileTrigger = await findVisibleMenuControl(activePage, [
+    "#e-File",
+    "a#e-File",
+    "a:has-text('e-File')",
+    "[role='menuitem']:has-text('e-File')",
+  ]);
+  if (!efileTrigger) {
+    const error = new Error("e-File menu was not found on the Income Tax portal.");
+    error.code = "EFILE_MENU_NOT_FOUND";
+    throw error;
+  }
+  await clickMenuWithMarker(activePage, efileTrigger, "e-File");
+
+  activePage = await resolveLivePage(activePage) || activePage;
+
+  const incomeTaxReturns = await findVisibleMenuControl(activePage, [
+    "button[mat-menu-item]:has-text('Income Tax Returns')",
+    "[role='menuitem']:has-text('Income Tax Returns')",
+    "button:has-text('Income Tax Returns')",
+  ]);
+  if (!incomeTaxReturns) {
+    const error = new Error("Income Tax Returns menu was not found on the Income Tax portal.");
+    error.code = "INCOME_TAX_RETURNS_MENU_NOT_FOUND";
+    throw error;
+  }
+  await clickMenuWithMarker(activePage, incomeTaxReturns, "Income Tax Returns");
+
+  activePage = await resolveLivePage(activePage) || activePage;
+
+  const viewForm26AsButton = await findVisibleMenuControl(activePage, [
+    "button[mat-menu-item]:has-text('View Form 26AS')",
+    "[role='menuitem']:has-text('View Form 26AS')",
+    "button:has-text('View Form 26AS')",
+  ]);
+  if (!viewForm26AsButton) {
+    const error = new Error("View Form 26AS menu was not found on the Income Tax portal.");
+    error.code = "VIEW_FORM_26AS_MENU_NOT_FOUND";
+    throw error;
+  }
+
+  const popupPromise = activePage.waitForEvent("popup", { timeout: 25000 }).catch(() => null);
+  const contextPagePromise = activePage.context().waitForEvent("page", { timeout: 25000 }).catch(() => null);
+  await clickMenuWithMarker(activePage, viewForm26AsButton, "View Form 26AS");
+
+  const event = await waitForFirstPortalEvent(activePage, [
+    { kind: "popup", promise: popupPromise },
+    { kind: "page", promise: contextPagePromise },
+  ], 9000);
+  const candidate = event?.value || await popupPromise || await contextPagePromise;
+  if (candidate && candidate !== page) {
+    await candidate.waitForLoadState("domcontentloaded", { timeout: 30000 }).catch(() => {});
+    await candidate.bringToFront().catch(() => {});
+    return candidate;
+  }
+  return activePage;
 }
 
 export async function openForm26AsViaMenu(page) {
@@ -488,34 +715,34 @@ export async function openForm26AsViaMenu(page) {
 
   const openedByNestedFlow = await clickPortalNestedMenuItem(page, eFilePatterns, itrPatterns).catch(() => false);
   if (openedByNestedFlow) {
-    await page.waitForTimeout(800);
+    await safeWaitForTimeout(page, 800);
     const opened26AsFromNested = await clickPortalControlAndCapturePage(page, view26AsPatterns, {
       optional: true,
       preferOverlay: true,
     }).catch(() => null);
     const tracesPageFromNested = await waitForTraces26AsWindow(page, opened26AsFromNested || page).catch(() => null);
-    if (tracesPageFromNested || await handlePortalExternalNavigationConfirm(page)) {
+    if (tracesPageFromNested || await handlePortalExternalNavigationConfirm(page).catch(() => false)) {
       const discovered = tracesPageFromNested || await findOpen26AsContextPageWithWait(page.context(), 40000);
       if (discovered) return discovered;
     }
   }
 
   await hoverPortalMenuControl(page, eFilePatterns).catch(() => false);
-  await page.waitForTimeout(700);
+  await safeWaitForTimeout(page, 700);
   const directViewFromEFile = await clickPortalControlAndCapturePage(page, view26AsPatterns, {
     optional: true,
     preferOverlay: true,
   }).catch(() => null);
   const tracesPageFromDirectView = await waitForTraces26AsWindow(page, directViewFromEFile || page).catch(() => null);
-  if (tracesPageFromDirectView || await handlePortalExternalNavigationConfirm(page)) {
+  if (tracesPageFromDirectView || await handlePortalExternalNavigationConfirm(page).catch(() => false)) {
     const discovered = tracesPageFromDirectView || await findOpen26AsContextPageWithWait(page.context(), 40000);
     if (discovered) return discovered;
   }
 
   await hoverPortalMenuControl(page, eFilePatterns).catch(() => false);
-  await page.waitForTimeout(650);
+  await safeWaitForTimeout(page, 650);
   await clickPortalControl(page, itrPatterns, { optional: true, preferOverlay: true }).catch(() => false);
-  await page.waitForTimeout(650);
+  await safeWaitForTimeout(page, 650);
   const popupPage = await clickPortalControlAndCapturePage(page, view26AsPatterns, {
     optional: true,
     preferOverlay: true,
@@ -524,9 +751,9 @@ export async function openForm26AsViaMenu(page) {
 
   const targetPage = (await waitForTraces26AsWindow(page, popupPage || page).catch(() => null)) || popupPage || page;
   await targetPage.waitForLoadState("domcontentloaded", { timeout: 30000 }).catch(() => {});
-  await targetPage.waitForTimeout(1200);
-  await handlePortalPopup(targetPage);
-  await dismissPortalInterruptions(targetPage);
+  await safeWaitForTimeout(targetPage, 1200);
+  await handlePortalPopup(targetPage).catch(() => {});
+  await dismissPortalInterruptions(targetPage).catch(() => {});
 
   if (await isTraces26AsWindow(targetPage) || await isOn26AsStatementSelectionPage(targetPage)) {
     return targetPage;
@@ -540,13 +767,27 @@ export async function openForm26AsViaMenu(page) {
 }
 
 export async function navigateToForm26AsPortalFlow(page) {
-  await waitForPortalDashboard(page);
-  await handlePortalPopup(page);
-  await dismissPortalInterruptions(page);
+  const activePage = await resolveLivePage(page);
+  if (!activePage) {
+    throw buildForm26AsError("Active Income Tax portal page is unavailable.", "SESSION_REQUIRED");
+  }
 
-  const viaMenu = await openForm26AsViaMenu(page).catch(() => null);
+  activePage.setDefaultTimeout(FORM26AS_DEFAULT_TIMEOUT_MS);
+  activePage.setDefaultNavigationTimeout(FORM26AS_DEFAULT_TIMEOUT_MS);
+  await waitForPortalDashboard(activePage);
+  await handlePortalPopup(activePage).catch(() => {});
+  await dismissPortalInterruptions(activePage).catch(() => {});
+
+  const strictMenuPage = await openForm26AsViaStrictMenu(activePage).catch(() => null);
+  if (strictMenuPage) {
+    const strictTracesPage = await waitForTraces26AsWindow(strictMenuPage, strictMenuPage).catch(() => null);
+    if (strictTracesPage) return strictTracesPage;
+    if (await isTraces26AsWindow(strictMenuPage).catch(() => false)) return strictMenuPage;
+  }
+
+  const viaMenu = await openForm26AsViaMenu(activePage).catch(() => null);
   if (viaMenu) return viaMenu;
-  const directPage = await openForm26AsDirectly(page);
+  const directPage = await openForm26AsDirectly(activePage);
   if (directPage) return directPage;
   throw new Error("Unable to open View Form 26AS from the portal dashboard.");
 }
@@ -629,6 +870,9 @@ export async function forceClick26AsProceed(page) {
 export async function waitFor26AsSelectionControls(page, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+      return false;
+    }
     if (await isOn26AsStatementSelectionPage(page).catch(() => false)) return true;
     const control = await findVisiblePortalLocator(page, [
       "select",
@@ -641,7 +885,7 @@ export async function waitFor26AsSelectionControls(page, timeoutMs = 30000) {
       "input[aria-label*='View As' i]",
     ]);
     if (control) return true;
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(900).catch(() => {});
   }
   return false;
 }
@@ -670,6 +914,14 @@ export async function enterTracesProceedFlow(page) {
   let activePage = page;
   const deadline = Date.now() + (90 * 1000);
   while (Date.now() < deadline) {
+    if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
+      const replacement = await findOpen26AsContextPageWithWait(page.context(), 5000);
+      if (!replacement) {
+        await page.waitForTimeout(700).catch(() => {});
+        continue;
+      }
+      activePage = replacement;
+    }
     await activePage.bringToFront().catch(() => {});
     await activePage.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
     await handlePortalPopup(activePage).catch(() => false);
@@ -692,7 +944,7 @@ export async function enterTracesProceedFlow(page) {
       activePage = discoveredPage;
       continue;
     }
-    await activePage.waitForTimeout(1200);
+    await activePage.waitForTimeout(1200).catch(() => {});
   }
   return activePage;
 }
@@ -708,18 +960,37 @@ export async function proceedToAnnualTaxStatementPage(page) {
   }
 
   while (Date.now() < deadline) {
+    if (!activePage || (typeof activePage.isClosed === "function" && activePage.isClosed())) {
+      const replacement = await findOpen26AsContextPageWithWait(page.context(), 6000);
+      if (!replacement) {
+        await page.waitForTimeout(900).catch(() => {});
+        continue;
+      }
+      activePage = replacement;
+    }
+
     const discovered = await findOpen26AsContextPage(activePage.context());
     if (discovered && discovered !== activePage) activePage = discovered;
 
     await activePage.waitForLoadState("domcontentloaded", { timeout: 20000 }).catch(() => {});
-    await handlePortalPopup(activePage);
-    await dismissPortalInterruptions(activePage);
+    await handlePortalPopup(activePage).catch(() => {});
+    await dismissPortalInterruptions(activePage).catch(() => {});
 
     if (await hasPortalCaptchaOrOtpChallenge(activePage)) {
       throw new Error("The official portal requested CAPTCHA/OTP before Annual Tax Statement.");
     }
 
     if (await isOn26AsStatementSelectionPage(activePage)) return activePage;
+
+    const strictProceedFrame = await findFrameWithSelector(activePage, "input[type='submit'][value='Proceed to View Annual Tax Statement']");
+    if (strictProceedFrame) {
+      const strictProceedControl = strictProceedFrame.locator("input[type='submit'][value='Proceed to View Annual Tax Statement']").first();
+      await showClickMarker(activePage, strictProceedControl, "Proceed").catch(() => {});
+      const switchedPage = await clickPortalElementAndCapturePage(activePage, strictProceedControl).catch(() => null);
+      if (switchedPage) activePage = switchedPage;
+      await waitFor26AsSelectionControls(activePage, 30000);
+      continue;
+    }
 
     const forcedProceed = await forceClick26AsProceed(activePage).catch(() => false);
     if (forcedProceed) {
@@ -740,7 +1011,7 @@ export async function proceedToAnnualTaxStatementPage(page) {
       activePage = discoveredPage;
       continue;
     }
-    await activePage.waitForTimeout(1200);
+    await activePage.waitForTimeout(1200).catch(() => {});
   }
 
   throw new Error("TRACES annual tax statement page did not open automatically.");
@@ -769,7 +1040,7 @@ export async function open26AsViewAsControl(page) {
 
   if (!control) return false;
   await clickPortalElement(control).catch(() => {});
-  await page.waitForTimeout(700);
+  await safeWaitForTimeout(page, 700);
   return true;
 }
 
@@ -801,7 +1072,7 @@ export async function trySelectNativePortalOption(page, targetValue) {
     }
     return false;
   }, normalizedTarget).catch(() => false);
-  if (selected) await page.waitForTimeout(400);
+  if (selected) await safeWaitForTimeout(page, 400);
   return Boolean(selected);
 }
 
@@ -828,7 +1099,7 @@ export async function select26AsDropdownOption(page, targetValues) {
       const combobox = comboboxes.nth(index);
       if (!await combobox.isVisible().catch(() => false)) continue;
       await clickPortalElement(combobox).catch(() => {});
-      await page.waitForTimeout(800);
+      await safeWaitForTimeout(page, 800);
 
       for (const value of values) {
         const exactPattern = new RegExp(`^\\s*${escapeForRegExp(value)}\\s*$`, "i");
@@ -840,12 +1111,12 @@ export async function select26AsDropdownOption(page, targetValues) {
           : (await looseOption.isVisible().catch(() => false) ? looseOption : null);
         if (!option) continue;
         await clickPortalElement(option).catch(() => {});
-        await page.waitForTimeout(700);
+        await safeWaitForTimeout(page, 700);
         return true;
       }
 
       await page.keyboard.press("Escape").catch(() => {});
-      await page.waitForTimeout(350);
+      await safeWaitForTimeout(page, 350);
     }
   }
   return false;
@@ -871,32 +1142,41 @@ export async function apply26AsSelectionFilters(page, { assessmentYear, viewAs, 
   if (!viewSelected) {
     throw new Error(`Could not select View As ${normalizedViewAs} on the portal.`);
   }
-  await page.waitForTimeout(600);
+  await safeWaitForTimeout(page, 600);
 }
 
 async function waitFor26AsPortalPdfReady(page, timeoutMs = 45000) {
-  await page.waitForFunction(() => {
-    const pdfBtn = document.getElementById("pdfBtn");
-    const year = document.getElementById("AssessmentYearDropDown");
-    const view = document.getElementById("viewType");
-    const hasPdfData = typeof window.pdfData !== "undefined" && window.pdfData !== null;
-    const gridWrapperA = document.getElementById("gridWrapperA");
-    const navgrid = document.getElementById("navgrid");
-    const htmlRows = navgrid ? navgrid.querySelectorAll("tr[role='row']").length : 0;
-    return Boolean(
-      pdfBtn
-      && !pdfBtn.disabled
-      && year
-      && year.value
-      && view
-      && view.value
-      && String(view.value).toUpperCase() === "HTML"
-      && hasPdfData
-      && gridWrapperA
-      && getComputedStyle(gridWrapperA).display !== "none"
-      && htmlRows > 0
-    );
-  }, { timeout: timeoutMs }).catch(() => {});
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const frames = [page.mainFrame(), ...page.frames().filter((frame) => frame !== page.mainFrame())];
+    for (const frame of frames) {
+      const ready = await frame.evaluate(() => {
+        const pdfBtn = document.getElementById("pdfBtn");
+        const year = document.getElementById("AssessmentYearDropDown");
+        const view = document.getElementById("viewType");
+        const hasPdfData = typeof window.pdfData !== "undefined" && window.pdfData !== null;
+        const gridWrapperA = document.getElementById("gridWrapperA");
+        const navgrid = document.getElementById("navgrid");
+        const htmlRows = navgrid ? navgrid.querySelectorAll("tr[role='row']").length : 0;
+        return Boolean(
+          pdfBtn
+          && !pdfBtn.disabled
+          && year
+          && year.value
+          && view
+          && view.value
+          && String(view.value).toUpperCase() === "HTML"
+          && hasPdfData
+          && gridWrapperA
+          && getComputedStyle(gridWrapperA).display !== "none"
+          && htmlRows > 0
+        );
+      }).catch(() => false);
+      if (ready) return true;
+    }
+    await safeWaitForTimeout(page, 450);
+  }
+  return false;
 }
 
 async function waitForEnabledPortalLocator(page, selectors, timeoutMs = 30000) {
@@ -906,7 +1186,17 @@ async function waitForEnabledPortalLocator(page, selectors, timeoutMs = 30000) {
     if (locator && !await isPortalControlDisabled(locator).catch(() => false)) {
       return locator;
     }
-    await page.waitForTimeout(500);
+    const frames = page.frames().filter((frame) => frame !== page.mainFrame());
+    for (const frame of frames) {
+      for (const selector of selectors) {
+        const frameLocator = frame.locator(selector).first();
+        const visible = await frameLocator.isVisible().catch(() => false);
+        if (!visible) continue;
+        if (await isPortalControlDisabled(frameLocator).catch(() => false)) continue;
+        return frameLocator;
+      }
+    }
+    await safeWaitForTimeout(page, 500);
   }
   return null;
 }
@@ -1005,7 +1295,7 @@ export async function waitFor26AsPdfCapture(page, timeoutMs = 30000) {
       const capture = await frame.evaluate(() => window.__codex26AsPdfCapture || null).catch(() => null);
       if (capture && capture.dataUrl) return capture;
     }
-    await page.waitForTimeout(300);
+    await safeWaitForTimeout(page, 300);
   }
   return null;
 }
@@ -1044,8 +1334,8 @@ async function resolveDownloadFromSecondaryPage(secondaryPage) {
   if (!secondaryPage) return null;
   await secondaryPage.bringToFront().catch(() => {});
   await secondaryPage.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
-  await secondaryPage.waitForTimeout(800);
-  await handlePortalPopup(secondaryPage);
+  await safeWaitForTimeout(secondaryPage, 800);
+  await handlePortalPopup(secondaryPage).catch(() => {});
 
   const directDownloadPromise = secondaryPage.waitForEvent("download", { timeout: 5000 }).catch(() => null);
   const directDownload = await waitForFirstPortalEvent(secondaryPage, [{ kind: "download", promise: directDownloadPromise }], 1200);
@@ -1117,9 +1407,9 @@ export async function export26AsPdfFromPortalPage(page, assessmentYear, exportCo
     const navigationPromise = page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: exportWaitMs }).catch(() => null);
 
     await clickPortalElement(pdfButton);
-    await page.waitForTimeout(1200);
-    await handlePortalPopup(page);
-    await dismissPortalInterruptions(page);
+    await safeWaitForTimeout(page, 1200);
+    await handlePortalPopup(page).catch(() => {});
+    await dismissPortalInterruptions(page).catch(() => {});
 
     const firstEvent = await waitForFirstPortalEvent(page, [
       { kind: "download", promise: downloadPromise },
@@ -1150,26 +1440,26 @@ export async function export26AsPdfFromPortalPage(page, assessmentYear, exportCo
       const response = firstEvent.value;
       if (await isPortalServerErrorResponse(response)) {
         lastError = new Error(await formatPortalServerFailureMessage("Form 26AS export", response));
-        await page.waitForTimeout(3000);
+        await safeWaitForTimeout(page, 3000);
         continue;
       }
       const responseDownload = await responseToDownloadLike(response, build26AsPdfFileName(assessmentYear));
       if (responseDownload) return responseDownload;
       lastError = new Error("Export as PDF returned a response without downloadable PDF content.");
-      await page.waitForTimeout(3000);
+      await safeWaitForTimeout(page, 3000);
       continue;
     }
     if (firstEvent?.kind === "context-response") {
       const response = firstEvent.value;
       if (await isPortalServerErrorResponse(response)) {
         lastError = new Error(await formatPortalServerFailureMessage("Form 26AS export", response));
-        await page.waitForTimeout(3000);
+        await safeWaitForTimeout(page, 3000);
         continue;
       }
       const responseDownload = await responseToDownloadLike(response, build26AsPdfFileName(assessmentYear));
       if (responseDownload) return responseDownload;
       lastError = new Error("Export as PDF returned a context response without downloadable PDF content.");
-      await page.waitForTimeout(3000);
+      await safeWaitForTimeout(page, 3000);
       continue;
     }
 
@@ -1192,7 +1482,7 @@ export async function export26AsPdfFromPortalPage(page, assessmentYear, exportCo
     if (response) {
       if (await isPortalServerErrorResponse(response)) {
         lastError = new Error(await formatPortalServerFailureMessage("Form 26AS export", response));
-        await page.waitForTimeout(3000);
+        await safeWaitForTimeout(page, 3000);
         continue;
       }
       const responseDownload = await responseToDownloadLike(response, build26AsPdfFileName(assessmentYear));
@@ -1201,7 +1491,7 @@ export async function export26AsPdfFromPortalPage(page, assessmentYear, exportCo
     if (contextResponse) {
       if (await isPortalServerErrorResponse(contextResponse)) {
         lastError = new Error(await formatPortalServerFailureMessage("Form 26AS export", contextResponse));
-        await page.waitForTimeout(3000);
+        await safeWaitForTimeout(page, 3000);
         continue;
       }
       const responseDownload = await responseToDownloadLike(contextResponse, build26AsPdfFileName(assessmentYear));
@@ -1214,7 +1504,7 @@ export async function export26AsPdfFromPortalPage(page, assessmentYear, exportCo
     }
 
     lastError = new Error("Export as PDF click succeeded but no browser download or PDF response started.");
-    await page.waitForTimeout(3000);
+    await safeWaitForTimeout(page, 3000);
   }
 
   throw lastError || new Error("Export as PDF click succeeded but no browser download or PDF response started.");
@@ -1250,9 +1540,9 @@ export async function trigger26AsPortalPdfDownload(page, assessmentYear, onStep 
 
   if (typeof onStep === "function") onStep("Exporting PDF");
   await clickPortalElement(viewControl);
-  await page.waitForTimeout(2000);
-  await handlePortalPopup(page);
-  await dismissPortalInterruptions(page);
+  await safeWaitForTimeout(page, 2000);
+  await handlePortalPopup(page).catch(() => {});
+  await dismissPortalInterruptions(page).catch(() => {});
   await waitFor26AsPortalPdfReady(page, 45000);
   await install26AsPdfCaptureHook(page);
 
@@ -1280,20 +1570,35 @@ export async function trigger26AsPortalPdfDownload(page, assessmentYear, onStep 
   return export26AsPdfFromPortalPage(page, assessmentYear, exportControl);
 }
 
-async function saveForm26AsFile({ payload = {}, assessmentYear = "", viewAs = "HTML", file = {} }) {
+async function saveForm26AsFile({
+  payload = {},
+  assessmentYear = "",
+  assessmentYearValue = "",
+  assessmentYearLabel = "",
+  viewAs = "HTML",
+  file = {},
+  downloadStatus = "downloaded",
+}) {
   const scope = buildScope(payload);
   const companyId = String(payload.companyId || payload.company_id || scope.entityId || "").trim() || scope.entityId;
-  const extension = String(path.extname(String(file.fileName || "")).replace(/^\./, "") || "pdf").toLowerCase();
+  const extension = String(path.extname(String(file.fileName || "")).replace(/^\./, "") || "bin").toLowerCase();
   const storageFileName = buildForm26AsFileName({ assessmentYear, extension });
   const fileId = `itxfile_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
   const downloadedAt = new Date().toISOString();
+  const normalizedAssessmentYearLabel = normalizeAssessmentYearLabelForTraces(
+    assessmentYearLabel || assessmentYear || assessmentYearValue
+  );
+  const compactYear = compactAssessmentYear(assessmentYearLabel || assessmentYear || normalizedAssessmentYearLabel);
+  const normalizedViewAs = normalizeViewAs(viewAs);
+  const normalizedMimeType = String(file.contentType || getMimeTypeByFileName(file.fileName || storageFileName) || "application/octet-stream");
+  const normalizedFileType = extension || (normalizedMimeType.includes("pdf") ? "pdf" : (normalizedMimeType.includes("zip") ? "zip" : "bin"));
 
   const saveResult = await saveScopedFile({
     scope,
     category: "form26as",
     fileName: storageFileName,
     buffer: file.buffer,
-    mimeType: "application/pdf",
+    mimeType: normalizedMimeType,
     metadata: {
       fileId,
       id: fileId,
@@ -1302,12 +1607,20 @@ async function saveForm26AsFile({ payload = {}, assessmentYear = "", viewAs = "H
       workflowType: scope.workflowType,
       edoxUserId: scope.userId,
       companyId,
-      assessmentYear: compactAssessmentYear(assessmentYear),
-      viewAs: normalizeViewAs(viewAs),
+      assessmentYear: compactYear,
+      assessmentYearDisplay: compactYear ? `A.Y.  ${compactYear}` : null,
+      assessmentYearLabel: normalizedAssessmentYearLabel,
+      assessmentYearValue: normalizeAssessmentYearValue(assessmentYearValue || normalizedAssessmentYearLabel),
+      viewAs: normalizedViewAs,
       originalFileName: String(file.fileName || storageFileName),
+      fileType: normalizedFileType,
+      documentKind: normalizedViewAs.toLowerCase(),
+      documentType: normalizedFileType,
+      sourceModule: "form_26as",
+      downloadStatus: String(downloadStatus || "downloaded").trim().toLowerCase() || "downloaded",
       downloadedAt,
       source: "form26as",
-      mimeType: "application/pdf",
+      mimeType: normalizedMimeType,
     },
   });
 
@@ -1322,15 +1635,388 @@ async function saveForm26AsFile({ payload = {}, assessmentYear = "", viewAs = "H
     storedFileName: String(record.storedFileName || ""),
     originalFileName: String(record.originalFileName || file.fileName || storageFileName),
     fileName: String(record.fileName || storageFileName),
-    mimeType: String(record.mimeType || "application/pdf"),
+    mimeType: String(record.mimeType || normalizedMimeType),
     size: Number(record.fileSize || file.buffer?.length || 0),
     downloadedAt: String(record.downloadedAt || downloadedAt),
-    assessmentYear: String(record.assessmentYear || compactAssessmentYear(assessmentYear)),
-    viewAs: String(record.viewAs || normalizeViewAs(viewAs)),
+    assessmentYear: String(record.assessmentYear || compactYear),
+    assessmentYearLabel: String(record.assessmentYearLabel || normalizedAssessmentYearLabel || compactYear),
+    assessmentYearValue: String(record.assessmentYearValue || normalizeAssessmentYearValue(assessmentYearValue || normalizedAssessmentYearLabel || compactYear)),
+    viewAs: String(record.viewAs || normalizedViewAs),
+    fileType: String(record.fileType || normalizedFileType),
+    downloadStatus: String(record.downloadStatus || downloadStatus || "downloaded"),
     source: String(record.source || "form26as"),
+    sourceModule: String(record.sourceModule || "form_26as"),
     companyId: String(record.companyId || companyId),
     workflowType: String(record.workflowType || scope.workflowType || "deductor"),
     storagePath: String(record.storagePath || saveResult.storagePath || ""),
+  };
+}
+
+function buildForm26AsError(message, code = "FORM26AS_DOWNLOAD_FAILED") {
+  const error = new Error(String(message || "Form 26AS flow failed"));
+  error.code = code;
+  return error;
+}
+
+function getResponseHeaderValue(response, name) {
+  const headers = response?.headers?.() || {};
+  const key = String(name || "").toLowerCase();
+  return Object.entries(headers).find(([header]) => String(header || "").toLowerCase() === key)?.[1] || "";
+}
+
+function isLikelyTextDownloadResponse(response) {
+  if (!response) return false;
+  const url = String(response.url?.() || "").toLowerCase();
+  const contentType = String(getResponseHeaderValue(response, "content-type") || "").toLowerCase();
+  const disposition = String(getResponseHeaderValue(response, "content-disposition") || "").toLowerCase();
+  return (
+    disposition.includes("attachment")
+    || contentType.includes("application/zip")
+    || contentType.includes("application/octet-stream")
+    || contentType.includes("text/plain")
+    || /\.zip(?:[?#].*)?$/i.test(url)
+    || url.includes("download")
+  );
+}
+
+async function responseToGenericDownloadLike(response, fallbackName = "form26as-text.zip") {
+  if (!response) return null;
+  const buffer = await response.body().catch(() => null);
+  if (!buffer || !buffer.length) return null;
+
+  const disposition = String(getResponseHeaderValue(response, "content-disposition") || "");
+  const contentType = String(getResponseHeaderValue(response, "content-type") || "").toLowerCase();
+  const derivedName = extractFilenameFromContentDisposition(disposition);
+  const fallbackExt = contentType.includes("pdf") ? "pdf" : (contentType.includes("zip") ? "zip" : "bin");
+  const fallback = String(fallbackName || `form26as-${Date.now()}.${fallbackExt}`);
+  const fileName = path.basename(String(derivedName || fallback));
+  const tempPath = path.join(
+    PATHS.tmpRoot,
+    `portal-response-${Date.now()}-${Math.floor(Math.random() * 100000)}-${fileName}`,
+  );
+  fs.mkdirSync(PATHS.tmpRoot, { recursive: true });
+  fs.writeFileSync(tempPath, buffer);
+  return {
+    path: async () => tempPath,
+    suggestedFilename: () => fileName,
+    saveAs: async (targetPath) => {
+      fs.copyFileSync(tempPath, targetPath);
+    },
+    delete: async () => {
+      fs.rmSync(tempPath, { force: true });
+    },
+  };
+}
+
+function toPrepareAssessmentYears(options = []) {
+  return options.map((option) => ({
+    value: String(option.value || "").trim(),
+    label: String(option.label || "").replace(/\s+/g, " ").trim(),
+  })).filter((option) => option.value && option.label);
+}
+
+function toPrepareViewTypes(options = []) {
+  return options
+    .map((option) => ({
+      value: normalizeViewAs(option.value || option.label || ""),
+      label: normalizeViewAs(option.label || option.value || ""),
+    }))
+    .filter((option) => option.value && option.label);
+}
+
+function resolveAssessmentYearSelection(options = [], requestedValue = "", requestedLabel = "") {
+  const valueToken = String(requestedValue || "").trim();
+  const labelToken = String(requestedLabel || "").replace(/\s+/g, " ").trim();
+  const compactLabel = normalizeAssessmentYearLabelForTraces(labelToken);
+
+  let match = null;
+  if (valueToken) {
+    match = options.find((option) => String(option.value || "").trim() === valueToken) || null;
+  }
+  if (!match && compactLabel) {
+    match = options.find((option) => normalizeAssessmentYearLabelForTraces(option.label || "") === compactLabel) || null;
+  }
+  if (!match && valueToken) {
+    const compactFromValue = normalizeAssessmentYearLabelForTraces(valueToken);
+    if (compactFromValue) {
+      match = options.find((option) => normalizeAssessmentYearLabelForTraces(option.label || "") === compactFromValue) || null;
+    }
+  }
+  return match;
+}
+
+function resolveViewTypeSelection(options = [], viewType = "") {
+  const normalizedView = normalizeViewAs(viewType || "HTML");
+  return options.find((option) => normalizeViewAs(option.value || option.label || "") === normalizedView) || null;
+}
+
+async function clickViewDownloadControl(page) {
+  const strictFrame = await findFrameWithSelector(page, "#btnSubmit");
+  if (strictFrame) {
+    const control = strictFrame.locator("#btnSubmit").first();
+    await showClickMarker(page, control, "View / Download").catch(() => {});
+    await clickPortalElement(control);
+    return control;
+  }
+
+  const fallbackControl = await findVisiblePortalLocator(page, [
+    "input[type='button'][value='View / Download']",
+    "input[type='button'][value*='View / Download']",
+    "input[value*='View / Download']",
+    "#btnSubmit",
+  ]);
+  if (!fallbackControl) {
+    throw buildForm26AsError("View / Download button was not found on TRACES page.", "FORM26AS_DOWNLOAD_FAILED");
+  }
+  await showClickMarker(page, fallbackControl, "View / Download").catch(() => {});
+  await clickPortalElement(fallbackControl);
+  return fallbackControl;
+}
+
+async function ensurePreparedSelectionContext(page, onProgress = null) {
+  const workingPage = await resolveLivePage(page);
+  if (!workingPage) {
+    throw buildForm26AsError("Active Income Tax portal page is unavailable.", "SESSION_REQUIRED");
+  }
+
+  workingPage.setDefaultTimeout(FORM26AS_DEFAULT_TIMEOUT_MS);
+  workingPage.setDefaultNavigationTimeout(FORM26AS_DEFAULT_TIMEOUT_MS);
+
+  await reportProgress(onProgress, "opening_efile_menu");
+  const form26AsPage = await navigateToForm26AsPortalFlow(workingPage).catch((error) => {
+    if (String(error?.code || "") === "EFILE_MENU_NOT_FOUND") throw error;
+    if (String(error?.code || "") === "INCOME_TAX_RETURNS_MENU_NOT_FOUND") throw error;
+    if (String(error?.code || "") === "VIEW_FORM_26AS_MENU_NOT_FOUND") throw error;
+    throw buildForm26AsError(String(error?.message || "Unable to open View Form 26AS from portal menu."), "VIEW_FORM_26AS_MENU_NOT_FOUND");
+  });
+
+  const tracesPage = await waitForTraces26AsWindow(form26AsPage, form26AsPage).catch(() => null);
+  const targetPage = tracesPage || form26AsPage;
+  if (!targetPage) {
+    throw buildForm26AsError("TRACES Form 26AS page did not open.", "TRACES_PAGE_NOT_OPENED");
+  }
+  targetPage.setDefaultTimeout(FORM26AS_TRACES_TIMEOUT_MS);
+  targetPage.setDefaultNavigationTimeout(FORM26AS_TRACES_TIMEOUT_MS);
+
+  await reportProgress(onProgress, "opening_traces_26as");
+  const statementPage = await proceedToAnnualTaxStatementPage(targetPage).catch((error) => {
+    const message = String(error?.message || "");
+    if (/proceed/i.test(message)) {
+      throw buildForm26AsError(message || "Proceed button was not found on TRACES page.", "TRACES_PROCEED_BUTTON_NOT_FOUND");
+    }
+    throw error;
+  });
+  if (!statementPage) {
+    throw buildForm26AsError("Unable to open annual tax statement page.", "TRACES_PAGE_NOT_OPENED");
+  }
+
+  await reportProgress(onProgress, "reading_dropdown_options");
+  const assessmentYearPayload = await readSelectOptionsBySelector(statementPage, "#AssessmentYearDropDown");
+  const viewTypePayload = await readSelectOptionsBySelector(statementPage, "#viewType");
+  if (!assessmentYearPayload || !viewTypePayload) {
+    throw buildForm26AsError("Assessment Year or View As dropdown was not found on TRACES page.", "FORM26AS_DROPDOWN_NOT_FOUND");
+  }
+
+  const assessmentYears = toPrepareAssessmentYears(toNonEmptyTracesOptions(assessmentYearPayload.options));
+  const viewTypes = toPrepareViewTypes(toNonEmptyTracesOptions(viewTypePayload.options));
+  if (!assessmentYears.length || !viewTypes.length) {
+    throw buildForm26AsError("TRACES dropdown options are unavailable for Form 26AS.", "FORM26AS_DROPDOWN_NOT_FOUND");
+  }
+
+  return {
+    page: statementPage,
+    assessmentYearFrame: assessmentYearPayload.frame,
+    viewTypeFrame: viewTypePayload.frame,
+    assessmentYears,
+    viewTypes,
+  };
+}
+
+async function applySelectionByDropdownIds({
+  page,
+  assessmentYearFrame,
+  viewTypeFrame,
+  selectedAssessmentYearValue,
+  selectedViewType,
+}) {
+  const selectedYear = await selectOptionByValueInFrame(assessmentYearFrame, "#AssessmentYearDropDown", selectedAssessmentYearValue);
+  if (!selectedYear) {
+    throw buildForm26AsError("Selected assessment year option is not available on TRACES page.", "FORM26AS_ASSESSMENT_YEAR_NOT_FOUND");
+  }
+
+  const selectedView = await selectOptionByValueInFrame(viewTypeFrame, "#viewType", selectedViewType);
+  if (!selectedView) {
+    throw buildForm26AsError("Selected view type is not available on TRACES page.", "FORM26AS_VIEW_TYPE_NOT_FOUND");
+  }
+
+  await safeWaitForTimeout(page, 1200);
+}
+
+async function runTextDownloadFromSelectionPage(page, assessmentYearLabel) {
+  const downloadPromise = page.waitForEvent("download", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
+  const popupPromise = page.waitForEvent("popup", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
+  const contextPagePromise = page.context().waitForEvent("page", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
+  const responsePromise = page.waitForResponse((response) => isLikelyTextDownloadResponse(response), {
+    timeout: FORM26AS_TRACES_TIMEOUT_MS,
+  }).catch(() => null);
+
+  await clickViewDownloadControl(page);
+  await safeWaitForTimeout(page, 1200);
+  await handlePortalPopup(page).catch(() => {});
+  await dismissPortalInterruptions(page).catch(() => {});
+
+  const firstEvent = await waitForFirstPortalEvent(page, [
+    { kind: "download", promise: downloadPromise },
+    { kind: "popup", promise: popupPromise },
+    { kind: "page", promise: contextPagePromise },
+    { kind: "response", promise: responsePromise },
+  ], 10000);
+
+  if (firstEvent?.kind === "download" && firstEvent.value) {
+    return extractPortalDownloadBuffer(firstEvent.value, assessmentYearLabel);
+  }
+  if (firstEvent?.kind === "popup" && firstEvent.value) {
+    const popupDownload = await resolveDownloadFromSecondaryPage(firstEvent.value).catch(() => null);
+    if (popupDownload) return extractPortalDownloadBuffer(popupDownload, assessmentYearLabel);
+  }
+  if (firstEvent?.kind === "page" && firstEvent.value && firstEvent.value !== page) {
+    const pageDownload = await resolveDownloadFromSecondaryPage(firstEvent.value).catch(() => null);
+    if (pageDownload) return extractPortalDownloadBuffer(pageDownload, assessmentYearLabel);
+  }
+  if (firstEvent?.kind === "response" && firstEvent.value) {
+    const responseDownload = await responseToGenericDownloadLike(firstEvent.value, `form26as-${Date.now()}-text.zip`);
+    if (responseDownload) return extractPortalDownloadBuffer(responseDownload, assessmentYearLabel);
+  }
+
+  const [download, popup, contextPage, response] = await Promise.all([
+    downloadPromise,
+    popupPromise,
+    contextPagePromise,
+    responsePromise,
+  ]);
+
+  if (download) return extractPortalDownloadBuffer(download, assessmentYearLabel);
+  if (popup) {
+    const popupDownload = await resolveDownloadFromSecondaryPage(popup).catch(() => null);
+    if (popupDownload) return extractPortalDownloadBuffer(popupDownload, assessmentYearLabel);
+  }
+  if (contextPage && contextPage !== page) {
+    const contextDownload = await resolveDownloadFromSecondaryPage(contextPage).catch(() => null);
+    if (contextDownload) return extractPortalDownloadBuffer(contextDownload, assessmentYearLabel);
+  }
+  if (response) {
+    const responseDownload = await responseToGenericDownloadLike(response, `form26as-${Date.now()}-text.zip`);
+    if (responseDownload) return extractPortalDownloadBuffer(responseDownload, assessmentYearLabel);
+  }
+
+  throw buildForm26AsError("Form 26AS download failed. Please try again.", "FORM26AS_DOWNLOAD_FAILED");
+}
+
+export async function prepareForm26AsFromSession(payload = {}) {
+  const page = payload.page || null;
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+    throw buildForm26AsError("Income Tax session page is not active.", "SESSION_REQUIRED");
+  }
+
+  const prepared = await ensurePreparedSelectionContext(page, payload.onProgress || null);
+  return {
+    success: true,
+    status: "ready",
+    workflowType: String(payload.workflowType || "deductor"),
+    assessmentYears: prepared.assessmentYears,
+    viewTypes: prepared.viewTypes,
+    currentUrl: String(prepared.page?.url?.() || ""),
+  };
+}
+
+export async function downloadForm26AsFromSession(payload = {}) {
+  const page = payload.page || null;
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+    throw buildForm26AsError("Income Tax session page is not active.", "SESSION_REQUIRED");
+  }
+
+  const prepared = await ensurePreparedSelectionContext(page, payload.onProgress || null);
+  const selectedYear = resolveAssessmentYearSelection(
+    prepared.assessmentYears,
+    payload.assessmentYearValue,
+    payload.assessmentYearLabel,
+  );
+  if (!selectedYear) {
+    throw buildForm26AsError("Selected assessment year was not found on TRACES page.", "FORM26AS_ASSESSMENT_YEAR_NOT_FOUND");
+  }
+
+  const selectedView = resolveViewTypeSelection(prepared.viewTypes, payload.viewType || payload.viewAs || "HTML");
+  if (!selectedView) {
+    throw buildForm26AsError("Selected view type was not found on TRACES page.", "FORM26AS_VIEW_TYPE_NOT_FOUND");
+  }
+
+  await reportProgress(payload.onProgress, "selecting_assessment_year", {
+    assessmentYearValue: selectedYear.value,
+    assessmentYearLabel: selectedYear.label,
+  });
+  await applySelectionByDropdownIds({
+    page: prepared.page,
+    assessmentYearFrame: prepared.assessmentYearFrame,
+    viewTypeFrame: prepared.viewTypeFrame,
+    selectedAssessmentYearValue: selectedYear.value,
+    selectedViewType: selectedView.value,
+  });
+
+  let downloadedFile = null;
+  if (normalizeViewAs(selectedView.value) === "HTML") {
+    await reportProgress(payload.onProgress, "submitting_view_download", {
+      assessmentYearLabel: selectedYear.label,
+      viewType: selectedView.value,
+    });
+    await clickViewDownloadControl(prepared.page);
+    await waitFor26AsPortalPdfReady(prepared.page, FORM26AS_TRACES_TIMEOUT_MS);
+
+    const pdfControl = await waitForEnabledPortalLocator(prepared.page, ["#pdfBtn"], FORM26AS_TRACES_TIMEOUT_MS);
+    if (!pdfControl) {
+      throw buildForm26AsError("Export as PDF button was not enabled.", "FORM26AS_PDF_BUTTON_NOT_ENABLED");
+    }
+    await showClickMarker(prepared.page, pdfControl, "Export as PDF").catch(() => {});
+    downloadedFile = await export26AsPdfFromPortalPage(prepared.page, selectedYear.label, pdfControl);
+    if (!isPdfBuffer(downloadedFile?.buffer)) {
+      throw buildForm26AsError("Form 26AS download did not return a valid PDF file.", "FORM26AS_DOWNLOAD_FAILED");
+    }
+  } else {
+    await reportProgress(payload.onProgress, "submitting_view_download", {
+      assessmentYearLabel: selectedYear.label,
+      viewType: selectedView.value,
+    });
+    downloadedFile = await runTextDownloadFromSelectionPage(prepared.page, selectedYear.label);
+  }
+
+  const saved = await saveForm26AsFile({
+    payload,
+    assessmentYear: selectedYear.label,
+    assessmentYearValue: selectedYear.value,
+    assessmentYearLabel: selectedYear.label,
+    viewAs: selectedView.value,
+    file: {
+      buffer: downloadedFile.buffer,
+      fileName: downloadedFile.fileName || build26AsPdfFileName(selectedYear.label),
+      contentType: getMimeTypeByFileName(downloadedFile.fileName || ""),
+    },
+    downloadStatus: "downloaded",
+  });
+
+  await reportProgress(payload.onProgress, "saved", {
+    fileId: saved.fileId,
+    assessmentYearValue: selectedYear.value,
+    assessmentYearLabel: selectedYear.label,
+    viewType: selectedView.value,
+  });
+
+  return {
+    success: true,
+    status: "completed",
+    workflowType: String(payload.workflowType || "deductor"),
+    assessmentYearValue: selectedYear.value,
+    assessmentYearLabel: selectedYear.label,
+    viewType: selectedView.value,
+    file: saved,
   };
 }
 
@@ -1562,3 +2248,4 @@ export async function viewForm26As(payload = {}) {
     },
   };
 }
+

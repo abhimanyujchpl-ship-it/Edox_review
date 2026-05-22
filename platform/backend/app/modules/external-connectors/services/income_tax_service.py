@@ -184,6 +184,31 @@ def ensure_income_tax_saved_files_table() -> None:
                 f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_SAVED_FILES_TABLE}_file_id "
                 f"ON {INCOME_TAX_SAVED_FILES_TABLE}(file_id)"
             ))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS source_module TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS assessment_year_display TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS filing_type TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS latest_status TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS latest_status_date TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS acknowledgement_no TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS filing_date TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS itr_type TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS filed_by TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS filing_section TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS download_status TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS storage_key TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS status_history_json JSONB"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS portal_card_index INTEGER"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS is_latest_for_year BOOLEAN NOT NULL DEFAULT FALSE"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_SAVED_FILES_TABLE} ADD COLUMN IF NOT EXISTS return_record_uid TEXT"))
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_SAVED_FILES_TABLE}_return_uid_doc "
+                f"ON {INCOME_TAX_SAVED_FILES_TABLE}(user_id, entity_id, workflow_type, return_record_uid, document_type) "
+                f"WHERE return_record_uid IS NOT NULL AND document_type IS NOT NULL"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_SAVED_FILES_TABLE}_scope_assessment "
+                f"ON {INCOME_TAX_SAVED_FILES_TABLE}(user_id, entity_id, workflow_type, assessment_year, portal_card_index)"
+            ))
 
 
 def ensure_income_tax_epay_tax_rows_table() -> None:
@@ -375,6 +400,8 @@ def _ensure_session_daemon_process_locked() -> subprocess.Popen[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         creationflags=creation_flags,
         env={**os.environ},
@@ -661,6 +688,133 @@ def continue_income_tax_epay_tax_selection(
         timeout_seconds=120,
         on_progress=on_progress,
     )
+
+
+def prepare_income_tax_form26as(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="form26as_prepare",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+        },
+        timeout_seconds=FORM26AS_EXPORT_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        raise RuntimeError(error_text or "Form 26AS prepare failed")
+
+    data = response.get("data") if isinstance(response.get("data"), dict) else {}
+    assessment_years = response.get("assessmentYears")
+    if not isinstance(assessment_years, list):
+        assessment_years = data.get("assessmentYears") if isinstance(data.get("assessmentYears"), list) else []
+    view_types = response.get("viewTypes")
+    if not isinstance(view_types, list):
+        view_types = data.get("viewTypes") if isinstance(data.get("viewTypes"), list) else []
+    status = str(response.get("status") or data.get("status") or "ready").strip().lower() or "ready"
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": status,
+        "assessmentYears": assessment_years,
+        "viewTypes": view_types,
+        "currentUrl": str(response.get("currentUrl") or data.get("currentUrl") or "").strip() or None,
+    }
+
+
+def download_income_tax_form26as(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    assessment_year_value: str,
+    assessment_year_label: str,
+    view_type: str,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    normalized_view_type = normalize_form26as_download_view_type(view_type)
+    normalized_value = normalize_assessment_year_value(assessment_year_value)
+    normalized_label = normalize_assessment_year_label_for_download(assessment_year_label)
+
+    response = _send_session_daemon_command(
+        action="form26as_download",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "assessmentYearValue": normalized_value,
+            "assessmentYearLabel": normalized_label,
+            "viewType": normalized_view_type,
+            "viewAs": normalized_view_type,
+        },
+        timeout_seconds=FORM26AS_EXPORT_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        raise RuntimeError(error_text or "Form 26AS download failed")
+
+    file_payload = response.get("file") if isinstance(response.get("file"), dict) else (
+        response.get("data", {}).get("file") if isinstance(response.get("data"), dict) else {}
+    )
+
+    try:
+        _sync_scoped_file_metadata_to_db(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "assessmentYearValue": str(response.get("assessmentYearValue") or normalized_value),
+        "assessmentYearLabel": str(response.get("assessmentYearLabel") or normalized_label),
+        "viewType": str(response.get("viewType") or normalized_view_type),
+        "file": file_payload if isinstance(file_payload, dict) else {},
+    }
 
 
 def _normalize_epay_tab_key(value: str | None) -> str:
@@ -1562,7 +1716,11 @@ def _item_matches_file_scope(
     entity_id: str,
     workflow_type: str | None = None,
 ) -> bool:
-    user_match = int(item.get("userId") or item.get("edoxUserId") or 0) == int(user_id)
+    try:
+        item_user_id = int(item.get("userId") or item.get("edoxUserId") or 0)
+    except Exception:
+        return False
+    user_match = item_user_id == int(user_id)
     entity_token = str(item.get("entityId") or item.get("companyId") or "").strip()
     item_workflow_type = _safe_workflow_type(item.get("workflowType"))
     expected_workflow_type = _safe_workflow_type(workflow_type)
@@ -1586,15 +1744,33 @@ def _to_public_file_metadata(item: dict[str, Any]) -> dict[str, Any]:
             return 0
 
     source = _canonical_file_source(str(item.get("source") or item.get("category") or ""))
+    assessment_year = str(item.get("assessmentYear") or "").strip() or None
+    assessment_year_display = str(item.get("assessmentYearDisplay") or "").strip() or None
+    if not assessment_year_display and assessment_year:
+        assessment_year_display = f"A.Y.  {assessment_year}"
     result: dict[str, Any] = {
         "fileId": str(item.get("fileId") or item.get("id") or ""),
         "id": str(item.get("id") or item.get("fileId") or ""),
         "category": _canonical_file_source(str(item.get("category") or source or "")),
         "source": source or _canonical_file_source(str(item.get("category") or "")),
-        "assessmentYear": str(item.get("assessmentYear") or "").strip() or None,
+        "assessmentYear": assessment_year,
+        "assessmentYearDisplay": assessment_year_display,
         "financialYear": str(item.get("financialYear") or "").strip() or None,
         "documentKind": str(item.get("documentKind") or "").strip() or None,
         "documentType": str(item.get("documentType") or "").strip() or None,
+        "sourceModule": str(item.get("sourceModule") or item.get("source_module") or "").strip() or None,
+        "downloadStatus": str(item.get("downloadStatus") or "").strip().lower() or None,
+        "filingType": str(item.get("filingType") or "").strip() or None,
+        "latestStatus": str(item.get("latestStatus") or "").strip() or None,
+        "latestStatusDate": str(item.get("latestStatusDate") or "").strip() or None,
+        "acknowledgementNo": str(item.get("acknowledgementNo") or "").strip() or None,
+        "filingDate": str(item.get("filingDate") or "").strip() or None,
+        "itrType": str(item.get("itrType") or "").strip() or None,
+        "filedBy": str(item.get("filedBy") or "").strip() or None,
+        "filingSection": str(item.get("filingSection") or "").strip() or None,
+        "portalCardIndex": _safe_int(item.get("portalCardIndex")) if str(item.get("portalCardIndex") or "").strip() else None,
+        "returnRecordUid": str(item.get("returnRecordUid") or "").strip() or None,
+        "statusHistory": item.get("statusHistory") if isinstance(item.get("statusHistory"), list) else [],
         "viewAs": str(item.get("viewAs") or "").strip() or None,
         "fileName": str(item.get("fileName") or "").strip() or None,
         "originalFileName": str(item.get("originalFileName") or item.get("fileName") or "").strip() or None,
@@ -1627,6 +1803,7 @@ def _list_file_metadata_from_json(
     document_kind: str | None = None,
     assessment_year: str | None = None,
     financial_year: str | None = None,
+    download_status: str | None = None,
     include_private: bool = False,
 ) -> list[dict[str, Any]]:
     safe_entity = _safe_entity_id(entity_id)
@@ -1636,6 +1813,7 @@ def _list_file_metadata_from_json(
     normalized_document_kind = _normalize_file_token(document_kind)
     normalized_assessment_year = _normalize_year_token(assessment_year)
     normalized_financial_year = _normalize_year_token(financial_year)
+    normalized_download_status = _normalize_file_token(download_status)
     store = _read_files_metadata()
     items = store.get("items") if isinstance(store.get("items"), list) else []
     scoped_rows: list[dict[str, Any]] = []
@@ -1661,6 +1839,12 @@ def _list_file_metadata_from_json(
         record_financial_year = _normalize_year_token(str(item.get("financialYear") or ""))
         if normalized_financial_year and record_financial_year != normalized_financial_year:
             continue
+        metadata_payload = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        record_download_status = _normalize_file_token(
+            str(item.get("downloadStatus") or metadata_payload.get("downloadStatus") or "downloaded")
+        )
+        if normalized_download_status and record_download_status != normalized_download_status:
+            continue
         scoped_rows.append(dict(item) if include_private else _to_public_file_metadata(item))
     scoped_rows.sort(key=lambda item: str(item.get("createdAt") or ""), reverse=True)
     return scoped_rows
@@ -1668,10 +1852,27 @@ def _list_file_metadata_from_json(
 
 def _to_private_file_metadata(item: dict[str, Any]) -> dict[str, Any]:
     public_payload = _to_public_file_metadata(item)
+    metadata_payload = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     payload = {
         **public_payload,
         "storagePath": str(item.get("storagePath") or item.get("storage_path") or "").strip() or None,
         "metadata": item.get("metadata"),
+        "assessmentYearDisplay": str(item.get("assessmentYearDisplay") or metadata_payload.get("assessmentYearDisplay") or public_payload.get("assessmentYearDisplay") or "").strip() or None,
+        "sourceModule": str(item.get("sourceModule") or item.get("source_module") or metadata_payload.get("sourceModule") or "").strip() or None,
+        "downloadStatus": str(item.get("downloadStatus") or metadata_payload.get("downloadStatus") or public_payload.get("downloadStatus") or "").strip().lower() or None,
+        "filingType": str(item.get("filingType") or metadata_payload.get("filingType") or "").strip() or None,
+        "latestStatus": str(item.get("latestStatus") or metadata_payload.get("latestStatus") or "").strip() or None,
+        "latestStatusDate": str(item.get("latestStatusDate") or metadata_payload.get("latestStatusDate") or "").strip() or None,
+        "acknowledgementNo": str(item.get("acknowledgementNo") or metadata_payload.get("acknowledgementNo") or "").strip() or None,
+        "filingDate": str(item.get("filingDate") or metadata_payload.get("filingDate") or "").strip() or None,
+        "itrType": str(item.get("itrType") or metadata_payload.get("itrType") or "").strip() or None,
+        "filedBy": str(item.get("filedBy") or metadata_payload.get("filedBy") or "").strip() or None,
+        "filingSection": str(item.get("filingSection") or metadata_payload.get("filingSection") or "").strip() or None,
+        "returnRecordUid": str(item.get("returnRecordUid") or metadata_payload.get("returnRecordUid") or "").strip() or None,
+        "portalCardIndex": item.get("portalCardIndex") if item.get("portalCardIndex") is not None else metadata_payload.get("portalCardIndex"),
+        "statusHistory": item.get("statusHistory") if isinstance(item.get("statusHistory"), list) else (
+            metadata_payload.get("statusHistory") if isinstance(metadata_payload.get("statusHistory"), list) else []
+        ),
     }
     payload["entityId"] = str(item.get("entityId") or item.get("entity_id") or payload.get("companyId") or "").strip() or None
     payload["userId"] = str(item.get("userId") or item.get("user_id") or payload.get("edoxUserId") or "").strip() or None
@@ -1717,10 +1918,118 @@ def _sync_scoped_file_metadata_to_db(
             updated_at = _parse_iso_datetime(payload.get("updatedAt")) or created_at or downloaded_at
             metadata_payload = payload.get("metadata")
             metadata_json = json.dumps(metadata_payload, default=str) if isinstance(metadata_payload, (dict, list)) else None
+            status_history_payload = payload.get("statusHistory")
+            status_history_json = json.dumps(status_history_payload, default=str) if isinstance(status_history_payload, list) else "[]"
+            return_record_uid = str(payload.get("returnRecordUid") or "").strip() or None
+            document_type = str(payload.get("documentType") or "").strip().lower() or None
+            portal_card_index_raw = payload.get("portalCardIndex")
+            try:
+                portal_card_index = int(float(portal_card_index_raw)) if str(portal_card_index_raw or "").strip() else None
+            except Exception:
+                portal_card_index = None
+            latest_status_raw = str(payload.get("latestStatus") or "").strip() or None
+            latest_status = _shorten_latest_status(latest_status_raw)
+            params = {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": file_id,
+                "category": str(payload.get("category") or "").strip() or None,
+                "source": _canonical_file_source(str(payload.get("source") or payload.get("category") or "")) or None,
+                "assessment_year": str(payload.get("assessmentYear") or "").strip() or None,
+                "assessment_year_display": str(payload.get("assessmentYearDisplay") or "").strip() or None,
+                "financial_year": str(payload.get("financialYear") or "").strip() or None,
+                "document_kind": str(payload.get("documentKind") or "").strip() or None,
+                "document_type": document_type,
+                "view_as": str(payload.get("viewAs") or "").strip() or None,
+                "file_name": str(payload.get("fileName") or "").strip() or None,
+                "original_file_name": str(payload.get("originalFileName") or payload.get("fileName") or "").strip() or None,
+                "stored_file_name": str(payload.get("storedFileName") or "").strip() or None,
+                "storage_path": str(payload.get("storagePath") or "").strip() or None,
+                "storage_key": str(payload.get("storageKey") or payload.get("storagePath") or "").strip() or None,
+                "mime_type": str(payload.get("mimeType") or "application/octet-stream").strip(),
+                "file_size": file_size,
+                "downloaded_at": downloaded_at,
+                "portal_user_id_masked": str(payload.get("portalUserIdMasked") or "").strip() or None,
+                "company_id": str(payload.get("companyId") or safe_entity).strip() or safe_entity,
+                "source_module": str(payload.get("sourceModule") or "").strip() or None,
+                "filing_type": str(payload.get("filingType") or "").strip() or None,
+                "latest_status": latest_status,
+                "latest_status_date": str(payload.get("latestStatusDate") or "").strip() or None,
+                "acknowledgement_no": str(payload.get("acknowledgementNo") or "").strip() or None,
+                "filing_date": str(payload.get("filingDate") or "").strip() or None,
+                "itr_type": str(payload.get("itrType") or "").strip() or None,
+                "filed_by": str(payload.get("filedBy") or "").strip() or None,
+                "filing_section": str(payload.get("filingSection") or "").strip() or None,
+                "download_status": str(payload.get("downloadStatus") or "downloaded").strip().lower() or "downloaded",
+                "status_history_json": status_history_json,
+                "portal_card_index": portal_card_index,
+                "is_latest_for_year": bool(payload.get("isLatestForYear") or False),
+                "return_record_uid": return_record_uid,
+                "metadata": metadata_json,
+                "created_at": created_at,
+                "updated_at": updated_at,
+            }
+
+            if return_record_uid and document_type:
+                updated_existing = connection.execute(
+                    text(f"""
+                        UPDATE {INCOME_TAX_SAVED_FILES_TABLE}
+                        SET
+                            file_id = :file_id,
+                            category = :category,
+                            source = :source,
+                            assessment_year = :assessment_year,
+                            assessment_year_display = :assessment_year_display,
+                            financial_year = :financial_year,
+                            document_kind = :document_kind,
+                            document_type = :document_type,
+                            view_as = :view_as,
+                            file_name = :file_name,
+                            original_file_name = :original_file_name,
+                            stored_file_name = :stored_file_name,
+                            storage_path = :storage_path,
+                            storage_key = :storage_key,
+                            mime_type = :mime_type,
+                            file_size = :file_size,
+                            downloaded_at = :downloaded_at,
+                            portal_user_id_masked = :portal_user_id_masked,
+                            company_id = :company_id,
+                            source_module = :source_module,
+                            filing_type = :filing_type,
+                            latest_status = :latest_status,
+                            latest_status_date = :latest_status_date,
+                            acknowledgement_no = :acknowledgement_no,
+                            filing_date = :filing_date,
+                            itr_type = :itr_type,
+                            filed_by = :filed_by,
+                            filing_section = :filing_section,
+                            download_status = :download_status,
+                            status_history_json = CAST(:status_history_json AS JSONB),
+                            portal_card_index = :portal_card_index,
+                            is_latest_for_year = :is_latest_for_year,
+                            return_record_uid = :return_record_uid,
+                            metadata = CAST(:metadata AS JSONB),
+                            updated_at = NOW()
+                        WHERE user_id = :user_id
+                          AND entity_id = :entity_id
+                          AND workflow_type = :workflow_type
+                          AND return_record_uid = :return_record_uid
+                          AND document_type = :document_type
+                    """),
+                    params,
+                )
+                if updated_existing.rowcount:
+                    continue
+
             connection.execute(
                 text(f"""
                     INSERT INTO {INCOME_TAX_SAVED_FILES_TABLE} (
                         user_id, entity_id, workflow_type, file_id,
+                        source_module, assessment_year_display, filing_type,
+                        latest_status, latest_status_date, acknowledgement_no, filing_date,
+                        itr_type, filed_by, filing_section, download_status,
+                        storage_key, status_history_json, portal_card_index, is_latest_for_year, return_record_uid,
                         category, source, assessment_year, financial_year,
                         document_kind, document_type, view_as,
                         file_name, original_file_name, stored_file_name,
@@ -1728,6 +2037,10 @@ def _sync_scoped_file_metadata_to_db(
                         portal_user_id_masked, company_id, metadata, created_at, updated_at
                     ) VALUES (
                         :user_id, :entity_id, :workflow_type, :file_id,
+                        :source_module, :assessment_year_display, :filing_type,
+                        :latest_status, :latest_status_date, :acknowledgement_no, :filing_date,
+                        :itr_type, :filed_by, :filing_section, :download_status,
+                        :storage_key, CAST(:status_history_json AS JSONB), :portal_card_index, :is_latest_for_year, :return_record_uid,
                         :category, :source, :assessment_year, :financial_year,
                         :document_kind, :document_type, :view_as,
                         :file_name, :original_file_name, :stored_file_name,
@@ -1752,35 +2065,586 @@ def _sync_scoped_file_metadata_to_db(
                         downloaded_at = EXCLUDED.downloaded_at,
                         portal_user_id_masked = EXCLUDED.portal_user_id_masked,
                         company_id = EXCLUDED.company_id,
+                        source_module = EXCLUDED.source_module,
+                        assessment_year_display = EXCLUDED.assessment_year_display,
+                        filing_type = EXCLUDED.filing_type,
+                        latest_status = EXCLUDED.latest_status,
+                        latest_status_date = EXCLUDED.latest_status_date,
+                        acknowledgement_no = EXCLUDED.acknowledgement_no,
+                        filing_date = EXCLUDED.filing_date,
+                        itr_type = EXCLUDED.itr_type,
+                        filed_by = EXCLUDED.filed_by,
+                        filing_section = EXCLUDED.filing_section,
+                        download_status = EXCLUDED.download_status,
+                        storage_key = EXCLUDED.storage_key,
+                        status_history_json = EXCLUDED.status_history_json,
+                        portal_card_index = EXCLUDED.portal_card_index,
+                        is_latest_for_year = EXCLUDED.is_latest_for_year,
+                        return_record_uid = EXCLUDED.return_record_uid,
                         metadata = EXCLUDED.metadata,
                         updated_at = NOW()
+                """),
+                params,
+            )
+
+
+def _normalize_assessment_year_display(value: str | None, fallback_assessment_year: str | None = None) -> str:
+    raw = str(value or "").strip()
+    import re
+
+    match = re.search(r"(20\d{2})\s*-\s*(\d{2})", raw)
+    if match:
+        return f"A.Y.  {match.group(1)}-{match.group(2)}"
+    fallback = _normalize_year_token(fallback_assessment_year)
+    if fallback:
+        return f"A.Y.  {fallback}"
+    return raw
+
+
+def _build_return_record_uid(
+    *,
+    entity_id: str,
+    workflow_type: str,
+    assessment_year: str | None,
+    acknowledgement_no: str | None,
+    filing_type: str | None,
+    filing_date: str | None,
+    document_type: str | None,
+) -> str:
+    year_token = _normalize_year_token(assessment_year) or "na"
+    ack_token = str(acknowledgement_no or "").strip() or "na"
+    filing_type_token = str(filing_type or "").strip().lower() or "na"
+    filing_date_token = str(filing_date or "").strip().lower() or "na"
+    return "|".join([
+        _safe_entity_id(entity_id),
+        _safe_workflow_type(workflow_type),
+        year_token,
+        ack_token,
+        filing_type_token,
+        filing_date_token,
+    ])
+
+
+def _parse_portal_text_date(value: Any) -> datetime | None:
+    token = str(value or "").strip()
+    if not token:
+        return None
+    parsed_iso = _parse_iso_datetime(token)
+    if parsed_iso:
+        return parsed_iso
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            parsed = datetime.strptime(token, fmt)
+            return parsed.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+    return None
+
+
+def _shorten_latest_status(value: Any, *, max_words: int = 14, max_chars: int = 96) -> str | None:
+    token = str(value or "").strip()
+    if not token:
+        return None
+    compact = " ".join(token.split())
+    if len(compact) <= max_chars and len(compact.split()) <= max_words:
+        return compact
+    words = compact.split()
+    clipped = " ".join(words[:max_words]) if words else compact
+    if len(clipped) > max_chars:
+        clipped = clipped[:max_chars].rstrip(" .,:;-")
+    return f"{clipped}..."
+
+
+def _filed_return_sort_key(row: dict[str, Any]) -> tuple[float, float, float, int]:
+    filing_date = _parse_portal_text_date(row.get("filingDate"))
+    status_date = _parse_portal_text_date(row.get("latestStatusDate"))
+    downloaded_at = _parse_iso_datetime(row.get("downloadedAt"))
+    try:
+        card_index = int(float(row.get("portalCardIndex") or 0))
+    except Exception:
+        card_index = 0
+    return (
+        filing_date.timestamp() if filing_date else float("-inf"),
+        status_date.timestamp() if status_date else float("-inf"),
+        downloaded_at.timestamp() if downloaded_at else float("-inf"),
+        -card_index if card_index > 0 else 0,
+    )
+
+
+def _build_metadata_file_id(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str,
+    return_record_uid: str,
+    document_type: str,
+) -> str:
+    raw = f"{int(user_id)}|{_safe_entity_id(entity_id)}|{_safe_workflow_type(workflow_type)}|{return_record_uid}|{_normalize_file_token(document_type)}"
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
+    return f"itxmeta_{digest}"
+
+
+def persist_filed_return_records(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None,
+    document_kind: str | None,
+    rows: list[dict[str, Any]] | None,
+) -> int:
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_document_kind = _normalize_file_token(document_kind) or "receipt"
+    input_rows = rows if isinstance(rows, list) else []
+    if not input_rows:
+        return 0
+
+    ensure_income_tax_saved_files_table()
+    processed: list[dict[str, Any]] = []
+    with engine.begin() as connection:
+        for row in input_rows:
+            if not isinstance(row, dict):
+                continue
+            assessment_year = _normalize_year_token(
+                row.get("assessmentYear")
+                or row.get("assessmentYearNormalized")
+                or row.get("assessmentYearDisplay")
+                or ""
+            )
+            assessment_year_display = _normalize_assessment_year_display(
+                row.get("assessmentYearDisplay"),
+                assessment_year,
+            )
+            document_type = _normalize_file_token(
+                row.get("documentType")
+                or row.get("documentKind")
+                or normalized_document_kind
+            ) or normalized_document_kind
+            filing_type = str(row.get("filingType") or "").strip() or None
+            acknowledgement_no = str(row.get("acknowledgementNo") or "").strip() or None
+            filing_date = str(row.get("filingDate") or "").strip() or None
+            latest_status_full = str(row.get("latestStatus") or "").strip() or None
+            latest_status = _shorten_latest_status(latest_status_full)
+            latest_status_date = str(row.get("latestStatusDate") or "").strip() or None
+            itr_type = str(row.get("itrType") or "").strip() or None
+            filed_by = str(row.get("filedBy") or "").strip() or None
+            filing_section = str(row.get("filingSection") or "").strip() or None
+            source_module = str(row.get("sourceModule") or "view_filed_returns").strip() or "view_filed_returns"
+            download_status = str(row.get("downloadStatus") or "metadata_only").strip().lower() or "metadata_only"
+            return_record_uid = str(row.get("returnRecordUid") or "").strip() or _build_return_record_uid(
+                entity_id=safe_entity,
+                workflow_type=safe_workflow_type,
+                assessment_year=assessment_year,
+                acknowledgement_no=acknowledgement_no,
+                filing_type=filing_type,
+                filing_date=filing_date,
+                document_type=document_type,
+            )
+            file_id = str(row.get("fileId") or "").strip() or _build_metadata_file_id(
+                user_id=user_id,
+                entity_id=safe_entity,
+                workflow_type=safe_workflow_type,
+                return_record_uid=return_record_uid,
+                document_type=document_type,
+            )
+            file_name = str(row.get("fileName") or "").strip() or None
+            original_file_name = str(row.get("originalFileName") or file_name or "").strip() or None
+            stored_file_name = str(row.get("storedFileName") or "").strip() or None
+            storage_path = str(row.get("storagePath") or "").strip() or None
+            storage_key = str(row.get("storageKey") or storage_path or "").strip() or None
+            mime_type = str(row.get("mimeType") or "application/octet-stream").strip() or "application/octet-stream"
+            try:
+                file_size = int(float(row.get("fileSize") or row.get("size") or 0))
+            except Exception:
+                file_size = 0
+            downloaded_at = _parse_iso_datetime(row.get("downloadedAt"))
+            try:
+                portal_card_index = int(float(row.get("portalCardIndex") or 0)) if str(row.get("portalCardIndex") or "").strip() else None
+            except Exception:
+                portal_card_index = None
+            status_history = row.get("statusHistory") if isinstance(row.get("statusHistory"), list) else []
+            metadata_payload = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            if not metadata_payload:
+                metadata_payload = {}
+            metadata_payload.update({
+                "sourceModule": source_module,
+                "assessmentYearDisplay": assessment_year_display or None,
+                "downloadStatus": download_status,
+                "returnRecordUid": return_record_uid,
+                "statusHistory": status_history,
+                "latestStatusFull": latest_status_full,
+                "latestStatus": latest_status,
+            })
+            metadata_json = json.dumps(metadata_payload, default=str)
+            status_history_json = json.dumps(status_history, default=str)
+
+            params = {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": file_id,
+                "category": "itr",
+                "source": "itr",
+                "assessment_year": assessment_year or None,
+                "assessment_year_display": assessment_year_display or None,
+                "financial_year": None,
+                "document_kind": document_type,
+                "document_type": document_type,
+                "view_as": None,
+                "source_module": source_module,
+                "filing_type": filing_type,
+                "latest_status": latest_status,
+                "latest_status_date": latest_status_date,
+                "acknowledgement_no": acknowledgement_no,
+                "filing_date": filing_date,
+                "itr_type": itr_type,
+                "filed_by": filed_by,
+                "filing_section": filing_section,
+                "download_status": download_status,
+                "status_history_json": status_history_json,
+                "portal_card_index": portal_card_index,
+                "is_latest_for_year": False,
+                "return_record_uid": return_record_uid,
+                "file_name": file_name,
+                "original_file_name": original_file_name,
+                "stored_file_name": stored_file_name,
+                "storage_path": storage_path,
+                "storage_key": storage_key,
+                "mime_type": mime_type,
+                "file_size": file_size,
+                "downloaded_at": downloaded_at,
+                "portal_user_id_masked": str(row.get("portalUserIdMasked") or "").strip() or None,
+                "company_id": str(row.get("companyId") or safe_entity).strip() or safe_entity,
+                "metadata": metadata_json,
+            }
+
+            updated = connection.execute(
+                text(f"""
+                    UPDATE {INCOME_TAX_SAVED_FILES_TABLE}
+                    SET
+                        file_id = :file_id,
+                        category = :category,
+                        source = :source,
+                        assessment_year = :assessment_year,
+                        assessment_year_display = :assessment_year_display,
+                        financial_year = :financial_year,
+                        document_kind = :document_kind,
+                        document_type = :document_type,
+                        view_as = :view_as,
+                        source_module = :source_module,
+                        filing_type = :filing_type,
+                        latest_status = :latest_status,
+                        latest_status_date = :latest_status_date,
+                        acknowledgement_no = :acknowledgement_no,
+                        filing_date = :filing_date,
+                        itr_type = :itr_type,
+                        filed_by = :filed_by,
+                        filing_section = :filing_section,
+                        download_status = :download_status,
+                        status_history_json = CAST(:status_history_json AS JSONB),
+                        portal_card_index = :portal_card_index,
+                        is_latest_for_year = :is_latest_for_year,
+                        return_record_uid = :return_record_uid,
+                        file_name = :file_name,
+                        original_file_name = :original_file_name,
+                        stored_file_name = :stored_file_name,
+                        storage_path = :storage_path,
+                        storage_key = :storage_key,
+                        mime_type = :mime_type,
+                        file_size = :file_size,
+                        downloaded_at = :downloaded_at,
+                        portal_user_id_masked = :portal_user_id_masked,
+                        company_id = :company_id,
+                        metadata = CAST(:metadata AS JSONB),
+                        updated_at = NOW()
+                    WHERE user_id = :user_id
+                      AND entity_id = :entity_id
+                      AND workflow_type = :workflow_type
+                      AND return_record_uid = :return_record_uid
+                      AND document_type = :document_type
+                """),
+                params,
+            )
+            if not updated.rowcount:
+                connection.execute(
+                    text(f"""
+                        INSERT INTO {INCOME_TAX_SAVED_FILES_TABLE} (
+                            user_id, entity_id, workflow_type, file_id,
+                            source_module, assessment_year_display, filing_type,
+                            latest_status, latest_status_date, acknowledgement_no, filing_date,
+                            itr_type, filed_by, filing_section, download_status,
+                            storage_key, status_history_json, portal_card_index, is_latest_for_year, return_record_uid,
+                            category, source, assessment_year, financial_year,
+                            document_kind, document_type, view_as,
+                            file_name, original_file_name, stored_file_name,
+                            storage_path, mime_type, file_size, downloaded_at,
+                            portal_user_id_masked, company_id, metadata, created_at, updated_at
+                        ) VALUES (
+                            :user_id, :entity_id, :workflow_type, :file_id,
+                            :source_module, :assessment_year_display, :filing_type,
+                            :latest_status, :latest_status_date, :acknowledgement_no, :filing_date,
+                            :itr_type, :filed_by, :filing_section, :download_status,
+                            :storage_key, CAST(:status_history_json AS JSONB), :portal_card_index, :is_latest_for_year, :return_record_uid,
+                            :category, :source, :assessment_year, :financial_year,
+                            :document_kind, :document_type, :view_as,
+                            :file_name, :original_file_name, :stored_file_name,
+                            :storage_path, :mime_type, :file_size, :downloaded_at,
+                            :portal_user_id_masked, :company_id, CAST(:metadata AS JSONB), NOW(), NOW()
+                        )
+                        ON CONFLICT (user_id, entity_id, workflow_type, file_id) DO UPDATE SET
+                            source_module = EXCLUDED.source_module,
+                            assessment_year_display = EXCLUDED.assessment_year_display,
+                            filing_type = EXCLUDED.filing_type,
+                            latest_status = EXCLUDED.latest_status,
+                            latest_status_date = EXCLUDED.latest_status_date,
+                            acknowledgement_no = EXCLUDED.acknowledgement_no,
+                            filing_date = EXCLUDED.filing_date,
+                            itr_type = EXCLUDED.itr_type,
+                            filed_by = EXCLUDED.filed_by,
+                            filing_section = EXCLUDED.filing_section,
+                            download_status = EXCLUDED.download_status,
+                            storage_key = EXCLUDED.storage_key,
+                            status_history_json = EXCLUDED.status_history_json,
+                            portal_card_index = EXCLUDED.portal_card_index,
+                            is_latest_for_year = EXCLUDED.is_latest_for_year,
+                            return_record_uid = EXCLUDED.return_record_uid,
+                            category = EXCLUDED.category,
+                            source = EXCLUDED.source,
+                            assessment_year = EXCLUDED.assessment_year,
+                            document_kind = EXCLUDED.document_kind,
+                            document_type = EXCLUDED.document_type,
+                            file_name = EXCLUDED.file_name,
+                            original_file_name = EXCLUDED.original_file_name,
+                            stored_file_name = EXCLUDED.stored_file_name,
+                            storage_path = EXCLUDED.storage_path,
+                            mime_type = EXCLUDED.mime_type,
+                            file_size = EXCLUDED.file_size,
+                            downloaded_at = EXCLUDED.downloaded_at,
+                            portal_user_id_masked = EXCLUDED.portal_user_id_masked,
+                            company_id = EXCLUDED.company_id,
+                            metadata = EXCLUDED.metadata,
+                            updated_at = NOW()
+                    """),
+                    params,
+                )
+            processed.append({
+                "assessmentYear": assessment_year,
+                "documentType": document_type,
+                "returnRecordUid": return_record_uid,
+                "downloadStatus": download_status,
+                "portalCardIndex": portal_card_index,
+                "filingDate": filing_date,
+                "latestStatusDate": latest_status_date,
+                "downloadedAt": downloaded_at.isoformat() if downloaded_at else None,
+            })
+
+        if processed:
+            rows_db = connection.execute(
+                text(f"""
+                    SELECT id, assessment_year, document_type, return_record_uid, filing_date, latest_status_date,
+                           downloaded_at, portal_card_index
+                    FROM {INCOME_TAX_SAVED_FILES_TABLE}
+                    WHERE user_id = :user_id
+                      AND entity_id = :entity_id
+                      AND workflow_type = :workflow_type
+                      AND source_module = 'view_filed_returns'
                 """),
                 {
                     "user_id": int(user_id),
                     "entity_id": safe_entity,
                     "workflow_type": safe_workflow_type,
-                    "file_id": file_id,
-                    "category": str(payload.get("category") or "").strip() or None,
-                    "source": _canonical_file_source(str(payload.get("source") or payload.get("category") or "")) or None,
-                    "assessment_year": str(payload.get("assessmentYear") or "").strip() or None,
-                    "financial_year": str(payload.get("financialYear") or "").strip() or None,
-                    "document_kind": str(payload.get("documentKind") or "").strip() or None,
-                    "document_type": str(payload.get("documentType") or "").strip() or None,
-                    "view_as": str(payload.get("viewAs") or "").strip() or None,
-                    "file_name": str(payload.get("fileName") or "").strip() or None,
-                    "original_file_name": str(payload.get("originalFileName") or payload.get("fileName") or "").strip() or None,
-                    "stored_file_name": str(payload.get("storedFileName") or "").strip() or None,
-                    "storage_path": str(payload.get("storagePath") or "").strip() or None,
-                    "mime_type": str(payload.get("mimeType") or "application/octet-stream").strip(),
-                    "file_size": file_size,
-                    "downloaded_at": downloaded_at,
-                    "portal_user_id_masked": str(payload.get("portalUserIdMasked") or "").strip() or None,
-                    "company_id": str(payload.get("companyId") or safe_entity).strip() or safe_entity,
-                    "metadata": metadata_json,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
                 },
+            ).mappings().all()
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for row in rows_db:
+                year_key = _normalize_year_token(row.get("assessment_year"))
+                if not year_key:
+                    continue
+                grouped.setdefault(year_key, []).append({
+                    "id": int(row.get("id")),
+                    "filingDate": str(row.get("filing_date") or "").strip() or None,
+                    "latestStatusDate": str(row.get("latest_status_date") or "").strip() or None,
+                    "downloadedAt": row.get("downloaded_at").isoformat() if getattr(row.get("downloaded_at"), "isoformat", None) else None,
+                    "portalCardIndex": row.get("portal_card_index"),
+                })
+            for year_rows in grouped.values():
+                sorted_rows = sorted(year_rows, key=_filed_return_sort_key, reverse=True)
+                latest_id = int(sorted_rows[0]["id"]) if sorted_rows else None
+                for row_item in year_rows:
+                    connection.execute(
+                        text(f"""
+                            UPDATE {INCOME_TAX_SAVED_FILES_TABLE}
+                            SET is_latest_for_year = :is_latest_for_year,
+                                updated_at = NOW()
+                            WHERE id = :id
+                        """),
+                        {
+                            "id": int(row_item["id"]),
+                            "is_latest_for_year": bool(latest_id and int(row_item["id"]) == latest_id),
+                        },
+                    )
+    return len(processed)
+
+
+def _extract_filed_return_cards_from_node_result(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _append_rows(raw_rows: Any) -> None:
+        if not isinstance(raw_rows, list):
+            return
+        for item in raw_rows:
+            if not isinstance(item, dict):
+                continue
+            serialized = json.dumps(item, sort_keys=True, default=str)
+            if serialized in seen:
+                continue
+            seen.add(serialized)
+            rows.append(dict(item))
+
+    _append_rows(payload.get("filedReturnCards"))
+
+    data_payload = payload.get("data")
+    if isinstance(data_payload, dict):
+        _append_rows(data_payload.get("filedReturnCards"))
+
+    for collection_key in ("years", "results"):
+        collection_rows = payload.get(collection_key)
+        if isinstance(collection_rows, list):
+            for entry in collection_rows:
+                if isinstance(entry, dict):
+                    _append_rows(entry.get("filedReturnCards"))
+        if isinstance(data_payload, dict):
+            nested_collection_rows = data_payload.get(collection_key)
+            if isinstance(nested_collection_rows, list):
+                for entry in nested_collection_rows:
+                    if isinstance(entry, dict):
+                        _append_rows(entry.get("filedReturnCards"))
+
+    return rows
+
+
+def _build_filed_return_group_row(row: dict[str, Any]) -> dict[str, Any]:
+    payload = _to_public_file_metadata(row if isinstance(row, dict) else {})
+    normalized_year = _normalize_year_token(
+        payload.get("assessmentYear")
+        or payload.get("assessmentYearDisplay")
+        or ""
+    )
+    payload["assessmentYear"] = normalized_year or str(payload.get("assessmentYear") or "").strip() or None
+    payload["assessmentYearDisplay"] = _normalize_assessment_year_display(
+        payload.get("assessmentYearDisplay"),
+        payload.get("assessmentYear"),
+    )
+    payload["documentType"] = str(payload.get("documentType") or payload.get("documentKind") or "").strip().lower() or None
+    payload["documentKind"] = str(payload.get("documentKind") or payload.get("documentType") or "").strip().lower() or None
+    payload["sourceModule"] = str(payload.get("sourceModule") or "").strip() or None
+    payload["downloadStatus"] = str(payload.get("downloadStatus") or "").strip().lower() or None
+    payload["statusHistory"] = payload.get("statusHistory") if isinstance(payload.get("statusHistory"), list) else []
+    payload["returnRecordUid"] = str(payload.get("returnRecordUid") or "").strip() or None
+    return payload
+
+
+def list_filed_return_groups(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    assessment_year: str | None = None,
+    document_kind: str | None = None,
+) -> dict[str, Any]:
+    normalized_assessment_year = _normalize_year_token(assessment_year)
+    normalized_document_kind = _normalize_file_token(document_kind)
+
+    rows = list_file_metadata(
+        user_id=user_id,
+        entity_id=entity_id,
+        workflow_type=workflow_type,
+        source="itr",
+        assessment_year=normalized_assessment_year or None,
+        document_kind=normalized_document_kind or None,
+        download_status=None,
+        include_private=False,
+    )
+
+    filtered_rows: list[dict[str, Any]] = []
+    for row in rows:
+        normalized_row = _build_filed_return_group_row(row if isinstance(row, dict) else {})
+        source_module = str(normalized_row.get("sourceModule") or "").strip().lower()
+        has_filed_return_metadata = bool(
+            normalized_row.get("assessmentYear")
+            and (
+                normalized_row.get("filingType")
+                or normalized_row.get("acknowledgementNo")
+                or normalized_row.get("latestStatus")
+                or normalized_row.get("filingDate")
+                or normalized_row.get("returnRecordUid")
             )
+        )
+        if source_module and source_module != "view_filed_returns":
+            continue
+        if not source_module and not has_filed_return_metadata:
+            continue
+        row_year = _normalize_year_token(normalized_row.get("assessmentYear"))
+        if normalized_assessment_year and row_year != normalized_assessment_year:
+            continue
+        row_document_kind = _normalize_file_token(
+            normalized_row.get("documentType")
+            or normalized_row.get("documentKind")
+            or ""
+        )
+        if normalized_document_kind and row_document_kind != normalized_document_kind:
+            continue
+        filtered_rows.append(normalized_row)
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in filtered_rows:
+        group_year = _normalize_year_token(row.get("assessmentYear"))
+        if not group_year:
+            continue
+        grouped.setdefault(group_year, []).append(row)
+
+    grouped_rows: list[dict[str, Any]] = []
+    for year_key, year_rows in grouped.items():
+        sorted_year_rows = sorted(year_rows, key=_filed_return_sort_key, reverse=True)
+        latest_row = dict(sorted_year_rows[0]) if sorted_year_rows else None
+        other_rows = [dict(item) for item in sorted_year_rows[1:]]
+        year_display = _normalize_assessment_year_display(
+            latest_row.get("assessmentYearDisplay") if isinstance(latest_row, dict) else None,
+            year_key,
+        )
+        grouped_rows.append({
+            "assessmentYear": year_key,
+            "assessmentYearDisplay": year_display,
+            "latestRow": latest_row,
+            "otherRows": other_rows,
+            "rowCount": len(sorted_year_rows),
+            "hasMore": len(sorted_year_rows) > 1,
+        })
+
+    grouped_rows.sort(
+        key=lambda item: _filed_return_sort_key(item.get("latestRow") if isinstance(item.get("latestRow"), dict) else {}),
+        reverse=True,
+    )
+    all_rows: list[dict[str, Any]] = []
+    for group in grouped_rows:
+        latest_row = group.get("latestRow")
+        if isinstance(latest_row, dict):
+            all_rows.append(latest_row)
+        for row in (group.get("otherRows") if isinstance(group.get("otherRows"), list) else []):
+            if isinstance(row, dict):
+                all_rows.append(row)
+
+    return {
+        "workflowType": _safe_workflow_type(workflow_type),
+        "groupedRows": grouped_rows,
+        "allRows": all_rows,
+        "totalGroups": len(grouped_rows),
+        "totalRows": len(all_rows),
+    }
 
 
 def _list_file_metadata_from_db(
@@ -1793,6 +2657,7 @@ def _list_file_metadata_from_db(
     document_kind: str | None = None,
     assessment_year: str | None = None,
     financial_year: str | None = None,
+    download_status: str | None = None,
     include_private: bool = False,
 ) -> list[dict[str, Any]]:
     safe_entity = _safe_entity_id(entity_id)
@@ -1802,6 +2667,7 @@ def _list_file_metadata_from_db(
     normalized_document_kind = _normalize_file_token(document_kind)
     normalized_assessment_year = _normalize_year_token(assessment_year)
     normalized_financial_year = _normalize_year_token(financial_year)
+    normalized_download_status = _normalize_file_token(download_status)
 
     ensure_income_tax_saved_files_table()
     with engine.begin() as connection:
@@ -1809,7 +2675,12 @@ def _list_file_metadata_from_db(
             text(f"""
                 SELECT
                     file_id, category, source, assessment_year, financial_year,
-                    document_kind, document_type, view_as, file_name, original_file_name,
+                    document_kind, document_type, view_as, source_module, assessment_year_display,
+                    filing_type, latest_status, latest_status_date, acknowledgement_no,
+                    filing_date, itr_type, filed_by, filing_section,
+                    download_status, storage_key, status_history_json, portal_card_index,
+                    is_latest_for_year, return_record_uid,
+                    file_name, original_file_name,
                     stored_file_name, storage_path, mime_type, file_size, downloaded_at,
                     portal_user_id_masked, company_id, metadata, created_at, updated_at,
                     user_id, entity_id, workflow_type
@@ -1834,9 +2705,25 @@ def _list_file_metadata_from_db(
             "category": str(row.get("category") or "").strip() or None,
             "source": str(row.get("source") or "").strip() or None,
             "assessmentYear": str(row.get("assessment_year") or "").strip() or None,
+            "assessmentYearDisplay": str(row.get("assessment_year_display") or "").strip() or None,
             "financialYear": str(row.get("financial_year") or "").strip() or None,
             "documentKind": str(row.get("document_kind") or "").strip() or None,
             "documentType": str(row.get("document_type") or "").strip() or None,
+            "sourceModule": str(row.get("source_module") or "").strip() or None,
+            "downloadStatus": str(row.get("download_status") or "").strip().lower() or None,
+            "filingType": str(row.get("filing_type") or "").strip() or None,
+            "latestStatus": str(row.get("latest_status") or "").strip() or None,
+            "latestStatusDate": str(row.get("latest_status_date") or "").strip() or None,
+            "acknowledgementNo": str(row.get("acknowledgement_no") or "").strip() or None,
+            "filingDate": str(row.get("filing_date") or "").strip() or None,
+            "itrType": str(row.get("itr_type") or "").strip() or None,
+            "filedBy": str(row.get("filed_by") or "").strip() or None,
+            "filingSection": str(row.get("filing_section") or "").strip() or None,
+            "storageKey": str(row.get("storage_key") or "").strip() or None,
+            "portalCardIndex": int(row.get("portal_card_index")) if row.get("portal_card_index") is not None else None,
+            "isLatestForYear": bool(row.get("is_latest_for_year") or False),
+            "returnRecordUid": str(row.get("return_record_uid") or "").strip() or None,
+            "statusHistory": row.get("status_history_json") if isinstance(row.get("status_history_json"), list) else [],
             "viewAs": str(row.get("view_as") or "").strip() or None,
             "fileName": str(row.get("file_name") or "").strip() or None,
             "originalFileName": str(row.get("original_file_name") or "").strip() or None,
@@ -1872,6 +2759,9 @@ def _list_file_metadata_from_db(
             continue
         record_financial_year = _normalize_year_token(str(payload.get("financialYear") or ""))
         if normalized_financial_year and record_financial_year != normalized_financial_year:
+            continue
+        record_download_status = _normalize_file_token(str(payload.get("downloadStatus") or "downloaded"))
+        if normalized_download_status and record_download_status != normalized_download_status:
             continue
         scoped_rows.append(payload if include_private else _to_public_file_metadata(payload))
 
@@ -1952,6 +2842,7 @@ def list_file_metadata(
     document_kind: str | None = None,
     assessment_year: str | None = None,
     financial_year: str | None = None,
+    download_status: str | None = "downloaded",
     include_private: bool = False,
 ) -> list[dict[str, Any]]:
     safe_entity = _safe_entity_id(entity_id)
@@ -1972,6 +2863,7 @@ def list_file_metadata(
             document_kind=document_kind,
             assessment_year=assessment_year,
             financial_year=financial_year,
+            download_status=download_status,
             include_private=include_private,
         )
         if db_rows:
@@ -1989,6 +2881,7 @@ def list_file_metadata(
         document_kind=document_kind,
         assessment_year=assessment_year,
         financial_year=financial_year,
+        download_status=download_status,
         include_private=include_private,
     )
 
@@ -2270,6 +3163,37 @@ def normalize_form26as_view_type(value: str | None) -> str:
     raise ValueError("viewAs/viewType is invalid")
 
 
+def normalize_form26as_download_view_type(value: str | None) -> str:
+    normalized = str(value or "").strip().upper()
+    if normalized in {"HTML", "TEXT"}:
+        return normalized
+    raise ValueError("viewType must be HTML or Text")
+
+
+def normalize_assessment_year_value(value: str | None) -> str:
+    token = str(value or "").strip()
+    if not token:
+        raise ValueError("assessmentYearValue is required")
+    import re
+
+    match = re.search(r"(20\d{2})", token)
+    if match:
+        return match.group(1)
+    return token
+
+
+def normalize_assessment_year_label_for_download(value: str | None) -> str:
+    token = str(value or "").strip()
+    if not token:
+        raise ValueError("assessmentYearLabel is required")
+    import re
+
+    match = re.search(r"(20\d{2})\s*-\s*(\d{2})", token)
+    if match:
+        return f"{match.group(1)}-{match.group(2)}"
+    return token
+
+
 def normalize_financial_year(value: str | None) -> str:
     raw = str(value or "").strip()
     if not raw:
@@ -2461,6 +3385,23 @@ def _run_itr_cli_job(
         "diagnostics": _sanitize_diagnostics_payload(parsed_final.get("diagnostics")),
         "dashboardReached": bool(parsed_final.get("dashboardReached", True)),
     }
+
+    filed_return_cards = _extract_filed_return_cards_from_node_result(parsed_final)
+    if filed_return_cards:
+        result_payload["filedReturnCards"] = filed_return_cards
+    persisted_card_rows = 0
+    if filed_return_cards:
+        try:
+            persisted_card_rows = persist_filed_return_records(
+                user_id=user_id,
+                entity_id=entity_id,
+                workflow_type=normalized_workflow_type,
+                document_kind=document_kind,
+                rows=filed_return_cards,
+            )
+        except Exception:
+            persisted_card_rows = 0
+    result_payload["filedReturnCardsPersisted"] = int(persisted_card_rows)
 
     if node_success:
         _update_job_progress(job_id, "completed", {"mode": mode})

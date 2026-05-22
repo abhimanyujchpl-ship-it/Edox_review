@@ -11,9 +11,11 @@ import { capturePortalDiagnostics } from "./portalDiagnostics.service.js";
 import {
   navigateToFiledReturns,
   applyAssessmentYearFilter,
+  collectFiledReturnCardsFromAllPages,
   expandGlobalViewMoreUntilStable,
   extractFiledReturnCardDetails,
   findPortalCardContainer,
+  goToFiledReturnsPage,
 } from "./filedReturns.service.js";
 import {
   startPortalDownload,
@@ -100,6 +102,148 @@ function compactAssessmentYear(value = "") {
     .replace(/^A\.Y\.\s*/i, "")
     .replace(/\s+/g, "")
     .trim();
+}
+
+function formatAssessmentYearDisplay(value = "") {
+  const compact = compactAssessmentYear(value);
+  return compact ? `A.Y.  ${compact}` : "";
+}
+
+function parsePortalDate(value = "") {
+  const text = String(value || "").trim();
+  if (!text) return Number.NaN;
+  const direct = Date.parse(text);
+  if (Number.isFinite(direct)) return direct;
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const fallback = Date.parse(normalized);
+  return Number.isFinite(fallback) ? fallback : Number.NaN;
+}
+
+function compareFiledReturnRows(left = {}, right = {}) {
+  const leftFilingTs = parsePortalDate(left?.filingDate || "");
+  const rightFilingTs = parsePortalDate(right?.filingDate || "");
+  if (Number.isFinite(leftFilingTs) || Number.isFinite(rightFilingTs)) {
+    if (!Number.isFinite(leftFilingTs)) return 1;
+    if (!Number.isFinite(rightFilingTs)) return -1;
+    if (leftFilingTs !== rightFilingTs) return rightFilingTs - leftFilingTs;
+  }
+
+  const leftStatusTs = parsePortalDate(left?.latestStatusDate || "");
+  const rightStatusTs = parsePortalDate(right?.latestStatusDate || "");
+  if (Number.isFinite(leftStatusTs) || Number.isFinite(rightStatusTs)) {
+    if (!Number.isFinite(leftStatusTs)) return 1;
+    if (!Number.isFinite(rightStatusTs)) return -1;
+    if (leftStatusTs !== rightStatusTs) return rightStatusTs - leftStatusTs;
+  }
+
+  const leftDownloadTs = parsePortalDate(left?.downloadedAt || "");
+  const rightDownloadTs = parsePortalDate(right?.downloadedAt || "");
+  if (Number.isFinite(leftDownloadTs) || Number.isFinite(rightDownloadTs)) {
+    if (!Number.isFinite(leftDownloadTs)) return 1;
+    if (!Number.isFinite(rightDownloadTs)) return -1;
+    if (leftDownloadTs !== rightDownloadTs) return rightDownloadTs - leftDownloadTs;
+  }
+
+  const leftCardIndex = Number(left?.portalCardIndex || Number.MAX_SAFE_INTEGER);
+  const rightCardIndex = Number(right?.portalCardIndex || Number.MAX_SAFE_INTEGER);
+  return leftCardIndex - rightCardIndex;
+}
+
+function pickLatestFiledReturnCard(cards = []) {
+  const rows = Array.isArray(cards) ? [...cards] : [];
+  rows.sort(compareFiledReturnRows);
+  return rows[0] || null;
+}
+
+function normalizeFiledReturnCard(card = {}, fallbackDocumentKind = "receipt") {
+  const normalizedYear = compactAssessmentYear(
+    card?.assessmentYearNormalized
+    || card?.assessmentYear
+    || card?.assessmentYearDisplay
+    || ""
+  );
+  const displayYear = String(card?.assessmentYearDisplay || "").trim() || formatAssessmentYearDisplay(normalizedYear);
+  const statusHistory = Array.isArray(card?.statusHistory)
+    ? card.statusHistory.map((entry, index) => ({
+      status: String(entry?.status || "").trim(),
+      date: String(entry?.date || "").trim(),
+      order: Number(entry?.order || index + 1),
+    }))
+    : [];
+  return {
+    assessmentYear: normalizedYear,
+    assessmentYearDisplay: displayYear || null,
+    filingType: String(card?.filingType || "").trim() || null,
+    latestStatus: String(card?.latestStatus || "").trim() || null,
+    latestStatusDate: String(card?.latestStatusDate || "").trim() || null,
+    acknowledgementNo: String(card?.acknowledgementNo || "").trim() || null,
+    filingDate: String(card?.filingDate || "").trim() || null,
+    itrType: String(card?.itrType || "").trim() || null,
+    filedBy: String(card?.filedBy || "").trim() || null,
+    filingSection: String(card?.filingSection || "").trim() || null,
+    statusHistory,
+    portalCardIndex: Number(card?.portalCardIndex || 0) || null,
+    pageNumber: Number(card?.pageNumber || 0) || null,
+    pageCardIndex: Number(card?.pageCardIndex || 0) || null,
+    documentType: normalizeItrDownloadKind(card?.documentType || fallbackDocumentKind),
+    downloadStatus: String(card?.downloadStatus || "metadata_only").trim().toLowerCase(),
+  };
+}
+
+function buildReturnRecordUid(scope = {}, row = {}, documentKind = "receipt") {
+  const entityId = String(scope?.entityId || "").trim() || "0";
+  const workflowType = String(scope?.workflowType || "deductor").trim().toLowerCase() || "deductor";
+  const normalizedYear = compactAssessmentYear(row?.assessmentYear || "");
+  const acknowledgementNo = String(row?.acknowledgementNo || "").trim() || "na";
+  const filingType = String(row?.filingType || "").trim().toLowerCase() || "na";
+  const filingDate = String(row?.filingDate || "").trim().toLowerCase() || "na";
+  void documentKind;
+  return [
+    entityId,
+    workflowType,
+    normalizedYear || "na",
+    acknowledgementNo,
+    filingType,
+    filingDate,
+  ].join("|");
+}
+
+async function resolveCardLocatorFromMetadata(page, cardMeta = {}, documentKind = "receipt") {
+  const pageNumber = Number(cardMeta?.pageNumber || 0) || 1;
+  const pageCardIndex = Number(cardMeta?.pageCardIndex || 0) || 1;
+  await goToFiledReturnsPage(page, pageNumber).catch(() => false);
+  await expandGlobalViewMoreUntilStable(page, { maxAttempts: 8 }).catch(() => false);
+
+  const cards = page.locator("mat-card.contextBox, .mat-mdc-card.contextBox, .contextBox");
+  const candidate = cards.nth(Math.max(0, pageCardIndex - 1));
+  if (await candidate.isVisible().catch(() => false)) {
+    return candidate;
+  }
+
+  const targetYear = compactAssessmentYear(cardMeta?.assessmentYear || cardMeta?.assessmentYearDisplay || "");
+  const targetAck = String(cardMeta?.acknowledgementNo || "").trim();
+  const targetFilingDate = String(cardMeta?.filingDate || "").trim();
+  const count = await cards.count().catch(() => 0);
+  for (let index = 0; index < count; index += 1) {
+    const row = cards.nth(index);
+    if (!await row.isVisible().catch(() => false)) continue;
+    const rowDetails = await extractFiledReturnCardDetails(row).catch(() => ({}));
+    const rowYear = compactAssessmentYear(
+      rowDetails?.assessmentYearNormalized
+      || rowDetails?.assessmentYear
+      || rowDetails?.assessmentYearDisplay
+      || ""
+    );
+    if (targetYear && rowYear && targetYear !== rowYear) continue;
+    const rowAck = String(rowDetails?.acknowledgementNo || "").trim();
+    const rowFilingDate = String(rowDetails?.filingDate || "").trim();
+    if (targetAck && rowAck && rowAck !== targetAck) continue;
+    if (targetFilingDate && rowFilingDate && rowFilingDate !== targetFilingDate) continue;
+    return row;
+  }
+
+  const fallbackYear = formatAssessmentYearDisplay(targetYear || cardMeta?.assessmentYear || "");
+  return applyAssessmentYearFilter(page, fallbackYear || cardMeta?.assessmentYear || targetYear || "");
 }
 
 function normalizeItrDownloadKind(value) {
@@ -200,12 +344,14 @@ async function saveItrDownloadedFile({
       workflowType: scope.workflowType,
       portalUserIdMasked: maskPortalUserId(payload.portalUserId),
       assessmentYear: compactAssessmentYear(assessmentYear),
+      assessmentYearDisplay: String(cardDetails?.assessmentYearDisplay || formatAssessmentYearDisplay(assessmentYear)).trim() || null,
       documentKind: normalizeItrDownloadKind(documentKind),
       documentType: normalizeItrDownloadKind(documentKind),
       originalFileName: String(file.fileName || safeFileName),
       downloadedAt,
       source: "income_tax_portal",
       source_module: "view_filed_returns",
+      returnRecordUid: String(cardDetails?.returnRecordUid || "").trim() || null,
       filingType: String(cardDetails?.filingType || "").trim() || null,
       itrType: String(cardDetails?.itrType || "").trim() || null,
       acknowledgementNo: String(cardDetails?.acknowledgementNo || "").trim() || null,
@@ -214,9 +360,13 @@ async function saveItrDownloadedFile({
       filingSection: String(cardDetails?.filingSection || "").trim() || null,
       latestStatus: String(cardDetails?.latestStatus || "").trim() || null,
       latestStatusDate: String(cardDetails?.latestStatusDate || "").trim() || null,
+      portalCardIndex: Number(cardDetails?.portalCardIndex || 0) || null,
+      statusHistory: Array.isArray(cardDetails?.statusHistory) ? cardDetails.statusHistory : [],
       downloadStatus: "downloaded",
       metadata: {
         sourceModule: "view_filed_returns",
+        assessmentYearDisplay: String(cardDetails?.assessmentYearDisplay || formatAssessmentYearDisplay(assessmentYear)).trim() || null,
+        returnRecordUid: String(cardDetails?.returnRecordUid || "").trim() || null,
         filingType: String(cardDetails?.filingType || "").trim() || null,
         itrType: String(cardDetails?.itrType || "").trim() || null,
         acknowledgementNo: String(cardDetails?.acknowledgementNo || "").trim() || null,
@@ -225,6 +375,8 @@ async function saveItrDownloadedFile({
         filingSection: String(cardDetails?.filingSection || "").trim() || null,
         latestStatus: String(cardDetails?.latestStatus || "").trim() || null,
         latestStatusDate: String(cardDetails?.latestStatusDate || "").trim() || null,
+        statusHistory: Array.isArray(cardDetails?.statusHistory) ? cardDetails.statusHistory : [],
+        portalCardIndex: Number(cardDetails?.portalCardIndex || 0) || null,
       },
     },
   });
@@ -243,6 +395,7 @@ async function saveItrDownloadedFile({
     size: Number(record.fileSize || file.buffer?.length || 0),
     downloadedAt: String(record.downloadedAt || downloadedAt),
     assessmentYear: String(record.assessmentYear || compactAssessmentYear(assessmentYear)),
+    assessmentYearDisplay: String(record.assessmentYearDisplay || cardDetails?.assessmentYearDisplay || formatAssessmentYearDisplay(assessmentYear)),
     documentKind: String(record.documentKind || normalizeItrDownloadKind(documentKind)),
     source: String(record.source || "income_tax_portal"),
     sourceModule: String(record.source_module || "view_filed_returns"),
@@ -257,6 +410,13 @@ async function saveItrDownloadedFile({
     filedBy: String(record.filedBy || cardDetails?.filedBy || "").trim() || null,
     filingDate: String(record.filingDate || cardDetails?.filingDate || "").trim() || null,
     filingSection: String(record.filingSection || cardDetails?.filingSection || "").trim() || null,
+    latestStatus: String(record.latestStatus || cardDetails?.latestStatus || "").trim() || null,
+    latestStatusDate: String(record.latestStatusDate || cardDetails?.latestStatusDate || "").trim() || null,
+    statusHistory: Array.isArray(record?.statusHistory)
+      ? record.statusHistory
+      : (Array.isArray(cardDetails?.statusHistory) ? cardDetails.statusHistory : []),
+    returnRecordUid: String(record.returnRecordUid || cardDetails?.returnRecordUid || "").trim() || null,
+    portalCardIndex: Number(record.portalCardIndex || cardDetails?.portalCardIndex || 0) || null,
   };
 }
 
@@ -468,12 +628,46 @@ export async function openItrPortalYearSelection(payload = {}) {
     await expandGlobalViewMoreUntilStable(page, { maxAttempts: 10 }).catch(() => false);
 
     await reportProgress(onProgress, "searching_assessment_year", { runId, assessmentYear });
-    const matchingRow = await applyAssessmentYearFilter(page, assessmentYear, {
-      onProgress: (event) => reportProgress(onProgress, event?.step || "reading_filed_returns", {
+    const normalizedTargetYear = compactAssessmentYear(assessmentYear);
+    const allPortalCards = await collectFiledReturnCardsFromAllPages(page, {
+      maxPages: 100,
+      onPageScan: (event) => reportProgress(onProgress, "reading_filed_returns", {
         runId,
         assessmentYear,
+        pageNumber: Number(event?.pageNumber || 1),
+        totalPages: Number(event?.totalPages || 1),
       }),
-    });
+    }).catch(() => []);
+
+    const matchingCards = allPortalCards
+      .map((item) => normalizeFiledReturnCard(item, payload.documentKind || "receipt"))
+      .filter((item) => compactAssessmentYear(item.assessmentYear || "") === normalizedTargetYear);
+
+    const latestCard = pickLatestFiledReturnCard(matchingCards);
+    let matchingRow = null;
+    if (latestCard) {
+      matchingRow = await resolveCardLocatorFromMetadata(page, latestCard, payload.documentKind || "receipt").catch(() => null);
+    }
+    if (!matchingRow) {
+      matchingRow = await applyAssessmentYearFilter(page, assessmentYear, {
+        onProgress: (event) => reportProgress(onProgress, event?.step || "reading_filed_returns", {
+          runId,
+          assessmentYear,
+        }),
+      });
+    }
+
+    const latestCardDetails = latestCard || normalizeFiledReturnCard(
+      await extractFiledReturnCardDetails(matchingRow, assessmentYear).catch(() => ({})),
+      payload.documentKind || "receipt",
+    );
+    latestCardDetails.returnRecordUid = buildReturnRecordUid(scope, latestCardDetails, payload.documentKind || "receipt");
+    const portalCardsForYear = matchingCards.map((item) => ({
+      ...item,
+      returnRecordUid: buildReturnRecordUid(scope, item, payload.documentKind || "receipt"),
+      downloadStatus: "metadata_only",
+      documentType: normalizeItrDownloadKind(payload.documentKind || item.documentType || "receipt"),
+    }));
     await reportProgress(onProgress, "matched_assessment_year", { runId, assessmentYear });
 
     return {
@@ -486,6 +680,9 @@ export async function openItrPortalYearSelection(payload = {}) {
       runId,
       assessmentYear,
       matchingRow,
+      latestCardDetails,
+      portalCardsForYear,
+      portalCardsAll: allPortalCards.map((item) => normalizeFiledReturnCard(item, payload.documentKind || "receipt")),
     };
   } catch (error) {
     const diagnostics = await capturePortalDiagnostics(page, `itr-open-year-selection-${compactAssessmentYear(assessmentYear) || "unknown"}-failed`, {
@@ -573,7 +770,24 @@ export async function downloadItrDocument(payload = {}) {
       file = await extractPortalDownloadBuffer(download, assessmentYear, getItrDownloadConfig(documentKind).defaultExtension);
     }
 
-    const cardDetails = await extractFiledReturnCardDetails(triggerResult.card, assessmentYear).catch(() => ({}));
+    const extractedCard = await extractFiledReturnCardDetails(triggerResult.card, assessmentYear).catch(() => ({}));
+    const cardDetails = {
+      ...normalizeFiledReturnCard(opened.latestCardDetails || {}, documentKind),
+      ...normalizeFiledReturnCard(extractedCard, documentKind),
+    };
+    cardDetails.returnRecordUid = buildReturnRecordUid(opened.scope || {}, cardDetails, documentKind);
+    cardDetails.downloadStatus = "downloaded";
+    cardDetails.documentType = normalizeItrDownloadKind(documentKind);
+
+    const portalCards = Array.isArray(opened.portalCardsForYear)
+      ? opened.portalCardsForYear.map((item) => {
+        if (String(item?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "")) {
+          return { ...item, ...cardDetails, downloadStatus: "downloaded" };
+        }
+        return { ...item, downloadStatus: String(item?.downloadStatus || "metadata_only") };
+      })
+      : [{ ...cardDetails }];
+
     await reportProgress(onProgress, "saving_file", { runId, assessmentYear, documentKind });
     const saved = await saveItrDownloadedFile({
       payload,
@@ -598,6 +812,11 @@ export async function downloadItrDocument(payload = {}) {
         ...cardDetails,
         fileId: saved.fileId,
       },
+      filedReturnCards: portalCards.map((item) => ({
+        ...item,
+        fileId: String(item?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "") ? saved.fileId : null,
+        fileName: String(item?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "") ? (saved.originalFileName || saved.fileName) : null,
+      })),
       diagnostics: null,
       error: null,
       code: null,
@@ -645,6 +864,7 @@ export async function bulkDownloadItrDocuments(payload = {}) {
   let profilePath = String(payload.profilePath || "");
   let ownsContext = false;
   const perYear = [];
+  const portalCardsByUid = new Map();
   let fatalDiagnostics = null;
 
   try {
@@ -680,9 +900,43 @@ export async function bulkDownloadItrDocuments(payload = {}) {
     await reportProgress(onProgress, "expanding_view_more", { runId });
     await expandGlobalViewMoreUntilStable(page, { maxAttempts: 10 }).catch(() => false);
 
+    const allPortalCardsRaw = await collectFiledReturnCardsFromAllPages(page, {
+      maxPages: 100,
+      onPageScan: (event) => reportProgress(onProgress, "reading_filed_returns", {
+        runId,
+        pageNumber: Number(event?.pageNumber || 1),
+        totalPages: Number(event?.totalPages || 1),
+      }),
+    }).catch(() => []);
+
+    const allPortalCards = allPortalCardsRaw.map((item) => {
+      const normalized = normalizeFiledReturnCard(item, documentKind);
+      return {
+        ...normalized,
+        returnRecordUid: buildReturnRecordUid(scope, normalized, documentKind),
+        downloadStatus: "metadata_only",
+        documentType: normalizeItrDownloadKind(documentKind),
+      };
+    });
+    const cardsByYear = new Map();
+    for (const row of allPortalCards) {
+      const yearToken = compactAssessmentYear(row.assessmentYear || "");
+      if (!yearToken) continue;
+      const existing = cardsByYear.get(yearToken) || [];
+      existing.push(row);
+      cardsByYear.set(yearToken, existing);
+    }
+    for (const row of allPortalCards) {
+      const key = `${row.returnRecordUid || ""}|${row.documentType || documentKind}`;
+      if (!portalCardsByUid.has(key)) {
+        portalCardsByUid.set(key, row);
+      }
+    }
+
     for (let index = 0; index < assessmentYears.length; index += 1) {
       const assessmentYear = assessmentYears[index];
       const compactYear = compactAssessmentYear(assessmentYear);
+      const yearCards = [...(cardsByYear.get(compactYear) || [])];
       try {
         await reportProgress(onProgress, "searching_assessment_year", {
           runId,
@@ -690,93 +944,231 @@ export async function bulkDownloadItrDocuments(payload = {}) {
           total: assessmentYears.length,
           assessmentYear,
         });
-
-        const matchingRow = await applyAssessmentYearFilter(page, assessmentYear, {
-          onProgress: (event) => reportProgress(onProgress, event?.step || "reading_filed_returns", {
-            runId,
-            assessmentYear,
-            index: index + 1,
-            total: assessmentYears.length,
-          }),
-        });
-        await reportProgress(onProgress, "matched_assessment_year", {
-          runId,
-          index: index + 1,
-          total: assessmentYears.length,
-          assessmentYear,
-        });
-
-        await reportProgress(onProgress, "clicking_download_button", {
-          runId,
-          index: index + 1,
-          total: assessmentYears.length,
-          assessmentYear,
-          documentKind,
-        });
-        const triggerResult = await triggerItrDownload(page, matchingRow, documentKind);
-        if (triggerResult?.modalResult?.handled) {
+        if (!yearCards.length) {
           perYear.push({
             assessmentYear: compactYear || assessmentYear,
+            status: "not_found",
             documentKind,
-            status: triggerResult.modalResult.status || "not_available",
-            code: triggerResult.modalResult.code || "DOCUMENT_NOT_AVAILABLE",
-            message: triggerResult.modalResult.message || "Document is not available in portal.",
-            fileId: null,
-            fileName: null,
+            file: null,
+            code: "ASSESSMENT_YEAR_NOT_FOUND",
+            message: `No record found for assessment year ${compactYear || assessmentYear}`,
           });
           continue;
         }
 
-        await reportProgress(onProgress, "capturing_download", {
-          runId,
-          index: index + 1,
-          total: assessmentYears.length,
-          assessmentYear,
-          documentKind,
-        });
-        let download = triggerResult.download;
-        let file = null;
-        try {
-          file = await extractPortalDownloadBuffer(download, assessmentYear, getItrDownloadConfig(documentKind).defaultExtension);
-        } catch {
-          const fallback = await resolveDownloadFallback(context, {
-            timeoutMs: 20000,
-            fallbackName: `portal-${documentKind}-${compactYear}.${getItrDownloadConfig(documentKind).defaultExtension}`,
-          });
-          if (!fallback?.success || !fallback?.download) {
-            throw new Error("Portal download started but fallback capture failed.");
+        const orderedYearCards = [...yearCards].sort(compareFiledReturnRows);
+        for (let cardIndex = 0; cardIndex < orderedYearCards.length; cardIndex += 1) {
+          const cardMeta = orderedYearCards[cardIndex];
+          const baseCardDetails = normalizeFiledReturnCard(cardMeta || {}, documentKind);
+          baseCardDetails.returnRecordUid = String(
+            cardMeta?.returnRecordUid
+            || buildReturnRecordUid(scope, baseCardDetails, documentKind)
+          ).trim();
+          baseCardDetails.documentType = normalizeItrDownloadKind(documentKind);
+          baseCardDetails.downloadStatus = String(baseCardDetails?.downloadStatus || "metadata_only") || "metadata_only";
+
+          try {
+            let matchingRow = await resolveCardLocatorFromMetadata(page, cardMeta, documentKind).catch(() => null);
+            if (!matchingRow && cardIndex === 0) {
+              matchingRow = await applyAssessmentYearFilter(page, assessmentYear, {
+                onProgress: (event) => reportProgress(onProgress, event?.step || "reading_filed_returns", {
+                  runId,
+                  assessmentYear,
+                  index: index + 1,
+                  total: assessmentYears.length,
+                  cardIndex: cardIndex + 1,
+                  cardTotal: orderedYearCards.length,
+                }),
+              });
+            }
+            if (!matchingRow) {
+              throw buildPortalFlowError("ASSESSMENT_YEAR_NOT_FOUND", "Unable to locate filed-return card for the selected assessment year.");
+            }
+
+            await reportProgress(onProgress, "matched_assessment_year", {
+              runId,
+              index: index + 1,
+              total: assessmentYears.length,
+              assessmentYear,
+              cardIndex: cardIndex + 1,
+              cardTotal: orderedYearCards.length,
+            });
+
+            await reportProgress(onProgress, "clicking_download_button", {
+              runId,
+              index: index + 1,
+              total: assessmentYears.length,
+              assessmentYear,
+              documentKind,
+              cardIndex: cardIndex + 1,
+              cardTotal: orderedYearCards.length,
+            });
+            const triggerResult = await triggerItrDownload(page, matchingRow, documentKind);
+
+            if (triggerResult?.modalResult?.handled) {
+              const modalCard = {
+                ...baseCardDetails,
+                downloadStatus: String(triggerResult.modalResult.status || "not_available"),
+              };
+              modalCard.returnRecordUid = String(modalCard.returnRecordUid || buildReturnRecordUid(scope, modalCard, documentKind)).trim();
+              const modalKey = `${modalCard.returnRecordUid || ""}|${modalCard.documentType || documentKind}`;
+              portalCardsByUid.set(modalKey, modalCard);
+
+              perYear.push({
+                ...modalCard,
+                assessmentYear: String(modalCard.assessmentYearDisplay || formatAssessmentYearDisplay(compactYear || assessmentYear) || compactYear || assessmentYear).trim(),
+                assessmentYearNormalized: modalCard.assessmentYear || compactYear || null,
+                documentKind,
+                status: triggerResult.modalResult.status || "not_available",
+                code: triggerResult.modalResult.code || "DOCUMENT_NOT_AVAILABLE",
+                message: triggerResult.modalResult.message || "Document is not available in portal.",
+                fileId: null,
+                fileName: null,
+              });
+              continue;
+            }
+
+            await reportProgress(onProgress, "capturing_download", {
+              runId,
+              index: index + 1,
+              total: assessmentYears.length,
+              assessmentYear,
+              documentKind,
+              cardIndex: cardIndex + 1,
+              cardTotal: orderedYearCards.length,
+            });
+            let download = triggerResult.download;
+            let file = null;
+            try {
+              file = await extractPortalDownloadBuffer(download, assessmentYear, getItrDownloadConfig(documentKind).defaultExtension);
+            } catch {
+              const fallback = await resolveDownloadFallback(context, {
+                timeoutMs: 20000,
+                fallbackName: `portal-${documentKind}-${compactYear || "year"}.${getItrDownloadConfig(documentKind).defaultExtension}`,
+              });
+              if (!fallback?.success || !fallback?.download) {
+                throw new Error("Portal download started but fallback capture failed.");
+              }
+              download = fallback.download;
+              file = await extractPortalDownloadBuffer(download, assessmentYear, getItrDownloadConfig(documentKind).defaultExtension);
+            }
+
+            const extractedCard = await extractFiledReturnCardDetails(triggerResult.card, assessmentYear).catch(() => ({}));
+            const cardDetails = {
+              ...baseCardDetails,
+              ...normalizeFiledReturnCard(extractedCard, documentKind),
+            };
+            cardDetails.returnRecordUid = String(cardDetails.returnRecordUid || baseCardDetails.returnRecordUid || buildReturnRecordUid(scope, cardDetails, documentKind)).trim();
+            cardDetails.downloadStatus = "downloaded";
+            cardDetails.documentType = normalizeItrDownloadKind(documentKind);
+
+            await reportProgress(onProgress, "saving_file", {
+              runId,
+              index: index + 1,
+              total: assessmentYears.length,
+              assessmentYear,
+              documentKind,
+              cardIndex: cardIndex + 1,
+              cardTotal: orderedYearCards.length,
+            });
+            const saved = await saveItrDownloadedFile({
+              payload,
+              assessmentYear,
+              documentKind,
+              file,
+              cardDetails,
+            });
+
+            const yearPortalCards = orderedYearCards.map((item) => {
+              const rowKey = `${item?.returnRecordUid || ""}|${item?.documentType || documentKind}`;
+              const existingRow = portalCardsByUid.get(rowKey) || {};
+              if (String(item?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "")) {
+                return {
+                  ...item,
+                  ...existingRow,
+                  ...cardDetails,
+                  downloadStatus: "downloaded",
+                  fileId: saved.fileId,
+                  fileName: saved.originalFileName || saved.fileName,
+                };
+              }
+              return {
+                ...item,
+                ...existingRow,
+                downloadStatus: String(existingRow?.downloadStatus || item?.downloadStatus || "metadata_only"),
+              };
+            });
+            for (const row of yearPortalCards) {
+              const rowKey = `${row.returnRecordUid || ""}|${row.documentType || documentKind}`;
+              portalCardsByUid.set(rowKey, row);
+            }
+
+            perYear.push({
+              ...cardDetails,
+              assessmentYear: String(saved.assessmentYearDisplay || cardDetails.assessmentYearDisplay || formatAssessmentYearDisplay(compactYear || assessmentYear) || saved.assessmentYear || compactYear || assessmentYear).trim(),
+              assessmentYearNormalized: saved.assessmentYear || cardDetails.assessmentYear || compactYear || null,
+              status: "downloaded",
+              documentKind: saved.documentKind,
+              file: saved,
+              fileId: saved.fileId,
+              fileName: saved.originalFileName || saved.fileName,
+              code: null,
+              message: "Downloaded",
+              filedReturnCards: yearPortalCards.map((row) => ({
+                ...row,
+                fileId: String(row?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "") ? saved.fileId : (row?.fileId || null),
+                fileName: String(row?.returnRecordUid || "") === String(cardDetails.returnRecordUid || "") ? (saved.originalFileName || saved.fileName) : (row?.fileName || null),
+              })),
+            });
+          } catch (cardError) {
+            const code = String(cardError?.code || "");
+            const normalizedCode = code || "DOWNLOAD_FAILED";
+            let status = "failed";
+            if (normalizedCode === "ASSESSMENT_YEAR_NOT_FOUND") {
+              status = "not_found";
+            } else if (normalizedCode === "DOCUMENT_NOT_AVAILABLE") {
+              status = "not_available";
+            }
+
+            const diagnostics = await capturePortalDiagnostics(page, `itr-bulk-${documentKind}-${compactYear || "unknown"}-card-${cardIndex + 1}-failed`, {
+              redactions: [String(payload.portalUserId || ""), String(payload.portalPassword || "")],
+              extraMeta: {
+                runId,
+                assessmentYear,
+                compactYear,
+                documentKind,
+                index: index + 1,
+                total: assessmentYears.length,
+                cardIndex: cardIndex + 1,
+                cardTotal: orderedYearCards.length,
+                returnRecordUid: baseCardDetails.returnRecordUid || null,
+                acknowledgementNo: baseCardDetails.acknowledgementNo || null,
+              },
+            }).catch(() => null);
+
+            const failedCard = {
+              ...baseCardDetails,
+              documentType: normalizeItrDownloadKind(documentKind),
+              downloadStatus: status,
+            };
+            const failedKey = `${failedCard.returnRecordUid || ""}|${failedCard.documentType || documentKind}`;
+            portalCardsByUid.set(failedKey, failedCard);
+
+            perYear.push({
+              ...failedCard,
+              assessmentYear: String(failedCard.assessmentYearDisplay || formatAssessmentYearDisplay(compactYear || assessmentYear) || compactYear || assessmentYear).trim(),
+              assessmentYearNormalized: failedCard.assessmentYear || compactYear || null,
+              status,
+              documentKind,
+              file: null,
+              code: normalizedCode,
+              message: String(cardError?.message || cardError || "Card download failed"),
+              diagnostics: diagnostics
+                ? { screenshotPath: diagnostics.screenshotPath, htmlPath: diagnostics.htmlPath }
+                : null,
+            });
           }
-          download = fallback.download;
-          file = await extractPortalDownloadBuffer(download, assessmentYear, getItrDownloadConfig(documentKind).defaultExtension);
         }
-
-        const cardDetails = await extractFiledReturnCardDetails(triggerResult.card, assessmentYear).catch(() => ({}));
-        await reportProgress(onProgress, "saving_file", {
-          runId,
-          index: index + 1,
-          total: assessmentYears.length,
-          assessmentYear,
-          documentKind,
-        });
-        const saved = await saveItrDownloadedFile({
-          payload,
-          assessmentYear,
-          documentKind,
-          file,
-          cardDetails,
-        });
-
-        perYear.push({
-          assessmentYear: saved.assessmentYear || compactYear || assessmentYear,
-          status: "downloaded",
-          documentKind: saved.documentKind,
-          file: saved,
-          fileId: saved.fileId,
-          fileName: saved.originalFileName || saved.fileName,
-          code: null,
-          message: "Downloaded",
-          ...cardDetails,
-        });
       } catch (error) {
         const code = String(error?.code || "");
         const normalizedCode = code || "DOWNLOAD_FAILED";
@@ -802,6 +1194,7 @@ export async function bulkDownloadItrDocuments(payload = {}) {
           diagnostics: diagnostics
             ? { screenshotPath: diagnostics.screenshotPath, htmlPath: diagnostics.htmlPath }
             : null,
+          filedReturnCards: yearCards,
         });
       }
     }
@@ -835,6 +1228,7 @@ export async function bulkDownloadItrDocuments(payload = {}) {
         notFound: notFoundYears.length,
         notAvailable: notAvailableYears.length,
       },
+      filedReturnCards: Array.from(portalCardsByUid.values()),
       diagnostics: null,
       error: hasFailures ? "One or more assessment years failed." : null,
       code: hasFailures ? "ITR_BULK_PARTIAL_FAILURE" : null,
@@ -860,6 +1254,7 @@ export async function bulkDownloadItrDocuments(payload = {}) {
         notFound: perYear.filter((item) => item.status === "not_found").length,
         notAvailable: perYear.filter((item) => item.status === "not_available" || item.status === "request_pending").length,
       },
+      filedReturnCards: Array.from(portalCardsByUid.values()),
       diagnostics: fatalDiagnostics
         ? { screenshotPath: fatalDiagnostics.screenshotPath, htmlPath: fatalDiagnostics.htmlPath }
         : null,

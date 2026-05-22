@@ -189,6 +189,10 @@ export default function IncomeTaxSessionManagerPage() {
     taxpayer: initialState(),
   });
   const statesRef = useRef(states);
+  const syncSequenceRef = useRef<Record<SessionCardKey, number>>({
+    deductor: 0,
+    taxpayer: 0,
+  });
 
   useEffect(() => {
     statesRef.current = states;
@@ -205,8 +209,10 @@ export default function IncomeTaxSessionManagerPage() {
   }
 
   async function syncSessionStatusForCard(config: SessionCardConfig) {
+    const syncSequence = ++syncSequenceRef.current[config.key];
     if (!entityId) return;
     const data = await getIncomeTaxSessionStatus(entityId, config.workflowType);
+    if (syncSequence !== syncSequenceRef.current[config.key]) return;
     const status = normalizeStatus((data as any)?.status || (data as any)?.session?.status || "inactive");
     const portalSessionTime = normalizeSessionTime((data as any)?.portalSessionTime || (data as any)?.session?.portalSessionTime);
     const message = String((data as any)?.message || "") || resolveStatusMessage(status);
@@ -228,11 +234,7 @@ export default function IncomeTaxSessionManagerPage() {
       try {
         await syncSessionStatusForCard(config);
       } catch {
-        patchState(config.key, {
-          status: "inactive",
-          portalSessionTime: "",
-          message: resolveStatusMessage("inactive"),
-        });
+        // Keep last known card state on transient failures.
       }
     }));
   }
