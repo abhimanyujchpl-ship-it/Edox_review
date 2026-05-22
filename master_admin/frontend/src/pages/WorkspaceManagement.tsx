@@ -1,9 +1,44 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 
-import { MaCard, MaEmpty, MaModal, MaSkeletonTable } from "../components/master-admin/MaUi";
+import { MaCard, MaEmpty, MaFormSection, MaInfoGrid, MaInfoItem, MaModal, MaSkeletonTable } from "../components/master-admin/MaUi";
 import { useMaToast } from "../components/master-admin/MaToast";
 import { api } from "../lib/api";
+import { formatDateTime } from "../utils/formatters";
+
+type WorkspaceRow = {
+  id: number;
+  workspace_name: string;
+  owner_username: string | null;
+  is_active: boolean;
+  member_count: number;
+  linked_license_id: number | null;
+  linked_license_key: string | null;
+  linked_license_status: string | null;
+  collaborator_limit: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+type WorkspaceDetails = {
+  id: number;
+  workspace_name: string;
+  owner_username: string | null;
+  is_active: boolean;
+  users: Array<{ user_id: number; username: string; full_name: string; email: string; is_active: boolean; role: string }>;
+  licenses: Array<{ id: number; license_key: string; status: string; is_active: boolean; max_collaborators: number; expires_at?: string | null }>;
+  linked_license?: { id: number; license_key: string; status: string; max_collaborators: number; expires_at?: string | null } | null;
+  collaborator_limit?: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
+type UserOption = {
+  id: number;
+  full_name: string;
+  email: string;
+  username: string;
+};
 
 const formatError = (error: unknown, fallback: string) => {
   if (axios.isAxiosError(error)) {
@@ -13,14 +48,28 @@ const formatError = (error: unknown, fallback: string) => {
   return fallback;
 };
 
+const normalizeList = <T,>(data: unknown): T[] => {
+  if (Array.isArray(data)) return data as T[];
+  if (data && typeof data === "object") {
+    const payload = data as Record<string, unknown>;
+    if (Array.isArray(payload.items)) return payload.items as T[];
+    if (Array.isArray(payload.data)) return payload.data as T[];
+    if (Array.isArray(payload.workspaces)) return payload.workspaces as T[];
+    if (Array.isArray(payload.users)) return payload.users as T[];
+  }
+  return [];
+};
+
 export function WorkspaceManagement() {
   const { show } = useMaToast();
-  const [rows, setRows] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
-  const [selectedDetails, setSelectedDetails] = useState<any | null>(null);
+  const [rows, setRows] = useState<WorkspaceRow[]>([]);
+  const [users, setUsers] = useState<UserOption[]>([]);
+  const [selectedDetails, setSelectedDetails] = useState<WorkspaceDetails | null>(null);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [detailsLoading, setDetailsLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -30,8 +79,13 @@ export function WorkspaceManagement() {
   const [addUserForm, setAddUserForm] = useState({ user_id: "", role: "member" });
   const [formError, setFormError] = useState("");
 
-  const load = async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
     try {
       const [workspaceResponse, userResponse] = await Promise.all([
         api.get("/master-admin/workspaces", {
@@ -42,35 +96,42 @@ export function WorkspaceManagement() {
         }),
         api.get("/master-admin/users", { params: { status: "active" } }),
       ]);
-      setRows(workspaceResponse.data || []);
-      setUsers(userResponse.data || []);
+      setRows(normalizeList<WorkspaceRow>(workspaceResponse.data));
+      setUsers(normalizeList<UserOption>(userResponse.data));
     } catch (error) {
       show(formatError(error, "Failed to load workspace data"), "error");
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [q, show, statusFilter]);
 
   useEffect(() => {
-    load();
-  }, []);
+    void load();
+  }, [load]);
 
   const loadDetails = async (workspaceId: number) => {
-    setSubmitting(true);
+    setDetailsLoading(true);
+    setDetailsOpen(true);
     try {
       const response = await api.get(`/master-admin/workspaces/${workspaceId}`);
-      setSelectedDetails(response.data || null);
+      const payload = response.data && typeof response.data === "object" ? response.data : {};
+      setSelectedDetails({
+        ...(payload as WorkspaceDetails),
+        users: normalizeList<WorkspaceDetails["users"][number]>((payload as WorkspaceDetails).users),
+        licenses: normalizeList<WorkspaceDetails["licenses"][number]>((payload as WorkspaceDetails).licenses),
+      });
       setAddUserForm({ user_id: "", role: "member" });
-      setDetailsOpen(true);
     } catch (error) {
+      setSelectedDetails(null);
       show(formatError(error, "Failed to load workspace details"), "error");
     } finally {
-      setSubmitting(false);
+      setDetailsLoading(false);
     }
   };
 
-  const submitCreate = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitCreate = async (event: FormEvent) => {
+    event.preventDefault();
     setSubmitting(true);
     setFormError("");
     try {
@@ -82,7 +143,7 @@ export function WorkspaceManagement() {
       show("Workspace created successfully", "success");
       setCreateOpen(false);
       setCreateForm({ workspace_name: "", owner_user_id: "", is_active: true });
-      await load();
+      await load(true);
     } catch (error) {
       const message = formatError(error, "Failed to create workspace");
       setFormError(message);
@@ -92,8 +153,8 @@ export function WorkspaceManagement() {
     }
   };
 
-  const openEdit = (row: any) => {
-    const owner = users.find((user) => user.username === row.owner_username);
+  const openEdit = (row: WorkspaceRow) => {
+    const owner = users.find((user) => user.username === row.owner_username || user.email === row.owner_username || user.full_name === row.owner_username);
     setEditForm({
       id: row.id,
       workspace_name: row.workspace_name,
@@ -104,8 +165,8 @@ export function WorkspaceManagement() {
     setEditOpen(true);
   };
 
-  const submitEdit = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitEdit = async (event: FormEvent) => {
+    event.preventDefault();
     if (!editForm.id) return;
     setSubmitting(true);
     setFormError("");
@@ -117,7 +178,7 @@ export function WorkspaceManagement() {
       });
       show("Workspace updated successfully", "success");
       setEditOpen(false);
-      await load();
+      await load(true);
     } catch (error) {
       const message = formatError(error, "Failed to update workspace");
       setFormError(message);
@@ -127,18 +188,18 @@ export function WorkspaceManagement() {
     }
   };
 
-  const toggleWorkspaceStatus = async (row: any) => {
+  const toggleWorkspaceStatus = async (row: WorkspaceRow) => {
     try {
       await api.patch(`/master-admin/workspaces/${row.id}`, { is_active: !row.is_active });
       show(`Workspace ${row.is_active ? "disabled" : "enabled"} successfully`, "success");
-      await load();
+      await load(true);
     } catch (error) {
       show(formatError(error, "Failed to update workspace status"), "error");
     }
   };
 
-  const addUserToWorkspace = async (e: FormEvent) => {
-    e.preventDefault();
+  const addUserToWorkspace = async (event: FormEvent) => {
+    event.preventDefault();
     if (!selectedDetails?.id || !addUserForm.user_id) return;
     setSubmitting(true);
     try {
@@ -148,7 +209,7 @@ export function WorkspaceManagement() {
       });
       show("User added to workspace", "success");
       await loadDetails(selectedDetails.id);
-      await load();
+      await load(true);
     } catch (error) {
       show(formatError(error, "Failed to add user to workspace"), "error");
     } finally {
@@ -163,7 +224,7 @@ export function WorkspaceManagement() {
       await api.delete(`/master-admin/workspaces/${selectedDetails.id}/users/${userId}`);
       show("User removed from workspace", "success");
       await loadDetails(selectedDetails.id);
-      await load();
+      await load(true);
     } catch (error) {
       show(formatError(error, "Failed to remove user"), "error");
     } finally {
@@ -171,20 +232,56 @@ export function WorkspaceManagement() {
     }
   };
 
+  const stats = useMemo(() => {
+    const total = rows.length;
+    const active = rows.filter((row) => row.is_active).length;
+    const inactive = total - active;
+    const linked = rows.filter((row) => row.linked_license_id).length;
+    return { total, active, inactive, linked };
+  }, [rows]);
+
   return (
     <section className="page">
-      <h1 className="page-title">Workspace Management</h1>
-      <p className="page-subtitle">Manage workspace ownership, linked license details, and collaborator assignments.</p>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Workspaces</h1>
+          <p className="page-subtitle">Manage workspace ownership, linked license capacity, and assigned users without losing context.</p>
+        </div>
+        <div className="ma-actions-row">
+          <button className="btn-secondary" type="button" onClick={() => load(true)} disabled={refreshing}>
+            {refreshing ? "Refreshing..." : "Refresh"}
+          </button>
+          <button type="button" onClick={() => setCreateOpen(true)}>Create Workspace</button>
+        </div>
+      </div>
 
-      <MaCard title="Workspaces" actions={<button type="button" onClick={() => setCreateOpen(true)}>Create Workspace</button>}>
+      <div className="stats-grid">
+        <MaCard title="Total Workspaces"><p className="stat-value">{stats.total}</p></MaCard>
+        <MaCard title="Active Workspaces"><p className="stat-value">{stats.active}</p></MaCard>
+        <MaCard title="Inactive Workspaces"><p className="stat-value">{stats.inactive}</p></MaCard>
+        <MaCard title="Linked Licenses"><p className="stat-value">{stats.linked}</p></MaCard>
+      </div>
+
+      <MaCard title="Workspace Directory" subtitle="Keep owner, license, and member context visible while you manage assignments.">
         <div className="toolbar-row">
-          <input placeholder="Search workspace or owner" value={q} onChange={(e) => setQ(e.target.value)} />
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
-          <button type="button" onClick={load}>Apply</button>
+          <div className="form-field">
+            <label className="field-label">Search</label>
+            <input placeholder="Workspace or owner" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div className="form-field">
+            <label className="field-label">Status</label>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">All Status</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+          <div className="ma-actions-row">
+            <button className="btn-secondary" type="button" onClick={() => { setQ(""); setStatusFilter(""); }}>
+              Clear
+            </button>
+            <button type="button" onClick={() => load()}>Apply</button>
+          </div>
         </div>
 
         {loading ? (
@@ -200,20 +297,26 @@ export function WorkspaceManagement() {
                   <th>Owner</th>
                   <th>Status</th>
                   <th>Linked License</th>
-                  <th>Collaborator Limit</th>
-                  <th>Members</th>
+                  <th>Capacity</th>
+                  <th>Updated</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row) => (
                   <tr key={row.id}>
-                    <td>{row.workspace_name}</td>
+                    <td>
+                      <strong>{row.workspace_name}</strong>
+                      <div className="muted-text">Members {row.member_count}</div>
+                    </td>
                     <td>{row.owner_username || "-"}</td>
                     <td><span className={`badge ${row.is_active ? "active" : "inactive"}`}>{row.is_active ? "Active" : "Inactive"}</span></td>
-                    <td>{row.linked_license_key || "-"}</td>
+                    <td>
+                      <strong>{row.linked_license_key || "-"}</strong>
+                      <div className="muted-text">{row.linked_license_status || "No linked license"}</div>
+                    </td>
                     <td>{row.collaborator_limit ?? "-"}</td>
-                    <td>{row.member_count}</td>
+                    <td>{formatDateTime(row.updated_at || row.created_at)}</td>
                     <td className="actions-cell">
                       <button className="btn-secondary" type="button" onClick={() => loadDetails(row.id)}>View</button>
                       <button className="btn-secondary" type="button" onClick={() => openEdit(row)}>Edit</button>
@@ -227,22 +330,26 @@ export function WorkspaceManagement() {
         )}
       </MaCard>
 
-      <MaModal open={createOpen} title="Create Workspace" onClose={() => { if (!submitting) setCreateOpen(false); }}>
+      <MaModal open={createOpen} title="Create Workspace" size="md" closeOnBackdrop={!submitting} onClose={() => { if (!submitting) setCreateOpen(false); }}>
         <form onSubmit={submitCreate} className="grid-form">
-          <div className="form-field"><label className="field-label">Workspace Name</label><input value={createForm.workspace_name} onChange={(e) => setCreateForm({ ...createForm, workspace_name: e.target.value })} required /></div>
-          <div className="form-field">
-            <label className="field-label">Owner</label>
-            <select value={createForm.owner_user_id} onChange={(e) => setCreateForm({ ...createForm, owner_user_id: e.target.value })}>
-              <option value="">Select owner</option>
-              {users.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.full_name} ({user.email})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="form-field"><label className="field-label">Status</label><select value={createForm.is_active ? "active" : "inactive"} onChange={(e) => setCreateForm({ ...createForm, is_active: e.target.value === "active" })}><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
-          {formError ? <p className="error ma-span-2">{formError}</p> : null}
+          <MaFormSection title="Basic Details">
+            <div className="form-field"><label className="field-label">Workspace Name</label><input value={createForm.workspace_name} onChange={(e) => setCreateForm({ ...createForm, workspace_name: e.target.value })} required /></div>
+            <div className="form-field"><label className="field-label">Status</label><select value={createForm.is_active ? "active" : "inactive"} onChange={(e) => setCreateForm({ ...createForm, is_active: e.target.value === "active" })}><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+          </MaFormSection>
+          <MaFormSection title="Owner / License">
+            <div className="form-field">
+              <label className="field-label">Owner</label>
+              <select value={createForm.owner_user_id} onChange={(e) => setCreateForm({ ...createForm, owner_user_id: e.target.value })}>
+                <option value="">Select owner</option>
+                {users.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.full_name} ({user.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </MaFormSection>
+          {formError ? <div className="ma-error-banner ma-span-2">{formError}</div> : null}
           <div className="ma-actions-row ma-span-2">
             <button className="btn-secondary" type="button" onClick={() => setCreateOpen(false)} disabled={submitting}>Cancel</button>
             <button type="submit" disabled={submitting}>{submitting ? "Creating..." : "Create Workspace"}</button>
@@ -250,22 +357,26 @@ export function WorkspaceManagement() {
         </form>
       </MaModal>
 
-      <MaModal open={editOpen} title="Edit Workspace" onClose={() => { if (!submitting) setEditOpen(false); }}>
+      <MaModal open={editOpen} title="Edit Workspace" size="md" closeOnBackdrop={!submitting} onClose={() => { if (!submitting) setEditOpen(false); }}>
         <form onSubmit={submitEdit} className="grid-form">
-          <div className="form-field"><label className="field-label">Workspace Name</label><input value={editForm.workspace_name} onChange={(e) => setEditForm({ ...editForm, workspace_name: e.target.value })} required /></div>
-          <div className="form-field">
-            <label className="field-label">Owner</label>
-            <select value={editForm.owner_user_id} onChange={(e) => setEditForm({ ...editForm, owner_user_id: e.target.value })}>
-              <option value="">Select owner</option>
-              {users.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.full_name} ({user.email})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="form-field"><label className="field-label">Status</label><select value={editForm.is_active ? "active" : "inactive"} onChange={(e) => setEditForm({ ...editForm, is_active: e.target.value === "active" })}><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
-          {formError ? <p className="error ma-span-2">{formError}</p> : null}
+          <MaFormSection title="Basic Details">
+            <div className="form-field"><label className="field-label">Workspace Name</label><input value={editForm.workspace_name} onChange={(e) => setEditForm({ ...editForm, workspace_name: e.target.value })} required /></div>
+            <div className="form-field"><label className="field-label">Status</label><select value={editForm.is_active ? "active" : "inactive"} onChange={(e) => setEditForm({ ...editForm, is_active: e.target.value === "active" })}><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
+          </MaFormSection>
+          <MaFormSection title="Owner / License">
+            <div className="form-field">
+              <label className="field-label">Owner</label>
+              <select value={editForm.owner_user_id} onChange={(e) => setEditForm({ ...editForm, owner_user_id: e.target.value })}>
+                <option value="">Select owner</option>
+                {users.map((user) => (
+                  <option key={user.id} value={user.id}>
+                    {user.full_name} ({user.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </MaFormSection>
+          {formError ? <div className="ma-error-banner ma-span-2">{formError}</div> : null}
           <div className="ma-actions-row ma-span-2">
             <button className="btn-secondary" type="button" onClick={() => setEditOpen(false)} disabled={submitting}>Cancel</button>
             <button type="submit" disabled={submitting}>{submitting ? "Saving..." : "Save Workspace"}</button>
@@ -273,33 +384,40 @@ export function WorkspaceManagement() {
         </form>
       </MaModal>
 
-      <MaModal open={detailsOpen} title="Workspace Details" onClose={() => setDetailsOpen(false)}>
-        {!selectedDetails ? (
+      <MaModal open={detailsOpen} title="Workspace Details" size="xl" onClose={() => setDetailsOpen(false)}>
+        {detailsLoading || !selectedDetails ? (
           <MaSkeletonTable />
         ) : (
-          <div className="page">
-            <div className="grid-form">
-              <div className="form-field"><label className="field-label">Workspace</label><input value={selectedDetails.workspace_name || ""} disabled /></div>
-              <div className="form-field"><label className="field-label">Owner</label><input value={selectedDetails.owner_username || "-"} disabled /></div>
-              <div className="form-field"><label className="field-label">Linked License</label><input value={selectedDetails.linked_license?.license_key || "-"} disabled /></div>
-              <div className="form-field"><label className="field-label">Collaborator Limit</label><input value={selectedDetails.collaborator_limit ?? "-"} disabled /></div>
-            </div>
+          <div className="ma-detail-stack">
+            <MaInfoGrid>
+              <MaInfoItem label="Workspace" value={selectedDetails.workspace_name} />
+              <MaInfoItem label="Owner" value={selectedDetails.owner_username || "-"} />
+              <MaInfoItem label="Status" value={<span className={`badge ${selectedDetails.is_active ? "active" : "inactive"}`}>{selectedDetails.is_active ? "Active" : "Inactive"}</span>} />
+              <MaInfoItem label="Linked License" value={selectedDetails.linked_license?.license_key || "-"} />
+              <MaInfoItem label="User Limit" value={selectedDetails.collaborator_limit ?? "-"} />
+              <MaInfoItem label="Users Count" value={selectedDetails.users?.length || 0} />
+              <MaInfoItem label="Created" value={formatDateTime(selectedDetails.created_at)} />
+              <MaInfoItem label="Updated" value={formatDateTime(selectedDetails.updated_at)} />
+            </MaInfoGrid>
 
-            <form onSubmit={addUserToWorkspace} className="grid-form">
-              <div className="form-field">
-                <label className="field-label">Add User</label>
-                <select value={addUserForm.user_id} onChange={(e) => setAddUserForm({ ...addUserForm, user_id: e.target.value })}>
-                  <option value="">Select user</option>
-                  {users.map((user) => (
-                    <option key={user.id} value={user.id}>
-                      {user.full_name} ({user.email})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-field"><label className="field-label">Role</label><select value={addUserForm.role} onChange={(e) => setAddUserForm({ ...addUserForm, role: e.target.value })}><option value="member">member</option><option value="owner">owner</option><option value="admin">admin</option></select></div>
-              <div className="ma-actions-row"><button type="submit" disabled={submitting || !addUserForm.user_id}>{submitting ? "Adding..." : "Add User"}</button></div>
-            </form>
+            <div className="ma-detail-section">
+              <h3 className="ma-detail-title">Assign User</h3>
+              <form onSubmit={addUserToWorkspace} className="grid-form">
+                <div className="form-field">
+                  <label className="field-label">User</label>
+                  <select value={addUserForm.user_id} onChange={(e) => setAddUserForm({ ...addUserForm, user_id: e.target.value })}>
+                    <option value="">Select user</option>
+                    {users.map((user) => (
+                      <option key={user.id} value={user.id}>
+                        {user.full_name} ({user.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-field"><label className="field-label">Role</label><select value={addUserForm.role} onChange={(e) => setAddUserForm({ ...addUserForm, role: e.target.value })}><option value="member">member</option><option value="owner">owner</option><option value="admin">admin</option></select></div>
+                <div className="ma-actions-row"><button type="submit" disabled={submitting || !addUserForm.user_id}>{submitting ? "Adding..." : "Add User"}</button></div>
+              </form>
+            </div>
 
             <div className="table-wrap">
               <table>
@@ -316,12 +434,12 @@ export function WorkspaceManagement() {
                   {(selectedDetails.users || []).length === 0 ? (
                     <tr><td colSpan={5}>No users assigned</td></tr>
                   ) : (
-                    (selectedDetails.users || []).map((user: any) => (
+                    (selectedDetails.users || []).map((user) => (
                       <tr key={user.user_id}>
                         <td>{user.full_name || user.username}</td>
                         <td>{user.email}</td>
                         <td>{user.role}</td>
-                        <td>{user.is_active ? "Active" : "Inactive"}</td>
+                        <td><span className={`badge ${user.is_active ? "active" : "inactive"}`}>{user.is_active ? "Active" : "Inactive"}</span></td>
                         <td className="actions-cell">
                           <button className="btn-danger" type="button" onClick={() => removeUserFromWorkspace(user.user_id)} disabled={submitting}>Remove</button>
                         </td>

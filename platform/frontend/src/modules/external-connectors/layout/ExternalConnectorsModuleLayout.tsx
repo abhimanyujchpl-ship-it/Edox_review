@@ -1,6 +1,8 @@
 import { Link2, ShieldCheck } from "lucide-react";
 
 import ModuleShell, { PrimaryNavItem } from "../../../components/ModuleShell";
+import { useAuth } from "../../../contexts/AuthContext";
+import { hasEntityAccess } from "../../../lib/permissions";
 import { MODULE_OPTIONS } from "../../../pages/module/moduleOptions";
 
 const PRIMARY_ITEMS: PrimaryNavItem[] = [
@@ -23,7 +25,9 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
 ];
 
 export default function ExternalConnectorsModuleLayout() {
+  const { user } = useAuth();
   const moduleOption = MODULE_OPTIONS.find((item) => item.key === "external-connectors") || MODULE_OPTIONS[0];
+  const visiblePrimaryItems = PRIMARY_ITEMS.filter((item) => hasEntityAccess(user, "external_connectors", item.key));
 
   return (
     <ModuleShell
@@ -31,7 +35,7 @@ export default function ExternalConnectorsModuleLayout() {
       appSubtitle="External Connectors"
       moduleLabel="External Connectors"
       appIcon={moduleOption.icon}
-      primaryItems={PRIMARY_ITEMS}
+      primaryItems={visiblePrimaryItems}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
       secondaryNavMode="hidden"

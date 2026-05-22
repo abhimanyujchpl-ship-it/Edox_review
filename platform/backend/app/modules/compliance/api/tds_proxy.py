@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.license_access import resolve_user_workspace
+from app.core.permissions import require_entity_access
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
 from app.models.tenancy import WorkspaceLicense
@@ -186,7 +187,7 @@ async def _forward_request(
 async def proxy_tds_root(
     request: Request,
     db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
+    user: LocalAuthUser = Depends(require_entity_access("compliance", "tds")),
 ) -> Response:
     return await _forward_request(request, "", db, user)
 
@@ -199,7 +200,7 @@ async def proxy_tds(
     target_path: str,
     request: Request,
     db: Session = Depends(get_db),
-    user: LocalAuthUser = Depends(get_current_user),
+    user: LocalAuthUser = Depends(require_entity_access("compliance", "tds")),
 ) -> Response:
     return await _forward_request(request, target_path, db, user)
 

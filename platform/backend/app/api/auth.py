@@ -16,6 +16,7 @@ from app.core.auth_utils import (
 from app.core.database import get_db
 from app.core.license_access import list_user_workspaces, resolve_requested_workspace_id
 from app.core.permissions import get_user_permissions
+from app.core.user_access import activate_assignments_for_user, load_user_access_profile, normalize_email
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.user import GlobalUser, ROLE_MASTER_ADMIN, ROLE_USER, UserSession
 from app.schemas.auth import (
@@ -41,6 +42,7 @@ def _normalize_username(value: str) -> str:
 
 
 def _serialize_user(db: Session, user: GlobalUser, request: Request | None = None) -> AuthUserOut:
+    activate_assignments_for_user(db, user_id=user.id, user_email=user.email)
     workspaces = list_user_workspaces(db, user.id)
     workspace_ids = {workspace.id for workspace in workspaces}
     requested_workspace_id = resolve_requested_workspace_id(request) if request else None
@@ -59,16 +61,59 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
 
     base = AuthUserOut.model_validate(user)
     permission_codes = sorted(get_user_permissions(db, user.id))
-    modules = sorted({code.split(".", 1)[0] for code in permission_codes if "." in code})
+    access_profile = load_user_access_profile(
+        db,
+        user.id,
+        workspace_id_hint=active_license_id,
+        user_email=user.email,
+    )
+    modules = access_profile["effective_features"] or sorted({code.split(".", 1)[0] for code in permission_codes if "." in code})
+    has_access = bool(workspaces) or bool(access_profile.get("license_id")) or bool(access_profile.get("assignment_id"))
     return base.model_copy(
         update={
-            "has_license_access": bool(workspaces),
+            "has_license_access": has_access,
             "license_count": len(workspaces),
             "primary_license_name": workspaces[0].license_name if workspaces else None,
             "active_license_id": active_license_id,
             "accessible_licenses": accessible_licenses,
             "permissions": permission_codes,
             "modules": modules,
+            "allowed_features": access_profile["allowed_features"],
+            "allowed_access": access_profile["allowed_access"],
+            "effective_features": access_profile["effective_features"],
+            "effective_access": access_profile["effective_access"],
+            "license_id": access_profile.get("license_id"),
+            "workspace_id": access_profile.get("workspace_id"),
+            "is_business_owner": bool(access_profile.get("is_business_owner")),
+            "license_status": access_profile.get("license_status"),
+            "license_expiry": access_profile.get("license_expiry"),
+            "license_updated_at": access_profile.get("license_updated_at"),
+            "license_permission_version": access_profile.get("license_permission_version"),
+            "license_allowed_features": access_profile.get("license_allowed_features") or [],
+            "license_allowed_access": access_profile.get("license_allowed_access") or {"modules": [], "entities": {}},
+            "assignable_features": access_profile.get("assignable_features") or [],
+            "assignable_access": access_profile.get("assignable_access") or {"modules": [], "entities": {}},
+            "license_is_active": bool(access_profile.get("license_is_active")),
+            "license_is_expired": bool(access_profile.get("license_is_expired")),
+            "license_is_read_only": bool(access_profile.get("license_is_read_only")),
+            "workspace_role": str(access_profile.get("workspace_role") or "viewer"),
+            "has_user_access_override": bool(access_profile.get("has_user_access_override")),
+            "is_assigned_user": bool(access_profile.get("is_assigned_user")),
+            "license_owner_id": access_profile.get("license_owner_id"),
+            "assignment_id": access_profile.get("assignment_id"),
+            "assignment_status": access_profile.get("assignment_status"),
+            "assigned_group_ids": list(access_profile.get("assigned_group_ids") or []),
+            "assigned_entity_ids": list(access_profile.get("assigned_entity_ids") or []),
+            "assignment_permissions": dict(access_profile.get("assignment_permissions") or {}),
+            "assignment_updated_at": access_profile.get("assignment_updated_at"),
+            "permission_version": access_profile.get("permission_version"),
+            "updated_at": access_profile.get("updated_at"),
+            "owner_included": bool(access_profile.get("owner_included", True)),
+            "max_additional_users": int(access_profile.get("max_additional_users") or 0),
+            "total_allowed_users": int(access_profile.get("total_allowed_users") or 0),
+            "assigned_users_used": int(access_profile.get("assigned_users_used") or 0),
+            "current_active_users": int(access_profile.get("current_active_users") or 0),
+            "available_slots": int(access_profile.get("available_slots") or 0),
         }
     )
 
@@ -108,6 +153,26 @@ def _find_user_for_login(db: Session, identifier: str) -> GlobalUser | None:
     )
 
 
+def _enforce_account_access_policy(db: Session, user: GlobalUser, *, require_license: bool = True) -> None:
+    access_profile = load_user_access_profile(db, user.id, user_email=user.email)
+    assignment_status = str(access_profile.get("assignment_status") or "").strip().lower()
+    if assignment_status in {"disabled", "removed"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your access has been disabled by your administrator.",
+        )
+    if require_license and not access_profile.get("license_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No license or access assignment found for this email. Please contact your administrator.",
+        )
+    if bool(access_profile.get("is_assigned_user")) and not bool(access_profile.get("license_is_active")) and not bool(access_profile.get("license_is_read_only")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your organization license is inactive. Please contact your administrator.",
+        )
+
+
 @router.post("/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     user = _find_user_for_login(db, payload.username)
@@ -121,6 +186,14 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account is inactive.",
         )
+
+    activate_assignments_for_user(
+        db,
+        user_id=user.id,
+        user_email=user.email,
+    )
+    _enforce_account_access_policy(db, user, require_license=False)
+    db.commit()
 
     token, expires_at = _create_session(db, user)
     db.refresh(user)
@@ -189,7 +262,7 @@ def me(
 @router.post("/register", response_model=LoginResponse)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginResponse:
     username = _normalize_username(payload.username)
-    email = _normalize_identifier(payload.email)
+    email = normalize_email(payload.email)
     full_name = (payload.full_name or "").strip()
     password = payload.password or ""
     phone = (payload.phone or "").strip() or None
@@ -199,31 +272,46 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
     if len(password) < 8:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
 
-    duplicate = (
-        db.query(GlobalUser)
-        .filter(
-            or_(
-                func.lower(GlobalUser.username) == username.lower(),
-                func.lower(GlobalUser.email) == email,
-            )
-        )
-        .first()
-    )
-    if duplicate:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username or email already exists.")
+    existing_by_email = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+    existing_by_username = db.query(GlobalUser).filter(func.lower(GlobalUser.username) == username.lower()).first()
 
-    user = GlobalUser(
-        username=username,
-        email=email,
-        phone=phone,
-        full_name=full_name,
-        role=ROLE_USER,
-        is_active=True,
-        password_hash=hash_password(password),
+    if existing_by_username and (not existing_by_email or int(existing_by_username.id) != int(existing_by_email.id)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already exists.")
+
+    if existing_by_email:
+        # Claim pre-assigned/pending account by email and keep assignment/license mappings intact.
+        user = existing_by_email
+        user.username = username
+        user.email = email
+        user.phone = phone
+        user.full_name = full_name
+        user.role = user.role or ROLE_USER
+        user.is_active = True
+        user.password_hash = hash_password(password)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    else:
+        user = GlobalUser(
+            username=username,
+            email=email,
+            phone=phone,
+            full_name=full_name,
+            role=ROLE_USER,
+            is_active=True,
+            password_hash=hash_password(password),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    activate_assignments_for_user(
+        db,
+        user_id=user.id,
+        user_email=user.email,
     )
-    db.add(user)
+    _enforce_account_access_policy(db, user, require_license=False)
     db.commit()
-    db.refresh(user)
 
     token, expires_at = _create_session(db, user)
     db.refresh(user)

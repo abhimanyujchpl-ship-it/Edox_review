@@ -13,7 +13,6 @@ def list_user_workspaces(db: Session, user_id: int) -> list[WorkspaceLicense]:
         .join(WorkspaceUserAccess, WorkspaceUserAccess.workspace_id == WorkspaceLicense.id)
         .filter(WorkspaceUserAccess.user_id == user_id)
         .filter(WorkspaceUserAccess.is_active.is_(True))
-        .filter(WorkspaceLicense.is_active.is_(True))
         .order_by(WorkspaceLicense.id.asc())
         .all()
     )
@@ -25,7 +24,6 @@ def has_user_workspace_access(db: Session, user_id: int) -> bool:
         .join(WorkspaceLicense, WorkspaceLicense.id == WorkspaceUserAccess.workspace_id)
         .filter(WorkspaceUserAccess.user_id == user_id)
         .filter(WorkspaceUserAccess.is_active.is_(True))
-        .filter(WorkspaceLicense.is_active.is_(True))
         .first()
         is not None
     )
@@ -37,7 +35,6 @@ def list_user_workspace_ids(db: Session, user_id: int) -> list[int]:
         .join(WorkspaceUserAccess, WorkspaceUserAccess.workspace_id == WorkspaceLicense.id)
         .filter(WorkspaceUserAccess.user_id == user_id)
         .filter(WorkspaceUserAccess.is_active.is_(True))
-        .filter(WorkspaceLicense.is_active.is_(True))
         .order_by(WorkspaceLicense.id.asc())
         .all()
     )

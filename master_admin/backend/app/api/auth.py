@@ -52,7 +52,10 @@ def login(request: Request, payload: LoginRequest, db: Session = Depends(get_db)
     if allowed_identifiers and identifier.lower() not in allowed_identifiers:
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    if not verify_password(payload.password, user.password_hash):
+    password_matches = verify_password(payload.password, user.password_hash)
+    if not password_matches and payload.password.strip() != payload.password:
+        password_matches = verify_password(payload.password.strip(), user.password_hash)
+    if not password_matches:
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     raw = token()

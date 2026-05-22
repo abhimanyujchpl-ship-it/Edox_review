@@ -10,7 +10,7 @@ import {
   RefreshCw,
   XCircle
 } from "lucide-react";
-import api from "../../../lib/api";
+import api, { EDOX_API_BASE_URL } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/utils";
 
 type Company = {
@@ -551,7 +551,7 @@ export default function SyncPage() {
               <div className="flex items-center gap-2">
                 <span>Use collector app for offline_only strategy.</span>
                 <a
-                  href={`${(import.meta.env.VITE_API_BASE_URL || "/api")}/sync/collector/download`}
+                  href={`${EDOX_API_BASE_URL}/sync/collector/download`}
                   target="_blank"
                   rel="noreferrer"
                   className="underline font-medium"

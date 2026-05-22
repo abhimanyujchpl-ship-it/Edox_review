@@ -8,13 +8,40 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import AdminIdentity, require_admin
 from app.core.database import get_db
-from app.core.features import normalize_feature_keys
+from app.core.features import safe_normalize_feature_keys
 from app.models.master_admin import License, WorkspaceUserLink
-from app.models.tenancy import WorkspaceLicense
+from app.models.tenancy import WorkspaceLicense, WorkspaceUserAccess
 from app.models.user import GlobalUser
 from app.schemas.domain import WorkspaceCreate, WorkspaceUpdate, WorkspaceUserAssign
 
 router = APIRouter(prefix="/master-admin/workspaces", tags=["Master Admin Workspaces"])
+
+
+def _sync_workspace_access(db: Session, user_id: int, workspace_id: int, is_active: bool = True) -> WorkspaceUserAccess:
+    access = (
+        db.query(WorkspaceUserAccess)
+        .filter(WorkspaceUserAccess.user_id == user_id)
+        .filter(WorkspaceUserAccess.workspace_id == workspace_id)
+        .first()
+    )
+    if access:
+        access.is_active = is_active
+    else:
+        access = WorkspaceUserAccess(user_id=user_id, workspace_id=workspace_id, is_active=is_active)
+    db.add(access)
+    return access
+
+
+def _deactivate_workspace_access(db: Session, user_id: int, workspace_id: int) -> None:
+    access = (
+        db.query(WorkspaceUserAccess)
+        .filter(WorkspaceUserAccess.user_id == user_id)
+        .filter(WorkspaceUserAccess.workspace_id == workspace_id)
+        .first()
+    )
+    if access:
+        access.is_active = False
+        db.add(access)
 
 
 def _workspace_license_summary(db: Session, workspace_id: int) -> dict | None:
@@ -33,7 +60,7 @@ def _workspace_license_summary(db: Session, workspace_id: int) -> dict | None:
         "is_active": row.is_active,
         "max_collaborators": row.max_collaborators,
         "expires_at": row.expires_at,
-        "allowed_features": normalize_feature_keys(row.allowed_features),
+        "allowed_features": safe_normalize_feature_keys(row.allowed_features),
     }
 
 
@@ -61,7 +88,15 @@ def list_workspaces(
 
     output: list[dict] = []
     for row in rows:
-        members = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == row.id).count()
+        members = (
+            db.query(func.count(GlobalUser.id))
+            .join(WorkspaceUserAccess, WorkspaceUserAccess.user_id == GlobalUser.id)
+            .filter(WorkspaceUserAccess.workspace_id == row.id)
+            .filter(WorkspaceUserAccess.is_active.is_(True))
+            .filter(GlobalUser.is_active.is_(True))
+            .scalar()
+            or 0
+        )
         linked = _workspace_license_summary(db, row.id)
         output.append(
             {
@@ -74,6 +109,8 @@ def list_workspaces(
                 "linked_license_key": linked["license_key"] if linked else None,
                 "linked_license_status": linked["status"] if linked else None,
                 "collaborator_limit": linked["max_collaborators"] if linked else None,
+                "created_at": row.created_at,
+                "updated_at": row.updated_at,
             }
         )
     return output
@@ -95,6 +132,13 @@ def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db), _:
 
     row = WorkspaceLicense(license_name=normalized_name, owner_username=owner_username, is_active=payload.is_active)
     db.add(row)
+    db.flush()
+    if payload.linked_license_id:
+        license_row = db.query(License).filter(License.id == payload.linked_license_id).first()
+        if not license_row:
+            raise HTTPException(status_code=404, detail="License not found")
+        license_row.workspace_id = row.id
+        db.add(license_row)
     db.commit()
     db.refresh(row)
     return {"id": row.id, "workspace_name": row.license_name}
@@ -131,7 +175,7 @@ def get_workspace(workspace_id: int, db: Session = Depends(get_db), _: AdminIden
             "is_active": lic.is_active,
             "max_collaborators": lic.max_collaborators,
             "expires_at": lic.expires_at,
-            "allowed_features": normalize_feature_keys(lic.allowed_features),
+            "allowed_features": safe_normalize_feature_keys(lic.allowed_features),
         }
         for lic in licenses
     ]
@@ -146,6 +190,8 @@ def get_workspace(workspace_id: int, db: Session = Depends(get_db), _: AdminIden
         "licenses": license_rows,
         "linked_license": linked_license,
         "collaborator_limit": linked_license["max_collaborators"] if linked_license else None,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
     }
 
 
@@ -170,12 +216,23 @@ def update_workspace(workspace_id: int, payload: WorkspaceUpdate, db: Session = 
 
     if "is_active" in data and data["is_active"] is not None:
         row.is_active = data["is_active"]
+        if not row.is_active:
+            db.query(WorkspaceUserAccess).filter(WorkspaceUserAccess.workspace_id == row.id).update(
+                {WorkspaceUserAccess.is_active: False}, synchronize_session=False
+            )
 
     if "owner_user_id" in data and data["owner_user_id"] is not None:
         owner = db.query(GlobalUser).filter(GlobalUser.id == data["owner_user_id"]).first()
         if not owner:
             raise HTTPException(status_code=404, detail="Owner user not found")
         row.owner_username = owner.username
+
+    if "linked_license_id" in data and data["linked_license_id"] is not None:
+        license_row = db.query(License).filter(License.id == data["linked_license_id"]).first()
+        if not license_row:
+            raise HTTPException(status_code=404, detail="License not found")
+        license_row.workspace_id = row.id
+        db.add(license_row)
 
     db.add(row)
     db.commit()
@@ -189,6 +246,9 @@ def delete_workspace(workspace_id: int, db: Session = Depends(get_db), _: AdminI
     if not row:
         raise HTTPException(status_code=404, detail="Workspace not found")
     row.is_active = False
+    db.query(WorkspaceUserAccess).filter(WorkspaceUserAccess.workspace_id == workspace_id).update(
+        {WorkspaceUserAccess.is_active: False}, synchronize_session=False
+    )
     db.add(row)
     db.commit()
     return {"message": "Workspace disabled successfully"}
@@ -222,15 +282,24 @@ def add_workspace_user(workspace_id: int, payload: WorkspaceUserAssign, db: Sess
     )
 
     if latest_active_license and not existing_link:
-        current_members = db.query(WorkspaceUserLink).filter(WorkspaceUserLink.workspace_id == workspace_id).count()
+        current_members = (
+            db.query(func.count(GlobalUser.id))
+            .join(WorkspaceUserAccess, WorkspaceUserAccess.user_id == GlobalUser.id)
+            .filter(WorkspaceUserAccess.workspace_id == workspace_id)
+            .filter(WorkspaceUserAccess.is_active.is_(True))
+            .filter(GlobalUser.is_active.is_(True))
+            .scalar()
+            or 0
+        )
         if current_members >= latest_active_license.max_collaborators:
-            raise HTTPException(status_code=400, detail="Workspace collaborator limit reached")
+            raise HTTPException(status_code=409, detail="License user limit reached")
 
     if existing_link:
         existing_link.role = payload.role
         db.add(existing_link)
     else:
         db.add(WorkspaceUserLink(workspace_id=workspace_id, user_id=payload.user_id, role=payload.role))
+    _sync_workspace_access(db, payload.user_id, workspace_id, user.is_active and workspace.is_active)
     db.commit()
     return {"message": "User assigned to workspace successfully"}
 
@@ -246,5 +315,6 @@ def remove_workspace_user(workspace_id: int, user_id: int, db: Session = Depends
     if not link:
         raise HTTPException(status_code=404, detail="Workspace user link not found")
     db.delete(link)
+    _deactivate_workspace_access(db, user_id, workspace_id)
     db.commit()
     return {"message": "User removed from workspace successfully"}

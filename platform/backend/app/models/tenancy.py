@@ -4,6 +4,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    JSON,
     Integer,
     String,
     Text,
@@ -121,5 +122,34 @@ class WorkspaceUserAccess(Base):
     user_id = Column(Integer, ForeignKey("global_users.id", ondelete="CASCADE"), nullable=False, index=True)
     workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="CASCADE"), nullable=False, index=True)
     is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class BusinessUserAssignment(Base):
+    __tablename__ = "business_user_assignments"
+    __table_args__ = (
+        UniqueConstraint("admin_user_id", "assigned_email", name="uq_business_assignment_owner_email"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    admin_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    license_id = Column(Integer, ForeignKey("licenses.id", ondelete="CASCADE"), nullable=False, index=True)
+    workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="CASCADE"), nullable=False, index=True)
+    assigned_email = Column(String(255), nullable=False, index=True)
+    assigned_name = Column(String(255), nullable=True)
+    assigned_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(20), nullable=False, default="pending")
+    workspace_role = Column(String(40), nullable=False, default="viewer")
+    module_keys = Column(JSON, nullable=False, default=list)
+    module_entities = Column(JSON, nullable=False, default=dict)
+    group_ids = Column(JSON, nullable=False, default=list)
+    entity_ids = Column(JSON, nullable=False, default=list)
+    permissions = Column(JSON, nullable=False, default=dict)
+    created_by = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True)
+    activated_at = Column(DateTime(timezone=True), nullable=True)
+    disabled_at = Column(DateTime(timezone=True), nullable=True)
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -26,9 +26,13 @@ function Invoke-CommandWithTimeout {
 
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $FilePath
-  foreach ($arg in $Arguments) {
-    [void]$psi.ArgumentList.Add($arg)
-  }
+  $psi.Arguments = ($Arguments | ForEach-Object {
+    if ($_ -match '[\s"]') {
+      '"' + ($_ -replace '"', '\"') + '"'
+    } else {
+      $_
+    }
+  }) -join " "
   $psi.WorkingDirectory = $WorkingDirectory
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true

@@ -18,7 +18,7 @@ const CAPABILITIES = [
 export default function AuthShell({ title, description, badge, children, footer }: AuthShellProps) {
   return (
     <div
-      className="min-h-screen px-4 py-8 lg:px-8 flex items-center justify-center"
+      className="min-h-screen p-4 sm:p-6 lg:p-10 flex items-center justify-center"
       style={{
         background:
           "radial-gradient(circle at 10% 15%, rgba(20,184,166,0.18), transparent 42%), " +
@@ -26,9 +26,9 @@ export default function AuthShell({ title, description, badge, children, footer 
           "linear-gradient(135deg, #f5fbfa 0%, #eef6f6 45%, #f6f8ff 100%)",
       }}
     >
-      <div className="w-full max-w-5xl rounded-3xl border border-slate-200/70 bg-white/90 shadow-[0_30px_80px_-35px_rgba(15,23,42,0.35)] backdrop-blur-sm overflow-hidden">
-        <div className="grid lg:grid-cols-[1fr_1fr]">
-          <aside className="hidden lg:flex p-10 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 text-slate-100 flex-col justify-between">
+      <div className="w-full max-w-6xl rounded-3xl border border-slate-200/70 bg-white/90 shadow-[0_30px_80px_-35px_rgba(15,23,42,0.35)] backdrop-blur-sm overflow-hidden">
+        <div className="grid lg:grid-cols-[340px_minmax(0,1fr)]">
+          <aside className="hidden lg:flex p-8 xl:p-10 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 text-slate-100 flex-col justify-between">
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-teal-300/35 bg-teal-300/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-teal-200">
                 <Sparkles className="w-3.5 h-3.5" />
@@ -49,9 +49,9 @@ export default function AuthShell({ title, description, badge, children, footer 
             </div>
           </aside>
 
-          <section className="p-6 sm:p-8 lg:p-10 lg:flex lg:justify-center">
-            <div className="w-full max-w-md">
-              <div className="mb-6">
+          <section className="p-6 sm:p-8 lg:p-10 flex items-center justify-center">
+            <div className="w-full max-w-[480px]">
+              <div className="mb-7">
                 <p className="inline-flex rounded-full bg-teal-50 text-teal-700 border border-teal-200 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide">
                   {badge}
                 </p>
@@ -70,11 +70,13 @@ export default function AuthShell({ title, description, badge, children, footer 
   );
 }
 
+export const AUTH_LABEL_CLASS = "text-sm font-semibold text-slate-600";
+
 export const AUTH_INPUT_CLASS =
-  "w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 " +
+  "w-full h-12 px-4 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 " +
   "placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-500 transition";
 
 export const AUTH_BUTTON_CLASS =
-  "w-full h-11 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold " +
+  "w-full h-12 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold " +
   "transition disabled:opacity-60 disabled:cursor-not-allowed";
 

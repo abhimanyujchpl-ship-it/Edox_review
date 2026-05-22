@@ -89,7 +89,7 @@ import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
 import TrackerRentPage from "./modules/tracker/TrackerRentPage";
 import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
 import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
-import { hasPermission } from "./lib/permissions";
+import { hasEntityAccess, hasPermission } from "./lib/permissions";
 
 function ProtectedRoute({ children, allowWithoutLicense = false }: { children: React.ReactNode; allowWithoutLicense?: boolean }) {
   const { user, loading } = useAuth();
@@ -111,6 +111,25 @@ function PermissionRoute({ children, permission }: { children: React.ReactNode; 
     return <AccessDeniedPage />;
   }
   return <>{children}</>;
+}
+
+function EntityRoute({ children, moduleKey, entityKey }: { children: React.ReactNode; moduleKey: string; entityKey: string }) {
+  const { user } = useAuth();
+  if (!hasEntityAccess(user, moduleKey, entityKey)) {
+    return <AccessDeniedPage />;
+  }
+  return <>{children}</>;
+}
+
+function ComplianceIndexRedirect() {
+  const { user } = useAuth();
+  if (hasEntityAccess(user, "compliance", "tds")) {
+    return <Navigate to="tds/landing" replace />;
+  }
+  if (hasEntityAccess(user, "compliance", "26as")) {
+    return <Navigate to="26as/tax-hub" replace />;
+  }
+  return <AccessDeniedPage />;
 }
 
 function FinanceLegacyRedirect() {
@@ -143,6 +162,7 @@ function AppRoutes() {
   const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
   const closureIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books-closure")?.icon || connectorsIcon;
   const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
+  const builderToPortalIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "builder-to-portal")?.icon || connectorsIcon;
 
   return (
     <Routes>
@@ -224,13 +244,24 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="traces" replace />} />
-        <Route path="traces" element={<TracesPage />} />
-        <Route path="gst" element={<GstPortalPage />} />
-        <Route path="client-intranet" element={<Navigate to="/module/external-connectors/traces" replace />} />
+        <Route
+          index
+          element={
+            hasEntityAccess(user, "external_connectors", "traces") ? (
+              <Navigate to="traces" replace />
+            ) : hasEntityAccess(user, "external_connectors", "gst") ? (
+              <Navigate to="gst" replace />
+            ) : (
+              <AccessDeniedPage />
+            )
+          }
+        />
+        <Route path="traces" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><TracesPage /></EntityRoute>} />
+        <Route path="gst" element={<EntityRoute moduleKey="external_connectors" entityKey="gst"><GstPortalPage /></EntityRoute>} />
+        <Route path="client-intranet" element={<Navigate to="/module/external-connectors" replace />} />
       </Route>
 
-      <Route path="/external-connectors" element={<Navigate to="/module/external-connectors/traces" replace />} />
+      <Route path="/external-connectors" element={<Navigate to="/module/external-connectors" replace />} />
       <Route path="/external-connectors/traces" element={<Navigate to="/module/external-connectors/traces" replace />} />
 
       <Route
@@ -267,9 +298,9 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="tds/landing" replace />} />
-        <Route path="tds/:page" element={<TdsModulePage />} />
-        <Route path="26as/:page" element={<TaxLens26ASBridgePage />} />
+        <Route index element={<ComplianceIndexRedirect />} />
+        <Route path="tds/:page" element={<EntityRoute moduleKey="compliance" entityKey="tds"><TdsModulePage /></EntityRoute>} />
+        <Route path="26as/:page" element={<EntityRoute moduleKey="compliance" entityKey="26as"><TaxLens26ASBridgePage /></EntityRoute>} />
       </Route>
 
       <Route
@@ -423,6 +454,19 @@ function AppRoutes() {
         }
       >
         <Route index element={<ModuleComingSoonPage moduleLabel="Books" />} />
+      </Route>
+
+      <Route
+        path="/module/builder-to-portal"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="builder_to_portal.open">
+              <PlaceholderModuleLayout moduleLabel="Builder to Portal" moduleTo="/module/builder-to-portal" appIcon={builderToPortalIcon} />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<ModuleComingSoonPage moduleLabel="Builder to Portal" />} />
       </Route>
 
       <Route path="*" element={<NotFoundPage />} />

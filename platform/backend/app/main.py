@@ -240,6 +240,152 @@ def apply_schema_migrations() -> None:
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_workspace_licenses_name_ci ON workspace_licenses (lower(license_name))",
         """
+        CREATE TABLE IF NOT EXISTS workspace_user_access (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_workspace_user_access_user_workspace UNIQUE (user_id, workspace_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_workspace_user_access_user_id ON workspace_user_access (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_workspace_user_access_workspace_id ON workspace_user_access (workspace_id)",
+        """
+        CREATE TABLE IF NOT EXISTS workspace_user_links (
+            id SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            role VARCHAR(40) NOT NULL DEFAULT 'viewer',
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_workspace_user UNIQUE (workspace_id, user_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_workspace_user_links_workspace_id ON workspace_user_links (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_workspace_user_links_user_id ON workspace_user_links (user_id)",
+        """
+        CREATE TABLE IF NOT EXISTS licenses (
+            id SERIAL PRIMARY KEY,
+            license_key VARCHAR(120) NOT NULL UNIQUE,
+            license_name VARCHAR(255),
+            plan_name VARCHAR(255),
+            plan_type VARCHAR(120),
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE RESTRICT,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE RESTRICT,
+            owner_role VARCHAR(40) NOT NULL DEFAULT 'business_owner',
+            status VARCHAR(40) NOT NULL DEFAULT 'active',
+            max_collaborators INTEGER NOT NULL DEFAULT 1,
+            allowed_features JSONB NOT NULL DEFAULT '[]'::jsonb,
+            issued_at TIMESTAMPTZ NOT NULL,
+            start_date TIMESTAMPTZ,
+            expires_at TIMESTAMPTZ NOT NULL,
+            renewal_date TIMESTAMPTZ,
+            created_by VARCHAR(255) NOT NULL,
+            updated_by VARCHAR(255),
+            permission_version INTEGER NOT NULL DEFAULT 1,
+            initial_password_changed BOOLEAN NOT NULL DEFAULT FALSE,
+            notes TEXT,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_licenses_workspace_id ON licenses (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_licenses_user_id ON licenses (user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_licenses_status ON licenses (status)",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS license_name VARCHAR(255)",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_name VARCHAR(255)",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_type VARCHAR(120)",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS owner_role VARCHAR(40) DEFAULT 'business_owner'",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS renewal_date TIMESTAMPTZ",
+        "ALTER TABLE licenses ADD COLUMN IF NOT EXISTS permission_version INTEGER DEFAULT 1",
+        """
+        CREATE TABLE IF NOT EXISTS business_user_assignments (
+            id SERIAL PRIMARY KEY,
+            admin_user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            license_id INTEGER NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+            workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
+            assigned_email VARCHAR(255) NOT NULL,
+            assigned_name VARCHAR(255),
+            assigned_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            workspace_role VARCHAR(40) NOT NULL DEFAULT 'viewer',
+            module_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+            module_entities JSONB NOT NULL DEFAULT '{}'::jsonb,
+            group_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            entity_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+            permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_by INTEGER REFERENCES global_users(id) ON DELETE SET NULL,
+            activated_at TIMESTAMPTZ,
+            disabled_at TIMESTAMPTZ,
+            removed_at TIMESTAMPTZ,
+            last_login_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_business_assignment_owner_email UNIQUE (admin_user_id, assigned_email)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_business_user_assignments_license_id ON business_user_assignments (license_id)",
+        "CREATE INDEX IF NOT EXISTS ix_business_user_assignments_workspace_id ON business_user_assignments (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_business_user_assignments_assigned_user_id ON business_user_assignments (assigned_user_id)",
+        "CREATE INDEX IF NOT EXISTS ix_business_user_assignments_status ON business_user_assignments (status)",
+        "CREATE INDEX IF NOT EXISTS ix_business_user_assignments_email_ci ON business_user_assignments (lower(assigned_email))",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS workspace_role VARCHAR(40) NOT NULL DEFAULT 'viewer'",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS module_keys JSONB NOT NULL DEFAULT '[]'::jsonb",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS module_entities JSONB NOT NULL DEFAULT '{}'::jsonb",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS group_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS entity_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '{}'::jsonb",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS assigned_name VARCHAR(255)",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS assigned_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ",
+        "ALTER TABLE business_user_assignments ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ",
+        """
+        CREATE TABLE IF NOT EXISTS license_allowed_access (
+            id SERIAL PRIMARY KEY,
+            license_id INTEGER NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+            allowed_access JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_license_allowed_access UNIQUE (license_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_allowed_features (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            feature_key VARCHAR(80) NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_feature UNIQUE (user_id, feature_key)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS user_allowed_access (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES global_users(id) ON DELETE CASCADE,
+            allowed_access JSONB NOT NULL DEFAULT '{}'::jsonb,
+            effective_access JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_user_allowed_access UNIQUE (user_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS license_activity_logs (
+            id SERIAL PRIMARY KEY,
+            license_id INTEGER NOT NULL REFERENCES licenses(id) ON DELETE CASCADE,
+            action VARCHAR(80) NOT NULL,
+            message TEXT,
+            actor VARCHAR(255) NOT NULL,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS tenant_groups (
             id SERIAL PRIMARY KEY,
             workspace_id INTEGER NOT NULL REFERENCES workspace_licenses(id) ON DELETE CASCADE,
@@ -452,6 +598,24 @@ def apply_schema_migrations() -> None:
         """,
         "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS login_type VARCHAR(10) NOT NULL DEFAULT 'PAN'",
         "ALTER TABLE traces_fetched_data ADD COLUMN IF NOT EXISTS fetched_by_user_id INTEGER REFERENCES global_users(id) ON DELETE SET NULL",
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'documents'
+            ) THEN
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS workflow_status VARCHAR(40) NOT NULL DEFAULT 'draft';
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS reviewed_by VARCHAR(120);
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS review_comments TEXT;
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ;
+                ALTER TABLE documents ADD COLUMN IF NOT EXISTS locked_by VARCHAR(120);
+                CREATE INDEX IF NOT EXISTS ix_documents_workflow_status ON documents (workflow_status);
+            END IF;
+        END $$;
+        """,
         """
         INSERT INTO external_connectors (name, slug, status)
         SELECT 'TRACES', 'traces', 'ACTIVE'

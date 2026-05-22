@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Iterable
 
 from fastapi import Depends, HTTPException, Request, status
@@ -23,6 +24,7 @@ MODULE_KEYS = [
     "books_closure",
     "tracker",
     "books",
+    "builder_to_portal",
 ]
 
 ACTION_KEYS = [
@@ -43,6 +45,9 @@ ACTION_KEYS = [
     "access_books_closure_controls",
     "close_period",
 ]
+MODULE_KEY_ALIASES = {
+    "gstn": "gst",
+}
 
 
 def build_default_permissions() -> list[tuple[str, str, str]]:
@@ -57,8 +62,139 @@ def normalize_permission(value: str) -> str:
     return (value or "").strip().lower()
 
 
+def normalize_module_key(value: str) -> str:
+    normalized = normalize_permission(value).replace("-", "_")
+    return MODULE_KEY_ALIASES.get(normalized, normalized)
+
+
 def _is_master_admin(user: "LocalAuthUser") -> bool:
     return (user.role or "").strip().upper() == ROLE_MASTER_ADMIN
+
+
+def _normalize_workspace_role(value: str | None) -> str:
+    role = normalize_module_key(value or "viewer")
+    if role in {"owner", "business_owner"}:
+        return "owner"
+    if role in {"admin"}:
+        return "admin"
+    if role in {"editor"}:
+        return "editor"
+    if role in {"reviewer"}:
+        return "reviewer"
+    return "viewer"
+
+
+READ_ONLY_ALLOWED_ACTIONS = {"view", "open", "export", "download"}
+ROLE_ALLOWED_ACTIONS: dict[str, set[str]] = {
+    "owner": set(ACTION_KEYS),
+    "admin": set(ACTION_KEYS),
+    "editor": {"view", "open", "export", "create", "edit", "import", "run_workflow"},
+    "reviewer": {"view", "open", "export", "approve", "reject", "run_workflow"},
+    "viewer": {"view", "open", "export", "download"},
+}
+
+
+def is_license_read_only(user: "LocalAuthUser") -> bool:
+    if _is_master_admin(user):
+        return False
+    if bool(getattr(user, "license_is_read_only", False)):
+        return True
+    expiry = getattr(user, "license_expiry", None)
+    if expiry is None:
+        return False
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return expiry <= datetime.now(timezone.utc)
+
+
+def is_license_active(user: "LocalAuthUser") -> bool:
+    if _is_master_admin(user):
+        return True
+    if bool(getattr(user, "license_is_active", False)):
+        return True
+    return False
+
+
+def role_allows_action(user: "LocalAuthUser", action: str) -> bool:
+    if _is_master_admin(user):
+        return True
+    normalized_action = normalize_permission(action)
+    workspace_role = _normalize_workspace_role(getattr(user, "workspace_role", None))
+    allowed = ROLE_ALLOWED_ACTIONS.get(workspace_role, ROLE_ALLOWED_ACTIONS["viewer"])
+    return normalized_action in allowed
+
+
+def evaluate_access(
+    user: "LocalAuthUser",
+    module: str,
+    action: str,
+    entity: str | None = None,
+    document_status: str | None = None,
+) -> None:
+    if _is_master_admin(user):
+        return
+
+    normalized_module = normalize_module_key(module)
+    normalized_action = normalize_permission(action)
+    normalized_entity = normalize_module_key(entity or "")
+    normalized_status = normalize_module_key(document_status or "")
+
+    assignment_status = normalize_module_key(getattr(user, "assignment_status", "") or "")
+    if assignment_status in {"disabled", "removed"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your access has been disabled by your administrator.",
+        )
+
+    if not getattr(user, "license_id", None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No license or access assignment found for this email. Please contact your administrator.",
+        )
+
+    if is_license_read_only(user) and normalized_action not in READ_ONLY_ALLOWED_ACTIONS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="License expired. Workspace is read-only. Please renew your license.",
+        )
+
+    if not is_license_active(user) and not is_license_read_only(user):
+        if bool(getattr(user, "is_assigned_user", False)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your organization license is inactive. Please contact your administrator.",
+            )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="License is not active for this workspace.")
+
+    effective_access = getattr(user, "effective_access", None) or {"modules": [], "entities": {}}
+    modules = {normalize_module_key(item) for item in (effective_access.get("modules") or [])}
+    if normalized_module and normalized_module not in modules:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this module.",
+        )
+
+    if normalized_entity:
+        entities_map = effective_access.get("entities") or {}
+        raw_entities = entities_map.get(normalized_module) or entities_map.get(normalized_module.replace("_", "-")) or []
+        entities = {normalize_module_key(item) for item in raw_entities}
+        if normalized_entity not in entities:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied for {normalized_module} > {normalized_entity}",
+            )
+
+    if not role_allows_action(user, normalized_action):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Role does not allow this action.",
+        )
+
+    if normalized_status in {"locked", "reviewed", "verified"} and normalized_action in {"edit", "create", "delete", "approve", "reject"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Data LOCKED - no further edits",
+        )
 
 
 def get_user_permissions(db: Session, user_id: int) -> set[str]:
@@ -86,7 +222,59 @@ def has_permission(user: "LocalAuthUser", permission: str) -> bool:
     if _is_master_admin(user):
         return True
     wanted = normalize_permission(permission)
-    return wanted in {normalize_permission(code) for code in (user.permissions or [])}
+    owned = {normalize_permission(code) for code in (user.permissions or [])}
+    if wanted in owned:
+        return True
+    if "." in wanted:
+        module_key, action_key = wanted.split(".", 1)
+        effective_access = getattr(user, "effective_access", None) or {"modules": [], "entities": {}}
+        modules = {normalize_module_key(item) for item in (effective_access.get("modules") or [])}
+        if normalize_module_key(module_key) in modules and role_allows_action(user, action_key):
+            return True
+    return False
+
+
+def has_entity_access(user: "LocalAuthUser", module: str, entity: str) -> bool:
+    if _is_master_admin(user):
+        return True
+    module_key = normalize_module_key(module)
+    entity_key = normalize_module_key(entity)
+    access = (user.effective_access or {}) if hasattr(user, "effective_access") else {}
+    modules = {normalize_module_key(item) for item in (access.get("modules") or [])}
+    if module_key not in modules:
+        return False
+    entities = access.get("entities") or {}
+    entity_values = entities.get(module_key) or entities.get(module_key.replace("_", "-")) or []
+    entity_set = {normalize_module_key(item) for item in entity_values}
+    return entity_key in entity_set
+
+
+def can_access_group(user: "LocalAuthUser", group_id: int | None) -> bool:
+    if group_id is None:
+        return True
+    if _is_master_admin(user):
+        return True
+    if not bool(getattr(user, "is_assigned_user", False)):
+        return True
+    raw_ids = getattr(user, "assigned_group_ids", None) or []
+    allowed_ids = {int(item) for item in raw_ids if str(item).isdigit()}
+    if not allowed_ids:
+        return False
+    return int(group_id) in allowed_ids
+
+
+def can_access_entity_id(user: "LocalAuthUser", entity_id: int | None) -> bool:
+    if entity_id is None:
+        return True
+    if _is_master_admin(user):
+        return True
+    if not bool(getattr(user, "is_assigned_user", False)):
+        return True
+    raw_ids = getattr(user, "assigned_entity_ids", None) or []
+    allowed_ids = {int(item) for item in raw_ids if str(item).isdigit()}
+    if not allowed_ids:
+        return False
+    return int(entity_id) in allowed_ids
 
 
 def _get_current_user_dependency(request: Request, db: Session = Depends(get_db)):
@@ -130,10 +318,30 @@ def require_module_access(module: str, action: str = "open"):
     return require_permission(f"{module}.{action}")
 
 
+def require_entity_access(module: str, entity: str):
+    def _dependency(user=Depends(_get_current_user_dependency)):
+        evaluate_access(user, module, "open", entity=entity)
+        if not has_entity_access(user, module, entity):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: missing access for {module}.{entity}",
+            )
+        return user
+
+    return _dependency
+
+
 @dataclass(frozen=True)
 class PermissionRouteRule:
     prefix: str
     module: str
+
+
+@dataclass(frozen=True)
+class PermissionEntityRule:
+    prefix: str
+    module: str
+    entity: str
 
 
 ROUTE_MODULE_RULES = [
@@ -165,6 +373,12 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/cost-centres", module="finance_reporting"),
 ]
 
+ROUTE_ENTITY_RULES = [
+    PermissionEntityRule(prefix="/api/external-connectors/gst", module="external_connectors", entity="gst"),
+    PermissionEntityRule(prefix="/api/external-connectors/traces", module="external_connectors", entity="traces"),
+    PermissionEntityRule(prefix="/api/compliance/tds", module="compliance", entity="tds"),
+]
+
 
 def _action_from_request(module: str, method: str, path: str) -> str:
     m = (method or "GET").upper()
@@ -174,6 +388,8 @@ def _action_from_request(module: str, method: str, path: str) -> str:
     if "import" in p or "upload" in p:
         return "import"
     if "approve" in p:
+        return "approve"
+    if "verify" in p:
         return "approve"
     if "reject" in p:
         return "reject"
@@ -202,6 +418,13 @@ def _required_permission_for_request(path: str, method: str) -> str | None:
     return None
 
 
+def _required_entity_for_request(path: str, module: str) -> str | None:
+    for rule in ROUTE_ENTITY_RULES:
+        if path.startswith(rule.prefix) and normalize_module_key(rule.module) == normalize_module_key(module):
+            return normalize_module_key(rule.entity)
+    return None
+
+
 def require_route_permission(
     request: Request,
     user=Depends(_get_current_user_dependency),
@@ -211,6 +434,13 @@ def require_route_permission(
     method = (request.method or "GET").upper()
 
     if path.startswith("/api/companies") and method in {"GET", "HEAD", "OPTIONS"}:
+        effective_modules = [normalize_module_key(item) for item in (getattr(user, "effective_access", {}) or {}).get("modules", [])]
+        if not effective_modules:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: missing module access for company context",
+            )
+        evaluate_access(user, effective_modules[0], "view")
         shared_company_read_modules = [
             "admin",
             "external_connectors",
@@ -232,6 +462,14 @@ def require_route_permission(
     needed = _required_permission_for_request(path, method)
     if not needed:
         return user
+    module_name, action_name = needed.split(".", 1)
+    entity_name = _required_entity_for_request(path, module_name)
+    evaluate_access(user, module_name, action_name, entity=entity_name)
+    if entity_name and not has_entity_access(user, module_name, entity_name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied for {normalize_module_key(module_name)} > {normalize_module_key(entity_name)}",
+        )
     if has_permission(user, needed):
         return user
     raise HTTPException(

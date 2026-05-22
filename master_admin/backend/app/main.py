@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from app.api import auth, dashboard, features, licenses, users, workspaces
 from app.core.config import get_settings
@@ -19,6 +19,57 @@ settings = get_settings()
 logging.basicConfig(level=logging.INFO)
 
 Base.metadata.create_all(bind=engine)
+
+
+def _column_exists(columns: list[dict], name: str) -> bool:
+    normalized = name.strip().lower()
+    return any(str(row.get("name", "")).strip().lower() == normalized for row in columns)
+
+
+def _ensure_license_columns() -> None:
+    with engine.connect() as conn:
+        dialect = conn.dialect.name.lower()
+        if dialect == "sqlite":
+            rows = conn.execute(text("PRAGMA table_info(licenses)")).mappings().all()
+            statements = []
+            if not _column_exists(rows, "license_name"):
+                statements.append("ALTER TABLE licenses ADD COLUMN license_name VARCHAR(255)")
+            if not _column_exists(rows, "plan_name"):
+                statements.append("ALTER TABLE licenses ADD COLUMN plan_name VARCHAR(255)")
+            if not _column_exists(rows, "plan_type"):
+                statements.append("ALTER TABLE licenses ADD COLUMN plan_type VARCHAR(120)")
+            if not _column_exists(rows, "owner_role"):
+                statements.append("ALTER TABLE licenses ADD COLUMN owner_role VARCHAR(40) DEFAULT 'business_owner'")
+            if not _column_exists(rows, "start_date"):
+                statements.append("ALTER TABLE licenses ADD COLUMN start_date DATETIME")
+            if not _column_exists(rows, "renewal_date"):
+                statements.append("ALTER TABLE licenses ADD COLUMN renewal_date DATETIME")
+            if not _column_exists(rows, "permission_version"):
+                statements.append("ALTER TABLE licenses ADD COLUMN permission_version INTEGER DEFAULT 1")
+            for stmt in statements:
+                conn.execute(text(stmt))
+            if statements:
+                conn.commit()
+            conn.execute(text("UPDATE licenses SET owner_role = COALESCE(owner_role, 'business_owner')"))
+            conn.execute(text("UPDATE licenses SET permission_version = COALESCE(permission_version, 1)"))
+            conn.execute(text("UPDATE licenses SET start_date = COALESCE(start_date, issued_at)"))
+            conn.commit()
+            return
+
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS license_name VARCHAR(255)"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_name VARCHAR(255)"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_type VARCHAR(120)"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS owner_role VARCHAR(40) DEFAULT 'business_owner'"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS renewal_date TIMESTAMPTZ"))
+        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS permission_version INTEGER DEFAULT 1"))
+        conn.execute(text("UPDATE licenses SET owner_role = COALESCE(owner_role, 'business_owner')"))
+        conn.execute(text("UPDATE licenses SET permission_version = COALESCE(permission_version, 1)"))
+        conn.execute(text("UPDATE licenses SET start_date = COALESCE(start_date, issued_at)"))
+        conn.commit()
+
+
+_ensure_license_columns()
 logging.info("MASTER_ADMIN_USERNAME loaded: %s", "yes" if settings.MASTER_ADMIN_USERNAME.strip() else "no")
 logging.info("MASTER_ADMIN_EMAIL loaded: %s", "yes" if settings.MASTER_ADMIN_EMAIL.strip() else "no")
 logging.info("MASTER_ADMIN_PASSWORD loaded: %s", "yes" if settings.MASTER_ADMIN_PASSWORD.strip() else "no")
@@ -38,8 +89,8 @@ app.add_middleware(
     ],
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(auth.router)

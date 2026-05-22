@@ -2,6 +2,25 @@ import axios from "axios";
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const DEFAULT_EDOX_API_BASE_URL = "http://127.0.0.1:8016/api";
+const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8017(\/|$)/i;
+
+function normalizeBaseUrl(rawValue: unknown): string {
+  const raw = String(rawValue || "").trim();
+  if (!raw) return DEFAULT_EDOX_API_BASE_URL;
+  if (raw === "/api") return raw;
+  return raw.replace(/\/+$/, "");
+}
+
+const configuredEdoxBaseUrl = normalizeBaseUrl(import.meta.env.VITE_EDOX_API_BASE_URL);
+const sharedApiBaseUrl = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
+
+// Keep normal EDOX traffic on 8016; prevent accidental bleed into Master Admin backend on 8017.
+export const EDOX_API_BASE_URL = MASTER_ADMIN_LOCAL_BASE_PATTERN.test(configuredEdoxBaseUrl)
+  ? DEFAULT_EDOX_API_BASE_URL
+  : MASTER_ADMIN_LOCAL_BASE_PATTERN.test(sharedApiBaseUrl)
+    ? DEFAULT_EDOX_API_BASE_URL
+    : configuredEdoxBaseUrl || sharedApiBaseUrl || DEFAULT_EDOX_API_BASE_URL;
 
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -29,7 +48,7 @@ function shouldAttachCompany(url: string): boolean {
 }
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
+  baseURL: EDOX_API_BASE_URL,
   timeout: 60_000
 });
 
