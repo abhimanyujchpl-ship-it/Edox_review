@@ -490,13 +490,8 @@ def require_route_permission(
     user = _get_current_user_dependency(request=request, db=db)
 
     if path.startswith("/api/companies") and method in {"GET", "HEAD", "OPTIONS"}:
-        effective_modules = [normalize_module_key(item) for item in (getattr(user, "effective_access", {}) or {}).get("modules", [])]
-        if not effective_modules:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden: missing module access for company context",
-            )
-        evaluate_access(user, effective_modules[0], "view")
+        if _is_master_admin(user):
+            return user
         shared_company_read_modules = [
             "admin",
             "external_connectors",
@@ -509,7 +504,20 @@ def require_route_permission(
         ]
         for module in shared_company_read_modules:
             if has_permission(user, f"{module}.view") or has_permission(user, f"{module}.open"):
+                evaluate_access(user, module, "view")
                 return user
+        if getattr(user, "license_id", None) or getattr(user, "workspace_id", None):
+            assignment_status = normalize_module_key(getattr(user, "assignment_status", "") or "")
+            if assignment_status in {"disabled", "removed"}:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Your access has been disabled by your administrator.",
+                )
+            if not is_license_active(user) and not is_license_read_only(user):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="License is not active for this workspace.")
+            if not role_allows_action(user, "view"):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Role does not allow this action.")
+            return user
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: missing module access for company context",

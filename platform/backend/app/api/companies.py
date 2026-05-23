@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.gstn_credentials import encrypt_gstn_password
-from app.core.license_access import resolve_user_workspace
+from app.core.license_access import resolve_requested_workspace_id, resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
 from app.models.masters import GroupMaster, LedgerMaster, VoucherTypeMaster
@@ -396,12 +396,35 @@ def _resolve_user_workspace(
     current_user: LocalAuthUser,
     workspace_id: Optional[int] = None,
 ) -> WorkspaceLicense:
-    return resolve_user_workspace(
-        db=db,
-        user_id=current_user.id,
-        request=request,
-        explicit_workspace_id=workspace_id,
-    )
+    try:
+        return resolve_user_workspace(
+            db=db,
+            user_id=current_user.id,
+            request=request,
+            explicit_workspace_id=workspace_id,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+
+        # Newer license access is resolved on LocalAuthUser from the license
+        # assignment tables. Older company APIs still look only at
+        # workspace_user_access, so use the already-authenticated workspace as
+        # a fallback for global entity context reads and writes.
+        user_workspace_id = getattr(current_user, "workspace_id", None)
+        requested_workspace_id = resolve_requested_workspace_id(request, workspace_id)
+        fallback_workspace_id = requested_workspace_id or user_workspace_id
+
+        if not fallback_workspace_id:
+            raise
+
+        if user_workspace_id and requested_workspace_id and int(requested_workspace_id) != int(user_workspace_id):
+            raise
+
+        workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == int(fallback_workspace_id)).first()
+        if not workspace:
+            raise
+        return workspace
 
 
 def _assert_company_in_workspace(company: Company, workspace_id: int) -> None:
