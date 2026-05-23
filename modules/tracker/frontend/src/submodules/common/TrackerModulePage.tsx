@@ -1151,7 +1151,10 @@ export default function TrackerModulePage() {
         : reviewRows;
     const out: Record<string, string[]> = {};
     importReviewFields.forEach((col) => {
-      out[col] = Array.from(new Set(modeRows.map((r) => String(derivedValue(moduleKey, r.data, col) ?? "").trim()).filter(Boolean))).slice(0, 200);
+      const values = modeRows
+        .map((row) => String(derivedValue(moduleKey, row.data, col) ?? "").trim())
+        .filter((value): value is string => Boolean(value));
+      out[col] = Array.from(new Set<string>(values)).slice(0, 200);
     });
     return out;
   }, [importMode, reviewRows, importReviewFields, moduleKey]);

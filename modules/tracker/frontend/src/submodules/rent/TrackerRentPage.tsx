@@ -819,10 +819,10 @@ export default function TrackerRentPage() {
     const result: Partial<Record<ReviewColumnKey, string[]>> = {};
     REVIEW_COLUMNS.forEach((column) => {
       const values = Array.from(
-        new Set(
+        new Set<string>(
           baseRows
             .map((row) => String(row.data[column] || "").trim())
-            .filter(Boolean)
+            .filter((value): value is string => Boolean(value))
         )
       ).slice(0, 200);
       result[column] = values;
