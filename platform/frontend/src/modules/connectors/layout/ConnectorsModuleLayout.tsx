@@ -34,9 +34,12 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
       { to: "/module/connectors/reports/registers", label: "Registers", icon: BookOpen },
       { to: "/module/connectors/reports/data", label: "Data", icon: Table2 },
       { to: "/module/connectors/reports/duties-taxes", label: "Duties & Taxes", icon: ReceiptText },
+      { to: "/module/connectors/reports/gst", label: "GST Reports", icon: ReceiptText },
+      { to: "/module/connectors/reports/tds", label: "TDS Reports", icon: ReceiptText },
       { to: "/module/connectors/reports/stock-reco", label: "Stock Reco", icon: Scale },
       { to: "/module/connectors/reports/stock-valuation", label: "Stock Valuation", icon: Scale },
       { to: "/module/connectors/reports/stock-valuation-adjusted", label: "Stock Valuation Adj.", icon: Scale },
+      { to: "/module/connectors/reports/metalco-adj-stock-valuation", label: "Metalco Adj. Stock Valuation", icon: Scale },
       { to: "/module/connectors/reports/stock-valuation-adjusted-godown", label: "Stock Valuation Adj. Godown", icon: Scale },
       { to: "/module/connectors/reports/voucher-wise-stock-movement", label: "Voucher Wise Stock Movement", icon: Table2 }
     ]

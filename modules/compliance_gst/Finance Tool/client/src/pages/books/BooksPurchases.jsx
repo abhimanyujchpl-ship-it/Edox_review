@@ -208,8 +208,8 @@ const BooksPurchases = () => {
     'Supplier Name',
     'Supplier GSTIN',
     'Book Voucher Number',
-    'Book Voucher Date',
     'Voucher Type',
+    'Book Voucher Date',
     'Ledger Name',
     'Expense Category',
     'Place of Supply',
@@ -237,8 +237,8 @@ const BooksPurchases = () => {
     'Supplier Name': 'XYZ Suppliers',
     'Supplier GSTIN': '27ABCDE1234F1Z5',
     'Book Voucher Number': 'BV-2025-001',
-    'Book Voucher Date': '2025-04-02',
     'Voucher Type': 'Purchase',
+    'Book Voucher Date': '2025-04-02',
     'Ledger Name': 'Office Supplies',
     'Expense Category': 'Admin',
     'Place of Supply': 'MH',
@@ -603,8 +603,8 @@ const BooksPurchases = () => {
     { id: 'supplier_gstin', label: 'Supplier GSTIN', exportValue: (row) => row.supplier_gstin || '' },
     { id: 'supplier_name', label: 'Supplier Name', exportValue: (row) => row.supplier_name || '' },
     { id: 'book_voucher_number', label: 'Book Voucher No', exportValue: (row) => row.book_voucher_number || '' },
-    { id: 'book_voucher_date', label: 'Book Voucher Date', exportValue: (row) => row.book_voucher_date ? formatDate(row.book_voucher_date) : '' },
     { id: 'voucher_type', label: 'Voucher Type', exportValue: (row) => row.voucher_type || '' },
+    { id: 'book_voucher_date', label: 'Book Voucher Date', exportValue: (row) => row.book_voucher_date ? formatDate(row.book_voucher_date) : '' },
     { id: 'ledger_name', label: 'Ledger Name', exportValue: (row) => row.ledger_name || '' },
     { id: 'expense_category', label: 'Expense Category', exportValue: (row) => row.expense_category || '' },
     { id: 'reverse_charge', label: 'Reverse Charge', exportValue: (row) => row.reverse_charge || '' },
@@ -887,8 +887,8 @@ const BooksPurchases = () => {
                     <TableCell>Supplier GSTIN</TableCell>
                     <TableCell>Supplier Name</TableCell>
                     <TableCell>Book Voucher No</TableCell>
-                    <TableCell>Book Voucher Date</TableCell>
                     <TableCell>Voucher Type</TableCell>
+                    <TableCell>Book Voucher Date</TableCell>
                     <TableCell>Ledger Name</TableCell>
                     <TableCell>Expense Category</TableCell>
                     <TableCell>Reverse Charge</TableCell>
@@ -916,8 +916,8 @@ const BooksPurchases = () => {
                       <TableCell>{row.supplier_gstin || '-'}</TableCell>
                       <TableCell>{row.supplier_name || '-'}</TableCell>
                       <TableCell>{row.book_voucher_number || '-'}</TableCell>
-                      <TableCell>{row.book_voucher_date ? formatDate(row.book_voucher_date) : '-'}</TableCell>
                       <TableCell>{row.voucher_type || '-'}</TableCell>
+                      <TableCell>{row.book_voucher_date ? formatDate(row.book_voucher_date) : '-'}</TableCell>
                       <TableCell>{row.ledger_name || '-'}</TableCell>
                       <TableCell>{row.expense_category || '-'}</TableCell>
                       <TableCell>{row.reverse_charge || '-'}</TableCell>

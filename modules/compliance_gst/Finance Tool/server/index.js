@@ -188,6 +188,7 @@ const booksImportRoutes = require('./routes/booksImport');
 const reconciliationOptimizedRoutes = require('./routes/reconciliationOptimized');
 const ledgersRoutes = require('./routes/ledgers');
 const imsRoutes = require('./routes/ims');
+const monthCloseRoutes = require('./routes/monthClose');
 const platformRoutes = require('./routes/platform');
 
 app.use('/api/auth', authRoutes);
@@ -211,6 +212,7 @@ app.use('/api/books-import', booksImportRoutes);
 app.use('/api/reconciliation-v2', reconciliationOptimizedRoutes); // Optimized pagination routes
 app.use('/api/ledgers', ledgersRoutes);
 app.use('/api/ims', imsRoutes);
+app.use('/api/month-close', monthCloseRoutes);
 app.use('/api/platform', platformRoutes);
 
 // Health check

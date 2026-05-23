@@ -7,7 +7,7 @@ import zipfile
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import func as sqlfunc
+from sqlalchemy import func as sqlfunc, or_
 from sqlalchemy.exc import OperationalError, TimeoutError as SATimeoutError
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,8 @@ from app.models.voucher import VoucherHeader
 from app.schemas.sync import (
     AgentBatchIn,
     AgentJobOut,
+    AgentMastersBatchIn,
+    AgentPollStatusOut,
     AgentXmlBatchIn,
     CollectorBootstrapOut,
     CollectorPairCompleteIn,
@@ -40,7 +42,7 @@ from app.schemas.sync import (
     SyncTrigger,
 )
 from app.modules.connectors.services import xml_parser
-from app.modules.connectors.services.sync_engine import _upsert_vouchers_from_parsed
+from app.modules.connectors.services.sync_engine import _upsert_vouchers_from_parsed, import_master_xml_payload
 
 router = APIRouter(prefix="/api/sync", tags=["Sync"])
 settings = get_settings()
@@ -86,7 +88,7 @@ def _stale_timeout_seconds_for_run(run: SyncRun, default_minutes: int) -> int:
     module = (run.module or "").strip().lower()
     strategy = (run.strategy or "").strip().lower()
     stage = (run.stage or "").strip().lower()
-    if module == "vouchers" and strategy in {"live_only", "hybrid", "offline_only"}:
+    if module == "vouchers" and strategy == "offline_only":
         # Voucher sync can spend long uninterrupted time in fetch/parse/upsert stages
         # for high-volume books; avoid false "worker inactive" failures.
         if stage in {"init", "live_primary", "live_retry", "offline_import", "enrich", "queued"}:
@@ -131,6 +133,137 @@ def _verify_agent_token(db: Session, x_agent_token: str | None, *, agent_id: str
     if not registration.last_seen_at or (now_utc - registration.last_seen_at).total_seconds() > 60:
         registration.last_seen_at = now_utc
     return registration
+
+
+def _agent_registration_workspace_id(db: Session, registration: SyncAgentRegistration | None) -> int | None:
+    if not registration:
+        return None
+    workspace_id = getattr(registration, "workspace_id", None)
+    if workspace_id:
+        return int(workspace_id)
+    if registration.company_id:
+        workspace_id = (
+            db.query(Company.workspace_id)
+            .filter(Company.id == registration.company_id)
+            .scalar()
+        )
+        if workspace_id:
+            registration.workspace_id = int(workspace_id)
+            return int(workspace_id)
+    return None
+
+
+def _company_workspace_id(db: Session, company_id: int | None) -> int | None:
+    if not company_id:
+        return None
+    workspace_id = db.query(Company.workspace_id).filter(Company.id == company_id).scalar()
+    return int(workspace_id) if workspace_id else None
+
+
+def _requested_agent_capabilities(capabilities: str | None) -> set[str]:
+    requested_caps = {
+        item.strip().lower()
+        for item in (capabilities or "vouchers").split(",")
+        if item.strip()
+    }
+    return requested_caps or {"vouchers"}
+
+
+def _required_agent_capabilities(module_name: str | None) -> set[str]:
+    module_norm = (module_name or "all").strip().lower()
+    if module_norm == "vouchers":
+        return {"vouchers"}
+    if module_norm == "masters":
+        return {"masters"}
+    return {"masters", "vouchers"}
+
+
+def _select_queued_agent_job(
+    db: Session,
+    registration: SyncAgentRegistration | None,
+    requested_caps: set[str],
+) -> tuple[SyncAgentJob | None, SyncRun | None, AgentPollStatusOut]:
+    paired_workspace_id = _agent_registration_workspace_id(db, registration)
+    queued_rows = (
+        db.query(SyncAgentJob)
+        .filter(SyncAgentJob.status == "queued")
+        .order_by(SyncAgentJob.id.asc())
+        .all()
+    )
+    queued_count = len(queued_rows)
+    skipped_workspace = 0
+    skipped_capability = 0
+    skipped_cancelled = 0
+    compatible_count = 0
+    selected_job: SyncAgentJob | None = None
+    selected_run: SyncRun | None = None
+
+    for candidate in queued_rows:
+        candidate_run = db.query(SyncRun).filter(SyncRun.id == candidate.sync_run_id).first()
+        if not candidate_run or candidate_run.status == "cancelled":
+            candidate.status = "cancelled"
+            skipped_cancelled += 1
+            continue
+
+        if paired_workspace_id:
+            candidate_workspace_id = _company_workspace_id(db, candidate.company_id)
+            if candidate_workspace_id != paired_workspace_id:
+                skipped_workspace += 1
+                continue
+
+        required_caps = _required_agent_capabilities(candidate_run.module)
+        if not required_caps.issubset(requested_caps):
+            skipped_capability += 1
+            continue
+
+        compatible_count += 1
+        if selected_job is None:
+            selected_job = candidate
+            selected_run = candidate_run
+
+    if compatible_count > 0:
+        detail = "Queued compatible job is available."
+    elif queued_count == 0:
+        detail = "No queued sync jobs."
+    elif skipped_workspace > 0:
+        detail = "Queued jobs exist, but none are in this collector's paired license."
+    elif skipped_capability > 0:
+        detail = "Queued jobs exist, but this collector does not support the required job type."
+    elif skipped_cancelled > 0:
+        detail = "Queued jobs were cancelled before the collector could pick them."
+    else:
+        detail = "No compatible queued job for this collector."
+
+    return selected_job, selected_run, AgentPollStatusOut(
+        paired_workspace_id=paired_workspace_id,
+        queued_job_count=queued_count,
+        compatible_job_count=compatible_count,
+        skipped_workspace_count=skipped_workspace,
+        skipped_capability_count=skipped_capability,
+        skipped_cancelled_count=skipped_cancelled,
+        detail=detail,
+    )
+
+
+def _assert_agent_can_access_company(
+    db: Session,
+    registration: SyncAgentRegistration | None,
+    company_id: int | None,
+) -> None:
+    paired_workspace_id = _agent_registration_workspace_id(db, registration)
+    if not paired_workspace_id:
+        return
+    company_workspace_id = _company_workspace_id(db, company_id)
+    if company_workspace_id != paired_workspace_id:
+        raise HTTPException(status_code=403, detail="Agent is not paired for this license")
+
+
+def _assert_agent_can_access_job(
+    db: Session,
+    registration: SyncAgentRegistration | None,
+    job: SyncAgentJob,
+) -> None:
+    _assert_agent_can_access_company(db, registration, job.company_id)
 
 
 def _expire_stale_jobs(db: Session) -> None:
@@ -253,6 +386,45 @@ def _collector_download_artifact() -> tuple[Path, str]:
     return zip_path, "application/zip"
 
 
+def _collector_v2_download_artifact() -> tuple[Path, str]:
+    current = Path(__file__).resolve()
+    connectors_root: Path | None = None
+    for parent in current.parents:
+        candidate = parent / "modules" / "connectors"
+        if (candidate / "collector_agent_v2").exists():
+            connectors_root = candidate
+            break
+    if connectors_root is None:
+        connectors_root = current.parents[4]
+
+    agent_dir = connectors_root / "collector_agent_v2"
+    exe_path = agent_dir / "dist" / "TallyCollectorV2.exe"
+    if exe_path.exists():
+        return exe_path, "application/octet-stream"
+
+    dist_dir = connectors_root / "collector_dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = dist_dir / "tally_collector_agent_v2.zip"
+    files = [
+        agent_dir / "README.md",
+        agent_dir / "run_collector.bat",
+        agent_dir / "build_installer.ps1",
+        agent_dir / "build_installer.bat",
+        agent_dir / "dotnet" / "CollectorService.cs",
+        agent_dir / "dotnet" / "CollectorState.cs",
+        agent_dir / "dotnet" / "MainForm.cs",
+        agent_dir / "dotnet" / "Program.cs",
+        agent_dir / "dotnet" / "TallyCollector.csproj",
+    ]
+    if not all(p.exists() for p in files):
+        raise HTTPException(status_code=500, detail="Collector V2 package files missing on server")
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in files:
+            zf.write(f, arcname=str(f.relative_to(agent_dir)))
+    return zip_path, "application/zip"
+
+
 def _iso_to_compact(iso_date: str | None) -> str | None:
     if not iso_date:
         return None
@@ -317,6 +489,7 @@ def _company_extraction_flags(company: Company) -> tuple[bool, bool]:
 def _build_agent_job_payload(run: SyncRun, company: Company) -> str:
     include_stock, include_cost_centres = _company_extraction_flags(company)
     payload = {
+        "module": run.module,
         "load_mode": run.load_mode,
         "strategy": run.strategy,
         "include_stock": include_stock,
@@ -361,7 +534,8 @@ def _enqueue_offline_agent_job(db: Session, run: SyncRun, company: Company) -> N
     run.status = "running"
     run.stage = "offline_import"
     run.stage_status = "queued"
-    run.progress_note = "Waiting for local collector agent to pick this job"
+    module_label = (run.module or "all").replace("_", " ")
+    run.progress_note = f"Waiting for local collector agent to pick {module_label} job"
     run.last_activity_at = datetime.now(timezone.utc)
     db.add(job)
 
@@ -485,6 +659,21 @@ def sync_run_detail(run_id: int, db: Session = Depends(get_db)):
 @router.get("/collector/download")
 def download_collector():
     artifact, media_type = _collector_download_artifact()
+    download_name = artifact.name
+    if artifact.suffix.lower() == ".exe":
+        mtime = datetime.fromtimestamp(artifact.stat().st_mtime, tz=timezone.utc)
+        download_name = f"{artifact.stem}_{mtime:%Y%m%d_%H%M%S}{artifact.suffix}"
+
+    response = FileResponse(path=str(artifact), filename=download_name, media_type=media_type)
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    return response
+
+
+@router.get("/collector/v2/download")
+def download_collector_v2():
+    artifact, media_type = _collector_v2_download_artifact()
     download_name = artifact.name
     if artifact.suffix.lower() == ".exe":
         mtime = datetime.fromtimestamp(artifact.stat().st_mtime, tz=timezone.utc)
@@ -631,6 +820,7 @@ def collector_pair_poll(
 @router.post("/collector/pair/complete", response_model=CollectorPairCompleteOut)
 def collector_pair_complete(
     payload: CollectorPairCompleteIn,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(get_current_user),
 ):
@@ -646,11 +836,17 @@ def collector_pair_complete(
         db.commit()
         raise HTTPException(status_code=400, detail="Pairing code expired")
 
+    workspace = resolve_user_workspace(db=db, user_id=current_user.id, request=request)
     company_id = payload.company_id
     if company_id:
-        company = db.query(Company).filter(Company.id == company_id).first()
+        company = (
+            db.query(Company)
+            .filter(Company.id == company_id)
+            .filter(Company.workspace_id == workspace.id)
+            .first()
+        )
         if not company:
-            raise HTTPException(status_code=404, detail="Company not found")
+            raise HTTPException(status_code=404, detail="Company not found in selected license")
 
     plain_token = generate_session_token()
     token_hash = hash_session_token(plain_token)
@@ -662,6 +858,7 @@ def collector_pair_complete(
         existing.status = "active"
         existing.collector_version = pairing.collector_version
         existing.machine_name = pairing.machine_name
+        existing.workspace_id = workspace.id
         existing.company_id = company_id
         existing.paired_by_user_id = current_user.id
         existing.paired_at = now_utc
@@ -674,6 +871,7 @@ def collector_pair_complete(
                 status="active",
                 collector_version=pairing.collector_version,
                 machine_name=pairing.machine_name,
+                workspace_id=workspace.id,
                 company_id=company_id,
                 paired_by_user_id=current_user.id,
                 paired_at=now_utc,
@@ -683,6 +881,7 @@ def collector_pair_complete(
 
     pairing.status = "completed"
     pairing.completed_by_user_id = current_user.id
+    pairing.workspace_id = workspace.id
     pairing.company_id = company_id
     pairing.completed_at = now_utc
     pairing.issued_agent_token = plain_token
@@ -693,6 +892,7 @@ def collector_pair_complete(
         pair_code=pairing.pair_code,
         status=pairing.status,
         agent_id=pairing.agent_id,
+        workspace_id=pairing.workspace_id,
         company_id=pairing.company_id,
         completed_at=pairing.completed_at or now_utc,
     )
@@ -717,21 +917,18 @@ def collector_pair_reset(
         )
         if not company:
             raise HTTPException(status_code=404, detail="Company not found in selected license")
-        company_ids = [company.id]
-    else:
-        company_ids = [row[0] for row in company_ids_query.all()]
-
-    if not company_ids:
-        return CollectorPairResetOut(
-            revoked_registration_count=0,
-            expired_pairing_count=0,
-            company_scope_count=0,
-        )
+    company_ids = [row[0] for row in company_ids_query.all()]
 
     now_utc = datetime.now(timezone.utc)
+    registration_scope = SyncAgentRegistration.workspace_id == workspace.id
+    if company_ids:
+        registration_scope = or_(
+            registration_scope,
+            SyncAgentRegistration.company_id.in_(company_ids),
+        )
     registrations = (
         db.query(SyncAgentRegistration)
-        .filter(SyncAgentRegistration.company_id.in_(company_ids))
+        .filter(registration_scope)
         .filter(SyncAgentRegistration.status == "active")
         .all()
     )
@@ -747,13 +944,15 @@ def collector_pair_reset(
     pairings_query = db.query(SyncCollectorPairing).filter(
         SyncCollectorPairing.status.in_(["pending", "completed", "claimed"]),
     )
-    if revoked_agent_ids:
-        pairings_query = pairings_query.filter(
-            (SyncCollectorPairing.company_id.in_(company_ids))
-            | (SyncCollectorPairing.agent_id.in_(revoked_agent_ids))
+    pairing_scope = SyncCollectorPairing.workspace_id == workspace.id
+    if company_ids:
+        pairing_scope = or_(
+            pairing_scope,
+            SyncCollectorPairing.company_id.in_(company_ids),
         )
-    else:
-        pairings_query = pairings_query.filter(SyncCollectorPairing.company_id.in_(company_ids))
+    if revoked_agent_ids:
+        pairing_scope = or_(pairing_scope, SyncCollectorPairing.agent_id.in_(revoked_agent_ids))
+    pairings_query = pairings_query.filter(pairing_scope)
     pairings = pairings_query.all()
     expired_pairing_count = 0
     for pairing in pairings:
@@ -793,101 +992,19 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     if module not in ("all", "masters", "vouchers"):
         module = "all"
 
-    strategy = (req.strategy or "hybrid").strip().lower()
-    if strategy == "online_only":
-        strategy = "live_only"
-    if strategy not in ("hybrid", "live_only", "offline_only"):
-        strategy = "hybrid"
+    # Deployed connector sync must run through Collector/offline paths. The
+    # backend cannot read another user's local Tally listener.
+    strategy = "offline_only"
 
-    stock_enabled = bool(getattr(company, "enable_stock", True))
-    if stock_enabled and strategy == "live_only":
-        raise HTTPException(
-            status_code=400,
-            detail="live_only strategy is available only when stock extraction is disabled for this entity.",
-        )
-    if (not stock_enabled) and strategy == "offline_only":
-        raise HTTPException(
-            status_code=400,
-            detail="offline_only strategy is available only when stock extraction is enabled for this entity.",
-        )
-
-    # Masters sync never needs voucher/offline strategy routing.
-    if module == "masters":
-        strategy = "hybrid"
-
-    # Offline-only mode is currently voucher-only. Full sync contains masters,
-    # so it must not be routed as offline-only.
-    if module == "all" and strategy == "offline_only":
-        raise HTTPException(
-            status_code=400,
-            detail="offline_only strategy is supported only for Vouchers sync. Use Sync Vouchers or switch strategy to hybrid/live_only for Full Sync.",
-        )
-
-    if strategy == "offline_only" and (not req.date_from or not req.date_to):
+    if strategy == "offline_only" and module in ("vouchers", "all") and (not req.date_from or not req.date_to):
         raise HTTPException(
             status_code=400,
             detail="For offline_only strategy, date_from and date_to are required.",
         )
 
-    # Guardrail for collector path: avoid queueing offline voucher jobs when the
-    # selected company/book is not actually loaded in the active Tally listener.
-    if module == "vouchers" and strategy == "offline_only" and not req.offline_source_id:
-        tally_company_name = (
-            (selected_book.tally_company_name if selected_book and selected_book.tally_company_name else None)
-            or company.tally_company_name
-        )
-        tally_host = (
-            (selected_book.tally_host if selected_book and selected_book.tally_host else None)
-            or company.tally_host
-        )
-        tally_port = (
-            (selected_book.tally_port if selected_book and selected_book.tally_port else None)
-            or company.tally_port
-        )
-        from app.modules.connectors.services.tally_connector import TallyConnector
-
-        precheck = TallyConnector(tally_host, tally_port).test_connection(tally_company_name)
-        if not precheck.get("connected"):
-            err = precheck.get("error") or "Unable to connect to Tally XML listener"
-            raise HTTPException(
-                status_code=400,
-                detail=f"Tally connection failed for selected company/book ({tally_company_name} @ {tally_host}:{tally_port}): {err}",
-            )
-        if precheck.get("company_loaded") is False or int(precheck.get("ledgers_found") or 0) <= 0:
-            loaded_candidates: list[str] = []
-            try:
-                candidate_books = (
-                    db.query(EntityBook)
-                    .filter(EntityBook.entity_id == req.company_id, EntityBook.is_active == True)  # noqa: E712
-                    .order_by(EntityBook.is_primary.desc(), EntityBook.id.asc())
-                    .limit(20)
-                    .all()
-                )
-                for b in candidate_books:
-                    b_name = (b.tally_company_name or company.tally_company_name or "").strip()
-                    b_host = (b.tally_host or company.tally_host or "").strip() or "localhost"
-                    b_port = int(b.tally_port or company.tally_port or 9000)
-                    probe = TallyConnector(b_host, b_port).test_connection(b_name)
-                    if probe.get("connected") and probe.get("company_loaded") and int(probe.get("ledgers_found") or 0) > 0:
-                        loaded_candidates.append(f"#{b.id}: {b_name} ({b_host}:{b_port})")
-            except Exception:
-                loaded_candidates = []
-
-            hint = (
-                f" Loaded mapped books on listener: {', '.join(loaded_candidates)}."
-                if loaded_candidates
-                else " No mapped books appear loaded on the configured Tally listener."
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Selected company/book is not loaded in Tally XML listener: {tally_company_name} "
-                    f"(@ {tally_host}:{tally_port}). Open this exact company in Tally and retry.{hint}"
-                ),
-            )
-
     # Backend-enforced mode: always run in full extraction mode.
     load_mode = "full"
+    offline_source_id = req.offline_source_id if module == "vouchers" else None
 
     # Idempotency guard for rapid re-clicks: if an equivalent queued/running run
     # already exists, reuse it instead of creating a duplicate run id.
@@ -910,8 +1027,8 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
         duplicate_q = duplicate_q.filter(SyncRun.date_to == req.date_to)
     else:
         duplicate_q = duplicate_q.filter(SyncRun.date_to.is_(None))
-    if req.offline_source_id is not None:
-        duplicate_q = duplicate_q.filter(SyncRun.offline_source_id == req.offline_source_id)
+    if offline_source_id is not None:
+        duplicate_q = duplicate_q.filter(SyncRun.offline_source_id == offline_source_id)
     else:
         duplicate_q = duplicate_q.filter(SyncRun.offline_source_id.is_(None))
 
@@ -930,7 +1047,7 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
         date_to=req.date_to,
         strategy=strategy,
         load_mode=load_mode,
-        offline_source_id=req.offline_source_id,
+        offline_source_id=offline_source_id,
         stage="queued",
         stage_status="queued",
     )
@@ -938,7 +1055,7 @@ def trigger_sync(req: SyncTrigger, background_tasks: BackgroundTasks, db: Sessio
     db.commit()
     db.refresh(run)
 
-    if module == "vouchers" and strategy == "offline_only" and not req.offline_source_id:
+    if module in ("vouchers", "masters", "all") and strategy == "offline_only" and not offline_source_id:
         _enqueue_offline_agent_job(db, run, company)
         db.commit()
         db.refresh(run)
@@ -1016,15 +1133,18 @@ def register_agent(
 @router.get("/agent/job", response_model=AgentJobOut | None)
 def pull_agent_job(
     agent_id: str,
+    capabilities: str | None = None,
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token, agent_id=agent_id)
+    registration = _verify_agent_token(db, x_agent_token, agent_id=agent_id)
     _expire_stale_jobs(db)
-    job = db.query(SyncAgentJob).filter(SyncAgentJob.status == "queued").order_by(SyncAgentJob.id.asc()).first()
+    requested_caps = _requested_agent_capabilities(capabilities)
+    job, run, _poll_status = _select_queued_agent_job(db, registration, requested_caps)
+
     if not job:
+        db.commit()
         return None
-    run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
     if not run or run.status == "cancelled":
         job.status = "cancelled"
         db.commit()
@@ -1062,6 +1182,8 @@ def pull_agent_job(
         id=job.id,
         sync_run_id=job.sync_run_id,
         company_id=job.company_id,
+        workspace_id=company.workspace_id,
+        module=run.module or "all",
         status=job.status,
         date_from=job.date_from,
         date_to=job.date_to,
@@ -1070,6 +1192,21 @@ def pull_agent_job(
         include_stock=include_stock,
         include_cost_centres=include_cost_centres,
     )
+
+
+@router.get("/agent/job/status", response_model=AgentPollStatusOut)
+def agent_job_poll_status(
+    agent_id: str,
+    capabilities: str | None = None,
+    db: Session = Depends(get_db),
+    x_agent_token: str | None = Header(default=None),
+):
+    registration = _verify_agent_token(db, x_agent_token, agent_id=agent_id)
+    _expire_stale_jobs(db)
+    requested_caps = _requested_agent_capabilities(capabilities)
+    _job, _run, poll_status = _select_queued_agent_job(db, registration, requested_caps)
+    db.commit()
+    return poll_status
 
 
 @router.get("/agent/company/{company_id}/name")
@@ -1082,10 +1219,10 @@ def agent_company_name(
     company = db.query(Company).filter(Company.id == company_id).first()
     if not company:
         raise HTTPException(status_code=404, detail="Company not found")
-    if registration and registration.company_id and registration.company_id != company_id:
-        raise HTTPException(status_code=403, detail="Agent is not paired for this company")
+    _assert_agent_can_access_company(db, registration, company_id)
     return {
         "company_id": company.id,
+        "workspace_id": company.workspace_id,
         "tally_company_name": company.tally_company_name,
         "display_name": company.display_name,
     }
@@ -1097,10 +1234,11 @@ def agent_heartbeat(
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token)
+    registration = _verify_agent_token(db, x_agent_token)
     job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
     job.heartbeat_at = datetime.now(timezone.utc)
     run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
     if run:
@@ -1122,10 +1260,11 @@ def agent_push_batch(
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token)
+    registration = _verify_agent_token(db, x_agent_token)
     job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
     if job.status != "running":
         raise HTTPException(status_code=400, detail=f"Job is not running ({job.status})")
 
@@ -1196,10 +1335,11 @@ def agent_push_xml_batch(
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token)
+    registration = _verify_agent_token(db, x_agent_token)
     job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
     if job.status != "running":
         raise HTTPException(status_code=400, detail=f"Job is not running ({job.status})")
 
@@ -1286,24 +1426,108 @@ def agent_push_xml_batch(
     return {"processed": p, "failed": f, "total_processed": run.records_processed, "total_failed": run.records_failed}
 
 
+@router.post("/agent/job/{job_id}/masters-batch")
+def agent_push_masters_batch(
+    job_id: int,
+    body: AgentMastersBatchIn,
+    db: Session = Depends(get_db),
+    x_agent_token: str | None = Header(default=None),
+):
+    registration = _verify_agent_token(db, x_agent_token)
+    job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
+    if job.status != "running":
+        raise HTTPException(status_code=400, detail=f"Job is not running ({job.status})")
+
+    run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Sync run not found")
+    if (run.module or "all").strip().lower() not in {"masters", "all"}:
+        raise HTTPException(status_code=400, detail="This job is not a masters sync job")
+    company = db.query(Company).filter(Company.id == run.company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+
+    include_stock, include_cost_centres = _resolve_job_extraction_flags(job, company)
+    master_type = (body.master_type or "").strip().lower().replace("-", "_")
+    xml_text = body.xml_text or ""
+    if not xml_text:
+        return {"processed": 0, "failed": 0, "total_processed": run.records_processed or 0, "total_failed": run.records_failed or 0}
+
+    run.status = "running"
+    run.finished_at = None
+    run.stage = "masters"
+    run.stage_status = "running"
+    run.progress_note = f"Agent masters import running ({master_type})"
+    run.last_activity_at = datetime.now(timezone.utc)
+    if _is_startup_interrupted_error(run.error_summary):
+        run.error_summary = None
+    db.commit()
+
+    p, f, errs = import_master_xml_payload(
+        db,
+        company,
+        run,
+        master_type,
+        xml_text,
+        include_stock=include_stock,
+        include_cost_centres=include_cost_centres,
+        lookup_xml=body.lookup_xml,
+    )
+
+    run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Sync run not found")
+    run.records_processed = (run.records_processed or 0) + p
+    run.records_failed = (run.records_failed or 0) + f
+    run.status = "running"
+    run.finished_at = None
+    run.stage = "masters"
+    run.stage_status = "running" if f == 0 else "partial"
+    run.progress_note = f"Agent masters imported {master_type} ({run.records_processed:,} total)"
+    run.last_activity_at = datetime.now(timezone.utc)
+    run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
+    run.checkpoint_token = json.dumps(
+        {
+            "job_id": job.id,
+            "module": run.module,
+            "master_type": master_type,
+            "processed": run.records_processed,
+            "include_stock": include_stock,
+            "include_cost_centres": include_cost_centres,
+        },
+        ensure_ascii=True,
+    )
+    job.heartbeat_at = datetime.now(timezone.utc)
+    db.commit()
+
+    return {"processed": p, "failed": f, "total_processed": run.records_processed, "total_failed": run.records_failed}
+
+
 @router.post("/agent/job/{job_id}/complete")
 def agent_complete(
     job_id: int,
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token)
+    registration = _verify_agent_token(db, x_agent_token)
     job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
     run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Sync run not found")
 
+    module_name = (run.module or "all").strip().lower()
+    final_stage = "masters" if module_name == "masters" else "offline_import" if module_name == "vouchers" else "all"
+
     job.status = "success"
     job.completed_at = datetime.now(timezone.utc)
     run.status = "success" if (run.records_failed or 0) == 0 else "partial"
-    run.stage = "offline_import"
+    run.stage = final_stage
     run.stage_status = "success"
     run.finished_at = datetime.now(timezone.utc)
     run.last_activity_at = datetime.now(timezone.utc)
@@ -1319,19 +1543,23 @@ def agent_fail(
     db: Session = Depends(get_db),
     x_agent_token: str | None = Header(default=None),
 ):
-    _verify_agent_token(db, x_agent_token)
+    registration = _verify_agent_token(db, x_agent_token)
     job = db.query(SyncAgentJob).filter(SyncAgentJob.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Agent job not found")
+    _assert_agent_can_access_job(db, registration, job)
     run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Sync run not found")
+
+    module_name = (run.module or "all").strip().lower()
+    final_stage = "masters" if module_name == "masters" else "offline_import" if module_name == "vouchers" else "all"
 
     job.status = "failed"
     job.error_summary = error_summary[:1000]
     job.completed_at = datetime.now(timezone.utc)
     run.status = "failed"
-    run.stage = "offline_import"
+    run.stage = final_stage
     run.stage_status = "failed"
     run.error_summary = error_summary[:1000]
     run.finished_at = datetime.now(timezone.utc)
@@ -1434,16 +1662,7 @@ def resume_sync_run(run_id: int, req: SyncResumeIn, background_tasks: Background
     if original_to and to_dt > original_to:
         raise HTTPException(status_code=400, detail=f"Resume end must be on/before {original_to.isoformat()}")
 
-    strategy = (source_run.strategy or "hybrid").strip().lower()
-    if strategy == "online_only":
-        strategy = "live_only"
-    if strategy not in ("hybrid", "live_only", "offline_only"):
-        strategy = "hybrid"
-    stock_enabled = bool(getattr(company, "enable_stock", True))
-    if stock_enabled and strategy == "live_only":
-        strategy = "hybrid"
-    if (not stock_enabled) and strategy == "offline_only":
-        strategy = "live_only"
+    strategy = "offline_only"
 
     if reuse_current_run:
         now_utc = datetime.now(timezone.utc)

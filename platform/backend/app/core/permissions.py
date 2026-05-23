@@ -44,6 +44,13 @@ ACTION_KEYS = [
     "close_period",
 ]
 
+PUBLIC_SYNC_PATHS = {
+    "/api/sync/collector/download",
+    "/api/sync/collector/bootstrap",
+    "/api/sync/collector/pair/start",
+    "/api/sync/collector/pair/poll",
+}
+
 
 def build_default_permissions() -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
@@ -241,13 +248,23 @@ def _required_permission_for_request(path: str, method: str) -> str | None:
     return None
 
 
+def _is_route_permission_exempt(path: str) -> bool:
+    if path in PUBLIC_SYNC_PATHS:
+        return True
+    return path.startswith("/api/sync/agent/")
+
+
 def require_route_permission(
     request: Request,
-    user=Depends(_get_current_user_dependency),
-    _: Session = Depends(get_db),
+    db: Session = Depends(get_db),
 ):
     path = request.url.path
     method = (request.method or "GET").upper()
+
+    if _is_route_permission_exempt(path):
+        return None
+
+    user = _get_current_user_dependency(request=request, db=db)
 
     if path.startswith("/api/companies") and method in {"GET", "HEAD", "OPTIONS"}:
         shared_company_read_modules = [

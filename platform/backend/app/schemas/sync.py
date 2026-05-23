@@ -21,7 +21,7 @@ class SyncRunOut(BaseModel):
     date_to: Optional[str] = None
     progress_note: Optional[str] = None
     windows_done: int = 0
-    strategy: str = "hybrid"
+    strategy: str = "offline_only"
     load_mode: str = "full"
     offline_source_id: Optional[int] = None
     stage: Optional[str] = None
@@ -41,7 +41,7 @@ class SyncTrigger(BaseModel):
     module: Optional[str] = None
     date_from: Optional[str] = None
     date_to: Optional[str] = None
-    strategy: str = "hybrid"
+    strategy: str = "offline_only"
     load_mode: str = "full"
     offline_source_id: Optional[int] = None
 
@@ -62,6 +62,8 @@ class AgentJobOut(BaseModel):
     id: int
     sync_run_id: int
     company_id: int
+    workspace_id: Optional[int] = None
+    module: Optional[str] = None
     status: str
     date_from: Optional[str] = None
     date_to: Optional[str] = None
@@ -79,6 +81,12 @@ class AgentXmlBatchIn(BaseModel):
     xml_text: str
     chunk_from: Optional[str] = None
     chunk_to: Optional[str] = None
+
+
+class AgentMastersBatchIn(BaseModel):
+    master_type: str
+    xml_text: str
+    lookup_xml: Optional[str] = None
 
 
 class CollectorBootstrapOut(BaseModel):
@@ -129,6 +137,7 @@ class CollectorPairCompleteOut(BaseModel):
     pair_code: str
     status: str
     agent_id: str
+    workspace_id: Optional[int] = None
     company_id: Optional[int] = None
     completed_at: datetime
 
@@ -141,6 +150,16 @@ class CollectorPairResetOut(BaseModel):
     revoked_registration_count: int = 0
     expired_pairing_count: int = 0
     company_scope_count: int = 0
+
+
+class AgentPollStatusOut(BaseModel):
+    paired_workspace_id: Optional[int] = None
+    queued_job_count: int = 0
+    compatible_job_count: int = 0
+    skipped_workspace_count: int = 0
+    skipped_capability_count: int = 0
+    skipped_cancelled_count: int = 0
+    detail: str
 
 
 class SyncResumeIn(BaseModel):

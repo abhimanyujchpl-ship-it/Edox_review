@@ -17,12 +17,32 @@ router.use(enforceClientAccess());
 // Column guarantees are now handled by centralized schema migrations during server startup.
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i;
+const GSTR1_JSON_VERSION = 'GST3.2.2';
+const B2CL_INVOICE_THRESHOLD = 250000;
+const STATE_CODE_TO_NAME = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
+  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
+  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh',
+  '24': 'Gujarat', '26': 'Dadra and Nagar Haveli and Daman and Diu', '27': 'Maharashtra',
+  '28': 'Andhra Pradesh (Old)', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep',
+  '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman and Nicobar Islands',
+  '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory',
+};
+const STATE_NAME_TO_CODE = Object.fromEntries(
+  Object.entries(STATE_CODE_TO_NAME).map(([code, name]) => [name.toLowerCase().replace(/[^a-z0-9]/g, ''), code])
+);
+const UPLOADS_ROOT = path.resolve(path.join(__dirname, '../uploads'));
+const GENERATED_GSTR1_DOWNLOAD_ROOT = path.resolve(path.join(UPLOADS_ROOT, 'generated/gstr1'));
 const SALES_SORT_COLUMNS = new Map([
   ['invoice_number', 'invoice_number'],
   ['invoice_date', 'invoice_date'],
   ['book_date', 'book_date'],
   ['customer_name', 'customer_name'],
   ['customer_gstin', 'customer_gstin'],
+  ['voucher_reference', 'voucher_reference'],
+  ['vch_type', 'vch_type'],
   ['taxable_value', 'taxable_value'],
   ['igst', 'igst'],
   ['cgst', 'cgst'],
@@ -38,6 +58,7 @@ const PURCHASE_SORT_COLUMNS = new Map([
   ['book_voucher_date', 'book_voucher_date'],
   ['supplier_name', 'supplier_name'],
   ['supplier_gstin', 'supplier_gstin'],
+  ['book_voucher_number', 'book_voucher_number'],
   ['voucher_type', 'voucher_type'],
   ['taxable_value', 'taxable_value'],
   ['igst', 'igst'],
@@ -48,6 +69,86 @@ const PURCHASE_SORT_COLUMNS = new Map([
   ['return_period', 'return_period'],
   ['created_at', 'created_at'],
 ]);
+
+const SALES_EXPORT_COLUMN_ORDER = [
+  'id',
+  'client_id',
+  'financial_year_id',
+  'return_period',
+  'gstin_id',
+  'invoice_number',
+  'invoice_date',
+  'book_date',
+  'customer_name',
+  'customer_gstin',
+  'place_of_supply',
+  'reverse_charge',
+  'applicable_tax_rate_pct',
+  'invoice_type',
+  'note_type',
+  'ecommerce_gstin',
+  'other_amount',
+  'sales_ledger_name',
+  'voucher_reference',
+  'vch_type',
+  'invoice_value',
+  'taxable_value',
+  'igst',
+  'cgst',
+  'sgst',
+  'cess',
+  'rate',
+  'hsn_code',
+  'description',
+  'fingerprint',
+  'created_at',
+  'updated_at',
+  'invalid_gstin',
+  'out_of_period',
+  'amount_mismatch',
+  'duplicate_count',
+];
+const PURCHASE_EXPORT_COLUMN_ORDER = [
+  'id',
+  'client_id',
+  'financial_year_id',
+  'return_period',
+  'gstin_id',
+  'invoice_number',
+  'invoice_date',
+  'supplier_name',
+  'supplier_gstin',
+  'book_voucher_number',
+  'voucher_type',
+  'book_voucher_date',
+  'ledger_name',
+  'expense_category',
+  'place_of_supply',
+  'reverse_charge',
+  'applicable_tax_rate_pct',
+  'note_type',
+  'other_amount',
+  'boe_date',
+  'boe_number',
+  'invoice_value',
+  'taxable_value',
+  'igst',
+  'cgst',
+  'sgst',
+  'cess',
+  'rate',
+  'hsn_code',
+  'description',
+  'itc_eligible',
+  'itc_eligible_normalized',
+  'fingerprint',
+  'created_at',
+  'updated_at',
+  'invalid_gstin',
+  'out_of_period',
+  'amount_mismatch',
+  'duplicate_count',
+];
 
 function toPositiveInt(value) {
   const parsed = Number(value);
@@ -116,6 +217,549 @@ function rowsToXlsxBuffer(rows, sheetName = 'books') {
   const sheet = xlsx.utils.json_to_sheet(Array.isArray(rows) ? rows : []);
   xlsx.utils.book_append_sheet(workbook, sheet, sheetName);
   return xlsx.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+function orderRowsForExport(rows, preferredColumns) {
+  if (!Array.isArray(rows)) return [];
+  const preferred = new Set(preferredColumns);
+  return rows.map((row) => {
+    const ordered = {};
+    preferredColumns.forEach((column) => {
+      if (Object.prototype.hasOwnProperty.call(row || {}, column)) {
+        ordered[column] = row[column];
+      }
+    });
+    Object.keys(row || {}).forEach((column) => {
+      if (!preferred.has(column)) {
+        ordered[column] = row[column];
+      }
+    });
+    return ordered;
+  });
+}
+
+function roundMoney(value) {
+  const parsed = Number(String(value ?? 0).replace(/,/g, '').trim());
+  const numeric = Number.isFinite(parsed) ? parsed : 0;
+  return Math.round((numeric + Number.EPSILON) * 100) / 100;
+}
+
+function normalizeToken(value) {
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function normalizeGstin(value) {
+  const normalized = String(value || '').trim().toUpperCase();
+  return GSTIN_REGEX.test(normalized) ? normalized : '';
+}
+
+function formatGstrDate(value) {
+  if (!value) return '';
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${String(value.getDate()).padStart(2, '0')}-${String(value.getMonth() + 1).padStart(2, '0')}-${value.getFullYear()}`;
+  }
+  const text = String(value).trim();
+  const ymd = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ymd) return `${ymd[3]}-${ymd[2]}-${ymd[1]}`;
+  const dmy = text.match(/^(\d{2})-(\d{2})-(\d{4})/);
+  return dmy ? `${dmy[1]}-${dmy[2]}-${dmy[3]}` : text;
+}
+
+function resolveStateCode(value, fallbackCode = '') {
+  const raw = String(value || '').trim();
+  if (!raw) return fallbackCode;
+  const codeMatch = raw.match(/^([0-9]{2})/);
+  if (codeMatch && STATE_CODE_TO_NAME[codeMatch[1]]) return codeMatch[1];
+  const normalized = normalizeToken(raw);
+  return STATE_NAME_TO_CODE[normalized] || fallbackCode;
+}
+
+function resolveBooksSalePosCode(row, supplierStateCode) {
+  const customerGstin = normalizeGstin(row.customer_gstin);
+  return resolveStateCode(row.place_of_supply, customerGstin ? customerGstin.slice(0, 2) : supplierStateCode);
+}
+
+function invoiceValueForGstr1(row, absolute = false) {
+  const calculated =
+    roundMoney(row.taxable_value) +
+    roundMoney(row.igst) +
+    roundMoney(row.cgst) +
+    roundMoney(row.sgst) +
+    roundMoney(row.cess) +
+    roundMoney(row.other_amount);
+  const value = roundMoney(row.invoice_value) || calculated;
+  return absolute ? Math.abs(value) : value;
+}
+
+function inferGstr1NoteKind(row) {
+  const raw = [
+    row.note_type,
+    row.invoice_type,
+    row.vch_type,
+    row.voucher_reference,
+    row.invoice_number,
+  ].map((value) => String(value || '').toLowerCase()).join(' ');
+  if (/\b(credit|cr[ ._-]?note|cn)\b/.test(raw)) return 'C';
+  if (/\b(debit|dr[ ._-]?note|dn)\b/.test(raw)) return 'D';
+  if (roundMoney(row.taxable_value) < 0 || roundMoney(row.invoice_value) < 0) return 'C';
+  return null;
+}
+
+function signedB2csAmount(row, field, noteKind) {
+  const value = roundMoney(row[field]);
+  if (noteKind === 'C' && value > 0) return -value;
+  if (noteKind === 'D' && value < 0) return Math.abs(value);
+  return value;
+}
+
+function buildGstr1Item(row, index, options = {}) {
+  const multiplier = options.absolute ? 1 : (options.signMultiplier || 1);
+  const amountValue = (field) => {
+    const value = roundMoney(row[field]);
+    return options.absolute ? Math.abs(value) : roundMoney(value * multiplier);
+  };
+  const detail = {
+    txval: amountValue('taxable_value'),
+    rt: roundMoney(row.rate || row.tax_rate || row.applicable_tax_rate_pct),
+  };
+  const igst = amountValue('igst');
+  const cgst = amountValue('cgst');
+  const sgst = amountValue('sgst');
+  const cess = amountValue('cess');
+  if (igst !== 0) detail.iamt = igst;
+  if (cgst !== 0) detail.camt = cgst;
+  if (sgst !== 0) detail.samt = sgst;
+  if (cess !== 0) detail.csamt = cess;
+  return { num: index, itm_det: detail };
+}
+
+function appendGstr1HsnRow(map, row, supplyGroup, noteKind) {
+  const hsn = String(row.hsn_code || '').trim();
+  if (!hsn) return;
+  const rate = roundMoney(row.rate || row.tax_rate || row.applicable_tax_rate_pct);
+  const key = `${supplyGroup}|${hsn}|${rate}`;
+  const current = map.get(key) || {
+    hsn_sc: hsn,
+    uqc: 'NA',
+    qty: 0,
+    txval: 0,
+    rt: rate,
+    iamt: 0,
+    samt: 0,
+    camt: 0,
+    csamt: 0,
+  };
+  const sign = noteKind === 'C' ? -1 : 1;
+  current.txval = roundMoney(current.txval + (Math.abs(roundMoney(row.taxable_value)) * sign));
+  current.iamt = roundMoney(current.iamt + (Math.abs(roundMoney(row.igst)) * sign));
+  current.camt = roundMoney(current.camt + (Math.abs(roundMoney(row.cgst)) * sign));
+  current.samt = roundMoney(current.samt + (Math.abs(roundMoney(row.sgst)) * sign));
+  current.csamt = roundMoney(current.csamt + (Math.abs(roundMoney(row.cess)) * sign));
+  map.set(key, current);
+}
+
+function appendGstr1DocIssue(map, row, noteKind) {
+  const invoiceNumber = String(row.invoice_number || '').trim();
+  if (!invoiceNumber) return;
+  const docNum = noteKind === 'D' ? 4 : (noteKind === 'C' ? 5 : 1);
+  const docs = map.get(docNum) || [];
+  if (docs.some((doc) => doc.from === invoiceNumber && doc.to === invoiceNumber)) {
+    map.set(docNum, docs);
+    return;
+  }
+  docs.push({
+    num: docs.length + 1,
+    from: invoiceNumber,
+    to: invoiceNumber,
+    totnum: 1,
+    cancel: 0,
+    net_issue: 1,
+  });
+  map.set(docNum, docs);
+}
+
+function getOrCreate(map, key, factory) {
+  if (!map.has(key)) map.set(key, factory());
+  return map.get(key);
+}
+
+function finalizeObjectArray(map, sortFn) {
+  return Array.from(map.values()).sort(sortFn);
+}
+
+function createHttpError(message, status = 400) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function sanitizeDownloadFilename(value, fallback = 'gstr1_books_selected.json') {
+  const raw = String(value || fallback).replace(/\\/g, '/').split(/[?#]/)[0];
+  const base = path.basename(raw) || fallback;
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 180);
+  return cleaned || fallback;
+}
+
+function timestampForFilename() {
+  return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function generatedGstr1SectionSummary(payload) {
+  const countInvoices = (parties) =>
+    Array.isArray(parties) ? parties.reduce((sum, party) => sum + (Array.isArray(party?.inv) ? party.inv.length : 0), 0) : 0;
+  const countNotes = (parties) =>
+    Array.isArray(parties) ? parties.reduce((sum, party) => sum + (Array.isArray(party?.nt) ? party.nt.length : 0), 0) : 0;
+  return {
+    b2b_parties: Array.isArray(payload?.b2b) ? payload.b2b.length : 0,
+    b2b_invoices: countInvoices(payload?.b2b),
+    b2cl_states: Array.isArray(payload?.b2cl) ? payload.b2cl.length : 0,
+    b2cl_invoices: countInvoices(payload?.b2cl),
+    b2cs_rows: Array.isArray(payload?.b2cs) ? payload.b2cs.length : 0,
+    cdnr_parties: Array.isArray(payload?.cdnr) ? payload.cdnr.length : 0,
+    cdnr_notes: countNotes(payload?.cdnr),
+    cdnur_notes: Array.isArray(payload?.cdnur) ? payload.cdnur.length : 0,
+    hsn_b2b_rows: Array.isArray(payload?.hsn?.hsn_b2b) ? payload.hsn.hsn_b2b.length : 0,
+    hsn_b2c_rows: Array.isArray(payload?.hsn?.hsn_b2c) ? payload.hsn.hsn_b2c.length : 0,
+    doc_issue_types: Array.isArray(payload?.doc_issue?.doc_det) ? payload.doc_issue.doc_det.length : 0,
+    doc_issue_rows: Array.isArray(payload?.doc_issue?.doc_det)
+      ? payload.doc_issue.doc_det.reduce((sum, doc) => sum + (Array.isArray(doc?.docs) ? doc.docs.length : 0), 0)
+      : 0,
+  };
+}
+
+function booksSalesTotalsForDownload(rows) {
+  return (rows || []).reduce(
+    (totals, row) => {
+      totals.taxable = roundMoney(totals.taxable + roundMoney(row.taxable_value));
+      totals.igst = roundMoney(totals.igst + roundMoney(row.igst));
+      totals.cgst = roundMoney(totals.cgst + roundMoney(row.cgst));
+      totals.sgst = roundMoney(totals.sgst + roundMoney(row.sgst));
+      totals.cess = roundMoney(totals.cess + roundMoney(row.cess));
+      totals.invoice_value = roundMoney(totals.invoice_value + invoiceValueForGstr1(row, false));
+      return totals;
+    },
+    { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, invoice_value: 0 }
+  );
+}
+
+async function logGstActivity({
+  clientId,
+  financialYearId = null,
+  moduleKey,
+  actionType,
+  severity = 'info',
+  entityType = null,
+  entityIds = null,
+  details = null,
+  createdBy = null,
+}) {
+  try {
+    const result = await pool.query(
+      `INSERT INTO gst_activity_log (
+         client_id,
+         financial_year_id,
+         module_key,
+         action_type,
+         severity,
+         entity_type,
+         entity_ids,
+         details,
+         created_by
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9)
+       RETURNING id`,
+      [
+        clientId,
+        financialYearId,
+        moduleKey,
+        actionType,
+        severity,
+        entityType,
+        entityIds ? JSON.stringify(entityIds) : null,
+        details ? JSON.stringify(details) : null,
+        createdBy,
+      ]
+    );
+    return result.rows[0]?.id || null;
+  } catch (error) {
+    console.error('GST activity log error:', error);
+    return null;
+  }
+}
+
+async function saveGeneratedGstr1DownloadFile({ clientId, financialYearId, filename, payload }) {
+  const safeFilename = sanitizeDownloadFilename(filename);
+  const buffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+  const clientDir = `client-${toPositiveInt(clientId) || 'unknown'}`;
+  const fyDir = financialYearId ? `fy-${toPositiveInt(financialYearId) || financialYearId}` : 'fy-unknown';
+  const targetDir = path.resolve(path.join(GENERATED_GSTR1_DOWNLOAD_ROOT, clientDir, fyDir));
+  if (!targetDir.startsWith(GENERATED_GSTR1_DOWNLOAD_ROOT + path.sep) && targetDir !== GENERATED_GSTR1_DOWNLOAD_ROOT) {
+    throw new Error('Invalid generated GSTR-1 download directory.');
+  }
+
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  const storedFilename = `${timestampForFilename()}_${safeFilename}`;
+  const targetPath = path.resolve(path.join(targetDir, storedFilename));
+  if (!targetPath.startsWith(GENERATED_GSTR1_DOWNLOAD_ROOT + path.sep)) {
+    throw new Error('Invalid generated GSTR-1 download path.');
+  }
+  await fs.promises.writeFile(targetPath, buffer);
+  return {
+    path: path.relative(UPLOADS_ROOT, targetPath).replace(/\\/g, '/'),
+    filename: safeFilename,
+    contentType: 'application/json; charset=utf-8',
+    bytes: buffer.length,
+  };
+}
+
+function resolveGeneratedGstr1DownloadFilePath(storedPath) {
+  const normalized = String(storedPath || '').replace(/\\/g, '/').trim();
+  if (!normalized || normalized.includes('\0') || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    return null;
+  }
+  if (!normalized.startsWith('generated/gstr1/')) return null;
+  const targetPath = path.resolve(path.join(UPLOADS_ROOT, normalized));
+  if (!targetPath.startsWith(GENERATED_GSTR1_DOWNLOAD_ROOT + path.sep)) return null;
+  return targetPath;
+}
+
+async function resolveGstr1ExportGstin(clientId, requestedGstinId, rows) {
+  const rowGstinIds = Array.from(
+    new Set((rows || []).map((row) => toPositiveInt(row.gstin_id)).filter(Boolean))
+  );
+  let targetGstinId = requestedGstinId || null;
+  if (!targetGstinId && rowGstinIds.length === 1) {
+    targetGstinId = rowGstinIds[0];
+  }
+  if (!targetGstinId && rowGstinIds.length > 1) {
+    throw createHttpError('Selected rows contain multiple supplier GSTINs. Select one GSTIN scope before generating GSTR-1 JSON.');
+  }
+  if (targetGstinId && rowGstinIds.some((id) => id !== targetGstinId)) {
+    throw createHttpError('Selected rows do not match the selected supplier GSTIN scope.');
+  }
+
+  let profileResult;
+  if (targetGstinId) {
+    profileResult = await pool.query(
+      `SELECT id, gstin, state_code, trade_name, legal_name
+       FROM client_gstins
+       WHERE client_id = $1 AND id = $2
+       LIMIT 1`,
+      [clientId, targetGstinId]
+    );
+  } else {
+    profileResult = await pool.query(
+      `SELECT id, gstin, state_code, trade_name, legal_name
+       FROM client_gstins
+       WHERE client_id = $1
+       ORDER BY is_primary DESC, created_at
+       LIMIT 1`,
+      [clientId]
+    );
+  }
+
+  let profile = profileResult.rows[0] || null;
+  if (!profile) {
+    const fallback = await pool.query(
+      `SELECT NULL::int AS id, gstin, state_code, trade_name, legal_name
+       FROM clients
+       WHERE id = $1
+       LIMIT 1`,
+      [clientId]
+    );
+    profile = fallback.rows[0] || null;
+  }
+
+  const gstin = normalizeGstin(profile?.gstin);
+  if (!gstin) {
+    throw createHttpError('A valid supplier GSTIN is required before generating GSTR-1 JSON.');
+  }
+  return {
+    ...profile,
+    gstin,
+    state_code: resolveStateCode(profile?.state_code, gstin.slice(0, 2)),
+  };
+}
+
+function buildGstr1JsonFromBooksSales(rows, supplierProfile) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw createHttpError('Select at least one Books Sales transaction.');
+  }
+
+  const returnPeriods = Array.from(
+    new Set(rows.map((row) => String(row.return_period || '').trim()).filter(Boolean))
+  );
+  if (returnPeriods.length !== 1) {
+    throw createHttpError('Selected rows must belong to one return period before generating GSTR-1 JSON.');
+  }
+
+  const unsupportedExports = rows.filter((row) => /export|exp/i.test(String(row.invoice_type || '')));
+  if (unsupportedExports.length > 0) {
+    throw createHttpError('Export invoice JSON is not enabled yet. Remove export rows from the selection for this first GSTR-1 JSON flow.');
+  }
+  const invalidCustomerGstinRows = rows.filter((row) => {
+    const raw = String(row.customer_gstin || '').trim();
+    return raw && !normalizeGstin(raw);
+  });
+  if (invalidCustomerGstinRows.length > 0) {
+    throw createHttpError(`Selected rows include ${invalidCustomerGstinRows.length} invalid customer GSTIN value(s). Fix or exclude them before generating GSTR-1 JSON.`);
+  }
+  const missingInvoiceFields = rows.filter((row) => {
+    const invoiceNumber = String(row.invoice_number || '').trim();
+    const invoiceDate = formatGstrDate(row.invoice_date || row.book_date);
+    return !invoiceNumber || !invoiceDate;
+  });
+  if (missingInvoiceFields.length > 0) {
+    throw createHttpError(`Selected rows include ${missingInvoiceFields.length} row(s) without invoice number or invoice/book date.`);
+  }
+
+  const supplierStateCode = resolveStateCode(supplierProfile.state_code, supplierProfile.gstin.slice(0, 2));
+  const b2bByGstin = new Map();
+  const b2clByPos = new Map();
+  const cdnrByGstin = new Map();
+  const cdnur = [];
+  const b2csByKey = new Map();
+  const hsnB2b = new Map();
+  const hsnB2c = new Map();
+  const docIssueByType = new Map();
+
+  rows.forEach((row, rowIndex) => {
+    const invoiceNumber = String(row.invoice_number || '').trim();
+    const invoiceDate = formatGstrDate(row.invoice_date || row.book_date);
+    const pos = resolveBooksSalePosCode(row, supplierStateCode);
+    const supplyType = pos === supplierStateCode ? 'INTRA' : 'INTER';
+    const customerGstin = normalizeGstin(row.customer_gstin);
+    const noteKind = inferGstr1NoteKind(row);
+    const itemNumber = rowIndex + 1;
+    const invoiceValue = invoiceValueForGstr1(row, noteKind ? true : false);
+    const isB2cLarge = !customerGstin && supplyType === 'INTER' && Math.abs(invoiceValueForGstr1(row, true)) > B2CL_INVOICE_THRESHOLD;
+
+    appendGstr1HsnRow(customerGstin ? hsnB2b : hsnB2c, row, customerGstin ? 'b2b' : 'b2c', noteKind);
+    appendGstr1DocIssue(docIssueByType, row, noteKind);
+
+    if (customerGstin) {
+      if (noteKind) {
+        const party = getOrCreate(cdnrByGstin, customerGstin, () => ({ ctin: customerGstin, nt: [] }));
+        party.nt.push({
+          ntty: noteKind,
+          nt_num: invoiceNumber,
+          nt_dt: invoiceDate,
+          p_gst: 'N',
+          val: invoiceValue,
+          pos,
+          rchrg: normalizeYesNo(row.reverse_charge) === 'Yes' ? 'Y' : 'N',
+          itms: [buildGstr1Item(row, 1, { absolute: true })],
+        });
+      } else {
+        const party = getOrCreate(b2bByGstin, customerGstin, () => ({ ctin: customerGstin, inv: [] }));
+        party.inv.push({
+          inum: invoiceNumber,
+          idt: invoiceDate,
+          val: invoiceValue,
+          pos,
+          rchrg: normalizeYesNo(row.reverse_charge) === 'Yes' ? 'Y' : 'N',
+          inv_typ: 'R',
+          itms: [buildGstr1Item(row, 1)],
+        });
+      }
+      return;
+    }
+
+    if (noteKind && isB2cLarge) {
+      cdnur.push({
+        typ: 'B2CL',
+        ntty: noteKind,
+        nt_num: invoiceNumber,
+        nt_dt: invoiceDate,
+        p_gst: 'N',
+        val: invoiceValue,
+        pos,
+        itms: [buildGstr1Item(row, 1, { absolute: true })],
+      });
+      return;
+    }
+
+    if (!noteKind && isB2cLarge) {
+      const state = getOrCreate(b2clByPos, pos, () => ({ pos, inv: [] }));
+      state.inv.push({
+        inum: invoiceNumber,
+        idt: invoiceDate,
+        val: invoiceValue,
+        itms: [buildGstr1Item(row, 1)],
+      });
+      return;
+    }
+
+    const rate = roundMoney(row.rate || row.tax_rate || row.applicable_tax_rate_pct);
+    const b2csKey = `${supplyType}|${pos}|${rate}|OE`;
+    const summary = getOrCreate(b2csByKey, b2csKey, () => ({
+      sply_ty: supplyType,
+      rt: rate,
+      typ: 'OE',
+      pos,
+      txval: 0,
+      iamt: 0,
+      camt: 0,
+      samt: 0,
+      csamt: 0,
+    }));
+    summary.txval = roundMoney(summary.txval + signedB2csAmount(row, 'taxable_value', noteKind));
+    summary.iamt = roundMoney(summary.iamt + signedB2csAmount(row, 'igst', noteKind));
+    summary.camt = roundMoney(summary.camt + signedB2csAmount(row, 'cgst', noteKind));
+    summary.samt = roundMoney(summary.samt + signedB2csAmount(row, 'sgst', noteKind));
+    summary.csamt = roundMoney(summary.csamt + signedB2csAmount(row, 'cess', noteKind));
+  });
+
+  const payload = {
+    gstin: supplierProfile.gstin,
+    fp: returnPeriods[0],
+    version: GSTR1_JSON_VERSION,
+    hash: 'hash',
+  };
+
+  const b2b = finalizeObjectArray(b2bByGstin, (a, b) => a.ctin.localeCompare(b.ctin));
+  const b2cl = finalizeObjectArray(b2clByPos, (a, b) => a.pos.localeCompare(b.pos));
+  const cdnr = finalizeObjectArray(cdnrByGstin, (a, b) => a.ctin.localeCompare(b.ctin));
+  const b2cs = finalizeObjectArray(b2csByKey, (a, b) => `${a.pos}-${a.rt}`.localeCompare(`${b.pos}-${b.rt}`))
+    .map((row) => {
+      const next = { ...row };
+      if (next.iamt === 0) delete next.iamt;
+      if (next.camt === 0) delete next.camt;
+      if (next.samt === 0) delete next.samt;
+      if (next.csamt === 0) delete next.csamt;
+      return next;
+    })
+    .filter((row) => row.txval !== 0 || row.iamt || row.camt || row.samt || row.csamt);
+
+  if (b2b.length) payload.b2b = b2b;
+  if (b2cl.length) payload.b2cl = b2cl;
+  if (b2cs.length) payload.b2cs = b2cs;
+  if (cdnr.length) payload.cdnr = cdnr;
+  if (cdnur.length) payload.cdnur = cdnur;
+
+  const hsn = {
+    hsn_b2b: finalizeObjectArray(hsnB2b, (a, b) => `${a.hsn_sc}-${a.rt}`.localeCompare(`${b.hsn_sc}-${b.rt}`))
+      .map((row, index) => ({ num: index + 1, ...row })),
+    hsn_b2c: finalizeObjectArray(hsnB2c, (a, b) => `${a.hsn_sc}-${a.rt}`.localeCompare(`${b.hsn_sc}-${b.rt}`))
+      .map((row, index) => ({ num: index + 1, ...row })),
+  };
+  if (hsn.hsn_b2b.length || hsn.hsn_b2c.length) {
+    payload.hsn = hsn;
+  }
+
+  const docDet = Array.from(docIssueByType.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([docNum, docs]) => ({ doc_num: docNum, docs: docs.map((doc, index) => ({ ...doc, num: index + 1 })) }));
+  if (docDet.length) {
+    payload.doc_issue = { doc_det: docDet };
+  }
+
+  return payload;
 }
 
 function validateRangeFilters({ startDate, endDate }) {
@@ -336,8 +980,8 @@ const normalizeSalesData = (data) => {
     ecommerce_gstin: row['E-Commerce GSTIN'] || row['E Commerce GSTIN'] || row['Ecom GSTIN'] || '',
     other_amount: parseNumber(row['Other Amount'] || row['Other Amounts'] || 0, 0),
     sales_ledger_name: row['Sales Ledger Name'] || row['Sales Ledger'] || row['Ledger Name'] || '',
-    vch_type: row['Vch Type'] || row['Voucher Type'] || '',
-    voucher_reference: row['Voucher Reference'] || row['Voucher Ref'] || '',
+    vch_type: row['Vch Type'] || row['Voucher Type'] || row['voucher_type'] || '',
+    voucher_reference: row['Voucher Reference'] || row['Voucher Ref'] || row['voucher_reference'] || '',
     invoice_value: parseNumber(row['Invoice Value'] || row['Total'] || row['Amount'] || row['Bill Amount'] || 0, 0),
     taxable_value: parseNumber(row['Taxable Value'] || row['Taxable Amount'] || row['Base Amount'] || 0, 0),
     igst: parseNumber(row['IGST'] || row['Integrated Tax'] || 0, 0),
@@ -357,7 +1001,7 @@ const normalizePurchaseData = (data) => {
     invoice_date: parseDateValue(row['Invoice Date'] || row['Date'] || row['Bill Date'] || ''),
     supplier_name: row['Supplier Name'] || row['Party Name'] || row['Vendor Name'] || row['Name'] || '',
     supplier_gstin: row['Supplier GSTIN'] || row['GSTIN'] || row['Vendor GSTIN'] || '',
-    book_voucher_number: row['Book Voucher Number'] || row['Book Voucher No'] || row['Voucher Number'] || row['Voucher No'] || '',
+    book_voucher_number: row['Book Voucher Number'] || row['Book Voucher No'] || row['Voucher Number'] || row['Voucher No'] || row['Voucher Reference'] || row['Voucher Ref'] || row['voucher_reference'] || '',
     book_voucher_date: parseDateValue(
       row['Book Voucher Date'] ||
       row['Voucher Date'] ||
@@ -365,7 +1009,7 @@ const normalizePurchaseData = (data) => {
       row['Posting Date'] ||
       ''
     ),
-    voucher_type: row['Voucher Type'] || row['Vch Type'] || row['Vch'] || '',
+    voucher_type: row['Voucher Type'] || row['Vch Type'] || row['Vch'] || row['voucher_type'] || '',
     ledger_name: row['Ledger Name'] || row['Ledger'] || row['Account Name'] || '',
     expense_category: row['Expense Category'] || row['Expense'] || row['Category'] || '',
     place_of_supply: row['Place of Supply'] || row['POS'] || row['State'] || '',
@@ -455,8 +1099,10 @@ function appendBooksWhereClauses({ whereClauses, params, filters, moduleKey, dat
   }
   if (filters.search) {
     const like = `%${filters.search}%`;
+    const voucherReferenceField = moduleKey === 'sales' ? 'voucher_reference' : 'book_voucher_number';
+    const voucherTypeField = moduleKey === 'sales' ? 'vch_type' : 'voucher_type';
     whereClauses.push(
-      `(invoice_number ILIKE $${params.push(like)} OR ${partyField} ILIKE $${params.length} OR ${gstinField} ILIKE $${params.length})`
+      `(invoice_number ILIKE $${params.push(like)} OR ${partyField} ILIKE $${params.length} OR ${gstinField} ILIKE $${params.length} OR ${voucherReferenceField} ILIKE $${params.length} OR ${voucherTypeField} ILIKE $${params.length})`
     );
   }
   if (filters.invoiceNumber) {
@@ -684,21 +1330,229 @@ router.get('/sales/client/:clientId/export', async (req, res) => {
     const safePeriod = filters.returnPeriod || 'all';
     const safeScope = ids.length > 0 ? 'selected' : 'filtered';
     const filename = `books_sales_${filters.financialYearId}_${safePeriod}_${safeScope}.${format}`;
+    const exportRows = orderRowsForExport(dataset.records || [], SALES_EXPORT_COLUMN_ORDER);
 
     if (format === 'xlsx') {
-      const buffer = rowsToXlsxBuffer(dataset.records || [], 'books_sales');
+      const buffer = rowsToXlsxBuffer(exportRows, 'books_sales');
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       return res.send(buffer);
     }
 
-    const csv = rowsToCsv(dataset.records || []);
+    const csv = rowsToCsv(exportRows);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.send(csv);
   } catch (error) {
     console.error('Export sales error:', error);
     return res.status(500).json({ success: false, message: 'Server error during export.' });
+  }
+});
+
+router.get('/sales/client/:clientId/gstr1-json', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const parsedClientId = toPositiveInt(clientId);
+    const filters = parseBooksFilters(req, 'sales');
+
+    if (!parsedClientId) {
+      return res.status(400).json({ success: false, message: 'Valid clientId is required.' });
+    }
+    if (!filters.financialYearId) {
+      return res.status(400).json({ success: false, message: 'Financial year is required.' });
+    }
+    const dateError = validateRangeFilters(filters);
+    if (dateError) {
+      return res.status(400).json({ success: false, message: dateError });
+    }
+
+    const idsRaw = String(req.query.ids || '').trim();
+    const ids = idsRaw
+      ? Array.from(new Set(idsRaw.split(',').map((id) => toPositiveInt(id)).filter(Boolean)))
+      : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, message: 'Select Books Sales transactions before generating GSTR-1 JSON.' });
+    }
+
+    const dataset = await loadBooksDataset({
+      moduleKey: 'sales',
+      clientId: parsedClientId,
+      filters,
+      page: 1,
+      limit: 0,
+      ids,
+    });
+
+    if (!dataset.records.length) {
+      return res.status(404).json({ success: false, message: 'No selected Books Sales rows were found for the current scope.' });
+    }
+    if (dataset.records.length !== ids.length) {
+      return res.status(400).json({ success: false, message: 'Some selected rows are outside the current client, financial year, period, or GSTIN scope.' });
+    }
+
+    const supplierProfile = await resolveGstr1ExportGstin(parsedClientId, filters.gstinId, dataset.records);
+    const payload = buildGstr1JsonFromBooksSales(dataset.records, supplierProfile);
+    const safePeriod = payload.fp || filters.returnPeriod || 'period';
+    const safeGstin = payload.gstin || 'gstin';
+    const filename = `gstr1_books_${safeGstin}_${safePeriod}_selected.json`;
+    const generatedFile = await saveGeneratedGstr1DownloadFile({
+      clientId: parsedClientId,
+      financialYearId: filters.financialYearId,
+      filename,
+      payload,
+    });
+    await logGstActivity({
+      clientId: parsedClientId,
+      financialYearId: filters.financialYearId,
+      moduleKey: 'gstr1',
+      actionType: 'gstr1_json_generated',
+      severity: 'info',
+      entityType: 'books_sales',
+      entityIds: { booksSalesIds: ids },
+      details: {
+        source: 'books_sales_selected',
+        format: 'json',
+        version: payload.version,
+        gstin: payload.gstin,
+        returnPeriod: payload.fp,
+        selectedCount: dataset.records.length,
+        filename,
+        generatedFile,
+        sections: generatedGstr1SectionSummary(payload),
+        totals: booksSalesTotalsForDownload(dataset.records),
+      },
+      createdBy: req.user?.id || null,
+    });
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(JSON.stringify(payload, null, 2));
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
+    console.error('Generate GSTR-1 JSON from books sales error:', error);
+    return res.status(500).json({ success: false, message: 'Server error during GSTR-1 JSON generation.' });
+  }
+});
+
+router.get('/downloads/client/:clientId', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    if (!clientId) {
+      return res.status(400).json({ success: false, message: 'clientId is required.' });
+    }
+
+    const financialYearId = toPositiveInt(req.query.financialYearId);
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number.parseInt(String(req.query.pageSize || '50'), 10) || 50));
+    const offset = (page - 1) * pageSize;
+
+    const params = [clientId];
+    const filters = [
+      'a.client_id = $1',
+      "a.module_key = 'gstr1'",
+      "a.action_type = 'gstr1_json_generated'",
+    ];
+    if (financialYearId) {
+      params.push(financialYearId);
+      filters.push(`a.financial_year_id = $${params.length}`);
+    }
+    const whereSql = `WHERE ${filters.join(' AND ')}`;
+
+    const summaryResult = await pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COALESCE(SUM(CASE WHEN a.severity = 'info' THEN 1 ELSE 0 END), 0)::int AS completed,
+         COALESCE(SUM(CASE WHEN (a.details->>'source') = 'books_sales_selected' THEN 1 ELSE 0 END), 0)::int AS books_sales,
+         COALESCE(SUM(CASE WHEN (a.details->'generatedFile'->>'path') IS NOT NULL THEN 1 ELSE 0 END), 0)::int AS available_files
+       FROM gst_activity_log a
+       ${whereSql}`,
+      params
+    );
+
+    const dataParams = [...params, pageSize, offset];
+    const rowsResult = await pool.query(
+      `SELECT
+         a.id,
+         a.client_id,
+         a.financial_year_id,
+         fy.name AS financial_year_name,
+         a.action_type,
+         a.severity,
+         a.entity_type,
+         a.entity_ids,
+         a.details,
+         a.created_by,
+         COALESCE(u.name, u.email, CONCAT('User #', a.created_by::text)) AS actor_name,
+         a.created_at
+       FROM gst_activity_log a
+       LEFT JOIN users u ON u.id = a.created_by
+       LEFT JOIN financial_years fy ON fy.id = a.financial_year_id
+       ${whereSql}
+       ORDER BY a.created_at DESC, a.id DESC
+       LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+      dataParams
+    );
+
+    const summary = summaryResult.rows[0] || { total: 0, completed: 0, books_sales: 0, available_files: 0 };
+    return res.json({
+      success: true,
+      data: {
+        rows: rowsResult.rows || [],
+        summary,
+        pagination: {
+          page,
+          pageSize,
+          total: summary.total || 0,
+          totalPages: pageSize > 0 ? Math.max(1, Math.ceil((summary.total || 0) / pageSize)) : 1,
+        },
+      },
+    });
+  } catch (error) {
+    console.error('Generated GST download list error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load generated GST downloads.' });
+  }
+});
+
+router.get('/downloads/client/:clientId/:downloadId/download', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const downloadId = toPositiveInt(req.params.downloadId);
+    if (!clientId || !downloadId) {
+      return res.status(400).json({ success: false, message: 'clientId and downloadId are required.' });
+    }
+
+    const result = await pool.query(
+      `SELECT id, client_id, financial_year_id, action_type, details, created_at
+       FROM gst_activity_log
+       WHERE id = $1
+         AND client_id = $2
+         AND module_key = 'gstr1'
+         AND action_type = 'gstr1_json_generated'
+       LIMIT 1`,
+      [downloadId, clientId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'Generated GSTR-1 JSON download not found.' });
+    }
+
+    const details = result.rows[0]?.details || {};
+    const fileInfo = details?.generatedFile || null;
+    const filePath = resolveGeneratedGstr1DownloadFilePath(fileInfo?.path);
+    if (!fileInfo?.path || !filePath) {
+      return res.status(404).json({ success: false, message: 'Generated GSTR-1 JSON file is not available.' });
+    }
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ success: false, message: 'Generated GSTR-1 JSON file was not found on server.' });
+    }
+
+    const downloadName = sanitizeDownloadFilename(fileInfo?.filename || details?.filename || path.basename(filePath));
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.download(filePath, downloadName);
+  } catch (error) {
+    console.error('Generated GST download file error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to download generated GSTR-1 JSON file.' });
   }
 });
 
@@ -1251,15 +2105,16 @@ router.get('/purchases/client/:clientId/export', async (req, res) => {
     const safePeriod = filters.returnPeriod || 'all';
     const safeScope = ids.length > 0 ? 'selected' : 'filtered';
     const filename = `books_purchases_${filters.financialYearId}_${safePeriod}_${safeScope}.${format}`;
+    const exportRows = orderRowsForExport(dataset.records || [], PURCHASE_EXPORT_COLUMN_ORDER);
 
     if (format === 'xlsx') {
-      const buffer = rowsToXlsxBuffer(dataset.records || [], 'books_purchases');
+      const buffer = rowsToXlsxBuffer(exportRows, 'books_purchases');
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       return res.send(buffer);
     }
 
-    const csv = rowsToCsv(dataset.records || []);
+    const csv = rowsToCsv(exportRows);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     return res.send(csv);

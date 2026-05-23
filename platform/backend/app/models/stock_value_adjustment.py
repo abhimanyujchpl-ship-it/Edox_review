@@ -46,6 +46,13 @@ class StockValueAdjustmentAllocation(Base):
             "target_signature_hash",
             "is_active",
         ),
+        Index(
+            "ix_sva_company_mode_active_source",
+            "company_id",
+            "mode",
+            "is_active",
+            "source_signature_hash",
+        ),
     )
 
 
@@ -75,5 +82,12 @@ class StockValueAdjustmentTag(Base):
             "company_id",
             "source_signature_hash",
             "is_active",
+        ),
+        Index(
+            "ix_svat_company_mode_active_source",
+            "company_id",
+            "mode",
+            "is_active",
+            "source_signature_hash",
         ),
     )

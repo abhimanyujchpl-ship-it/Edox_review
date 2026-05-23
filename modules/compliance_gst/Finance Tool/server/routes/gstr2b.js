@@ -941,6 +941,35 @@ router.delete('/client/:clientId/period/:returnPeriod', async (req, res) => {
   }
 });
 
+// Delete GSTR-2B data for a date range.
+router.delete('/client/:clientId/range', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const { financialYearId, start_date, end_date } = req.query;
+
+    if (!financialYearId || !start_date || !end_date) {
+      return res.status(400).json({
+        success: false,
+        message: 'financialYearId, start_date and end_date are required.',
+      });
+    }
+
+    const result = await pool.query(
+      `DELETE FROM gstr2b_data
+       WHERE client_id = $1
+         AND financial_year_id = $2
+         AND COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) >= $3::date
+         AND COALESCE(invoice_date, to_date(return_period, 'MMYYYY')) <= $4::date`,
+      [clientId, financialYearId, start_date, end_date]
+    );
+
+    res.json({ success: true, message: `Deleted ${result.rowCount} GSTR-2B records.` });
+  } catch (error) {
+    console.error('Delete GSTR-2B range error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
 // Get document type summary
 router.get('/client/:clientId/document-summary', async (req, res) => {
   try {

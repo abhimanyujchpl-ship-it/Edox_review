@@ -61,7 +61,7 @@ type SyncRun = {
   checkpoint_token: string | null;
 };
 
-type SyncStrategy = "hybrid" | "offline_only" | "live_only";
+type SyncStrategy = "offline_only";
 
 type OfflineSource = {
   id: number;
@@ -93,6 +93,7 @@ type PairCompleteResult = {
   pair_code: string;
   status: string;
   agent_id: string;
+  workspace_id: number | null;
   company_id: number | null;
   completed_at: string;
 };
@@ -185,6 +186,45 @@ function suggestedResumeFrom(run: SyncRun): string {
   return isIsoDate(run.date_from) ? run.date_from : "";
 }
 
+function responseHeader(headers: unknown, name: string): string | null {
+  if (!headers || typeof headers !== "object") return null;
+  const headerBag = headers as Record<string, unknown> & { get?: (key: string) => unknown };
+  const rawValue = typeof headerBag.get === "function" ? headerBag.get(name) : headerBag[name.toLowerCase()] ?? headerBag[name];
+  if (Array.isArray(rawValue)) {
+    const first = rawValue.find((value): value is string => typeof value === "string");
+    return first || null;
+  }
+  return typeof rawValue === "string" ? rawValue : null;
+}
+
+function filenameFromContentDisposition(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.replace(/^"|"$/g, ""));
+    } catch {
+      return encoded.replace(/^"|"$/g, "");
+    }
+  }
+  return disposition.match(/filename="?([^";]+)"?/i)?.[1]?.trim() || null;
+}
+
+async function apiErrorDetail(err: unknown, fallback: string): Promise<string> {
+  const data = (err as { response?: { data?: unknown } })?.response?.data;
+  if (data instanceof Blob) {
+    const text = await data.text();
+    if (!text) return fallback;
+    try {
+      const parsed = JSON.parse(text) as { detail?: string };
+      return parsed.detail || fallback;
+    } catch {
+      return text;
+    }
+  }
+  return (data as { detail?: string } | undefined)?.detail || fallback;
+}
+
 export default function SyncPage() {
   const toast = useToast();
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -199,7 +239,7 @@ export default function SyncPage() {
   const [syncToDate, setSyncToDate] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
-  const [strategy, setStrategy] = useState<SyncStrategy>("hybrid");
+  const [strategy, setStrategy] = useState<SyncStrategy>("offline_only");
   const [offlineFile, setOfflineFile] = useState<File | null>(null);
   const [offlineSource, setOfflineSource] = useState<OfflineSource | null>(null);
   const [uploadingOffline, setUploadingOffline] = useState(false);
@@ -218,6 +258,7 @@ export default function SyncPage() {
   const [historyDateTo, setHistoryDateTo] = useState<string>("");
   const [historyPage, setHistoryPage] = useState(1);
   const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [downloadingCollector, setDownloadingCollector] = useState<"legacy" | "v2" | null>(null);
   const selectedCompany = useMemo(
     () => companies.find((company) => company.id === selectedCompanyId) || null,
     [companies, selectedCompanyId]
@@ -226,14 +267,10 @@ export default function SyncPage() {
     () => books.find((book) => book.id === selectedBookId) || null,
     [books, selectedBookId]
   );
-  const stockEnabled = selectedCompany?.enable_stock !== false;
   const historyPageSize = 25;
   const strategyOptions = useMemo(() => {
-    if (stockEnabled) {
-      return ["hybrid", "offline_only"] as const;
-    }
-    return ["hybrid", "live_only"] as const;
-  }, [stockEnabled]);
+    return ["offline_only"] as const;
+  }, []);
 
   async function loadCompanies() {
     try {
@@ -367,9 +404,9 @@ export default function SyncPage() {
 
   useEffect(() => {
     if (!strategyOptions.some((option) => option === strategy)) {
-      setStrategy(stockEnabled ? "offline_only" : "live_only");
+      setStrategy("offline_only");
     }
-  }, [strategy, strategyOptions, stockEnabled]);
+  }, [strategy, strategyOptions]);
 
   useEffect(() => {
     const hasRunning = history.some((run) => run.status === "running" || run.status === "queued");
@@ -383,49 +420,8 @@ export default function SyncPage() {
 
   async function triggerSync(module: string) {
     if (!selectedCompanyId) return;
-    if (module === "all" && strategy === "offline_only") {
-      toast.warning("offline_only strategy is voucher-only. Use Sync Vouchers or switch strategy.");
-      return;
-    }
-    if (stockEnabled && strategy === "live_only") {
-      toast.warning("live_only strategy is available only when stock extraction is disabled.");
-      return;
-    }
-    if (!stockEnabled && strategy === "offline_only") {
-      toast.warning("offline_only strategy is available only when stock extraction is enabled.");
-      return;
-    }
     setTriggering(true);
     try {
-      if (module === "vouchers" && strategy === "offline_only" && !offlineSource?.id) {
-        const probe = await api.post<TestConnectionResult>("/sync/test-connection", null, {
-          params: {
-            company_id: selectedCompanyId,
-            entity_book_id: selectedBookId || undefined,
-          },
-        });
-        const probeData = probe.data || ({} as TestConnectionResult);
-        setTestResult({
-          connected: !!probeData.connected,
-          companies_found: probeData.companies_found || [],
-          company_loaded: probeData.company_loaded,
-          ledgers_found: probeData.ledgers_found,
-          error: probeData.error,
-          raw_snippet: probeData.raw_snippet,
-          resolved_tally_company_name: probeData.resolved_tally_company_name,
-          resolved_tally_host: probeData.resolved_tally_host,
-          resolved_tally_port: probeData.resolved_tally_port,
-          resolved_entity_book_id: probeData.resolved_entity_book_id,
-        });
-        const noLedgers =
-          probeData.company_loaded === false || (typeof probeData.ledgers_found === "number" && probeData.ledgers_found <= 0);
-        if (!probeData.connected || noLedgers) {
-          toast.error(
-            `Selected company/book is not ready in Tally (${probeData.resolved_tally_company_name || "unknown company"}).`
-          );
-          return;
-        }
-      }
       await api.post("/sync/trigger", {
         company_id: selectedCompanyId,
         entity_book_id: selectedBookId || null,
@@ -435,7 +431,7 @@ export default function SyncPage() {
         date_to: syncToDate || null,
         strategy,
         load_mode: "full",
-        offline_source_id: offlineSource?.id || null
+        offline_source_id: module === "vouchers" ? offlineSource?.id || null : null
       });
       setTimeout(() => loadHistory(), 1200);
     } catch (err: unknown) {
@@ -482,7 +478,7 @@ export default function SyncPage() {
       const data = response.data;
       setPairingMessage({
         kind: "success",
-        text: `Collector ${data.agent_id} paired successfully.`
+        text: `Collector ${data.agent_id} paired to this license successfully.`
       });
       setPairCode("");
       await loadHistory(true);
@@ -524,12 +520,12 @@ export default function SyncPage() {
     setPairingMessage(null);
     try {
       const response = await api.post<PairResetResult>("/sync/collector/pair/reset", {
-        company_id: selectedCompanyId
+        company_id: null
       });
       const data = response.data;
       setPairingMessage({
         kind: "success",
-        text: `Pair reset complete. Revoked ${data.revoked_registration_count} registration(s), expired ${data.expired_pairing_count} pairing record(s).`
+        text: `License pairing reset complete. Revoked ${data.revoked_registration_count} registration(s), expired ${data.expired_pairing_count} pairing record(s).`
       });
       await loadHistory(true);
     } catch (err: unknown) {
@@ -539,6 +535,32 @@ export default function SyncPage() {
       setPairingMessage({ kind: "error", text: detail });
     } finally {
       setPairResetBusy(false);
+    }
+  }
+
+  async function downloadCollectorApp(version: "legacy" | "v2") {
+    const endpoint = version === "v2" ? "/sync/collector/v2/download" : "/sync/collector/download";
+    const fallbackFilename = version === "v2" ? "tally_collector_agent_v2.zip" : "tally_collector_agent.zip";
+    setDownloadingCollector(version);
+    try {
+      const response = await api.get<Blob>(endpoint, {
+        responseType: "blob"
+      });
+      const blob = response.data instanceof Blob ? response.data : new Blob([response.data]);
+      const disposition = responseHeader(response.headers, "content-disposition");
+      const filename = filenameFromContentDisposition(disposition) || fallbackFilename;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      toast.error(await apiErrorDetail(err, "Collector app download failed."));
+    } finally {
+      setDownloadingCollector(null);
     }
   }
 
@@ -737,7 +759,7 @@ export default function SyncPage() {
             >
               {strategyOptions.map((option) => (
                 <option key={option} value={option}>
-                  {option}
+                  {option === "offline_only" ? "Collector" : option}
                 </option>
               ))}
             </select>
@@ -769,15 +791,23 @@ export default function SyncPage() {
           {strategy === "offline_only" && (
             <div className="text-[10px] text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-2 space-y-2">
               <div className="flex items-center gap-2">
-                <span>Use collector app for offline_only strategy.</span>
-                <a
-                  href={`${(import.meta.env.VITE_API_BASE_URL || "/api")}/sync/collector/download`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline font-medium"
+                <span>Use Collector app for local Tally extraction. Pairing applies to this license.</span>
+                <button
+                  type="button"
+                  onClick={() => downloadCollectorApp("legacy")}
+                  disabled={downloadingCollector !== null}
+                  className="underline font-medium disabled:opacity-50"
                 >
-                  Download Collector App
-                </a>
+                  {downloadingCollector === "legacy" ? "Downloading..." : "Download Legacy Collector"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadCollectorApp("v2")}
+                  disabled={downloadingCollector !== null}
+                  className="underline font-medium disabled:opacity-50"
+                >
+                  {downloadingCollector === "v2" ? "Downloading..." : "Download Collector V2"}
+                </button>
               </div>
               <div className="flex flex-wrap items-end gap-2">
                 <div>
@@ -802,7 +832,7 @@ export default function SyncPage() {
                   disabled={pairResetBusy}
                   className="h-8 px-3 rounded border border-amber-300 text-xs font-medium bg-white hover:bg-amber-100 transition disabled:opacity-50"
                 >
-                  {pairResetBusy ? "Resetting..." : "Reset Pairing"}
+                  {pairResetBusy ? "Resetting..." : "Reset License Pairing"}
                 </button>
               </div>
               {pairingMessage && (
@@ -839,8 +869,7 @@ export default function SyncPage() {
 
           <button
             onClick={() => triggerSync("all")}
-            disabled={triggering || !selectedCompanyId || strategy === "offline_only"}
-            title={strategy === "offline_only" ? "Full Sync is not supported in offline_only mode." : undefined}
+            disabled={triggering || !selectedCompanyId}
             className="h-9 px-4 rounded-lg bg-violet-600 text-white text-xs font-medium hover:bg-violet-700 transition disabled:opacity-50 flex items-center gap-1.5"
           >
             <Play className="w-3 h-3" />

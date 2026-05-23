@@ -325,7 +325,7 @@ const SALES_COLUMN_ALIASES = {
     'sales ledger name', 'sales ledger', 'ledger name', 'ledger', 'account',
     'account name', 'income ledger', 'revenue ledger',
   ],
-  vch_type: ['vch type', 'voucher type', 'type of voucher', 'vch'],
+  vch_type: ['vch type', 'voucher type', 'voucher_type', 'type of voucher', 'vch'],
   voucher_reference: ['voucher reference', 'voucher ref', 'vch ref', 'ref'],
   invoice_value: [
     'invoice value', 'total invoice value', 'total', 'amount', 'bill amount',
@@ -390,7 +390,7 @@ const PURCHASE_COLUMN_ALIASES = {
     'book voucher date', 'book date', 'voucher date', 'posting date',
     'entry date', 'book entry date', 'accounting date', 'journal date',
   ],
-  voucher_type: ['voucher type', 'vch type', 'type of voucher', 'vch'],
+  voucher_type: ['voucher type', 'voucher_type', 'vch type', 'type of voucher', 'vch'],
   ledger_name: [
     'ledger name', 'purchase ledger name', 'purchase ledger', 'ledger',
     'account name', 'account', 'expense account',
@@ -2677,6 +2677,7 @@ router.get('/template/:module', async (req, res) => {
       { key: 'ecommerce_gstin',         width: 20 },
       { key: 'sales_ledger_name',       width: 22 },
       { key: 'voucher_reference',       width: 20 },
+      { key: 'voucher_type',            width: 18 },
       { key: 'remarks',                 width: 30 },
     ];
     const purchaseColumns = [
@@ -2701,6 +2702,7 @@ router.get('/template/:module', async (req, res) => {
       { key: 'itc_classification',      width: 22, dropdown: true, listCol: 'F', listLen: itcClassification.length },
       { key: 'purchase_ledger_name',    width: 22 },
       { key: 'voucher_reference',       width: 20 },
+      { key: 'voucher_type',            width: 18 },
       { key: 'remarks',                 width: 30 },
     ];
     const columns = module === 'sales' ? salesColumns : purchaseColumns;
@@ -2735,7 +2737,7 @@ router.get('/template/:module', async (req, res) => {
       reverse_charge: 'N', applicable_tax_rate_pct: '',
       taxable_value: 100000, igst: 0, cgst: 9000, sgst: 9000, cess: 0, invoice_value: 118000,
       note_type: 'Invoice', original_invoice_number: '', original_invoice_date: '',
-      ecommerce_gstin: '', sales_ledger_name: 'Sales', voucher_reference: '', remarks: '',
+      ecommerce_gstin: '', sales_ledger_name: 'Sales', voucher_reference: '', voucher_type: 'Sales', remarks: '',
     } : {
       invoice_number: 'BILL-001', invoice_date: '2025-04-01',
       supplier_gstin: '27AABCT1332L1ZV', supplier_name: 'Sample Supplier Pvt Ltd',
@@ -2744,7 +2746,7 @@ router.get('/template/:module', async (req, res) => {
       taxable_value: 100000, igst: 0, cgst: 9000, sgst: 9000, cess: 0, invoice_value: 118000,
       note_type: 'Invoice', original_invoice_number: '', original_invoice_date: '',
       itc_eligible: 'Yes', itc_classification: 'Inputs',
-      purchase_ledger_name: 'Purchases', voucher_reference: '', remarks: '',
+      purchase_ledger_name: 'Purchases', voucher_reference: '', voucher_type: 'Purchase', remarks: '',
     };
     const sampleRow = sheet.getRow(2);
     columns.forEach((col, i) => {

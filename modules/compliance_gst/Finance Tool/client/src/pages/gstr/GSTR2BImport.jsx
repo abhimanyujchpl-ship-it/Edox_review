@@ -84,6 +84,70 @@ const DOCUMENT_TYPES = [
   { key: 'ISDA_REJ', label: 'ISDA(Rejected)', rejected: true, docType: 'ISDA', description: 'ISDA Rejected' },
 ];
 
+const DOCUMENT_TYPE_BY_KEY = DOCUMENT_TYPES.reduce((acc, item) => {
+  acc[item.key] = item;
+  return acc;
+}, {});
+
+const DOCUMENT_GROUPS = [
+  {
+    key: 'invoices',
+    label: 'Invoices',
+    description: 'B2B invoices and ITC reversal rows',
+    representativeKey: 'B2B',
+    typeKeys: ['B2B', 'B2BA', 'B2B-ITCR', 'B2BA-ITCR'],
+  },
+  {
+    key: 'notes',
+    label: 'Notes',
+    description: 'Credit and debit notes',
+    representativeKey: 'CDNR',
+    typeKeys: ['CDNR', 'CDNRA', 'DNR', 'DNRA'],
+  },
+  {
+    key: 'imports',
+    label: 'Imports',
+    description: 'Import and SEZ bill of entry rows',
+    representativeKey: 'IMPG',
+    typeKeys: ['IMPG', 'IMPGA', 'IMPGSEZ', 'IMPGSEZA'],
+  },
+  {
+    key: 'isd',
+    label: 'ISD',
+    description: 'Input service distributor rows',
+    representativeKey: 'ISD',
+    typeKeys: ['ISD', 'ISDA'],
+  },
+  {
+    key: 'eco',
+    label: 'ECO',
+    description: 'E-commerce operator rows',
+    representativeKey: 'ECO',
+    typeKeys: ['ECO', 'ECOA'],
+  },
+  {
+    key: 'rejected',
+    label: 'Rejected',
+    description: 'Supplier rejected ITC rows',
+    representativeKey: 'B2B_REJ',
+    typeKeys: ['B2B_REJ', 'B2BA_REJ', 'CDNR_REJ', 'CDNRA_REJ', 'ECO_REJ', 'ECOA_REJ', 'ISD_REJ', 'ISDA_REJ'],
+  },
+];
+
+const getDocumentTypesForGroup = (group) =>
+  (group?.typeKeys || []).map((key) => DOCUMENT_TYPE_BY_KEY[key]).filter(Boolean);
+
+const getRepresentativeDocType = (group) =>
+  DOCUMENT_TYPE_BY_KEY[group?.representativeKey] || getDocumentTypesForGroup(group)[0] || null;
+
+const matchesDocumentType = (record, docTypeConfig) => {
+  if (!docTypeConfig) return false;
+  const docType = docTypeConfig.docType || docTypeConfig.key.replace('_REJ', '');
+  return docTypeConfig.rejected
+    ? record.document_type === docType && record.is_rejected === true
+    : record.document_type === docTypeConfig.key && !record.is_rejected;
+};
+
 // Compact table styles with sticky header
 const compactTableSx = {
   '& .MuiTableCell-root': {
@@ -120,6 +184,7 @@ const GSTR2BImport = () => {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
+  const [activeDocFilter, setActiveDocFilter] = useState('ALL');
   const [summary, setSummary] = useState({
     totalInvoices: 0,
     totalTaxableValue: 0,
@@ -146,10 +211,14 @@ const GSTR2BImport = () => {
     }
   }, [selectedClient, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
 
-  // Reset pagination when tab or data changes
+  useEffect(() => {
+    setActiveDocFilter('ALL');
+  }, [activeTab]);
+
+  // Reset pagination when tab, document filter or data changes
   useEffect(() => {
     setPage(0);
-  }, [activeTab, data.length]);
+  }, [activeTab, activeDocFilter, data.length]);
 
   const fetchData = async () => {
     try {
@@ -231,12 +300,19 @@ const GSTR2BImport = () => {
   };
 
   const getFilteredData = (docTypeConfig) => {
-    if (docTypeConfig.rejected) {
-      const docType = docTypeConfig.docType || docTypeConfig.key.replace('_REJ', '');
-      return data.filter(d => d.document_type === docType && d.is_rejected === true);
-    } else {
-      return data.filter(d => d.document_type === docTypeConfig.key && !d.is_rejected);
-    }
+    return data.filter((record) => matchesDocumentType(record, docTypeConfig));
+  };
+
+  const getGroupFilteredData = (group, filterKey = 'ALL') => {
+    const groupDocTypes = getDocumentTypesForGroup(group);
+    const docTypes = filterKey === 'ALL'
+      ? groupDocTypes
+      : groupDocTypes.filter((cfg) => cfg.key === filterKey);
+    return data.filter((record) => docTypes.some((cfg) => matchesDocumentType(record, cfg)));
+  };
+
+  const getGroupCount = (group) => {
+    return getDocumentTypesForGroup(group).reduce((total, cfg) => total + (docTypeCounts[cfg.key] || 0), 0);
   };
 
   const handleFileUpload = async (event) => {
@@ -304,13 +380,25 @@ const GSTR2BImport = () => {
   };
 
   const handleDeleteAll = async () => {
-    if (!window.confirm('Are you sure you want to delete all GSTR-2B data for this period?')) return;
+    const scopeLabel = hasRange
+      ? `the selected period range (${selectedReturnPeriodRange.from} to ${selectedReturnPeriodRange.to})`
+      : `period ${selectedReturnPeriod}`;
+    if (!window.confirm(`Are you sure you want to delete all GSTR-2B data for ${scopeLabel}?`)) return;
     try {
-      await gstr2bAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod);
+      if (rangeParams) {
+        await gstr2bAPI.deleteByRange(
+          selectedClient.id,
+          selectedFinancialYear.id,
+          rangeParams.start_date,
+          rangeParams.end_date
+        );
+      } else {
+        await gstr2bAPI.deleteByPeriod(selectedClient.id, selectedFinancialYear.id, selectedReturnPeriod);
+      }
       toast.success('All records deleted');
       fetchData();
     } catch (error) {
-      toast.error('Failed to delete records');
+      toast.error(error.response?.data?.message || 'Failed to delete records');
     }
   };
 
@@ -326,14 +414,13 @@ const GSTR2BImport = () => {
     return formatDisplayDate(dateStr);
   };
 
-  // Show ALL tabs - user requested all 24 tabs to be visible
-  const visibleTabs = DOCUMENT_TYPES;
+  const visibleTabs = DOCUMENT_GROUPS;
 
   const buildColumnsForDocType = (docTypeConfig) => {
     if (!docTypeConfig) return [];
     const isRejected = docTypeConfig.rejected;
     const docType = docTypeConfig.docType || docTypeConfig.key.replace('_REJ', '');
-    const isImport = ['IMPG', 'IMPGA'].includes(docType);
+    const isImport = ['IMPG', 'IMPGA', 'IMPGSEZ', 'IMPGSEZA'].includes(docType);
     const isISD = ['ISD', 'ISDA'].includes(docType);
     const isCDNR = ['CDNR', 'CDNRA', 'DNR', 'DNRA'].includes(docType);
 
@@ -371,6 +458,7 @@ const GSTR2BImport = () => {
     }
 
     baseCols.push(
+      { id: 'return_period', label: 'Return Period', exportValue: (row) => formatReturnPeriodMMMYY(row.return_period) },
       { id: 'taxable_value', label: 'Taxable Value', exportValue: (row) => row.taxable_value || 0 },
       { id: 'igst', label: 'IGST', exportValue: (row) => row.igst || 0 },
       { id: 'cgst', label: 'CGST', exportValue: (row) => row.cgst || 0 },
@@ -386,34 +474,54 @@ const GSTR2BImport = () => {
   };
 
   const [visibleColumnsMap, setVisibleColumnsMap] = useState({});
-  const activeDocTypeConfig = visibleTabs[activeTab];
+  const activeGroup = visibleTabs[activeTab] || visibleTabs[0];
+  const activeGroupDocTypes = useMemo(() => getDocumentTypesForGroup(activeGroup), [activeGroup]);
+  const activeDocTypeConfig = useMemo(() => {
+    if (!activeGroup) return null;
+    if (activeDocFilter !== 'ALL') {
+      return activeGroupDocTypes.find((cfg) => cfg.key === activeDocFilter) || activeGroupDocTypes[0] || null;
+    }
+    return getRepresentativeDocType(activeGroup);
+  }, [activeGroup, activeGroupDocTypes, activeDocFilter]);
+  const activeColumnKey = activeGroup
+    ? (activeDocFilter === 'ALL' ? `group_${activeGroup.key}` : activeDocTypeConfig?.key)
+    : null;
   const activeColumns = useMemo(() => buildColumnsForDocType(activeDocTypeConfig), [activeDocTypeConfig]);
 
   useEffect(() => {
     if (!visibleTabs.length) return;
     setVisibleColumnsMap((prev) => {
       const next = { ...prev };
-      visibleTabs.forEach((cfg) => {
-        if (!next[cfg.key]) {
-          next[cfg.key] = buildColumnsForDocType(cfg).map((col) => col.id);
+      visibleTabs.forEach((group) => {
+        const representative = getRepresentativeDocType(group);
+        const groupKey = `group_${group.key}`;
+        if (representative && !next[groupKey]) {
+          next[groupKey] = buildColumnsForDocType(representative).map((col) => col.id);
         }
+        getDocumentTypesForGroup(group).forEach((cfg) => {
+          if (!next[cfg.key]) {
+            next[cfg.key] = buildColumnsForDocType(cfg).map((col) => col.id);
+          }
+        });
       });
       return next;
     });
   }, [visibleTabs]);
 
-  const visibleColumns = activeDocTypeConfig
-    ? (visibleColumnsMap[activeDocTypeConfig.key] || activeColumns.map((col) => col.id))
+  const visibleColumns = activeColumnKey
+    ? (visibleColumnsMap[activeColumnKey] || activeColumns.map((col) => col.id))
     : [];
 
   const handleVisibleColumnsChange = (next) => {
-    if (!activeDocTypeConfig) return;
-    setVisibleColumnsMap((prev) => ({ ...prev, [activeDocTypeConfig.key]: next }));
+    if (!activeColumnKey) return;
+    setVisibleColumnsMap((prev) => ({ ...prev, [activeColumnKey]: next }));
   };
 
   const handleExportCsv = () => {
-    if (!activeDocTypeConfig) return;
-    const rows = getFilteredData(activeDocTypeConfig);
+    if (!activeDocTypeConfig || !activeGroup) return;
+    const rows = activeDocFilter === 'ALL'
+      ? getGroupFilteredData(activeGroup)
+      : getFilteredData(activeDocTypeConfig);
     if (!rows.length) {
       toast.error('No data to export');
       return;
@@ -423,7 +531,8 @@ const GSTR2BImport = () => {
       visibleColumns
     );
     const fyName = selectedFinancialYear?.year_name || 'FY';
-    downloadCsv(`gstr2b_${activeDocTypeConfig.key}_${fyName}.csv`, rows, exportColumns);
+    const scope = activeDocFilter === 'ALL' ? activeGroup.key : activeDocTypeConfig.key;
+    downloadCsv(`gstr2b_${scope}_${fyName}.csv`, rows, exportColumns);
   };
 
   if (!selectedClient) {
@@ -441,17 +550,22 @@ const GSTR2BImport = () => {
   const renderDataTable = (tabIndex) => {
     if (tabIndex >= visibleTabs.length) return null;
     
-    const docTypeConfig = visibleTabs[tabIndex];
-    const filteredData = getFilteredData(docTypeConfig);
-    const isRejected = docTypeConfig.rejected;
+    const group = visibleTabs[tabIndex];
+    const docTypeConfig = activeDocTypeConfig || getRepresentativeDocType(group);
+    const filteredData = activeDocFilter === 'ALL'
+      ? getGroupFilteredData(group)
+      : getFilteredData(docTypeConfig);
+    const isRejected = group?.key === 'rejected' || docTypeConfig.rejected;
     const docType = docTypeConfig.docType || docTypeConfig.key.replace('_REJ', '');
     
     // Different columns based on document type
-    const isImport = ['IMPG', 'IMPGA'].includes(docType);
+    const isImport = ['IMPG', 'IMPGA', 'IMPGSEZ', 'IMPGSEZA'].includes(docType);
     const isISD = ['ISD', 'ISDA'].includes(docType);
     const isCDNR = ['CDNR', 'CDNRA', 'DNR', 'DNRA'].includes(docType);
-    const columns = buildColumnsForDocType(docTypeConfig);
-    const visibleCols = visibleColumnsMap[docTypeConfig.key] || columns.map((col) => col.id);
+    const columns = activeColumns.length ? activeColumns : buildColumnsForDocType(docTypeConfig);
+    const visibleCols = activeColumnKey
+      ? (visibleColumnsMap[activeColumnKey] || columns.map((col) => col.id))
+      : columns.map((col) => col.id);
     const tableSx = buildColumnVisibilityStyles(columns, visibleCols);
     
     return (
@@ -503,8 +617,8 @@ const GSTR2BImport = () => {
           <TableBody>
             {filteredData.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={isRejected ? 12 : 11} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">No {docTypeConfig.label} data found</Typography>
+                <TableCell colSpan={columns.length} align="center" sx={{ py: 4 }}>
+                  <Typography color="text.secondary">No {activeDocFilter === 'ALL' ? group.label : docTypeConfig.label} data found</Typography>
                 </TableCell>
               </TableRow>
             ) : (
@@ -558,7 +672,7 @@ const GSTR2BImport = () => {
                   <TableCell align="right">{formatCurrency(row.sgst)}</TableCell>
                   {isRejected && (
                     <TableCell>
-                      <Chip label="Rejected" size="small" color="error" />
+                      <Chip label={`Rejected ${row.document_type || ''}`.trim()} size="small" color="error" />
                     </TableCell>
                   )}
                   <TableCell align="center">
@@ -804,17 +918,54 @@ const GSTR2BImport = () => {
           variant="scrollable"
           scrollButtons="auto"
         >
-          {visibleTabs.map((dt, idx) => (
+          {visibleTabs.map((group, idx) => (
             <Tab 
-              key={dt.key}
-              label={`${dt.label} (${docTypeCounts[dt.key] || 0})`}
+              key={group.key}
+              label={`${group.label} (${getGroupCount(group)})`}
               sx={{ 
-                color: dt.rejected ? 'error.main' : 'inherit',
-                '&.Mui-selected': { color: dt.rejected ? 'error.main' : 'primary.main' }
+                color: group.key === 'rejected' ? 'error.main' : 'inherit',
+                '&.Mui-selected': { color: group.key === 'rejected' ? 'error.main' : 'primary.main' }
               }}
             />
           ))}
         </Tabs>
+        {activeGroup && (
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.75,
+              flexWrap: 'wrap',
+              p: 1,
+              borderBottom: 1,
+              borderColor: 'divider',
+              bgcolor: 'grey.50',
+            }}
+          >
+            <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ mr: 0.5 }}>
+              Document type
+            </Typography>
+            <Chip
+              size="small"
+              label={`All ${activeGroup.label} (${getGroupCount(activeGroup)})`}
+              color={activeDocFilter === 'ALL' ? 'primary' : 'default'}
+              variant={activeDocFilter === 'ALL' ? 'filled' : 'outlined'}
+              onClick={() => setActiveDocFilter('ALL')}
+              sx={{ borderRadius: 1.5, fontWeight: 700 }}
+            />
+            {activeGroupDocTypes.map((cfg) => (
+              <Chip
+                key={cfg.key}
+                size="small"
+                label={`${cfg.label} (${docTypeCounts[cfg.key] || 0})`}
+                color={activeDocFilter === cfg.key ? (cfg.rejected ? 'error' : 'primary') : 'default'}
+                variant={activeDocFilter === cfg.key ? 'filled' : 'outlined'}
+                onClick={() => setActiveDocFilter(cfg.key)}
+                sx={{ borderRadius: 1.5, fontWeight: 700 }}
+              />
+            ))}
+          </Box>
+        )}
 
         {loading ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>

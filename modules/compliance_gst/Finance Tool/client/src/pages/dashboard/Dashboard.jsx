@@ -94,7 +94,7 @@ const Dashboard = () => {
       const response = await reportsAPI.getDashboardSummary(client.id, { financialYearId: activeYear.id });
       const raw = response.data?.data || response.data || {};
       setData({
-        gstr1: { count: 0, total: 0, ...raw.gstr1 },
+        gstr1: { count: 0, total: 0, tax: 0, ...raw.gstr1 },
         gstr2b: { count: 0, total: 0, itcAvailable: 0, ...raw.gstr2b },
         booksSales: { count: 0, total: 0, ...raw.booksSales },
         booksPurchases: { count: 0, total: 0, ...raw.booksPurchases },
@@ -251,6 +251,52 @@ const Dashboard = () => {
     },
   ];
 
+  const getMonthCloseChecks = (row) => {
+    const gstr1Status = row?.gstr1?.status || 'Pending';
+    const gstr2bStatus = row?.gstr2b?.status || 'Not Available';
+    const gstr3bStatus = row?.gstr3b?.status || 'Pending';
+    return [
+      { key: 'gstr1', label: 'GSTR-1', ready: gstr1Status === 'Filed' || gstr1Status === 'Available', status: gstr1Status },
+      { key: 'gstr2b', label: 'GSTR-2B', ready: gstr2bStatus === 'Available', status: gstr2bStatus },
+      { key: 'sales', label: 'Sales Books', ready: Number(row?.booksData?.salesCount || 0) > 0, status: Number(row?.booksData?.salesCount || 0) > 0 ? 'Updated' : 'Pending' },
+      { key: 'purchases', label: 'Purchase Books', ready: Number(row?.booksData?.purchasesCount || 0) > 0, status: Number(row?.booksData?.purchasesCount || 0) > 0 ? 'Updated' : 'Pending' },
+      { key: 'gstr3b', label: 'GSTR-3B', ready: gstr3bStatus === 'Filed', status: gstr3bStatus },
+    ];
+  };
+
+  const getMonthClosePercent = (row) => {
+    const checks = getMonthCloseChecks(row);
+    return Math.round((checks.filter((check) => check.ready).length / checks.length) * 100);
+  };
+
+  const getMonthCloseLabel = (percent) => {
+    if (percent >= 100) return 'Closed';
+    if (percent >= 80) return 'Review';
+    if (percent >= 40) return 'In progress';
+    return 'Open';
+  };
+
+  const getMonthCloseColor = (percent) => {
+    if (percent >= 100) return 'success';
+    if (percent >= 80) return 'info';
+    if (percent >= 40) return 'warning';
+    return 'error';
+  };
+
+  const monthCloseRows = [...complianceRows]
+    .sort((a, b) => String(b.returnPeriod || '').localeCompare(String(a.returnPeriod || '')))
+    .slice(0, 6);
+  const activeCloseRow = monthCloseRows[0] || null;
+  const activeCloseChecks = activeCloseRow ? getMonthCloseChecks(activeCloseRow) : [];
+  const activeClosePercent = activeCloseRow ? getMonthClosePercent(activeCloseRow) : 0;
+  const activePendingCount = activeCloseChecks.filter((check) => !check.ready).length;
+  const activeOverdueCount = activeCloseRow
+    ? [
+        isOverdue(activeCloseRow?.gstr1?.status, activeCloseRow?.gstr1?.filedDate, activeCloseRow?.dueDate?.gstr1),
+        isOverdue(activeCloseRow?.gstr3b?.status, activeCloseRow?.gstr3b?.filedDate, activeCloseRow?.dueDate?.gstr3b),
+      ].filter(Boolean).length
+    : 0;
+
   // Welcome screen
   if (!client && clients.length === 0) {
     return (
@@ -321,6 +367,152 @@ const Dashboard = () => {
             {loading && <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}><CircularProgress size={36} sx={{ color: '#6366f1' }} /></Box>}
             {data && !loading && (
               <>
+                <Paper sx={{ borderRadius: 3, overflow: 'hidden', mb: 2.5, border: '1px solid #e2e8f0' }} className="card-hover">
+                  <Box sx={{ p: 2, borderBottom: '1px solid #e2e8f0', bgcolor: '#f8fafc' }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap' }}>
+                      <Box>
+                        <Typography variant="h6" fontWeight={800} sx={{ color: '#0f172a', lineHeight: 1.2 }}>
+                          Month Close Dashboard
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                          {activeCloseRow ? `${formatReturnPeriod(activeCloseRow.returnPeriod)} close status` : 'No close period available'}
+                        </Typography>
+                      </Box>
+                      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                        {[
+                          { label: 'GSTR-1', path: '/gstr1', icon: <Receipt sx={{ fontSize: 16 }} /> },
+                          { label: 'GSTR-2B', path: '/gstr2b', icon: <ShoppingCart sx={{ fontSize: 16 }} /> },
+                          { label: 'IMS', path: '/ims', icon: <CompareArrows sx={{ fontSize: 16 }} /> },
+                          { label: 'Books', path: '/books/purchases', icon: <Description sx={{ fontSize: 16 }} /> },
+                          { label: 'Reconcile', path: '/reconciliation/purchases', icon: <CompareArrows sx={{ fontSize: 16 }} /> },
+                          { label: 'File 3B', path: '/gstr3b', icon: <CalendarToday sx={{ fontSize: 16 }} /> },
+                        ].map((action) => (
+                          <Button
+                            key={action.label}
+                            variant={action.label === 'Reconcile' ? 'contained' : 'outlined'}
+                            size="small"
+                            startIcon={action.icon}
+                            onClick={() => navigate(action.path)}
+                            sx={{
+                              borderRadius: 2,
+                              textTransform: 'none',
+                              fontWeight: 700,
+                              fontSize: '0.75rem',
+                              ...(action.label === 'Reconcile'
+                                ? { background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)' }
+                                : { borderColor: '#cbd5e1', color: '#334155' }),
+                            }}
+                          >
+                            {action.label}
+                          </Button>
+                        ))}
+                      </Box>
+                    </Box>
+                  </Box>
+
+                  {activeCloseRow ? (
+                    <>
+                      <Grid container spacing={0} sx={{ borderBottom: '1px solid #e2e8f0' }}>
+                        {[
+                          { label: 'Period', value: formatReturnPeriod(activeCloseRow.returnPeriod), color: '#6366f1' },
+                          { label: 'Readiness', value: `${activeClosePercent}%`, color: getHealthColor(activeClosePercent) },
+                          { label: 'Pending Items', value: activePendingCount, color: activePendingCount ? '#f59e0b' : '#10b981' },
+                          { label: 'Overdue Returns', value: activeOverdueCount, color: activeOverdueCount ? '#ef4444' : '#10b981' },
+                        ].map((item, idx) => (
+                          <Grid item xs={6} md={3} key={item.label} sx={{ borderRight: { md: idx < 3 ? '1px solid #e2e8f0' : 'none' }, borderBottom: { xs: idx < 2 ? '1px solid #e2e8f0' : 'none', md: 'none' } }}>
+                            <Box sx={{ p: 2 }}>
+                              <Typography variant="caption" color="text.secondary" fontWeight={700}>{item.label}</Typography>
+                              <Typography variant="h5" fontWeight={800} sx={{ color: item.color, lineHeight: 1.2 }}>{item.value}</Typography>
+                            </Box>
+                          </Grid>
+                        ))}
+                      </Grid>
+
+                      <Box sx={{ p: 2 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                          <Chip
+                            label={getMonthCloseLabel(activeClosePercent)}
+                            color={getMonthCloseColor(activeClosePercent)}
+                            size="small"
+                            sx={{ fontWeight: 800, borderRadius: 1.5 }}
+                          />
+                          <LinearProgress
+                            variant="determinate"
+                            value={activeClosePercent}
+                            color={getMonthCloseColor(activeClosePercent)}
+                            sx={{ flex: 1, height: 8, borderRadius: 5, bgcolor: '#e2e8f0' }}
+                          />
+                        </Box>
+                        <Grid container spacing={1.25} sx={{ mb: 2 }}>
+                          {activeCloseChecks.map((check) => {
+                            const styles = getStatusChipStyles(check.status);
+                            return (
+                              <Grid item xs={6} sm={4} md={2} key={check.key} sx={{ flexGrow: { md: 1 } }}>
+                                <Box sx={{ border: '1px solid #e2e8f0', borderRadius: 2, p: 1.25, minHeight: 70 }}>
+                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1, alignItems: 'center' }}>
+                                    <Typography variant="caption" fontWeight={800} sx={{ color: '#334155' }}>{check.label}</Typography>
+                                    {check.ready ? <CheckCircle sx={{ fontSize: 16, color: '#10b981' }} /> : <Warning sx={{ fontSize: 16, color: '#f59e0b' }} />}
+                                  </Box>
+                                  <Chip
+                                    label={check.status}
+                                    size="small"
+                                    sx={{
+                                      mt: 0.75,
+                                      height: 20,
+                                      fontSize: '0.62rem',
+                                      fontWeight: 800,
+                                      bgcolor: styles.bg,
+                                      color: styles.color,
+                                      border: `1px solid ${styles.border}`,
+                                    }}
+                                  />
+                                </Box>
+                              </Grid>
+                            );
+                          })}
+                        </Grid>
+
+                        <TableContainer sx={{ border: '1px solid #e2e8f0', borderRadius: 2 }}>
+                          <Table size="small">
+                            <TableHead>
+                              <TableRow sx={{ bgcolor: '#f8fafc' }}>
+                                <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem' }}>Period</TableCell>
+                                <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem' }}>Portal</TableCell>
+                                <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem' }}>Books</TableCell>
+                                <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem' }}>Filing</TableCell>
+                                <TableCell align="right" sx={{ fontWeight: 800, fontSize: '0.72rem' }}>Close</TableCell>
+                              </TableRow>
+                            </TableHead>
+                            <TableBody>
+                              {monthCloseRows.map((row) => {
+                                const percent = getMonthClosePercent(row);
+                                const checks = getMonthCloseChecks(row);
+                                const portalReady = checks.filter((check) => ['gstr1', 'gstr2b'].includes(check.key) && check.ready).length;
+                                const booksReady = checks.filter((check) => ['sales', 'purchases'].includes(check.key) && check.ready).length;
+                                return (
+                                  <TableRow key={row.returnPeriod} hover>
+                                    <TableCell sx={{ fontWeight: 800 }}>{formatReturnPeriod(row.returnPeriod)}</TableCell>
+                                    <TableCell><Chip label={`${portalReady}/2 ready`} size="small" color={portalReady === 2 ? 'success' : 'warning'} variant="outlined" /></TableCell>
+                                    <TableCell><Chip label={`${booksReady}/2 ready`} size="small" color={booksReady === 2 ? 'success' : 'warning'} variant="outlined" /></TableCell>
+                                    <TableCell><Chip label={row?.gstr3b?.status || 'Pending'} size="small" color={row?.gstr3b?.status === 'Filed' ? 'success' : 'warning'} variant="outlined" /></TableCell>
+                                    <TableCell align="right">
+                                      <Chip label={`${percent}% ${getMonthCloseLabel(percent)}`} size="small" color={getMonthCloseColor(percent)} sx={{ fontWeight: 800 }} />
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </TableContainer>
+                      </Box>
+                    </>
+                  ) : (
+                    <Alert severity="info" sx={{ m: 2, borderRadius: 2 }}>
+                      No compliance periods are available for this financial year.
+                    </Alert>
+                  )}
+                </Paper>
+
                 {/* Compliance Tables */}
                 <Box sx={{ mb: 2.5 }}>
                   <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>Compliance Status</Typography>
@@ -444,7 +636,7 @@ const Dashboard = () => {
                     )
                   )}
                 </Box>
-                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>📊 Data Overview</Typography>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>Data Overview</Typography>
                 <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
                   {[
                     { title: 'GSTR-1', value: data.gstr1.count, sub: formatCurrency(data.gstr1.total), subLabel: 'Taxable Value', icon: Receipt, gradient: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)', color: '#3b82f6' },
@@ -488,8 +680,8 @@ const Dashboard = () => {
                         </Grid>
                         <Divider sx={{ my: 1.5 }} />
                         <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                          <Typography variant="caption" color="text.secondary">Outward Tax (est.)</Typography>
-                          <Typography variant="caption" fontWeight={600}>{formatCurrency(data.gstr1.total * 0.18)}</Typography>
+                          <Typography variant="caption" color="text.secondary">Outward Tax</Typography>
+                          <Typography variant="caption" fontWeight={600}>{formatCurrency(data.gstr1.tax)}</Typography>
                         </Box>
                         <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
                           <Typography variant="caption" color="text.secondary">Less: ITC</Typography>
@@ -596,7 +788,7 @@ const Dashboard = () => {
               </Grid>
 
               {/* Client Health Cards */}
-              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>📋 Client Health Overview</Typography>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>Client Health Overview</Typography>
               <Paper sx={{ borderRadius: 3, overflow: 'hidden', mb: 2 }} className="card-hover">
                 <TableContainer>
                   <Table size="small">
@@ -658,7 +850,7 @@ const Dashboard = () => {
               </Paper>
 
               {/* Filing Details */}
-              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>📊 Client-wise Filing Summary</Typography>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1, color: '#475569' }}>Client-wise Filing Summary</Typography>
               <Grid container spacing={1.5}>
                 {overallData.clients?.filter(c => c.hasData).map((c) => (
                   <Grid item xs={12} sm={6} md={4} key={c.id}>

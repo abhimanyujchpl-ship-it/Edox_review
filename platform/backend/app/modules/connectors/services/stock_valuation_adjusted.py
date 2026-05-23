@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import or_
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
-from app.models.masters import StockItemMaster
+from app.models.company import Company
+from app.models.masters import StockItemMaster, VoucherTypeMaster
 from app.models.stock_value_adjustment import (
     StockValueAdjustmentAllocation,
     StockValueAdjustmentTag,
@@ -30,10 +33,13 @@ from app.modules.connectors.services.stock_reconciliation import (
     _financial_year_start,
     _godown_opening_map_from_extra,
     _include_value_only_movement,
+    _is_credit_note_voucher,
+    _is_debit_note_voucher,
     _is_stock_affecting_voucher,
     _is_zero_valuation_row,
     _items_with_nonzero_amount_movement,
     _line_direction_from_extra,
+    _movement_order_key,
     _net_reversal_pairs,
     _net_same_voucher_item_godown_stock_journal_moves,
     _normalize,
@@ -50,10 +56,70 @@ from app.modules.connectors.services.stock_reconciliation import (
 _CANDIDATE_KIND_VALUE_ONLY = "value_only"
 _CANDIDATE_KIND_PURCHASE = "purchase"
 
+_ALLOCATION_MODE_MANUAL = "manual"
+_ALLOCATION_MODE_AUTO = "auto"
+_ALLOCATION_MODE_ADJ_TALLY = "adj_tally"
+_STANDARD_ALLOCATION_MODES = {_ALLOCATION_MODE_MANUAL, _ALLOCATION_MODE_AUTO}
+
 _TAG_STATUS_MATCHED = "matched"
 _TAG_STATUS_MISSING_AFTER_REFRESH = "missing_after_refresh"
 _TAG_STATUS_MISSING_TARGET = "missing_target"
 _TAG_STATUS_AMBIGUOUS = "ambiguous"
+_TAG_STATUS_IGNORED = "ignored"
+_UNVALUED_CLOSING_SOURCE_TAG = "__closing_valuation_unvalued__"
+_FALLBACK_CLOSING_SOURCE_TAG = "__closing_valuation_fallback__"
+_ZERO_QTY_RESIDUAL_TOLERANCE = Decimal("0.001")
+_VALUE_RESIDUAL_TOLERANCE = Decimal("0.005")
+_UNSET = object()
+
+_CLOSING_VALUATION_CATEGORY_ALIASES = {
+    "purchases": "purchase",
+    "purchase": "purchase",
+    "sale_returns": "credit_note",
+    "sale_return": "credit_note",
+    "sales_return": "credit_note",
+    "sales_returns": "credit_note",
+    "credit_note": "credit_note",
+    "credit_notes": "credit_note",
+    "creditnote": "credit_note",
+    "stock_transfer": "stock_journal",
+    "stock_transfers": "stock_journal",
+    "stock_journal": "stock_journal",
+    "stock_journals": "stock_journal",
+    "stockjournal": "stock_journal",
+    "journal": "journal",
+    "journals": "journal",
+}
+
+_CLOSING_VALUATION_EXCLUDABLE_CATEGORIES = {"purchase", "credit_note", "stock_journal", "journal"}
+_VOUCHER_CATEGORIES = {
+    "sale",
+    "purchase",
+    "journal",
+    "stock_journal",
+    "payment",
+    "receipt",
+    "contra",
+    "debit_note",
+    "credit_note",
+    "delivery_note",
+    "receipt_note",
+    "order",
+    "proforma",
+    "other",
+}
+_VOUCHER_CATEGORY_ALIASES = {
+    **_CLOSING_VALUATION_CATEGORY_ALIASES,
+    "sales": "sale",
+    "sale": "sale",
+    "purchases": "purchase",
+    "purchase": "purchase",
+    "stockjournal": "stock_journal",
+    "debitnote": "debit_note",
+    "creditnote": "credit_note",
+    "deliverynote": "delivery_note",
+    "receiptnote": "receipt_note",
+}
 
 
 @dataclass
@@ -63,6 +129,7 @@ class CandidateLine:
     voucher_date: date
     voucher_type: str
     voucher_number: str | None
+    reference_number: str | None
     party_name: str | None
     narration: str | None
     item_name: str
@@ -75,6 +142,45 @@ class CandidateLine:
     source: str
     signature: dict[str, Any]
     signature_hash: str
+
+
+@dataclass
+class CandidateVoucher:
+    voucher_id: int
+    voucher_date: date
+    voucher_number: str | None
+    reference_number: str | None
+    voucher_type: str
+    lines: list[CandidateLine]
+
+    @property
+    def item_keys(self) -> set[str]:
+        return {line.item_key for line in self.lines if line.item_key}
+
+    @property
+    def total_abs_value(self) -> Decimal:
+        return sum((abs(_to_decimal(line.amount)) for line in self.lines), ZERO)
+
+
+@dataclass
+class PlannedAdjTallyAllocation:
+    source: CandidateLine
+    target: CandidateLine
+    allocation_value: Decimal
+    reason: str
+
+
+@dataclass
+class AdjTallyPlan:
+    planned_allocations: list[PlannedAdjTallyAllocation]
+    suggestions_by_source_hash: dict[str, dict[str, Any]]
+    source_rows_tagged: set[str]
+    counters: Counter[str]
+
+
+def _chunks(values: list[Any], size: int = 1000):
+    for idx in range(0, len(values), size):
+        yield values[idx : idx + size]
 
 
 def _decimal_string(value: Decimal, places: str) -> str:
@@ -98,8 +204,35 @@ def _signature_voucher_date(signature: dict[str, Any] | None) -> date | None:
         return None
 
 
-def _is_purchase_inward_voucher(voucher_type: str | None, direction: str, qty: Decimal) -> bool:
+def _signature_item_key(signature: dict[str, Any] | None) -> str:
+    if not isinstance(signature, dict):
+        return ""
+    return _normalize(signature.get("item_norm") or signature.get("item_name"))
+
+
+def _allocation_counts_for_adjusted_value(
+    mode: str | None,
+    source_signature: dict[str, Any] | None,
+    target_signature: dict[str, Any] | None,
+) -> bool:
+    if (mode or "").strip().lower() != _ALLOCATION_MODE_ADJ_TALLY:
+        return True
+    source_item = _signature_item_key(source_signature)
+    target_item = _signature_item_key(target_signature)
+    return not source_item or not target_item or source_item == target_item
+
+
+def _is_purchase_inward_voucher(
+    voucher_type: str | None,
+    direction: str,
+    qty: Decimal,
+    voucher_category: str | None = None,
+) -> bool:
     if qty <= ZERO or direction != "in":
+        return False
+    if voucher_category == "purchase":
+        return True
+    if voucher_category in {"order", "proforma"}:
         return False
     vt = _normalize(voucher_type)
     if "purchase" not in vt:
@@ -107,6 +240,970 @@ def _is_purchase_inward_voucher(voucher_type: str | None, direction: str, qty: D
     if "return" in vt or "order" in vt or "proforma" in vt:
         return False
     return True
+
+
+def _include_adj_tally_value_only_candidate(
+    voucher_type: str | None,
+    line_extra: Any = None,
+    voucher_category: str | None = None,
+) -> bool:
+    # In the Metalco Adj. Tally workflow every item-level zero-qty value row is
+    # a possible purchase-rate adjustment source. The caller already verifies
+    # item, qty, and amount, so do not restrict this by voucher family.
+    return not _is_proforma_voucher(voucher_type, voucher_category)
+
+
+def _is_item_value_only_row(qty: Any, amount: Any, item_name: Any) -> bool:
+    return bool(str(item_name or "").strip()) and _to_decimal(qty) == ZERO and _to_decimal(amount) != ZERO
+
+
+def _is_proforma_voucher(voucher_type: str | None, voucher_category: str | None = None) -> bool:
+    if voucher_category == "proforma":
+        return True
+    return "proforma" in _normalize(voucher_type)
+
+
+def _is_credit_note_category(voucher_type: str | None, voucher_category: str | None = None) -> bool:
+    return voucher_category == "credit_note" or _is_credit_note_voucher(voucher_type)
+
+
+def _is_debit_note_category(voucher_type: str | None, voucher_category: str | None = None) -> bool:
+    return voucher_category == "debit_note" or _is_debit_note_voucher(voucher_type)
+
+
+def _is_outward_value_only_display_voucher(
+    voucher_type: str | None,
+    voucher_category: str | None = None,
+) -> bool:
+    if voucher_category in {"sale", "delivery_note"}:
+        return True
+    if voucher_category in {"credit_note", "debit_note", "order", "proforma"}:
+        return False
+    vt = _normalize(voucher_type)
+    if not vt:
+        return False
+    if any(
+        skip in vt
+        for skip in (
+            "sales return",
+            "sale return",
+            "credit note",
+            "c/note",
+            "c note",
+            "debit note",
+            "d/note",
+            "d note",
+            "order",
+            "proforma",
+            "quotation",
+        )
+    ):
+        return False
+    return any(
+        keyword in vt
+        for keyword in (
+            "sales",
+            "sale",
+            "delivery note",
+            "delivery challan",
+            "purchase return",
+            "material out",
+            "outward",
+            "stock issue",
+            "consumption",
+        )
+    )
+
+
+def _is_adjusted_stock_row_allowed(
+    voucher_type: str | None,
+    qty: Any,
+    amount: Any,
+    item_name: Any,
+    *,
+    adj_tally: bool,
+    voucher_category: str | None = None,
+) -> bool:
+    if _is_proforma_voucher(voucher_type, voucher_category) or voucher_category == "order":
+        return False
+    if _is_stock_affecting_voucher(voucher_type):
+        return True
+    return bool(adj_tally and _is_item_value_only_row(qty, amount, item_name))
+
+
+def _include_adjusted_value_only_movement(
+    voucher_type: str | None,
+    line_extra: Any = None,
+    *,
+    adj_tally: bool,
+    voucher_category: str | None = None,
+) -> bool:
+    if adj_tally:
+        return _include_adj_tally_value_only_candidate(voucher_type, line_extra, voucher_category)
+    return _include_value_only_movement(voucher_type, line_extra)
+
+
+def _direction_from_voucher_category(voucher_category: str | None) -> str | None:
+    if voucher_category in {"sale", "delivery_note"}:
+        return "out"
+    if voucher_category in {"purchase", "receipt_note"}:
+        return "in"
+    if voucher_category == "credit_note":
+        return "in"
+    if voucher_category == "debit_note":
+        return "out"
+    return None
+
+
+def _classify_direction_with_category(
+    voucher_type: str | None,
+    quantity: Decimal,
+    amount: Decimal,
+    line_extra: Any = None,
+    voucher_category: str | None = None,
+) -> str:
+    extra_direction = _line_direction_from_extra(line_extra)
+    if extra_direction in {"in", "out"}:
+        return extra_direction
+    category_direction = _direction_from_voucher_category(voucher_category)
+    if category_direction in {"in", "out"}:
+        return category_direction
+    return _classify_direction(voucher_type, quantity, amount)
+
+
+def _adj_tally_value_only_direction(
+    voucher_type: str | None,
+    amount: Decimal,
+    line_extra: Any = None,
+    voucher_category: str | None = None,
+) -> str:
+    vt = _normalize(voucher_type)
+    if _is_debit_note_category(vt, voucher_category):
+        return "in"
+    if _is_credit_note_category(vt, voucher_category):
+        return "out"
+    if voucher_category in {"sale", "delivery_note"}:
+        return "out"
+    if voucher_category in {"purchase", "receipt_note"}:
+        return "in"
+    extra_direction = _line_direction_from_extra(line_extra)
+    if extra_direction in {"in", "out"}:
+        return extra_direction
+    return _value_only_direction(voucher_type, _classify_direction(voucher_type, ZERO, amount))
+
+
+def _signed_value_only_allocation(line: CandidateLine) -> Decimal:
+    return _to_decimal(line.amount)
+
+
+def _clamp_signed_allocation(value: Any, max_abs: Decimal) -> Decimal:
+    signed = _to_decimal(value)
+    capped_abs = min(abs(signed), max(max_abs, ZERO))
+    if signed < ZERO:
+        return -capped_abs
+    if signed > ZERO:
+        return capped_abs
+    return ZERO
+
+
+def _signed_residual_for_source(source_amount: Any, residual_abs: Decimal) -> Decimal:
+    residual = max(residual_abs, ZERO)
+    return -residual if _to_decimal(source_amount) < ZERO else residual
+
+
+def _signed_adj_tally_value_only_amount(
+    amount: Any,
+    direction: str | None,
+    voucher_type: str | None = None,
+    voucher_category: str | None = None,
+) -> Decimal:
+    value = abs(_to_decimal(amount))
+    if _is_debit_note_category(voucher_type, voucher_category) or _is_credit_note_category(voucher_type, voucher_category):
+        return -value
+    return value if direction == "in" else -value
+
+
+def _adj_tally_inward_adjustment_movement(
+    movement: MovementRow,
+    voucher_category: str | None = None,
+) -> MovementRow:
+    return MovementRow(
+        voucher_id=movement.voucher_id,
+        voucher_date=movement.voucher_date,
+        item_name=movement.item_name,
+        godown=movement.godown,
+        voucher_type=movement.voucher_type,
+        source_tag=movement.source_tag,
+        qty=movement.qty,
+        value=_signed_adj_tally_value_only_amount(
+            movement.value,
+            movement.direction,
+            movement.voucher_type,
+            voucher_category,
+        ),
+        direction="in",
+        voucher_number=movement.voucher_number,
+        particulars=movement.particulars,
+        is_value_only=True,
+        line_id=movement.line_id,
+    )
+
+
+def _adj_tally_display_value_only_movement(
+    movement: MovementRow,
+    voucher_category: str | None = None,
+) -> MovementRow:
+    if _is_credit_note_category(movement.voucher_type, voucher_category):
+        direction = "out"
+        value = -abs(_to_decimal(movement.value))
+    elif _is_debit_note_category(movement.voucher_type, voucher_category):
+        direction = "in"
+        value = -abs(_to_decimal(movement.value))
+    elif _is_outward_value_only_display_voucher(movement.voucher_type, voucher_category) and movement.direction == "out":
+        direction = "out"
+        value = abs(_to_decimal(movement.value))
+    else:
+        return _adj_tally_inward_adjustment_movement(movement, voucher_category)
+    return MovementRow(
+        voucher_id=movement.voucher_id,
+        voucher_date=movement.voucher_date,
+        item_name=movement.item_name,
+        godown=movement.godown,
+        voucher_type=movement.voucher_type,
+        source_tag=movement.source_tag,
+        qty=movement.qty,
+        value=value,
+        direction=direction,
+        voucher_number=movement.voucher_number,
+        particulars=movement.particulars,
+        is_value_only=True,
+        line_id=movement.line_id,
+    )
+
+
+def _signed_reversal_popup_event(
+    row: dict[str, Any],
+    voucher_category_lookup: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Show stock credit/debit corrections in the same signed side as Tally exports."""
+    voucher_type = str(row.get("voucher_type") or "")
+    voucher_category = _voucher_category(voucher_type, voucher_category_lookup or {})
+    direction = str(row.get("direction") or "").lower()
+    qty = _to_decimal(row.get("qty"))
+    if qty <= ZERO:
+        return row
+
+    flip_to: str | None = None
+    if _is_credit_note_category(voucher_type, voucher_category) and direction == "in":
+        flip_to = "out"
+    elif _is_debit_note_category(voucher_type, voucher_category) and direction == "out":
+        flip_to = "in"
+    if flip_to is None:
+        return row
+
+    out = dict(row)
+    input_value = abs(_to_decimal(row.get("input_value")))
+    effective_value = abs(_to_decimal(row.get("effective_value")))
+    rate = abs(_to_decimal(row.get("input_rate"))) or _safe_rate(input_value, qty)
+    effective_rate = abs(_to_decimal(row.get("effective_rate"))) or _safe_rate(effective_value, qty)
+    out["direction"] = flip_to
+    out["qty"] = _as_float(-qty, 3)
+    out["input_rate"] = _as_float(rate)
+    out["input_value"] = _as_float(-input_value)
+    out["effective_rate"] = _as_float(effective_rate)
+    out["effective_value"] = _as_float(-effective_value)
+    return out
+
+
+def _display_side_qty_value(
+    movement: MovementRow,
+    voucher_category: str | None = None,
+) -> tuple[str, Decimal, Decimal]:
+    direction = movement.direction
+    qty = _to_decimal(movement.qty)
+    value = _to_decimal(movement.value)
+    if qty > ZERO:
+        if _is_credit_note_category(movement.voucher_type, voucher_category) and direction == "in":
+            return "out", -abs(qty), -abs(value)
+        if _is_debit_note_category(movement.voucher_type, voucher_category) and direction == "out":
+            return "in", -abs(qty), -abs(value)
+    return direction, qty, value
+
+
+def _display_movement_totals(
+    movements: list[MovementRow],
+    voucher_category_lookup: dict[str, str] | None = None,
+) -> dict[str, dict[str, Decimal]]:
+    totals = {
+        "in": {"qty": ZERO, "value": ZERO},
+        "out": {"qty": ZERO, "value": ZERO},
+    }
+    lookup = voucher_category_lookup or {}
+    for movement in movements:
+        category = _voucher_category(movement.voucher_type, lookup)
+        if movement.is_value_only and _is_credit_note_category(movement.voucher_type, category):
+            totals["out"]["value"] -= abs(_to_decimal(movement.value))
+            continue
+        if movement.is_value_only and _is_debit_note_category(movement.voucher_type, category):
+            totals["in"]["value"] -= abs(_to_decimal(movement.value))
+            continue
+        side, qty, value = _display_side_qty_value(movement, category)
+        if side not in totals:
+            continue
+        totals[side]["qty"] += qty
+        totals[side]["value"] += value
+    return totals
+
+
+def _display_event_totals(rows: list[dict[str, Any]]) -> dict[str, dict[str, Decimal]]:
+    totals = {
+        "in": {"qty": ZERO, "value": ZERO},
+        "out": {"qty": ZERO, "value": ZERO},
+    }
+    for row in rows:
+        side = str(row.get("direction") or "").lower()
+        if side not in totals:
+            continue
+        totals[side]["qty"] += _to_decimal(row.get("qty"))
+        totals[side]["value"] += _to_decimal(row.get("input_value"))
+    return totals
+
+
+def _normalize_closing_valuation_category(value: str | None) -> str | None:
+    if not value:
+        return None
+    txt = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    return _CLOSING_VALUATION_CATEGORY_ALIASES.get(txt)
+
+
+def _normalize_voucher_category(value: str | None) -> str | None:
+    if not value:
+        return None
+    txt = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    txt = _VOUCHER_CATEGORY_ALIASES.get(txt, txt)
+    return txt if txt in _VOUCHER_CATEGORIES else None
+
+
+def _parse_closing_valuation_excluded_categories(value: Any) -> set[str]:
+    if value is None:
+        return set()
+    raw_values: list[Any]
+    if isinstance(value, str):
+        raw_values = [part for part in value.split(",")]
+    elif isinstance(value, (list, tuple, set)):
+        raw_values = list(value)
+    else:
+        raw_values = [value]
+
+    categories: set[str] = set()
+    for raw in raw_values:
+        category = _normalize_closing_valuation_category(str(raw) if raw is not None else None)
+        if category in _CLOSING_VALUATION_EXCLUDABLE_CATEGORIES:
+            categories.add(category)
+    return categories
+
+
+def _parse_allocation_modes(value: Any) -> set[str] | None:
+    if value is None:
+        return None
+    raw_values: list[Any]
+    if isinstance(value, str):
+        raw_values = [part for part in value.split(",")]
+    elif isinstance(value, (list, tuple, set)):
+        raw_values = list(value)
+    else:
+        raw_values = [value]
+
+    modes = {
+        str(raw).strip().lower()
+        for raw in raw_values
+        if raw is not None and str(raw).strip()
+    }
+    return modes or None
+
+
+def _effective_allocation_modes(value: Any) -> set[str]:
+    return _parse_allocation_modes(value) or set(_STANDARD_ALLOCATION_MODES)
+
+
+def _suggest_voucher_category(voucher_type: str | None, parent: str | None) -> str | None:
+    txt = f"{voucher_type or ''} {parent or ''}".strip().lower()
+    if not txt:
+        return None
+    checks = [
+        ("purchase order", "order"),
+        ("sales order", "order"),
+        ("order", "order"),
+        ("proforma", "proforma"),
+        ("stock transfer", "stock_journal"),
+        ("stock journal", "stock_journal"),
+        ("debit note", "debit_note"),
+        ("credit note", "credit_note"),
+        ("sales return", "credit_note"),
+        ("sale return", "credit_note"),
+        ("delivery note", "delivery_note"),
+        ("delivery challan", "delivery_note"),
+        ("receipt note", "receipt_note"),
+        ("payment", "payment"),
+        ("receipt", "receipt"),
+        ("contra", "contra"),
+        ("journal", "journal"),
+        ("sales", "sale"),
+        ("sale", "sale"),
+        ("purchases", "purchase"),
+        ("purchase", "purchase"),
+    ]
+    for needle, category in checks:
+        if needle in txt:
+            return category
+    return None
+
+
+def _voucher_type_category_lookup(db: Session, company_id: int) -> dict[str, str]:
+    company = db.query(Company).filter(Company.id == company_id).first()
+    explicit: dict[str, str] = {}
+    raw_map = company.voucher_type_category_map if company else {}
+    if isinstance(raw_map, dict):
+        for key, value in raw_map.items():
+            if not isinstance(key, str):
+                continue
+            category = _normalize_voucher_category(value if isinstance(value, str) else None)
+            if category:
+                explicit[_normalize(key)] = category
+
+    parent_map: dict[str, str | None] = {}
+    master_name_by_key: dict[str, str] = {}
+    for name, parent in (
+        db.query(VoucherTypeMaster.name, VoucherTypeMaster.parent)
+        .filter(VoucherTypeMaster.company_id == company_id)
+        .all()
+    ):
+        if not isinstance(name, str) or not name.strip():
+            continue
+        key = _normalize(name)
+        parent_map[key] = parent
+        master_name_by_key[key] = name
+
+    out: dict[str, str] = dict(explicit)
+    for key, voucher_type in master_name_by_key.items():
+        category = explicit.get(key) or _normalize_voucher_category(
+            _suggest_voucher_category(voucher_type, parent_map.get(key))
+        )
+        if category:
+            out[key] = category
+    return out
+
+
+def _voucher_category(voucher_type: str | None, lookup: dict[str, str]) -> str | None:
+    return lookup.get(_normalize(voucher_type)) or _normalize_voucher_category(
+        _suggest_voucher_category(voucher_type, None)
+    )
+
+
+def _clone_movement(
+    movement: MovementRow,
+    *,
+    value: Decimal | None = None,
+    source_tag: str | None = None,
+    voucher_id: Any = _UNSET,
+    voucher_date: date | None = None,
+    voucher_type: str | None = None,
+    voucher_number: Any = _UNSET,
+    particulars: str | None = None,
+    line_id: Any = _UNSET,
+) -> MovementRow:
+    return MovementRow(
+        voucher_id=movement.voucher_id if voucher_id is _UNSET else voucher_id,
+        voucher_date=voucher_date or movement.voucher_date,
+        item_name=movement.item_name,
+        godown=movement.godown,
+        voucher_type=voucher_type if voucher_type is not None else movement.voucher_type,
+        source_tag=source_tag if source_tag is not None else movement.source_tag,
+        qty=movement.qty,
+        value=movement.value if value is None else value,
+        direction=movement.direction,
+        voucher_number=movement.voucher_number if voucher_number is _UNSET else voucher_number,
+        particulars=particulars if particulars is not None else movement.particulars,
+        is_value_only=movement.is_value_only,
+        line_id=movement.line_id if line_id is _UNSET else line_id,
+    )
+
+
+def _closing_valuation_movement_sets(
+    *,
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    pre_movements: list[MovementRow],
+    period_movements: list[MovementRow],
+    excluded_categories: set[str],
+    voucher_category_lookup: dict[str, str],
+) -> tuple[list[MovementRow], list[MovementRow], dict[str, Decimal]]:
+    if not excluded_categories:
+        return list(pre_movements), list(period_movements), {
+            "excluded_qty": ZERO,
+            "fallback_qty": ZERO,
+            "unvalued_source_qty": ZERO,
+        }
+
+    stats = {
+        "excluded_qty": ZERO,
+        "fallback_qty": ZERO,
+        "unvalued_source_qty": ZERO,
+    }
+
+    def include_movement(movement: MovementRow) -> MovementRow | None:
+        category = _voucher_category(movement.voucher_type, voucher_category_lookup)
+        if category in excluded_categories:
+            stats["excluded_qty"] += abs(movement.qty)
+            if movement.direction == "out" and movement.qty > ZERO:
+                return _clone_movement(movement, value=ZERO)
+            if movement.direction == "in" and movement.qty > ZERO:
+                stats["unvalued_source_qty"] += movement.qty
+            return None
+        return _clone_movement(movement)
+
+    valuation_pre = [
+        cloned
+        for movement in pre_movements
+        for cloned in [include_movement(movement)]
+        if cloned is not None
+    ]
+    valuation_period = [
+        cloned
+        for movement in period_movements
+        for cloned in [include_movement(movement)]
+        if cloned is not None
+    ]
+    return valuation_pre, valuation_period, stats
+
+
+def _closing_unvalued_qty(
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    movements: list[MovementRow],
+) -> Decimal:
+    layers: list[dict[str, Any]] = []
+    if opening_qty > ZERO:
+        layers.append({"qty": opening_qty, "unvalued": opening_value <= ZERO})
+
+    for movement in movements:
+        qty = abs(movement.qty)
+        if qty <= ZERO:
+            continue
+        if movement.direction == "in":
+            layers.append(
+                {
+                    "qty": qty,
+                    "unvalued": movement.source_tag == _UNVALUED_CLOSING_SOURCE_TAG or movement.value <= ZERO,
+                }
+            )
+            continue
+
+        remaining = qty
+        while remaining > ZERO and layers:
+            take = min(remaining, _to_decimal(layers[0].get("qty")))
+            layers[0]["qty"] = _to_decimal(layers[0].get("qty")) - take
+            remaining -= take
+            if _to_decimal(layers[0].get("qty")) <= ZERO:
+                layers.pop(0)
+
+    return sum((_to_decimal(layer.get("qty")) for layer in layers if layer.get("unvalued")), ZERO)
+
+
+def _periodic_fifo_allowed_source_closing_detail(
+    *,
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    source_movements: list[MovementRow],
+    physical_closing_qty: Decimal,
+) -> tuple[Decimal, list[dict[str, Any]]]:
+    target_qty = max(_to_decimal(physical_closing_qty), ZERO)
+    layers: list[dict[str, Any]] = []
+    if opening_qty > ZERO:
+        layers.append(
+            {
+                "qty": opening_qty,
+                "rate": _safe_rate(opening_value, opening_qty),
+                "source_kind": "opening",
+                "source_date": None,
+                "line_id": None,
+                "voucher_id": None,
+                "voucher_number": None,
+                "voucher_type": "Opening Balance",
+                "particulars": "Opening Balance",
+            }
+        )
+
+    for movement in sorted(source_movements, key=_movement_order_key):
+        if movement.direction != "in" or movement.qty <= ZERO:
+            continue
+        layers.append(
+            {
+                "qty": movement.qty,
+                "rate": _safe_rate(movement.value, movement.qty),
+                "source_kind": "transaction",
+                "source_date": movement.voucher_date,
+                "line_id": movement.line_id,
+                "voucher_id": movement.voucher_id,
+                "voucher_number": movement.voucher_number,
+                "voucher_type": movement.voucher_type,
+                "particulars": movement.particulars,
+            }
+        )
+
+    total_source_qty = sum((_to_decimal(layer.get("qty")) for layer in layers), ZERO)
+    consume_qty = max(total_source_qty - target_qty, ZERO)
+    closing_layers: list[dict[str, Any]] = []
+    closing_value = ZERO
+    for layer in layers:
+        layer_qty = _to_decimal(layer.get("qty"))
+        if consume_qty > ZERO:
+            take = min(consume_qty, layer_qty)
+            layer_qty -= take
+            consume_qty -= take
+        if layer_qty <= ZERO:
+            continue
+        layer_rate = _to_decimal(layer.get("rate"))
+        closing_value += layer_qty * layer_rate
+        closing_layers.append(
+            {
+                "source_kind": str(layer.get("source_kind") or "transaction"),
+                "source_date": (
+                    layer.get("source_date").isoformat()
+                    if isinstance(layer.get("source_date"), date)
+                    else None
+                ),
+                "line_id": layer.get("line_id"),
+                "voucher_id": layer.get("voucher_id"),
+                "voucher_number": layer.get("voucher_number"),
+                "voucher_type": layer.get("voucher_type"),
+                "particulars": layer.get("particulars"),
+                "qty_balance": _as_float(layer_qty, 3),
+                "rate": _as_float(layer_rate),
+                "value": _as_float(layer_qty * layer_rate),
+            }
+        )
+    return closing_value, closing_layers
+
+
+def _calendar_month_start(value: date) -> date:
+    return date(value.year, value.month, 1)
+
+
+def _add_months(value: date, months: int) -> date:
+    month_index = (value.year * 12 + value.month - 1) + months
+    return date(month_index // 12, month_index % 12 + 1, 1)
+
+
+def _weighted_calendar_window_months(method: str) -> int | None:
+    if method == "weighted_rolling_1m":
+        return 1
+    if method == "weighted_rolling_2m":
+        return 2
+    if method == "weighted_rolling_3m":
+        return 3
+    return None
+
+
+def _weighted_calendar_source_rows(
+    movements: list[MovementRow],
+    window_start: date,
+    window_end: date,
+    value_only_movements: list[MovementRow] | None = None,
+) -> tuple[Decimal, Decimal, list[dict[str, Any]]]:
+    qty = ZERO
+    value = ZERO
+    rows: list[dict[str, Any]] = []
+    for movement in movements:
+        if movement.direction != "in" or movement.qty <= ZERO:
+            continue
+        if movement.source_tag in {_FALLBACK_CLOSING_SOURCE_TAG, _UNVALUED_CLOSING_SOURCE_TAG}:
+            continue
+        if not (window_start <= movement.voucher_date <= window_end):
+            continue
+        qty += movement.qty
+        value += movement.value
+        rows.append(
+            {
+                "source_kind": "transaction",
+                "source_date": movement.voucher_date.isoformat(),
+                "line_id": movement.line_id,
+                "voucher_id": movement.voucher_id,
+                "voucher_number": movement.voucher_number,
+                "voucher_type": movement.voucher_type,
+                "particulars": movement.particulars,
+                "qty_considered": _as_float(movement.qty, 3),
+                "rate_considered": _as_float(_safe_rate(movement.value, movement.qty)),
+                "value_considered": _as_float(movement.value),
+            }
+        )
+    for movement in value_only_movements or []:
+        if movement.direction != "in" or movement.qty != ZERO:
+            continue
+        if not (window_start <= movement.voucher_date <= window_end):
+            continue
+        if movement.value == ZERO:
+            continue
+        value += movement.value
+        rows.append(
+            {
+                "source_kind": "value_only_adjustment",
+                "source_date": movement.voucher_date.isoformat(),
+                "line_id": movement.line_id,
+                "voucher_id": movement.voucher_id,
+                "voucher_number": movement.voucher_number,
+                "voucher_type": movement.voucher_type,
+                "particulars": movement.particulars,
+                "qty_considered": 0.0,
+                "rate_considered": 0.0,
+                "value_considered": _as_float(movement.value),
+            }
+        )
+    return qty, value, rows
+
+
+def _closing_valuation_value_only_movements(
+    movements: list[MovementRow],
+    excluded_categories: set[str],
+    voucher_category_lookup: dict[str, str],
+) -> list[MovementRow]:
+    if not excluded_categories:
+        return list(movements)
+    return [
+        movement
+        for movement in movements
+        if _voucher_category(movement.voucher_type, voucher_category_lookup) not in excluded_categories
+    ]
+
+
+def _calendar_weighted_closing_info(
+    *,
+    method: str,
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    start_date: date,
+    end_date: date,
+    period_movements: list[MovementRow],
+    period_value_only_movements: list[MovementRow] | None = None,
+    closing_qty: Decimal,
+) -> dict[str, Any] | None:
+    if not method.startswith("weighted_rolling"):
+        return None
+
+    if method == "weighted_rolling_annual":
+        inward_qty, inward_value, rows = _weighted_calendar_source_rows(
+            period_movements,
+            start_date,
+            end_date,
+            period_value_only_movements,
+        )
+        qty = inward_qty
+        value = inward_value
+        source = "annual_inward"
+        if qty <= ZERO and opening_qty > ZERO:
+            qty += opening_qty
+            value += opening_value
+            rows.insert(
+                0,
+                {
+                    "source_kind": "opening",
+                    "source_date": (start_date - timedelta(days=1)).isoformat(),
+                    "voucher_id": None,
+                    "voucher_number": None,
+                    "voucher_type": "Opening Balance",
+                    "particulars": "Opening Balance",
+                    "qty_considered": _as_float(opening_qty, 3),
+                    "rate_considered": _as_float(_safe_rate(opening_value, opening_qty)),
+                    "value_considered": _as_float(opening_value),
+                },
+            )
+            source = "annual_opening_fallback"
+        rate = _safe_rate(value, qty)
+        return {
+            "rate_source": source,
+            "window_start": start_date.isoformat(),
+            "window_end": end_date.isoformat(),
+            "weighted_qty": qty,
+            "weighted_value": value,
+            "rate": rate,
+            "closing_value": closing_qty * rate,
+            "rows": rows,
+        }
+
+    months = _weighted_calendar_window_months(method)
+    if not months:
+        return None
+
+    window_end = end_date
+    window_start = _add_months(_calendar_month_start(window_end), -(months - 1))
+    current_start = max(window_start, start_date)
+    qty, value, rows = _weighted_calendar_source_rows(
+        period_movements,
+        current_start,
+        window_end,
+        period_value_only_movements,
+    )
+    if qty > ZERO:
+        rate = _safe_rate(value, qty)
+        return {
+            "rate_source": "calendar_inward_window",
+            "window_start": current_start.isoformat(),
+            "window_end": window_end.isoformat(),
+            "weighted_qty": qty,
+            "weighted_value": value,
+            "rate": rate,
+            "closing_value": closing_qty * rate,
+            "rows": rows,
+        }
+
+    prior_end = current_start - timedelta(days=1)
+    prior_qty = opening_qty
+    prior_value = opening_value
+    prior_rows: list[dict[str, Any]] = []
+    if opening_qty > ZERO or opening_value != ZERO:
+        prior_rows.append(
+            {
+                "source_kind": "opening",
+                "source_date": (start_date - timedelta(days=1)).isoformat(),
+                "voucher_id": None,
+                "voucher_number": None,
+                "voucher_type": "Opening Balance",
+                "particulars": "Opening Balance",
+                "qty_considered": _as_float(opening_qty, 3),
+                "rate_considered": _as_float(_safe_rate(opening_value, opening_qty)),
+                "value_considered": _as_float(opening_value),
+            }
+        )
+    if prior_end >= start_date:
+        cumulative_qty, cumulative_value, cumulative_rows = _weighted_calendar_source_rows(
+            period_movements,
+            start_date,
+            prior_end,
+            period_value_only_movements,
+        )
+        prior_qty += cumulative_qty
+        prior_value += cumulative_value
+        prior_rows.extend(cumulative_rows)
+
+    fallback_rate = _safe_rate(prior_value, prior_qty)
+    rate_source = (
+        "prior_cumulative_weighted_fallback"
+        if prior_qty > ZERO
+        else "zero_rate_no_prior_qty"
+    )
+    return {
+        "rate_source": rate_source,
+        "window_start": start_date.isoformat(),
+        "window_end": prior_end.isoformat(),
+        "selected_window_start": current_start.isoformat(),
+        "selected_window_end": window_end.isoformat(),
+        "weighted_qty": prior_qty,
+        "weighted_value": prior_value,
+        "rate": fallback_rate,
+        "closing_value": closing_qty * fallback_rate,
+        "rows": prior_rows,
+    }
+
+
+def _apply_calendar_weighted_closing(
+    summary: ValuationSummary,
+    *,
+    method: str,
+    start_date: date,
+    end_date: date,
+    period_movements: list[MovementRow],
+    period_value_only_movements: list[MovementRow] | None = None,
+) -> dict[str, Any] | None:
+    info = _calendar_weighted_closing_info(
+        method=method,
+        opening_qty=summary.opening.qty,
+        opening_value=summary.opening.value,
+        start_date=start_date,
+        end_date=end_date,
+        period_movements=period_movements,
+        period_value_only_movements=period_value_only_movements,
+        closing_qty=summary.closing.qty,
+    )
+    if info is not None:
+        summary.closing.value = _to_decimal(info.get("closing_value"))
+    return info
+
+
+def _copy_summary_for_closing_value(
+    source: ValuationSummary,
+    closing_value: Decimal,
+) -> ValuationSummary:
+    summary = ValuationSummary()
+    summary.opening.qty = source.opening.qty
+    summary.opening.value = source.opening.value
+    summary.inward.qty = source.inward.qty
+    summary.inward.value = source.inward.value
+    summary.outward.qty = source.outward.qty
+    summary.outward.value = source.outward.value
+    summary.closing.qty = source.closing.qty
+    summary.closing.value = closing_value
+    return summary
+
+
+def _move_zero_qty_closing_residual(summary: ValuationSummary) -> Decimal:
+    residual = summary.closing.value
+    if summary.closing.qty <= _ZERO_QTY_RESIDUAL_TOLERANCE and residual < -_VALUE_RESIDUAL_TOLERANCE:
+        if abs(summary.closing.qty) <= _ZERO_QTY_RESIDUAL_TOLERANCE:
+            summary.closing.qty = ZERO
+        summary.closing.value = ZERO
+        summary.closing.residual_value = max(summary.closing.residual_value, ZERO)
+        return ZERO
+    if abs(summary.closing.qty) > _ZERO_QTY_RESIDUAL_TOLERANCE:
+        return ZERO
+    if abs(residual) <= _VALUE_RESIDUAL_TOLERANCE:
+        summary.closing.qty = ZERO
+        summary.closing.value = ZERO
+        return ZERO
+    summary.closing.qty = ZERO
+    summary.closing.value = ZERO
+    summary.closing.residual_value += residual
+    return residual
+
+
+def _move_negative_closing_value_residual(summary: ValuationSummary) -> Decimal:
+    residual = summary.closing.value
+    if residual >= -_VALUE_RESIDUAL_TOLERANCE:
+        return ZERO
+    summary.closing.value = ZERO
+    summary.closing.residual_value += residual
+    return residual
+
+
+def _calendar_weighted_formula_lines(method: str, summary: ValuationSummary, info: dict[str, Any] | None) -> list[str]:
+    if not info:
+        return _build_explain_formula_lines(method, "closing", summary)
+    lines = [
+        f"Opening Qty = {_as_float(summary.opening.qty, 3)}",
+        f"Inward Qty = {_as_float(summary.inward.qty, 3)}",
+        f"Outward Qty = {_as_float(summary.outward.qty, 3)}",
+        f"Closing Qty = Opening Qty + Inward Qty - Outward Qty = {_as_float(summary.closing.qty, 3)}",
+        f"Weighted Rate Qty = {_as_float(_to_decimal(info.get('weighted_qty')), 3)}",
+        f"Weighted Rate Value = {_as_float(_to_decimal(info.get('weighted_value')))}",
+        f"Weighted Closing Rate = Weighted Rate Value / Weighted Rate Qty = {_as_float(_to_decimal(info.get('rate')))}",
+        f"Closing Value = Weighted Closing Rate * Closing Qty = {_as_float(summary.closing.value)}",
+    ]
+    if summary.closing.residual_value != ZERO:
+        lines.append(f"Valuation Residual = {_as_float(summary.closing.residual_value)}")
+    if any(isinstance(row, dict) and row.get("source_kind") == "value_only_adjustment" for row in info.get("rows", [])):
+        lines.append("Weighted Rate Value includes signed no-quantity value rows in the calendar window.")
+    if info.get("rate_source") == "prior_cumulative_weighted_fallback":
+        lines.append(
+            "No inward rows were found in the selected calendar window; "
+            f"prior cumulative weighted average is used from {info.get('window_start')} to {info.get('window_end')}."
+        )
+    elif info.get("rate_source") == "zero_rate_no_prior_qty":
+        lines.append(
+            "No inward rows were found in the selected calendar window and prior cumulative quantity is zero; "
+            "weighted rate is shown as zero."
+        )
+    else:
+        lines.append(f"Calendar window used: {info.get('window_start')} to {info.get('window_end')}.")
+    return lines
 
 
 def _candidate_signature_payload(
@@ -146,6 +1243,7 @@ def _build_candidate_line(
     voucher_date: date,
     voucher_type: str | None,
     voucher_number: str | None,
+    reference_number: str | None,
     party_name: str | None,
     narration: str | None,
     item_name: str,
@@ -177,6 +1275,7 @@ def _build_candidate_line(
         voucher_date=voucher_date,
         voucher_type=str(voucher_type or ""),
         voucher_number=voucher_number,
+        reference_number=reference_number,
         party_name=party_name,
         narration=narration,
         item_name=item_name,
@@ -228,12 +1327,300 @@ def _serialize_candidate_line(
     }
 
 
+def _group_candidate_vouchers(lines: list[CandidateLine]) -> dict[int, CandidateVoucher]:
+    grouped: dict[int, list[CandidateLine]] = defaultdict(list)
+    for line in lines:
+        grouped[line.voucher_id].append(line)
+
+    out: dict[int, CandidateVoucher] = {}
+    for voucher_id, voucher_lines in grouped.items():
+        voucher_lines = sorted(voucher_lines, key=lambda row: (row.line_id, row.item_key))
+        first = voucher_lines[0]
+        out[voucher_id] = CandidateVoucher(
+            voucher_id=voucher_id,
+            voucher_date=first.voucher_date,
+            voucher_number=first.voucher_number,
+            reference_number=first.reference_number,
+            voucher_type=first.voucher_type,
+            lines=voucher_lines,
+        )
+    return out
+
+
+def _candidate_vouchers_by_date(vouchers: dict[int, CandidateVoucher]) -> dict[date, list[CandidateVoucher]]:
+    out: dict[date, list[CandidateVoucher]] = defaultdict(list)
+    for voucher in vouchers.values():
+        out[voucher.voucher_date].append(voucher)
+    for voucher_date in list(out.keys()):
+        out[voucher_date].sort(key=lambda row: (row.total_abs_value, row.voucher_id))
+    return out
+
+
+def _voucher_item_overlap(source: CandidateVoucher, target: CandidateVoucher) -> set[str]:
+    return source.item_keys & target.item_keys
+
+
+def _voucher_item_godown_keys(voucher: CandidateVoucher) -> set[tuple[str, str]]:
+    return {(line.item_key, line.godown_key) for line in voucher.lines if line.item_key}
+
+
+def _voucher_item_godown_counter(voucher: CandidateVoucher) -> Counter[tuple[str, str]]:
+    return Counter((line.item_key, line.godown_key) for line in voucher.lines if line.item_key)
+
+
+def _voucher_item_godown_counter_key(counter: Counter[tuple[str, str]]) -> tuple[tuple[str, str, int], ...]:
+    return tuple(sorted((item_key, godown_key, count) for (item_key, godown_key), count in counter.items()))
+
+
+def _voucher_item_counter(voucher: CandidateVoucher) -> Counter[str]:
+    return Counter(line.item_key for line in voucher.lines if line.item_key)
+
+
+def _voucher_item_counter_key(counter: Counter[str]) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted(counter.items()))
+
+
+def _voucher_has_source_item_godowns(source: CandidateVoucher, target: CandidateVoucher) -> bool:
+    source_keys = _voucher_item_godown_keys(source)
+    if not source_keys:
+        return False
+    return source_keys.issubset(_voucher_item_godown_keys(target))
+
+
+def _source_reference_text(voucher: CandidateVoucher) -> str:
+    parts: list[str] = []
+    if voucher.reference_number:
+        parts.append(str(voucher.reference_number))
+    for line in voucher.lines:
+        if line.reference_number:
+            parts.append(str(line.reference_number))
+        if line.narration:
+            parts.append(str(line.narration))
+        if line.party_name:
+            parts.append(str(line.party_name))
+        if line.source:
+            parts.append(str(line.source))
+    return " ".join(parts)
+
+
+def _normalize_ref_text(value: Any) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def _is_l1_purchase_ref_candidate(value: Any) -> bool:
+    ref = _normalize_ref_text(value)
+    if not ref:
+        return False
+    has_letters = any(ch.isalpha() for ch in ref)
+    has_digits = any(ch.isdigit() for ch in ref)
+    if has_letters and has_digits:
+        return len(ref) >= 6
+    if has_digits:
+        return len(ref) >= 7
+    return False
+
+
+def _reference_alnum_tokens(value: Any) -> list[str]:
+    return [
+        _normalize_ref_text(part)
+        for part in re.findall(r"[A-Za-z0-9]+", str(value or ""))
+        if _normalize_ref_text(part)
+    ]
+
+
+def _reference_tokens(value: Any) -> set[str]:
+    return set(_reference_alnum_tokens(value))
+
+
+def _reference_candidate_keys(value: Any) -> set[str]:
+    raw_norm = _normalize_ref_text(value)
+    candidates: set[str] = set()
+    if len(raw_norm) <= 40 and _is_l1_purchase_ref_candidate(raw_norm):
+        candidates.add(raw_norm)
+
+    tokens = _reference_alnum_tokens(value)
+    for token in tokens:
+        if _is_l1_purchase_ref_candidate(token):
+            candidates.add(token)
+
+    for idx in range(len(tokens)):
+        for size in (2, 3):
+            if idx + size > len(tokens):
+                continue
+            joined = "".join(tokens[idx : idx + size])
+            if len(joined) > 40:
+                continue
+            if _is_l1_purchase_ref_candidate(joined):
+                candidates.add(joined)
+    return candidates
+
+
+def _source_text_contains_purchase_ref(
+    source_text: str,
+    purchase_ref: str,
+    *,
+    tokens: set[str] | None = None,
+    normalized_text: str | None = None,
+) -> bool:
+    ref = _normalize_ref_text(purchase_ref)
+    if len(ref) < 3:
+        return False
+    source_tokens = tokens if tokens is not None else _reference_tokens(source_text)
+    if ref in source_tokens:
+        return True
+    source_normalized = normalized_text if normalized_text is not None else _normalize_ref_text(source_text)
+    if not source_normalized:
+        return False
+    has_letters = any(ch.isalpha() for ch in ref)
+    has_digits = any(ch.isdigit() for ch in ref)
+    if has_letters and has_digits and len(ref) >= 8:
+        return ref in source_normalized
+    return False
+
+
+def _purchase_reference_values(voucher: CandidateVoucher) -> list[str]:
+    values: list[str] = []
+    for value in (voucher.voucher_number, voucher.reference_number):
+        raw = str(value or "").strip()
+        if raw:
+            values.append(raw)
+    for line in voucher.lines:
+        for value in (line.voucher_number, line.reference_number):
+            raw = str(value or "").strip()
+            if raw:
+                values.append(raw)
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        norm = _normalize_ref_text(value)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(value)
+    return out
+
+
+def _purchase_reference_keys(voucher: CandidateVoucher) -> set[str]:
+    keys: set[str] = set()
+    for ref_value in _purchase_reference_values(voucher):
+        keys.update(_reference_candidate_keys(ref_value))
+    return keys
+
+
+def _purchase_voucher_ref_index(
+    purchase_vouchers: dict[int, CandidateVoucher],
+) -> tuple[dict[str, list[CandidateVoucher]], list[tuple[str, CandidateVoucher]]]:
+    exact: dict[str, list[CandidateVoucher]] = defaultdict(list)
+    compact: list[tuple[str, CandidateVoucher]] = []
+    for purchase in purchase_vouchers.values():
+        for ref in _purchase_reference_keys(purchase):
+            exact[ref].append(purchase)
+            if len(ref) >= 8 and any(ch.isdigit() for ch in ref):
+                compact.append((ref, purchase))
+    return exact, compact
+
+
+def _purchase_voucher_ref_matches(
+    source_voucher: CandidateVoucher,
+    purchase_vouchers: dict[int, CandidateVoucher],
+    purchase_ref_index: tuple[dict[str, list[CandidateVoucher]], list[tuple[str, CandidateVoucher]]] | None = None,
+) -> list[CandidateVoucher]:
+    groups = _purchase_voucher_ref_match_groups(source_voucher, purchase_vouchers, purchase_ref_index)
+    matches_by_id: dict[int, CandidateVoucher] = {}
+    for matches in groups.values():
+        for purchase in matches:
+            matches_by_id[purchase.voucher_id] = purchase
+    return sorted(matches_by_id.values(), key=lambda row: (row.voucher_date, row.voucher_id))
+
+
+def _purchase_voucher_ref_match_groups(
+    source_voucher: CandidateVoucher,
+    purchase_vouchers: dict[int, CandidateVoucher],
+    purchase_ref_index: tuple[dict[str, list[CandidateVoucher]], list[tuple[str, CandidateVoucher]]] | None = None,
+) -> dict[str, list[CandidateVoucher]]:
+    text = _source_reference_text(source_voucher)
+    if not text:
+        return {}
+    tokens = _reference_candidate_keys(text)
+    exact_index, compact_refs = purchase_ref_index or _purchase_voucher_ref_index(purchase_vouchers)
+    groups: dict[str, list[CandidateVoucher]] = {}
+    for token in tokens:
+        matches_by_id: dict[int, CandidateVoucher] = {}
+        for purchase in exact_index.get(token, []):
+            matches_by_id[purchase.voucher_id] = purchase
+        if matches_by_id:
+            groups[token] = sorted(matches_by_id.values(), key=lambda row: (row.voucher_date, row.voucher_id))
+    return groups
+
+
+def _matching_targets_for_source_line(source: CandidateLine, target_voucher: CandidateVoucher) -> list[CandidateLine]:
+    return [
+        target
+        for target in target_voucher.lines
+        if target.item_key == source.item_key and target.godown_key == source.godown_key
+    ]
+
+
+def _add_adj_tally_suggestion(
+    suggestions: dict[str, dict[str, Any]],
+    source: CandidateLine,
+    *,
+    stage: str,
+    reason: str,
+    confidence: str = "low",
+    target: CandidateLine | None = None,
+) -> None:
+    suggestions[source.signature_hash] = {
+        "source_signature_hash": source.signature_hash,
+        "source_line_id": source.line_id,
+        "source_voucher_id": source.voucher_id,
+        "stage": stage,
+        "reason": reason,
+        "confidence": confidence,
+        "target_line_id": target.line_id if target else None,
+        "target_voucher_id": target.voucher_id if target else None,
+        "suggested_purchase_date": target.voucher_date.isoformat() if target else None,
+        "suggested_purchase_ref": target.voucher_number if target else None,
+        "suggested_purchase_item": target.item_name if target else None,
+        "suggested_purchase_godown": target.godown if target else None,
+        "suggested_purchase_value": _as_float(abs(target.amount)) if target else None,
+        "suggested_purchase_qty": _as_float(abs(target.qty), 3) if target else None,
+        "suggested_purchase_rate": _as_float(_safe_rate(abs(target.amount), abs(target.qty))) if target else None,
+    }
+
+
+def _source_signature_in_scope(
+    signature: dict[str, Any] | None,
+    *,
+    start_date: date,
+    end_date: date,
+    item_search: str | None = None,
+    godown: str | None = None,
+) -> bool:
+    sig_date = _signature_voucher_date(signature)
+    if sig_date is None or sig_date < start_date or sig_date > end_date:
+        return False
+    item_filter_norm = _normalize(item_search)
+    if item_filter_norm:
+        item_norm = _normalize((signature or {}).get("item_norm"))
+        if item_filter_norm not in item_norm:
+            return False
+    godown_filter_norm = _normalize(godown)
+    if godown_filter_norm:
+        godown_norm = _normalize((signature or {}).get("godown_norm"))
+        if godown_filter_norm not in godown_norm:
+            return False
+    return True
+
+
 def _load_rows_for_company(
     db: Session,
     company_id: int,
     *,
     start_date: date | None = None,
     end_date: date | None = None,
+    item_name: str | None = None,
+    godown: str | None = None,
 ) -> list[tuple[Any, ...]]:
     q = (
         db.query(
@@ -242,6 +1629,7 @@ def _load_rows_for_company(
             VoucherHeader.voucher_date,
             VoucherHeader.voucher_type,
             VoucherHeader.voucher_number,
+            VoucherHeader.reference_number,
             VoucherHeader.party_name,
             VoucherHeader.narration,
             VoucherInventoryLine.item_name,
@@ -260,6 +1648,20 @@ def _load_rows_for_company(
         q = q.filter(VoucherHeader.voucher_date >= start_date)
     if end_date is not None:
         q = q.filter(VoucherHeader.voucher_date <= end_date)
+    if item_name:
+        q = q.filter(VoucherInventoryLine.item_name == item_name.strip())
+    if godown:
+        godown_name = godown.strip()
+        if _normalize(godown_name) == _normalize("Main Location"):
+            q = q.filter(
+                or_(
+                    VoucherInventoryLine.godown == godown_name,
+                    VoucherInventoryLine.godown == "",
+                    VoucherInventoryLine.godown.is_(None),
+                )
+            )
+        else:
+            q = q.filter(VoucherInventoryLine.godown == godown_name)
     return q.order_by(VoucherHeader.voucher_date.asc(), VoucherHeader.id.asc(), VoucherInventoryLine.id.asc()).all()
 
 
@@ -271,10 +1673,20 @@ def _collect_candidates(
     end_date: date,
     godown: str | None = None,
     item_search: str | None = None,
+    purchase_start_date: date | None = None,
+    include_purchases_before_start: bool = False,
+    include_purchases_after_end: bool = False,
+    adj_tally: bool = False,
 ) -> tuple[list[CandidateLine], list[CandidateLine]]:
     godown_filter_norm = _normalize(godown)
     item_filter_norm = _normalize(item_search)
-    rows = _load_rows_for_company(db, company_id, start_date=start_date, end_date=end_date)
+    voucher_category_lookup = _voucher_type_category_lookup(db, company_id)
+    rows = _load_rows_for_company(
+        db,
+        company_id,
+        start_date=None if include_purchases_before_start else (purchase_start_date if purchase_start_date is not None else start_date),
+        end_date=None if include_purchases_after_end else end_date,
+    )
 
     occurrence_map: dict[tuple[Any, ...], int] = defaultdict(int)
     value_only_lines: list[CandidateLine] = []
@@ -286,6 +1698,7 @@ def _collect_candidates(
         voucher_date,
         voucher_type,
         voucher_number,
+        reference_number,
         party_name,
         narration,
         item_name,
@@ -295,8 +1708,6 @@ def _collect_candidates(
         amount,
         line_extra,
     ) in rows:
-        if not _is_stock_affecting_voucher(voucher_type):
-            continue
         if not item_name:
             continue
         item_key = _normalize(item_name)
@@ -312,18 +1723,50 @@ def _collect_candidates(
         amt = _to_decimal(amount)
         if qty == ZERO and amt == ZERO:
             continue
+        voucher_category = _voucher_category(voucher_type, voucher_category_lookup)
+        if not _is_adjusted_stock_row_allowed(
+            voucher_type,
+            qty,
+            amt,
+            item_name,
+            adj_tally=adj_tally,
+            voucher_category=voucher_category,
+        ):
+            continue
 
-        extra_direction = _line_direction_from_extra(line_extra)
-        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        direction = _classify_direction_with_category(
+            voucher_type,
+            qty,
+            amt,
+            line_extra,
+            voucher_category,
+        )
         if qty == ZERO:
-            direction = _value_only_direction(voucher_type, direction)
+            direction = (
+                _adj_tally_value_only_direction(voucher_type, amt, line_extra, voucher_category)
+                if adj_tally
+                else _value_only_direction(voucher_type, direction)
+            )
         source_norm = _normalize(line_extra.get("source") if isinstance(line_extra, dict) else None)
 
         if qty == ZERO:
-            if not _include_value_only_movement(voucher_type, line_extra):
+            if voucher_date < start_date or voucher_date > end_date:
                 continue
-            if direction != "in":
+            include_value_only = _include_adjusted_value_only_movement(
+                voucher_type,
+                line_extra,
+                adj_tally=adj_tally,
+                voucher_category=voucher_category,
+            )
+            if not include_value_only:
                 continue
+            if not adj_tally and direction != "in":
+                continue
+            candidate_amount = (
+                _signed_adj_tally_value_only_amount(amt, direction, voucher_type, voucher_category)
+                if adj_tally
+                else amt
+            )
             kind = _CANDIDATE_KIND_VALUE_ONLY
             occ_key = (
                 voucher_id,
@@ -344,6 +1787,7 @@ def _collect_candidates(
                     voucher_date=voucher_date,
                     voucher_type=voucher_type,
                     voucher_number=voucher_number,
+                    reference_number=reference_number,
                     party_name=party_name,
                     narration=narration,
                     item_name=str(item_name),
@@ -351,7 +1795,7 @@ def _collect_candidates(
                     godown_name=godown_name,
                     godown_key=godown_key,
                     qty=qty,
-                    amount=amt,
+                    amount=candidate_amount,
                     direction=direction,
                     source_norm=source_norm,
                     occurrence=occurrence_map[occ_key],
@@ -359,7 +1803,7 @@ def _collect_candidates(
             )
             continue
 
-        if not _is_purchase_inward_voucher(voucher_type, direction, abs(qty)):
+        if not _is_purchase_inward_voucher(voucher_type, direction, abs(qty), voucher_category):
             continue
         kind = _CANDIDATE_KIND_PURCHASE
         occ_key = (
@@ -381,6 +1825,7 @@ def _collect_candidates(
                 voucher_date=voucher_date,
                 voucher_type=voucher_type,
                 voucher_number=voucher_number,
+                reference_number=reference_number,
                 party_name=party_name,
                 narration=narration,
                 item_name=str(item_name),
@@ -398,10 +1843,19 @@ def _collect_candidates(
     return value_only_lines, purchase_lines
 
 
-def _allocations_for_company(db: Session, company_id: int, *, active_only: bool = True) -> list[StockValueAdjustmentAllocation]:
+def _allocations_for_company(
+    db: Session,
+    company_id: int,
+    *,
+    active_only: bool = True,
+    modes: Any = None,
+) -> list[StockValueAdjustmentAllocation]:
     q = db.query(StockValueAdjustmentAllocation).filter(StockValueAdjustmentAllocation.company_id == company_id)
     if active_only:
         q = q.filter(StockValueAdjustmentAllocation.is_active == True)
+    mode_set = _parse_allocation_modes(modes)
+    if mode_set is not None:
+        q = q.filter(StockValueAdjustmentAllocation.mode.in_(sorted(mode_set)))
     try:
         return q.order_by(StockValueAdjustmentAllocation.id.asc()).all()
     except ProgrammingError as exc:
@@ -411,10 +1865,60 @@ def _allocations_for_company(db: Session, company_id: int, *, active_only: bool 
         raise
 
 
-def _tags_for_company(db: Session, company_id: int, *, active_only: bool = True) -> list[StockValueAdjustmentTag]:
+def _allocation_value_maps_for_company(
+    db: Session,
+    company_id: int,
+    *,
+    active_only: bool = True,
+    modes: Any = None,
+) -> tuple[dict[str, Decimal], dict[str, Decimal], dict[str, Decimal]]:
+    target_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    source_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    source_signed_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    q = db.query(
+        StockValueAdjustmentAllocation.source_signature_hash,
+        StockValueAdjustmentAllocation.source_signature,
+        StockValueAdjustmentAllocation.target_signature_hash,
+        StockValueAdjustmentAllocation.target_signature,
+        StockValueAdjustmentAllocation.allocation_value,
+        StockValueAdjustmentAllocation.mode,
+    ).filter(StockValueAdjustmentAllocation.company_id == company_id)
+    if active_only:
+        q = q.filter(StockValueAdjustmentAllocation.is_active == True)
+    mode_set = _parse_allocation_modes(modes)
+    if mode_set is not None:
+        q = q.filter(StockValueAdjustmentAllocation.mode.in_(sorted(mode_set)))
+    try:
+        for source_hash, source_signature, target_hash, target_signature, allocation_value, mode in q.all():
+            if not _allocation_counts_for_adjusted_value(mode, source_signature, target_signature):
+                continue
+            value = _to_decimal(allocation_value)
+            if target_hash:
+                target_alloc_map[target_hash] += value
+            if source_hash:
+                source_alloc_map[source_hash] += abs(value)
+                source_signed_alloc_map[source_hash] += value
+    except ProgrammingError as exc:
+        db.rollback()
+        if "stock_value_adjustment_allocations" in str(exc):
+            return target_alloc_map, source_alloc_map, source_signed_alloc_map
+        raise
+    return target_alloc_map, source_alloc_map, source_signed_alloc_map
+
+
+def _tags_for_company(
+    db: Session,
+    company_id: int,
+    *,
+    active_only: bool = True,
+    modes: Any = None,
+) -> list[StockValueAdjustmentTag]:
     q = db.query(StockValueAdjustmentTag).filter(StockValueAdjustmentTag.company_id == company_id)
     if active_only:
         q = q.filter(StockValueAdjustmentTag.is_active == True)
+    mode_set = _parse_allocation_modes(modes)
+    if mode_set is not None:
+        q = q.filter(StockValueAdjustmentTag.mode.in_(sorted(mode_set)))
     try:
         return q.order_by(StockValueAdjustmentTag.id.asc()).all()
     except ProgrammingError as exc:
@@ -434,13 +1938,21 @@ def _upsert_tag_for_source(
     notes: str | None,
     user_name: str | None,
 ) -> StockValueAdjustmentTag:
-    existing = (
+    q = (
         db.query(StockValueAdjustmentTag)
         .filter(StockValueAdjustmentTag.company_id == company_id)
         .filter(StockValueAdjustmentTag.source_signature_hash == source_signature_hash)
-        .order_by(StockValueAdjustmentTag.id.asc())
-        .first()
     )
+    if mode == _ALLOCATION_MODE_ADJ_TALLY:
+        q = q.filter(StockValueAdjustmentTag.mode == _ALLOCATION_MODE_ADJ_TALLY)
+    else:
+        q = q.filter(
+            or_(
+                StockValueAdjustmentTag.mode.is_(None),
+                StockValueAdjustmentTag.mode != _ALLOCATION_MODE_ADJ_TALLY,
+            )
+        )
+    existing = q.order_by(StockValueAdjustmentTag.id.asc()).first()
     if existing is None:
         row = StockValueAdjustmentTag(
             company_id=company_id,
@@ -461,17 +1973,21 @@ def _upsert_tag_for_source(
     if not existing.is_active:
         existing.is_active = True
         changed = True
-    if mode == "manual" and existing.mode != "manual":
-        existing.mode = "manual"
+    if existing.mode != (mode or _ALLOCATION_MODE_MANUAL):
+        existing.mode = mode or _ALLOCATION_MODE_MANUAL
         changed = True
-    elif not existing.mode:
-        existing.mode = mode or "manual"
-        changed = True
-    if notes:
+    if notes is not None:
         existing.notes = notes
+        changed = True
+    elif existing.last_matched_status == _TAG_STATUS_IGNORED:
+        existing.notes = None
         changed = True
     if source_signature and existing.source_signature != source_signature:
         existing.source_signature = source_signature
+        changed = True
+    if existing.last_matched_status != _TAG_STATUS_MATCHED:
+        existing.last_matched_status = _TAG_STATUS_MATCHED
+        existing.last_matched_at = datetime.now(timezone.utc)
         changed = True
     if changed:
         existing.updated_by = user_name
@@ -490,21 +2006,35 @@ def _ensure_tag_links_for_allocations(
         return {}
     try:
         tags_all = _tags_for_company(db, company_id, active_only=False)
+        tags_by_hash_mode: dict[tuple[str, str], StockValueAdjustmentTag] = {}
+        tags_by_hash_non_adj: dict[str, StockValueAdjustmentTag] = {}
         tags_by_hash: dict[str, StockValueAdjustmentTag] = {}
         for tag in tags_all:
+            tag_mode = tag.mode or _ALLOCATION_MODE_MANUAL
+            mode_key = (tag.source_signature_hash, tag_mode)
+            if mode_key not in tags_by_hash_mode or (tag.is_active and not tags_by_hash_mode[mode_key].is_active):
+                tags_by_hash_mode[mode_key] = tag
+            if tag_mode != _ALLOCATION_MODE_ADJ_TALLY and (
+                tag.source_signature_hash not in tags_by_hash_non_adj
+                or (tag.is_active and not tags_by_hash_non_adj[tag.source_signature_hash].is_active)
+            ):
+                tags_by_hash_non_adj[tag.source_signature_hash] = tag
             # Prefer active row if duplicates exist.
             if tag.source_signature_hash not in tags_by_hash or (tag.is_active and not tags_by_hash[tag.source_signature_hash].is_active):
                 tags_by_hash[tag.source_signature_hash] = tag
 
         changed = False
         for alloc in allocations:
-            tag = tags_by_hash.get(alloc.source_signature_hash)
+            alloc_mode = alloc.mode or _ALLOCATION_MODE_MANUAL
+            tag = tags_by_hash_mode.get((alloc.source_signature_hash, alloc_mode))
+            if tag is None and alloc_mode != _ALLOCATION_MODE_ADJ_TALLY:
+                tag = tags_by_hash_non_adj.get(alloc.source_signature_hash)
             if tag is None:
                 tag = StockValueAdjustmentTag(
                     company_id=company_id,
                     source_signature_hash=alloc.source_signature_hash,
                     source_signature=alloc.source_signature or {},
-                    mode=(alloc.mode or "manual"),
+                    mode=alloc_mode,
                     is_active=bool(alloc.is_active),
                     notes=alloc.notes,
                     created_by=alloc.created_by,
@@ -513,10 +2043,11 @@ def _ensure_tag_links_for_allocations(
                 )
                 db.add(tag)
                 db.flush()
+                tags_by_hash_mode[(alloc.source_signature_hash, alloc_mode)] = tag
                 tags_by_hash[alloc.source_signature_hash] = tag
                 changed = True
-            elif alloc.mode == "manual" and tag.mode != "manual":
-                tag.mode = "manual"
+            elif alloc_mode == _ALLOCATION_MODE_MANUAL and tag.mode != _ALLOCATION_MODE_MANUAL:
+                tag.mode = _ALLOCATION_MODE_MANUAL
                 changed = True
 
             if alloc.tag_id != tag.id:
@@ -543,19 +2074,27 @@ def _build_signature_counts_for_hashes(
     target_hashes: set[str],
     start_date: date | None = None,
     end_date: date | None = None,
+    adj_tally: bool = False,
 ) -> Counter[str]:
     counts: Counter[str] = Counter()
     if not source_hashes and not target_hashes:
         return counts
 
-    rows = _load_rows_for_company(db, company_id, start_date=start_date, end_date=end_date)
+    voucher_category_lookup = _voucher_type_category_lookup(db, company_id)
+    rows = _load_rows_for_company(
+        db,
+        company_id,
+        start_date=None if adj_tally else start_date,
+        end_date=end_date,
+    )
     occurrence_map: dict[tuple[Any, ...], int] = defaultdict(int)
     for (
-        _line_id,
+        line_id,
         voucher_id,
         voucher_date,
         voucher_type,
         voucher_number,
+        _reference_number,
         _party_name,
         _narration,
         item_name,
@@ -565,29 +2104,53 @@ def _build_signature_counts_for_hashes(
         amount,
         line_extra,
     ) in rows:
-        if not _is_stock_affecting_voucher(voucher_type):
-            continue
         if not item_name:
             continue
         qty = _to_decimal(quantity)
         amt = _to_decimal(amount)
         if qty == ZERO and amt == ZERO:
             continue
+        voucher_category = _voucher_category(voucher_type, voucher_category_lookup)
+        if not _is_adjusted_stock_row_allowed(
+            voucher_type,
+            qty,
+            amt,
+            item_name,
+            adj_tally=adj_tally,
+            voucher_category=voucher_category,
+        ):
+            continue
 
         item_key = _normalize(item_name)
         godown_key = _normalize((str(row_godown or "").strip() or "Main Location"))
-        extra_direction = _line_direction_from_extra(line_extra)
-        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        direction = _classify_direction_with_category(
+            voucher_type,
+            qty,
+            amt,
+            line_extra,
+            voucher_category,
+        )
         if qty == ZERO:
-            direction = _value_only_direction(voucher_type, direction)
+            direction = (
+                _adj_tally_value_only_direction(voucher_type, amt, line_extra, voucher_category)
+                if adj_tally
+                else _value_only_direction(voucher_type, direction)
+            )
         source_norm = _normalize(line_extra.get("source") if isinstance(line_extra, dict) else None)
 
         kind: str | None = None
         candidate_qty = qty
         candidate_amount = amt
-        if qty == ZERO and _include_value_only_movement(voucher_type, line_extra) and direction == "in":
+        if (
+            qty == ZERO
+            and adj_tally
+            and _include_adj_tally_value_only_candidate(voucher_type, line_extra, voucher_category)
+        ):
             kind = _CANDIDATE_KIND_VALUE_ONLY
-        elif _is_purchase_inward_voucher(voucher_type, direction, abs(qty)):
+            candidate_amount = _signed_adj_tally_value_only_amount(amt, direction, voucher_type, voucher_category)
+        elif qty == ZERO and _include_value_only_movement(voucher_type, line_extra) and direction == "in":
+            kind = _CANDIDATE_KIND_VALUE_ONLY
+        elif _is_purchase_inward_voucher(voucher_type, direction, abs(qty), voucher_category):
             kind = _CANDIDATE_KIND_PURCHASE
             candidate_qty = abs(qty)
             candidate_amount = abs(amt)
@@ -633,13 +2196,16 @@ def rebuild_stock_value_adjustment_tag_links(
     date_from: str | date | None = None,
     date_to: str | date | None = None,
     user_name: str | None = None,
+    allocation_modes: Any = None,
+    adj_tally: bool = False,
 ) -> dict[str, Any]:
     start_date = _parse_date(date_from) if date_from is not None else None
     end_date = _parse_date(date_to) if date_to is not None else None
     if start_date is not None and end_date is not None and end_date < start_date:
         start_date, end_date = end_date, start_date
 
-    allocations = _allocations_for_company(db, company_id, active_only=True)
+    mode_set = _effective_allocation_modes(allocation_modes)
+    allocations = _allocations_for_company(db, company_id, active_only=True, modes=mode_set)
     if not allocations:
         return {
             "meta": {
@@ -719,6 +2285,7 @@ def rebuild_stock_value_adjustment_tag_links(
         target_hashes=target_hashes,
         start_date=start_date,
         end_date=end_date,
+        adj_tally=adj_tally,
     )
     allocations_by_source: dict[str, list[StockValueAdjustmentAllocation]] = defaultdict(list)
     for row in scoped_allocations:
@@ -776,8 +2343,14 @@ def list_stock_value_adjustment_allocations(
     company_id: int,
     *,
     active_only: bool = True,
+    allocation_modes: Any = None,
 ) -> list[dict[str, Any]]:
-    allocations = _allocations_for_company(db, company_id, active_only=active_only)
+    allocations = _allocations_for_company(
+        db,
+        company_id,
+        active_only=active_only,
+        modes=_effective_allocation_modes(allocation_modes),
+    )
     tags_by_source_hash = _ensure_tag_links_for_allocations(
         db,
         company_id=company_id,
@@ -819,6 +2392,8 @@ def collect_stock_value_adjustment_candidates(
     *,
     godown: str | None = None,
     item_search: str | None = None,
+    allocation_modes: Any = None,
+    adj_tally: bool = False,
 ) -> dict[str, Any]:
     start_date = _parse_date(date_from)
     end_date = _parse_date(date_to)
@@ -832,8 +2407,17 @@ def collect_stock_value_adjustment_candidates(
         end_date=end_date,
         godown=godown,
         item_search=item_search,
+        include_purchases_before_start=adj_tally,
+        include_purchases_after_end=adj_tally,
+        adj_tally=adj_tally,
     )
-    allocations = _allocations_for_company(db, company_id, active_only=True)
+    mode_set = _effective_allocation_modes(allocation_modes)
+    allocations = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes=mode_set,
+    )
     value_hashes = {line.signature_hash for line in value_only_lines}
     scoped_allocations = [row for row in allocations if row.source_signature_hash in value_hashes]
     tags_by_source_hash = _ensure_tag_links_for_allocations(
@@ -847,6 +2431,28 @@ def collect_stock_value_adjustment_candidates(
         tags_by_source_hash = {k: v for k, v in tags_by_source_hash.items() if k in scoped_source_hashes}
     else:
         tags_by_source_hash = {}
+    active_tags = [
+        tag
+        for tag in _tags_for_company(db, company_id, active_only=True, modes=mode_set)
+        if tag.source_signature_hash in value_hashes
+    ]
+    for tag in active_tags:
+        tags_by_source_hash.setdefault(tag.source_signature_hash, tag)
+    ignored_source_hashes = {
+        tag.source_signature_hash
+        for tag in active_tags
+        if tag.last_matched_status == _TAG_STATUS_IGNORED
+    }
+    adj_tally_plan = (
+        _plan_stock_value_adjustment_adj_tally_allocations(
+            value_only_lines,
+            purchase_lines,
+            ignored_source_hashes=ignored_source_hashes,
+        )
+        if adj_tally
+        else None
+    )
+    adj_tally_planned_hashes = set(adj_tally_plan.source_rows_tagged) if adj_tally_plan else set()
     source_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
     source_mode: dict[str, str] = {}
     source_tag_status: dict[str, str] = {}
@@ -854,8 +2460,10 @@ def collect_stock_value_adjustment_candidates(
     purchase_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
 
     for row in scoped_allocations:
+        if not _allocation_counts_for_adjusted_value(row.mode, row.source_signature, row.target_signature):
+            continue
         value = _to_decimal(row.allocation_value)
-        source_alloc_sum[row.source_signature_hash] += value
+        source_alloc_sum[row.source_signature_hash] += abs(value)
         purchase_alloc_sum[row.target_signature_hash] += value
         tag = tags_by_source_hash.get(row.source_signature_hash)
         if row.source_signature_hash not in source_mode:
@@ -864,16 +2472,26 @@ def collect_stock_value_adjustment_candidates(
             source_tag_status[row.source_signature_hash] = tag.last_matched_status or _TAG_STATUS_MATCHED
             source_tag_id[row.source_signature_hash] = int(tag.id)
 
-    value_rows = [
-        _serialize_candidate_line(
+    for tag in active_tags:
+        if tag.source_signature_hash not in source_mode:
+            source_mode[tag.source_signature_hash] = tag.mode or _ALLOCATION_MODE_MANUAL
+        if tag.source_signature_hash not in source_tag_status:
+            source_tag_status[tag.source_signature_hash] = tag.last_matched_status or _TAG_STATUS_MATCHED
+        if tag.id is not None and tag.source_signature_hash not in source_tag_id:
+            source_tag_id[tag.source_signature_hash] = int(tag.id)
+
+    value_rows = []
+    for line in value_only_lines:
+        row = _serialize_candidate_line(
             line,
             allocated_value=source_alloc_sum.get(line.signature_hash, ZERO),
             mode=source_mode.get(line.signature_hash),
             tag_id=source_tag_id.get(line.signature_hash),
             tag_status=source_tag_status.get(line.signature_hash),
         )
-        for line in value_only_lines
-    ]
+        if adj_tally_plan is not None:
+            row["adj_tally_planned_tagged"] = line.signature_hash in adj_tally_planned_hashes
+        value_rows.append(row)
     purchase_rows = [
         {
             **_serialize_candidate_line(
@@ -897,11 +2515,38 @@ def collect_stock_value_adjustment_candidates(
             "purchase_rows": len(purchase_rows),
             "active_allocations": len(scoped_allocations),
             "value_rows_with_allocation": sum(1 for row in value_rows if _to_decimal(row.get("allocated_value")) > ZERO),
-            "value_rows_without_allocation": sum(1 for row in value_rows if _to_decimal(row.get("allocated_value")) <= ZERO),
+            "value_rows_without_allocation": sum(
+                1
+                for row in value_rows
+                if (
+                    (
+                        adj_tally_plan is not None
+                        and not row.get("adj_tally_planned_tagged")
+                    )
+                    or (
+                        adj_tally_plan is None
+                        and _to_decimal(row.get("allocated_value")) <= ZERO
+                    )
+                )
+                and row.get("tag_match_status") != _TAG_STATUS_IGNORED
+            ),
+            "value_rows_with_adj_tally_plan": len(adj_tally_planned_hashes) if adj_tally_plan is not None else None,
+            "value_rows_without_adj_tally_plan": (
+                sum(
+                    1
+                    for row in value_rows
+                    if not row.get("adj_tally_planned_tagged")
+                    and row.get("tag_match_status") != _TAG_STATUS_IGNORED
+                )
+                if adj_tally_plan is not None
+                else None
+            ),
+            "ignored_rows": sum(1 for row in value_rows if row.get("tag_match_status") == _TAG_STATUS_IGNORED),
             "tags_unresolved": sum(
                 1
                 for tag in tags_by_source_hash.values()
                 if tag.last_matched_status and tag.last_matched_status != _TAG_STATUS_MATCHED
+                and tag.last_matched_status != _TAG_STATUS_IGNORED
             ),
         },
         "value_without_qty_rows": value_rows,
@@ -926,6 +2571,7 @@ def collect_stock_value_adjustment_candidates(
             }
             for row in scoped_allocations
         ],
+        "untagged_suggestions": list(adj_tally_plan.suggestions_by_source_hash.values()) if adj_tally_plan else [],
     }
 
 
@@ -937,23 +2583,35 @@ def list_unallocated_value_only_vouchers(
     *,
     item_name: str,
     godown: str | None = None,
+    allocation_modes: Any = None,
+    adj_tally: bool = False,
+    allocation_view: str = "unallocated",
+    target_line_id: int | None = None,
 ) -> dict[str, Any]:
     item_key = _normalize(item_name)
     if not item_key:
         raise ValueError("item_name is required")
+    allocation_view_norm = (allocation_view or "unallocated").strip().lower()
+    if allocation_view_norm not in {"unallocated", "allocated", "all"}:
+        raise ValueError("allocation_view must be one of: unallocated, allocated, all")
     start_date = _parse_date(date_from)
     end_date = _parse_date(date_to)
     if end_date < start_date:
         start_date, end_date = end_date, start_date
 
-    value_only_lines, _purchase_lines = _collect_candidates(
+    value_only_lines, purchase_lines = _collect_candidates(
         db,
         company_id,
         start_date=start_date,
         end_date=end_date,
         godown=godown,
         item_search=item_name,
+        include_purchases_before_start=adj_tally,
+        adj_tally=adj_tally,
     )
+    target_hashes: set[str] | None = None
+    if target_line_id is not None:
+        target_hashes = {line.signature_hash for line in purchase_lines if line.line_id == target_line_id}
     godown_norm = _normalize(godown)
     scoped_lines = [
         line
@@ -961,12 +2619,28 @@ def list_unallocated_value_only_vouchers(
         if line.item_key == item_key and (not godown_norm or line.godown_key == godown_norm)
     ]
 
-    allocations = _allocations_for_company(db, company_id, active_only=True)
+    allocations = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes=_effective_allocation_modes(allocation_modes),
+    )
     source_hashes = {line.signature_hash for line in scoped_lines}
     source_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    source_signed_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    view_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    view_signed_alloc_sum: dict[str, Decimal] = defaultdict(lambda: ZERO)
     for row in allocations:
+        if not _allocation_counts_for_adjusted_value(row.mode, row.source_signature, row.target_signature):
+            continue
         if row.source_signature_hash in source_hashes:
-            source_alloc_sum[row.source_signature_hash] += _to_decimal(row.allocation_value)
+            allocated_value = abs(_to_decimal(row.allocation_value))
+            signed_allocated_value = _to_decimal(row.allocation_value)
+            source_alloc_sum[row.source_signature_hash] += allocated_value
+            source_signed_alloc_sum[row.source_signature_hash] += signed_allocated_value
+            if target_hashes is None or row.target_signature_hash in target_hashes:
+                view_alloc_sum[row.source_signature_hash] += allocated_value
+                view_signed_alloc_sum[row.source_signature_hash] += signed_allocated_value
 
     out_rows: list[dict[str, Any]] = []
     total_value = ZERO
@@ -974,17 +2648,41 @@ def list_unallocated_value_only_vouchers(
     total_unallocated = ZERO
     for line in sorted(scoped_lines, key=lambda r: (r.voucher_date, r.voucher_number or "", r.line_id)):
         base_value = abs(line.amount)
+        display_base_value = _to_decimal(line.amount)
         allocated = source_alloc_sum.get(line.signature_hash, ZERO)
         if allocated < ZERO:
             allocated = ZERO
         if allocated > base_value:
             allocated = base_value
+        display_allocated = _clamp_signed_allocation(
+            source_signed_alloc_sum.get(line.signature_hash, ZERO),
+            base_value,
+        )
+        view_allocated = view_alloc_sum.get(line.signature_hash, ZERO)
+        if view_allocated < ZERO:
+            view_allocated = ZERO
+        if view_allocated > base_value:
+            view_allocated = base_value
+        display_view_allocated = _clamp_signed_allocation(
+            view_signed_alloc_sum.get(line.signature_hash, ZERO),
+            base_value,
+        )
         unallocated = base_value - allocated
-        if unallocated <= ZERO:
+        display_unallocated = _signed_residual_for_source(line.amount, unallocated)
+        if allocation_view_norm == "unallocated" and unallocated <= ZERO:
             continue
-        total_value += base_value
-        total_allocated += allocated
-        total_unallocated += unallocated
+        if allocation_view_norm == "allocated" and view_allocated <= ZERO:
+            continue
+        if allocation_view_norm == "all" and unallocated <= ZERO and view_allocated <= ZERO:
+            continue
+        detail_allocated = (
+            display_view_allocated
+            if allocation_view_norm == "allocated" or target_hashes is not None
+            else display_allocated
+        )
+        total_value += display_base_value
+        total_allocated += detail_allocated
+        total_unallocated += display_unallocated
         out_rows.append(
             {
                 "voucher_id": line.voucher_id,
@@ -995,9 +2693,9 @@ def list_unallocated_value_only_vouchers(
                 "narration": line.narration,
                 "item_name": line.item_name,
                 "godown": line.godown,
-                "value_only_amount": _as_float(base_value),
-                "allocated_amount": _as_float(allocated),
-                "unallocated_amount": _as_float(unallocated),
+                "value_only_amount": _as_float(display_base_value),
+                "allocated_amount": _as_float(detail_allocated),
+                "unallocated_amount": _as_float(display_unallocated),
                 "signature_hash": line.signature_hash,
             }
         )
@@ -1009,6 +2707,8 @@ def list_unallocated_value_only_vouchers(
             "godown": godown or "All Godowns",
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
+            "allocation_view": allocation_view_norm,
+            "target_line_id": target_line_id,
         },
         "summary": {
             "rows": len(out_rows),
@@ -1042,7 +2742,12 @@ def run_stock_value_adjustment_auto_tag(
         godown=godown,
         item_search=item_search,
     )
-    allocations = _allocations_for_company(db, company_id, active_only=True)
+    allocations = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes=_STANDARD_ALLOCATION_MODES,
+    )
     tags_by_source_hash = _ensure_tag_links_for_allocations(
         db,
         company_id=company_id,
@@ -1147,12 +2852,997 @@ def run_stock_value_adjustment_auto_tag(
     }
 
 
+def _plan_stock_value_adjustment_adj_tally_allocations(
+    value_only_lines: list[CandidateLine],
+    purchase_lines: list[CandidateLine],
+    *,
+    ignored_source_hashes: set[str] | None = None,
+) -> AdjTallyPlan:
+    ignored = ignored_source_hashes or set()
+    source_vouchers = _group_candidate_vouchers(value_only_lines)
+    purchase_vouchers = _group_candidate_vouchers(purchase_lines)
+    purchase_ref_index = _purchase_voucher_ref_index(purchase_vouchers)
+    source_keys_by_id = {voucher_id: _voucher_item_godown_keys(voucher) for voucher_id, voucher in source_vouchers.items()}
+    purchase_keys_by_id = {voucher_id: _voucher_item_godown_keys(voucher) for voucher_id, voucher in purchase_vouchers.items()}
+    source_item_godown_counts_by_id = {
+        voucher_id: _voucher_item_godown_counter(voucher)
+        for voucher_id, voucher in source_vouchers.items()
+    }
+    purchase_item_godown_counts_by_id = {
+        voucher_id: _voucher_item_godown_counter(voucher)
+        for voucher_id, voucher in purchase_vouchers.items()
+    }
+    source_item_counts_by_id = {
+        voucher_id: _voucher_item_counter(voucher)
+        for voucher_id, voucher in source_vouchers.items()
+    }
+    purchase_ids_by_item_godown: dict[tuple[str, str], set[int]] = defaultdict(set)
+    purchase_ids_by_item: dict[str, set[int]] = defaultdict(set)
+    purchase_ids_by_exact_item_godown: dict[tuple[tuple[str, str, int], ...], set[int]] = defaultdict(set)
+    for purchase_id, keys in purchase_keys_by_id.items():
+        for item_key, godown_key in keys:
+            purchase_ids_by_item_godown[(item_key, godown_key)].add(purchase_id)
+            purchase_ids_by_item[item_key].add(purchase_id)
+        count_key = _voucher_item_godown_counter_key(purchase_item_godown_counts_by_id[purchase_id])
+        if count_key:
+            purchase_ids_by_exact_item_godown[count_key].add(purchase_id)
+    planned_allocations: list[PlannedAdjTallyAllocation] = []
+    suggestions: dict[str, dict[str, Any]] = {}
+    counters: Counter[str] = Counter()
+    matched_source_hashes: set[str] = set()
+    blocked_source_hashes: set[str] = set()
+    source_rows_tagged: set[str] = set()
+    logic5_source_vouchers_counted: set[int] = set()
+
+    def voucher_has_source_item_godowns(source_voucher: CandidateVoucher, target_voucher: CandidateVoucher) -> bool:
+        source_keys = source_keys_by_id.get(source_voucher.voucher_id) or _voucher_item_godown_keys(source_voucher)
+        if not source_keys:
+            return False
+        target_keys = purchase_keys_by_id.get(target_voucher.voucher_id) or _voucher_item_godown_keys(target_voucher)
+        return source_keys.issubset(target_keys)
+
+    def voucher_has_source_items(source_voucher: CandidateVoucher, target_voucher: CandidateVoucher) -> bool:
+        source_items = set(source_item_counts_by_id.get(source_voucher.voucher_id) or Counter())
+        if not source_items:
+            return False
+        return source_items.issubset(target_voucher.item_keys)
+
+    def matching_purchase_vouchers(source_voucher: CandidateVoucher) -> list[CandidateVoucher]:
+        source_keys = source_keys_by_id.get(source_voucher.voucher_id) or set()
+        if not source_keys:
+            return []
+        matching_ids: set[int] | None = None
+        for key in source_keys:
+            ids_for_key = purchase_ids_by_item_godown.get(key)
+            if not ids_for_key:
+                return []
+            matching_ids = set(ids_for_key) if matching_ids is None else matching_ids & ids_for_key
+            if not matching_ids:
+                return []
+        return [purchase_vouchers[purchase_id] for purchase_id in matching_ids or set()]
+
+    def matching_item_purchase_vouchers(source_voucher: CandidateVoucher) -> list[CandidateVoucher]:
+        source_items = set(source_item_counts_by_id.get(source_voucher.voucher_id) or Counter())
+        if not source_items:
+            return []
+        matching_ids: set[int] | None = None
+        for item_key in source_items:
+            ids_for_item = purchase_ids_by_item.get(item_key)
+            if not ids_for_item:
+                return []
+            matching_ids = set(ids_for_item) if matching_ids is None else matching_ids & ids_for_item
+            if not matching_ids:
+                return []
+        return [purchase_vouchers[purchase_id] for purchase_id in matching_ids or set()]
+
+    def exact_item_godown_purchase_vouchers(source_voucher: CandidateVoucher) -> list[CandidateVoucher]:
+        source_counter = source_item_godown_counts_by_id.get(source_voucher.voucher_id) or Counter()
+        count_key = _voucher_item_godown_counter_key(source_counter)
+        if not count_key:
+            return []
+        return [
+            purchase_vouchers[purchase_id]
+            for purchase_id in purchase_ids_by_exact_item_godown.get(count_key, set())
+        ]
+
+    def item_only_purchase_exists(source_voucher: CandidateVoucher) -> bool:
+        for item_key in source_voucher.item_keys:
+            if purchase_ids_by_item.get(item_key):
+                return True
+        return False
+
+    def count_logic5_voucher(source_voucher: CandidateVoucher) -> None:
+        if source_voucher.voucher_id in logic5_source_vouchers_counted:
+            return
+        logic5_source_vouchers_counted.add(source_voucher.voucher_id)
+        counters["logic5_ignore_item_godown_pairs"] += 1
+
+    def choose_latest_closest_purchase(
+        source_voucher: CandidateVoucher,
+        candidates: list[CandidateVoucher],
+    ) -> tuple[CandidateVoucher | None, bool]:
+        if not candidates:
+            return None, False
+        latest_date = max(purchase.voucher_date for purchase in candidates)
+        latest_candidates = [purchase for purchase in candidates if purchase.voucher_date == latest_date]
+        ranked = sorted(
+            latest_candidates,
+            key=lambda row: (abs(row.total_abs_value - source_voucher.total_abs_value), row.voucher_id),
+        )
+        if len(ranked) > 1:
+            best_diff = abs(ranked[0].total_abs_value - source_voucher.total_abs_value)
+            second_diff = abs(ranked[1].total_abs_value - source_voucher.total_abs_value)
+            if best_diff == second_diff:
+                return ranked[0], True
+        return ranked[0], False
+
+    def choose_latest_item_purchase_for_source(
+        source: CandidateLine,
+        candidates: list[CandidateVoucher],
+    ) -> tuple[CandidateVoucher | None, bool]:
+        if not candidates:
+            return None, False
+        latest_date = max(purchase.voucher_date for purchase in candidates)
+        latest_candidates = [purchase for purchase in candidates if purchase.voucher_date == latest_date]
+
+        def item_abs_value(purchase: CandidateVoucher) -> Decimal:
+            return sum(
+                (abs(_to_decimal(line.amount)) for line in purchase.lines if line.item_key == source.item_key),
+                ZERO,
+            )
+
+        source_abs = abs(_to_decimal(source.amount))
+        ranked = sorted(
+            latest_candidates,
+            key=lambda row: (abs(item_abs_value(row) - source_abs), row.voucher_id),
+        )
+        if len(ranked) > 1:
+            best_diff = abs(item_abs_value(ranked[0]) - source_abs)
+            second_diff = abs(item_abs_value(ranked[1]) - source_abs)
+            if best_diff == second_diff:
+                return ranked[0], True
+        return ranked[0], False
+
+    def add_allocation(source: CandidateLine, target: CandidateLine, allocation_value: Decimal, reason: str) -> bool:
+        if source.signature_hash in ignored:
+            return False
+        if abs(allocation_value) <= ZERO:
+            return False
+        planned_allocations.append(
+            PlannedAdjTallyAllocation(
+                source=source,
+                target=target,
+                allocation_value=allocation_value,
+                reason=reason,
+            )
+        )
+        matched_source_hashes.add(source.signature_hash)
+        source_rows_tagged.add(source.signature_hash)
+        return True
+
+    def allocate_source_to_targets(
+        source: CandidateLine,
+        targets: list[CandidateLine],
+        reason: str,
+        *,
+        stage: str,
+        confidence: str,
+        match_mode: str = "item_godown",
+    ) -> bool:
+        if match_mode == "any":
+            matching_targets = list(targets)
+        elif match_mode == "item":
+            matching_targets = [target for target in targets if target.item_key == source.item_key]
+        else:
+            matching_targets = [
+                target
+                for target in targets
+                if target.item_key == source.item_key and target.godown_key == source.godown_key
+            ]
+        if not matching_targets:
+            return False
+        signed_total = _signed_value_only_allocation(source)
+        sign = Decimal(1) if signed_total >= ZERO else Decimal(-1)
+        total_abs = abs(signed_total)
+        weight_total = sum((abs(_to_decimal(target.amount)) for target in matching_targets), ZERO)
+        if weight_total <= ZERO:
+            weight_total = Decimal(len(matching_targets))
+        remaining_abs = total_abs
+        allocated_any = False
+        for idx, target in enumerate(matching_targets):
+            if idx == len(matching_targets) - 1:
+                alloc_abs = remaining_abs
+            else:
+                weight = abs(_to_decimal(target.amount)) if abs(_to_decimal(target.amount)) > ZERO else Decimal(1)
+                alloc_abs = (total_abs * weight / weight_total).quantize(Decimal("0.01"))
+                if alloc_abs > remaining_abs:
+                    alloc_abs = remaining_abs
+            if alloc_abs <= ZERO:
+                continue
+            allocated_any = add_allocation(source, target, sign * alloc_abs, reason) or allocated_any
+            remaining_abs -= alloc_abs
+        if allocated_any:
+            _add_adj_tally_suggestion(
+                suggestions,
+                source,
+                stage=stage,
+                reason=reason,
+                confidence=confidence,
+                target=matching_targets[0],
+            )
+        return allocated_any
+
+    def allocate_voucher_pair(
+        source_voucher: CandidateVoucher,
+        target_voucher: CandidateVoucher,
+        reason: str,
+        *,
+        stage: str,
+        confidence: str,
+        match_mode: str = "item_godown",
+    ) -> bool:
+        if match_mode == "any":
+            has_required_targets = bool(target_voucher.lines)
+            mismatch_reason = "Purchase invoice has no purchase lines to allocate"
+        elif match_mode == "item":
+            has_required_targets = voucher_has_source_items(source_voucher, target_voucher)
+            mismatch_reason = "Purchase found but item list does not match"
+        else:
+            has_required_targets = voucher_has_source_item_godowns(source_voucher, target_voucher)
+            mismatch_reason = "Purchase reference found but item/godown list does not match"
+
+        if not has_required_targets:
+            for source in source_voucher.lines:
+                if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
+                    continue
+                _add_adj_tally_suggestion(
+                    suggestions,
+                    source,
+                    stage=stage,
+                    reason=mismatch_reason,
+                    confidence="none",
+                )
+            counters["skipped_item_godown_mismatch"] += len(source_voucher.lines)
+            return False
+
+        allocated_any = False
+        for source in source_voucher.lines:
+            if (
+                source.signature_hash in matched_source_hashes
+                or source.signature_hash in blocked_source_hashes
+                or source.signature_hash in ignored
+            ):
+                continue
+            if allocate_source_to_targets(
+                source,
+                target_voucher.lines,
+                reason,
+                stage=stage,
+                confidence=confidence,
+                match_mode=match_mode,
+            ):
+                allocated_any = True
+            else:
+                _add_adj_tally_suggestion(
+                    suggestions,
+                    source,
+                    stage=stage,
+                    reason="Purchase found but no eligible purchase line is available",
+                    confidence="none",
+                )
+                counters["skipped_item_godown_mismatch"] += 1
+        return allocated_any
+
+    def allocate_voucher_by_item_split(
+        source_voucher: CandidateVoucher,
+        candidates_by_item: dict[str, list[CandidateVoucher]],
+        reason: str,
+        *,
+        stage: str,
+        confidence: str,
+    ) -> bool:
+        allocated_any = False
+        for source in source_voucher.lines:
+            if (
+                source.signature_hash in matched_source_hashes
+                or source.signature_hash in blocked_source_hashes
+                or source.signature_hash in ignored
+            ):
+                continue
+            candidates = candidates_by_item.get(source.item_key) or []
+            if not candidates:
+                continue
+            chosen, _is_ambiguous = choose_latest_item_purchase_for_source(source, candidates)
+            if chosen is None:
+                continue
+            allocated_any = (
+                allocate_source_to_targets(
+                    source,
+                    chosen.lines,
+                    reason,
+                    stage=stage,
+                    confidence=confidence,
+                    match_mode="item",
+                )
+                or allocated_any
+            )
+        return allocated_any
+
+    for source in value_only_lines:
+        if source.signature_hash in ignored:
+            _add_adj_tally_suggestion(
+                suggestions,
+                source,
+                stage="Ignored",
+                reason="Ignored by user",
+                confidence="none",
+            )
+
+    for source_voucher in sorted(source_vouchers.values(), key=lambda row: (row.voucher_date, row.voucher_id)):
+        if all(line.signature_hash in ignored for line in source_voucher.lines):
+            continue
+        ref_matches = _purchase_voucher_ref_matches(source_voucher, purchase_vouchers, purchase_ref_index)
+        if not ref_matches:
+            continue
+        if len(ref_matches) > 1:
+            ref_candidates_by_item: dict[str, list[CandidateVoucher]] = defaultdict(list)
+            for purchase in ref_matches:
+                if purchase.voucher_date > source_voucher.voucher_date:
+                    continue
+                for item_key in purchase.item_keys:
+                    ref_candidates_by_item[item_key].append(purchase)
+            if allocate_voucher_by_item_split(
+                source_voucher,
+                ref_candidates_by_item,
+                "L5 Ignore Item/Godown",
+                stage="L5 Ignore Item/Godown",
+                confidence="low",
+            ):
+                count_logic5_voucher(source_voucher)
+            continue
+        item_godown_ref_matches = [
+            target_voucher
+            for target_voucher in ref_matches
+            if voucher_has_source_item_godowns(source_voucher, target_voucher)
+        ]
+        if len(item_godown_ref_matches) == 1:
+            if allocate_voucher_pair(
+                source_voucher,
+                item_godown_ref_matches[0],
+                "L1 Ref Match",
+                stage="L1 Ref Match",
+                confidence="high",
+            ):
+                counters["logic1_ref_match_pairs"] += 1
+            continue
+        chosen_ref_match: CandidateVoucher | None
+        if len(ref_matches) == 1:
+            chosen_ref_match = ref_matches[0]
+            is_ref_ambiguous = False
+        else:
+            chosen_ref_match, is_ref_ambiguous = choose_latest_closest_purchase(source_voucher, ref_matches)
+        if chosen_ref_match is not None and not is_ref_ambiguous:
+            ref_candidates_by_item: dict[str, list[CandidateVoucher]] = defaultdict(list)
+            for purchase in ref_matches:
+                for item_key in purchase.item_keys:
+                    ref_candidates_by_item[item_key].append(purchase)
+            allocated_l5 = allocate_voucher_by_item_split(
+                source_voucher,
+                ref_candidates_by_item,
+                "L5 Ignore Item/Godown",
+                stage="L5 Ignore Item/Godown",
+                confidence="low",
+            )
+            if allocated_l5:
+                count_logic5_voucher(source_voucher)
+            continue
+        for source in source_voucher.lines:
+            if source.signature_hash in ignored:
+                continue
+            blocked_source_hashes.add(source.signature_hash)
+            _add_adj_tally_suggestion(
+                suggestions,
+                source,
+                stage="L1 Item/Godown Mismatch",
+                reason="Purchase reference found but item/godown list does not match",
+                confidence="none",
+            )
+        counters["skipped_item_godown_mismatch"] += len(source_voucher.lines)
+
+    for source_voucher in sorted(source_vouchers.values(), key=lambda row: (row.voucher_date, row.voucher_id)):
+        if all(
+            line.signature_hash in matched_source_hashes
+            or line.signature_hash in blocked_source_hashes
+            or line.signature_hash in ignored
+            for line in source_voucher.lines
+        ):
+            continue
+
+        same_date_exact_candidates = [
+            purchase
+            for purchase in exact_item_godown_purchase_vouchers(source_voucher)
+            if purchase.voucher_date == source_voucher.voucher_date
+        ]
+        if not same_date_exact_candidates:
+            continue
+
+        ranked = sorted(
+            same_date_exact_candidates,
+            key=lambda row: (abs(row.total_abs_value - source_voucher.total_abs_value), row.voucher_id),
+        )
+        if len(ranked) > 1:
+            best_diff = abs(ranked[0].total_abs_value - source_voucher.total_abs_value)
+            second_diff = abs(ranked[1].total_abs_value - source_voucher.total_abs_value)
+            if best_diff == second_diff:
+                for source in source_voucher.lines:
+                    if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
+                        continue
+                    blocked_source_hashes.add(source.signature_hash)
+                    _add_adj_tally_suggestion(
+                        suggestions,
+                        source,
+                        stage="L2 Same Date Item List Ambiguous",
+                        reason="Multiple same-date purchases have the same item/godown list equally",
+                        confidence="none",
+                    )
+                counters["skipped_ambiguous"] += len(source_voucher.lines)
+                continue
+
+        if allocate_voucher_pair(
+            source_voucher,
+            ranked[0],
+            "L2 Same Date Item List",
+            stage="L2 Same Date Item List",
+            confidence="high",
+        ):
+            counters["logic2_same_date_item_list_pairs"] += 1
+
+    for source_voucher in sorted(source_vouchers.values(), key=lambda row: (row.voucher_date, row.voucher_id)):
+        if all(
+            line.signature_hash in matched_source_hashes
+            or line.signature_hash in blocked_source_hashes
+            or line.signature_hash in ignored
+            for line in source_voucher.lines
+        ):
+            continue
+
+        all_matching_purchases = matching_purchase_vouchers(source_voucher)
+        candidates = [purchase for purchase in all_matching_purchases if purchase.voucher_date <= source_voucher.voucher_date]
+        if not candidates:
+            future_candidates = [purchase for purchase in all_matching_purchases if purchase.voucher_date > source_voucher.voucher_date]
+            if future_candidates:
+                target = sorted(future_candidates, key=lambda row: (row.voucher_date, row.voucher_id))[0]
+                reason = "Only future purchase found for same item/godown"
+                stage = "Future Purchase"
+                counters["only_future_purchase_found"] += len(source_voucher.lines)
+                for source in source_voucher.lines:
+                    if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
+                        continue
+                    blocked_source_hashes.add(source.signature_hash)
+                    matches = _matching_targets_for_source_line(source, target)
+                    _add_adj_tally_suggestion(
+                        suggestions,
+                        source,
+                        stage=stage,
+                        reason=reason,
+                        confidence="none",
+                        target=matches[0] if matches else None,
+                    )
+            continue
+
+        chosen, is_ambiguous = choose_latest_closest_purchase(source_voucher, candidates)
+        if chosen is None:
+            continue
+        if is_ambiguous:
+            for source in source_voucher.lines:
+                if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
+                    continue
+                blocked_source_hashes.add(source.signature_hash)
+                _add_adj_tally_suggestion(
+                    suggestions,
+                    source,
+                    stage="L2 Ambiguous",
+                    reason="Multiple same-date/prior purchases match item/godown equally",
+                    confidence="none",
+                )
+            counters["skipped_ambiguous"] += len(source_voucher.lines)
+            continue
+
+        stage = "L2 Same Date" if chosen.voucher_date == source_voucher.voucher_date else "L2 Prior Purchase"
+        if allocate_voucher_pair(
+            source_voucher,
+            chosen,
+            stage,
+            stage=stage,
+            confidence="medium",
+        ):
+            counters["logic2_same_date_pairs" if stage == "L2 Same Date" else "logic2_prior_purchase_pairs"] += 1
+
+    for source_voucher in sorted(source_vouchers.values(), key=lambda row: (row.voucher_date, row.voucher_id)):
+        if all(
+            line.signature_hash in matched_source_hashes
+            or line.signature_hash in blocked_source_hashes
+            or line.signature_hash in ignored
+            for line in source_voucher.lines
+        ):
+            continue
+
+        item_matches = matching_item_purchase_vouchers(source_voucher)
+        candidates = [purchase for purchase in item_matches if purchase.voucher_date <= source_voucher.voucher_date]
+        allocated_l4 = False
+        if candidates:
+            chosen, is_ambiguous = choose_latest_closest_purchase(source_voucher, candidates)
+            if chosen is None:
+                continue
+            if is_ambiguous:
+                for source in source_voucher.lines:
+                    if source.signature_hash in matched_source_hashes or source.signature_hash in ignored:
+                        continue
+                    blocked_source_hashes.add(source.signature_hash)
+                    _add_adj_tally_suggestion(
+                        suggestions,
+                        source,
+                        stage="L4 Ambiguous",
+                        reason="Multiple same-date/prior purchases match item list equally",
+                        confidence="none",
+                    )
+                counters["skipped_ambiguous"] += len(source_voucher.lines)
+                continue
+
+            allocated_l4 = allocate_voucher_pair(
+                source_voucher,
+                chosen,
+                "L4 Ignore Godown",
+                stage="L4 Ignore Godown",
+                confidence="low",
+                match_mode="item",
+            )
+
+        if allocated_l4:
+            counters["logic4_ignore_godown_pairs"] += 1
+
+    for source_voucher in sorted(source_vouchers.values(), key=lambda row: (row.voucher_date, row.voucher_id)):
+        if all(
+            line.signature_hash in matched_source_hashes
+            or line.signature_hash in blocked_source_hashes
+            or line.signature_hash in ignored
+            for line in source_voucher.lines
+            ):
+            continue
+
+        candidates_by_item: dict[str, list[CandidateVoucher]] = {}
+        for source in source_voucher.lines:
+            if (
+                source.signature_hash in matched_source_hashes
+                or source.signature_hash in blocked_source_hashes
+                or source.signature_hash in ignored
+            ):
+                continue
+            item_purchase_ids = purchase_ids_by_item.get(source.item_key, set())
+            item_purchase_vouchers = [purchase_vouchers[purchase_id] for purchase_id in item_purchase_ids]
+            line_candidates = [
+                purchase for purchase in item_purchase_vouchers if purchase.voucher_date <= source_voucher.voucher_date
+            ]
+            if line_candidates:
+                candidates_by_item[source.item_key] = line_candidates
+
+        if allocate_voucher_by_item_split(
+            source_voucher,
+            candidates_by_item,
+            "L5 Ignore Item/Godown",
+            stage="L5 Ignore Item/Godown",
+            confidence="low",
+        ):
+            count_logic5_voucher(source_voucher)
+
+        if all(
+            line.signature_hash in matched_source_hashes
+            or line.signature_hash in blocked_source_hashes
+            or line.signature_hash in ignored
+            for line in source_voucher.lines
+        ):
+            continue
+
+    for source in value_only_lines:
+        if source.signature_hash in matched_source_hashes or source.signature_hash in suggestions:
+            continue
+        source_voucher = source_vouchers.get(source.voucher_id)
+        if source_voucher is not None and item_only_purchase_exists(source_voucher):
+            reason = "Purchase found for item but not respective godown"
+        else:
+            reason = "No purchase found for same item/godown"
+        _add_adj_tally_suggestion(
+            suggestions,
+            source,
+            stage="No Match",
+            reason=reason,
+            confidence="none",
+        )
+        counters["no_purchase_found"] += 1
+
+    counters["planned_allocations"] = len(planned_allocations)
+    counters["source_rows_tagged"] = len(source_rows_tagged)
+    return AdjTallyPlan(
+        planned_allocations=planned_allocations,
+        suggestions_by_source_hash=suggestions,
+        source_rows_tagged=source_rows_tagged,
+        counters=counters,
+    )
+
+
+def run_stock_value_adjustment_adj_tally_tag(
+    db: Session,
+    company_id: int,
+    date_from: str | date,
+    date_to: str | date,
+    *,
+    godown: str | None = None,
+    item_search: str | None = None,
+    user_name: str | None = None,
+    dry_run: bool = False,
+    include_suggestions: bool = True,
+) -> dict[str, Any]:
+    start_date = _parse_date(date_from)
+    end_date = _parse_date(date_to)
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+
+    value_only_lines, purchase_lines = _collect_candidates(
+        db,
+        company_id,
+        start_date=start_date,
+        end_date=end_date,
+        godown=godown,
+        item_search=item_search,
+        include_purchases_before_start=True,
+        include_purchases_after_end=True,
+        adj_tally=True,
+    )
+    source_hashes = {line.signature_hash for line in value_only_lines}
+    active_adj_tags = _tags_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes={_ALLOCATION_MODE_ADJ_TALLY},
+    )
+    ignored_source_hashes = {
+        tag.source_signature_hash
+        for tag in active_adj_tags
+        if tag.last_matched_status == _TAG_STATUS_IGNORED and tag.source_signature_hash in source_hashes
+    }
+    plan = _plan_stock_value_adjustment_adj_tally_allocations(
+        value_only_lines,
+        purchase_lines,
+        ignored_source_hashes=ignored_source_hashes,
+    )
+
+    scoped_active_allocations = [
+        row
+        for row in _allocations_for_company(
+            db,
+            company_id,
+            active_only=True,
+            modes={_ALLOCATION_MODE_ADJ_TALLY},
+        )
+        if row.source_signature_hash in source_hashes
+        or _source_signature_in_scope(
+            row.source_signature,
+            start_date=start_date,
+            end_date=end_date,
+            item_search=item_search,
+            godown=godown,
+        )
+    ]
+    scoped_active_tags = [
+        tag
+        for tag in active_adj_tags
+        if (
+            tag.source_signature_hash in source_hashes
+            or _source_signature_in_scope(
+                tag.source_signature,
+                start_date=start_date,
+                end_date=end_date,
+                item_search=item_search,
+                godown=godown,
+            )
+        )
+    ]
+    planned_sources: dict[str, tuple[CandidateLine, str]] = {}
+    for planned in plan.planned_allocations:
+        planned_sources.setdefault(planned.source.signature_hash, (planned.source, planned.reason))
+    planned_source_hashes = set(planned_sources)
+    cleanup_source_hashes = {
+        row.source_signature_hash for row in scoped_active_allocations if row.source_signature_hash
+    }
+    cleanup_tag_hashes = {
+        tag.source_signature_hash
+        for tag in scoped_active_tags
+        if (
+            tag.source_signature_hash
+            and tag.source_signature_hash not in planned_source_hashes
+            and tag.last_matched_status != _TAG_STATUS_IGNORED
+        )
+    }
+    cleanup_tag_row_count = sum(
+        1
+        for tag in scoped_active_tags
+        if (
+            tag.source_signature_hash
+            and tag.source_signature_hash not in planned_source_hashes
+            and tag.last_matched_status != _TAG_STATUS_IGNORED
+        )
+    )
+    planned_active_tag_counts = Counter(
+        tag.source_signature_hash
+        for tag in scoped_active_tags
+        if (
+            tag.source_signature_hash
+            and tag.source_signature_hash in planned_source_hashes
+            and tag.last_matched_status != _TAG_STATUS_IGNORED
+        )
+    )
+    duplicate_planned_tag_count = sum(max(0, count - 1) for count in planned_active_tag_counts.values())
+
+    if dry_run:
+        return {
+            "meta": {
+                "date_from": start_date.isoformat(),
+                "date_to": end_date.isoformat(),
+                "godown": godown or "",
+                "item_search": item_search or "",
+                "mode": _ALLOCATION_MODE_ADJ_TALLY,
+                "dry_run": True,
+            },
+            "summary": {
+                "created_adj_tally_allocations": len(plan.planned_allocations),
+                "created_tag_rows": 0,
+                "replaced_adj_tally_allocations": len(scoped_active_allocations),
+                "replaced_adj_tally_tags": cleanup_tag_row_count + duplicate_planned_tag_count,
+                "source_rows_tagged": len(plan.source_rows_tagged),
+                "logic1_ref_match_pairs": int(plan.counters.get("logic1_ref_match_pairs", 0)),
+                "logic2_same_date_item_list_pairs": int(plan.counters.get("logic2_same_date_item_list_pairs", 0)),
+                "logic2_same_date_pairs": int(plan.counters.get("logic2_same_date_pairs", 0)),
+                "logic2_prior_purchase_pairs": int(plan.counters.get("logic2_prior_purchase_pairs", 0)),
+                "logic4_ignore_godown_pairs": int(plan.counters.get("logic4_ignore_godown_pairs", 0)),
+                "logic5_ignore_item_godown_pairs": int(plan.counters.get("logic5_ignore_item_godown_pairs", 0)),
+                "multiple_purchase_refs": int(plan.counters.get("multiple_purchase_refs", 0)),
+                "only_future_purchase_found": int(plan.counters.get("only_future_purchase_found", 0)),
+                "no_purchase_found": int(plan.counters.get("no_purchase_found", 0)),
+                "skipped_item_godown_mismatch": int(plan.counters.get("skipped_item_godown_mismatch", 0)),
+                "skipped_ambiguous": int(plan.counters.get("skipped_ambiguous", 0)),
+                "ignored_rows": len(ignored_source_hashes),
+                "total_value_rows_scanned": len(value_only_lines),
+                "total_purchase_rows_scanned": len(purchase_lines),
+                "dry_run": True,
+            },
+            "untagged_suggestions": list(plan.suggestions_by_source_hash.values()) if include_suggestions else [],
+        }
+
+    created = len(plan.planned_allocations)
+    created_tags = 0
+    replaced_allocations = 0
+    replaced_tags = 0
+    update_chunk_size = 2000
+    now = datetime.now(timezone.utc)
+    tag_ids_by_source_hash: dict[str, int] = {}
+    tag_state_by_source_hash: dict[str, tuple[bool, str | None, str | None]] = {}
+    duplicate_existing_tag_ids_to_deactivate: list[int] = []
+    planned_hash_list = sorted(planned_sources.keys())
+    if planned_hash_list:
+        for chunk in _chunks(planned_hash_list, update_chunk_size):
+            existing_tags = (
+                db.query(
+                    StockValueAdjustmentTag.id,
+                    StockValueAdjustmentTag.source_signature_hash,
+                    StockValueAdjustmentTag.is_active,
+                    StockValueAdjustmentTag.notes,
+                    StockValueAdjustmentTag.last_matched_status,
+                )
+                .filter(StockValueAdjustmentTag.company_id == company_id)
+                .filter(StockValueAdjustmentTag.mode == _ALLOCATION_MODE_ADJ_TALLY)
+                .filter(StockValueAdjustmentTag.source_signature_hash.in_(chunk))
+                .order_by(
+                    StockValueAdjustmentTag.source_signature_hash.asc(),
+                    StockValueAdjustmentTag.is_active.desc(),
+                    StockValueAdjustmentTag.id.asc(),
+                )
+                .all()
+            )
+            for tag_id, source_hash, is_active, notes, last_matched_status in existing_tags:
+                source_hash_str = str(source_hash)
+                if source_hash_str not in tag_ids_by_source_hash:
+                    tag_ids_by_source_hash[source_hash_str] = int(tag_id)
+                    tag_state_by_source_hash[source_hash_str] = (bool(is_active), notes, last_matched_status)
+                    continue
+                if is_active:
+                    duplicate_existing_tag_ids_to_deactivate.append(int(tag_id))
+
+    source_hash_list = sorted(cleanup_source_hashes)
+    if source_hash_list:
+        for chunk in _chunks(source_hash_list, update_chunk_size):
+            replaced_allocations += (
+                db.query(StockValueAdjustmentAllocation)
+                .filter(StockValueAdjustmentAllocation.company_id == company_id)
+                .filter(StockValueAdjustmentAllocation.mode == _ALLOCATION_MODE_ADJ_TALLY)
+                .filter(StockValueAdjustmentAllocation.is_active == True)
+                .filter(StockValueAdjustmentAllocation.source_signature_hash.in_(chunk))
+                .update(
+                    {
+                        StockValueAdjustmentAllocation.is_active: False,
+                        StockValueAdjustmentAllocation.updated_by: user_name,
+                    },
+                    synchronize_session=False,
+                )
+            )
+
+    tag_cleanup_hash_list = sorted(cleanup_tag_hashes)
+    if tag_cleanup_hash_list:
+        for chunk in _chunks(tag_cleanup_hash_list, update_chunk_size):
+            replaced_tags += (
+                db.query(StockValueAdjustmentTag)
+                .filter(StockValueAdjustmentTag.company_id == company_id)
+                .filter(StockValueAdjustmentTag.mode == _ALLOCATION_MODE_ADJ_TALLY)
+                .filter(StockValueAdjustmentTag.is_active == True)
+                .filter(StockValueAdjustmentTag.source_signature_hash.in_(chunk))
+                .filter(StockValueAdjustmentTag.last_matched_status != _TAG_STATUS_IGNORED)
+                .update(
+                    {
+                        StockValueAdjustmentTag.is_active: False,
+                        StockValueAdjustmentTag.updated_by: user_name,
+                    },
+                    synchronize_session=False,
+                )
+            )
+
+    if duplicate_existing_tag_ids_to_deactivate:
+        for chunk in _chunks(duplicate_existing_tag_ids_to_deactivate, update_chunk_size):
+            replaced_tags += (
+                db.query(StockValueAdjustmentTag)
+                .filter(StockValueAdjustmentTag.id.in_(chunk))
+                .filter(StockValueAdjustmentTag.is_active == True)
+                .update(
+                    {
+                        StockValueAdjustmentTag.is_active: False,
+                        StockValueAdjustmentTag.updated_by: user_name,
+                    },
+                    synchronize_session=False,
+                )
+            )
+
+    existing_tag_ids_to_activate_by_reason: dict[str, list[int]] = defaultdict(list)
+    new_tag_rows: list[dict[str, Any]] = []
+    for source_hash, (source, reason) in planned_sources.items():
+        tag_id = tag_ids_by_source_hash.get(source_hash)
+        if tag_id is None:
+            new_tag_rows.append(
+                {
+                    "company_id": company_id,
+                    "source_signature_hash": source_hash,
+                    "source_signature": source.signature,
+                    "mode": _ALLOCATION_MODE_ADJ_TALLY,
+                    "is_active": True,
+                    "notes": reason,
+                    "created_by": user_name,
+                    "updated_by": user_name,
+                    "last_matched_status": _TAG_STATUS_MATCHED,
+                    "last_matched_at": now,
+                }
+            )
+            created_tags += 1
+            continue
+
+        is_active, notes, last_matched_status = tag_state_by_source_hash.get(source_hash, (False, None, None))
+        if is_active and notes == reason and last_matched_status == _TAG_STATUS_MATCHED:
+            continue
+        existing_tag_ids_to_activate_by_reason[reason].append(tag_id)
+
+    for reason, tag_ids in existing_tag_ids_to_activate_by_reason.items():
+        for chunk in _chunks(tag_ids, update_chunk_size):
+            db.query(StockValueAdjustmentTag).filter(StockValueAdjustmentTag.id.in_(chunk)).update(
+                {
+                    StockValueAdjustmentTag.is_active: True,
+                    StockValueAdjustmentTag.notes: reason,
+                    StockValueAdjustmentTag.updated_by: user_name,
+                    StockValueAdjustmentTag.last_matched_status: _TAG_STATUS_MATCHED,
+                    StockValueAdjustmentTag.last_matched_at: now,
+                },
+                synchronize_session=False,
+            )
+
+    if new_tag_rows:
+        tag_table = StockValueAdjustmentTag.__table__
+        for chunk in _chunks(new_tag_rows, 5000):
+            result = db.execute(
+                tag_table.insert().returning(
+                    tag_table.c.id,
+                    tag_table.c.source_signature_hash,
+                ),
+                chunk,
+            )
+            for tag_id, source_hash in result:
+                tag_ids_by_source_hash[str(source_hash)] = int(tag_id)
+
+    if plan.planned_allocations:
+        allocation_rows = []
+        for planned in plan.planned_allocations:
+            tag_id = tag_ids_by_source_hash.get(planned.source.signature_hash)
+            if tag_id is None:
+                raise ValueError("Unable to resolve Adj. Tally tag for planned allocation")
+            allocation_rows.append(
+                {
+                    "company_id": company_id,
+                    "tag_id": tag_id,
+                    "source_signature_hash": planned.source.signature_hash,
+                    "source_signature": planned.source.signature,
+                    "target_signature_hash": planned.target.signature_hash,
+                    "target_signature": planned.target.signature,
+                    "allocation_value": planned.allocation_value,
+                    "mode": _ALLOCATION_MODE_ADJ_TALLY,
+                    "is_active": True,
+                    "notes": planned.reason,
+                    "created_by": user_name,
+                    "updated_by": user_name,
+                }
+            )
+        allocation_table = StockValueAdjustmentAllocation.__table__
+        for chunk in _chunks(allocation_rows, 5000):
+            db.execute(allocation_table.insert(), chunk)
+
+    if created or created_tags or replaced_allocations or replaced_tags:
+        db.commit()
+
+    rebuild_summary = {
+        "summary": {
+            "active_allocations": created,
+            "tags_total": len(planned_sources),
+            "matched": len(planned_sources),
+            "missing_after_refresh": 0,
+            "missing_target": 0,
+            "ambiguous": 0,
+        }
+    }
+    return {
+        "meta": {
+            "date_from": start_date.isoformat(),
+            "date_to": end_date.isoformat(),
+            "godown": godown or "",
+            "item_search": item_search or "",
+            "mode": _ALLOCATION_MODE_ADJ_TALLY,
+        },
+        "summary": {
+            "created_adj_tally_allocations": created,
+            "created_tag_rows": created_tags,
+            "replaced_adj_tally_allocations": replaced_allocations,
+            "replaced_adj_tally_tags": replaced_tags,
+            "source_rows_tagged": len(plan.source_rows_tagged),
+            "logic1_ref_match_pairs": int(plan.counters.get("logic1_ref_match_pairs", 0)),
+            "logic2_same_date_item_list_pairs": int(plan.counters.get("logic2_same_date_item_list_pairs", 0)),
+            "logic2_same_date_pairs": int(plan.counters.get("logic2_same_date_pairs", 0)),
+            "logic2_prior_purchase_pairs": int(plan.counters.get("logic2_prior_purchase_pairs", 0)),
+            "logic4_ignore_godown_pairs": int(plan.counters.get("logic4_ignore_godown_pairs", 0)),
+            "logic5_ignore_item_godown_pairs": int(plan.counters.get("logic5_ignore_item_godown_pairs", 0)),
+            "multiple_purchase_refs": int(plan.counters.get("multiple_purchase_refs", 0)),
+            "only_future_purchase_found": int(plan.counters.get("only_future_purchase_found", 0)),
+            "no_purchase_found": int(plan.counters.get("no_purchase_found", 0)),
+            "skipped_item_godown_mismatch": int(plan.counters.get("skipped_item_godown_mismatch", 0)),
+            "skipped_ambiguous": int(plan.counters.get("skipped_ambiguous", 0)),
+            "ignored_rows": len(ignored_source_hashes),
+            "total_value_rows_scanned": len(value_only_lines),
+            "total_purchase_rows_scanned": len(purchase_lines),
+            "dry_run": False,
+            "rebuild": rebuild_summary.get("summary", {}),
+        },
+        "untagged_suggestions": list(plan.suggestions_by_source_hash.values()) if include_suggestions else [],
+    }
+
+
 def _resolve_single_candidate_by_line_id(
     db: Session,
     company_id: int,
     *,
     line_id: int,
     expected_kind: str,
+    adj_tally: bool = False,
 ) -> CandidateLine:
     row = (
         db.query(
@@ -1161,6 +3851,7 @@ def _resolve_single_candidate_by_line_id(
             VoucherHeader.voucher_date,
             VoucherHeader.voucher_type,
             VoucherHeader.voucher_number,
+            VoucherHeader.reference_number,
             VoucherHeader.party_name,
             VoucherHeader.narration,
             VoucherInventoryLine.item_name,
@@ -1186,6 +3877,7 @@ def _resolve_single_candidate_by_line_id(
             VoucherHeader.voucher_date,
             VoucherHeader.voucher_type,
             VoucherHeader.voucher_number,
+            VoucherHeader.reference_number,
             VoucherHeader.party_name,
             VoucherHeader.narration,
             VoucherInventoryLine.item_name,
@@ -1204,7 +3896,11 @@ def _resolve_single_candidate_by_line_id(
         .all()
     )
 
-    candidates = _build_candidates_from_voucher_rows(voucher_rows)
+    candidates = _build_candidates_from_voucher_rows(
+        voucher_rows,
+        _voucher_type_category_lookup(db, company_id),
+        adj_tally=adj_tally,
+    )
     for candidate in candidates:
         if candidate.signature.get("kind") != expected_kind:
             continue
@@ -1213,15 +3909,22 @@ def _resolve_single_candidate_by_line_id(
     raise ValueError(f"Line id {line_id} is not a valid {expected_kind} candidate")
 
 
-def _build_candidates_from_voucher_rows(voucher_rows: list[tuple[Any, ...]]) -> list[CandidateLine]:
+def _build_candidates_from_voucher_rows(
+    voucher_rows: list[tuple[Any, ...]],
+    voucher_category_lookup: dict[str, str] | None = None,
+    *,
+    adj_tally: bool = False,
+) -> list[CandidateLine]:
     occurrence_map: dict[tuple[Any, ...], int] = defaultdict(int)
     out: list[CandidateLine] = []
+    lookup = voucher_category_lookup or {}
     for (
         row_line_id,
         row_voucher_id,
         voucher_date,
         voucher_type,
         voucher_number,
+        reference_number,
         party_name,
         narration,
         item_name,
@@ -1231,30 +3934,59 @@ def _build_candidates_from_voucher_rows(voucher_rows: list[tuple[Any, ...]]) -> 
         amount,
         line_extra,
     ) in voucher_rows:
-        if not _is_stock_affecting_voucher(voucher_type):
-            continue
+        voucher_category = _voucher_category(voucher_type, lookup)
         if not item_name:
             continue
         qty = _to_decimal(quantity)
         amt = _to_decimal(amount)
         if qty == ZERO and amt == ZERO:
             continue
+        if not _is_adjusted_stock_row_allowed(
+            voucher_type,
+            qty,
+            amt,
+            item_name,
+            adj_tally=adj_tally,
+            voucher_category=voucher_category,
+        ):
+            continue
         item_key = _normalize(item_name)
         godown_name = (str(row_godown or "").strip() or "Main Location")
         godown_key = _normalize(godown_name)
 
-        extra_direction = _line_direction_from_extra(line_extra)
-        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        direction = _classify_direction_with_category(
+            voucher_type,
+            qty,
+            amt,
+            line_extra,
+            voucher_category,
+        )
         if qty == ZERO:
-            direction = _value_only_direction(voucher_type, direction)
+            direction = (
+                _adj_tally_value_only_direction(voucher_type, amt, line_extra, voucher_category)
+                if adj_tally
+                else _value_only_direction(voucher_type, direction)
+            )
         source_norm = _normalize(line_extra.get("source") if isinstance(line_extra, dict) else None)
 
         kind: str | None = None
         candidate_qty = qty
         candidate_amount = amt
-        if qty == ZERO and _include_value_only_movement(voucher_type, line_extra) and direction == "in":
+        if qty == ZERO and _include_adjusted_value_only_movement(
+            voucher_type,
+            line_extra,
+            adj_tally=adj_tally,
+            voucher_category=voucher_category,
+        ):
+            if not adj_tally and direction != "in":
+                continue
             kind = _CANDIDATE_KIND_VALUE_ONLY
-        elif _is_purchase_inward_voucher(voucher_type, direction, abs(qty)):
+            candidate_amount = (
+                _signed_adj_tally_value_only_amount(amt, direction, voucher_type, voucher_category)
+                if adj_tally
+                else amt
+            )
+        elif _is_purchase_inward_voucher(voucher_type, direction, abs(qty), voucher_category):
             kind = _CANDIDATE_KIND_PURCHASE
             candidate_qty = abs(qty)
             candidate_amount = abs(amt)
@@ -1279,6 +4011,7 @@ def _build_candidates_from_voucher_rows(voucher_rows: list[tuple[Any, ...]]) -> 
             voucher_date=voucher_date,
             voucher_type=voucher_type,
             voucher_number=voucher_number,
+            reference_number=reference_number,
             party_name=party_name,
             narration=narration,
             item_name=str(item_name),
@@ -1301,6 +4034,7 @@ def _resolve_candidates_by_voucher_id(
     *,
     voucher_id: int,
     expected_kind: str,
+    adj_tally: bool = False,
 ) -> list[CandidateLine]:
     voucher_rows = (
         db.query(
@@ -1309,6 +4043,7 @@ def _resolve_candidates_by_voucher_id(
             VoucherHeader.voucher_date,
             VoucherHeader.voucher_type,
             VoucherHeader.voucher_number,
+            VoucherHeader.reference_number,
             VoucherHeader.party_name,
             VoucherHeader.narration,
             VoucherInventoryLine.item_name,
@@ -1328,7 +4063,11 @@ def _resolve_candidates_by_voucher_id(
     )
     if not voucher_rows:
         return []
-    candidates = _build_candidates_from_voucher_rows(voucher_rows)
+    candidates = _build_candidates_from_voucher_rows(
+        voucher_rows,
+        _voucher_type_category_lookup(db, company_id),
+        adj_tally=adj_tally,
+    )
     return [c for c in candidates if c.signature.get("kind") == expected_kind]
 
 
@@ -1343,18 +4082,24 @@ def create_or_update_stock_value_adjustment_allocation(
     date_to: str | date | None = None,
     notes: str | None = None,
     user_name: str | None = None,
+    mode: str = _ALLOCATION_MODE_MANUAL,
+    adj_tally: bool = False,
+    allow_future_target: bool = False,
 ) -> dict[str, Any]:
+    mode_name = _ALLOCATION_MODE_ADJ_TALLY if adj_tally or mode == _ALLOCATION_MODE_ADJ_TALLY else _ALLOCATION_MODE_MANUAL
     source = _resolve_single_candidate_by_line_id(
         db,
         company_id,
         line_id=source_line_id,
         expected_kind=_CANDIDATE_KIND_VALUE_ONLY,
+        adj_tally=mode_name == _ALLOCATION_MODE_ADJ_TALLY,
     )
     target = _resolve_single_candidate_by_line_id(
         db,
         company_id,
         line_id=target_line_id,
         expected_kind=_CANDIDATE_KIND_PURCHASE,
+        adj_tally=mode_name == _ALLOCATION_MODE_ADJ_TALLY,
     )
     if source.item_key != target.item_key or source.godown_key != target.godown_key:
         raise ValueError("Source and target must have the same item and godown")
@@ -1363,10 +4108,20 @@ def create_or_update_stock_value_adjustment_allocation(
         end_date = _parse_date(date_to)
         if end_date < start_date:
             start_date, end_date = end_date, start_date
-        if not (start_date <= source.voucher_date <= end_date and start_date <= target.voucher_date <= end_date):
+        if mode_name == _ALLOCATION_MODE_ADJ_TALLY:
+            if not (start_date <= source.voucher_date <= end_date):
+                raise ValueError("Selected source row is outside selected date range")
+            if not allow_future_target and target.voucher_date > source.voucher_date:
+                raise ValueError("Selected purchase row must be on or before the source voucher date")
+        elif not (start_date <= source.voucher_date <= end_date and start_date <= target.voucher_date <= end_date):
             raise ValueError("Selected rows are outside selected date range")
 
-    existing_rows = _allocations_for_company(db, company_id, active_only=True)
+    existing_rows = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes={_ALLOCATION_MODE_ADJ_TALLY} if mode_name == _ALLOCATION_MODE_ADJ_TALLY else _STANDARD_ALLOCATION_MODES,
+    )
     current_pair = next(
         (
             row
@@ -1381,23 +4136,26 @@ def create_or_update_stock_value_adjustment_allocation(
             continue
         if current_pair is not None and row.id == current_pair.id:
             continue
-        used_other += _to_decimal(row.allocation_value)
+        used_other += abs(_to_decimal(row.allocation_value))
 
     max_allowed = abs(source.amount) - used_other
     if max_allowed < ZERO:
         max_allowed = ZERO
-    requested = _to_decimal(allocation_value) if allocation_value is not None else max_allowed
+    requested = abs(_to_decimal(allocation_value)) if allocation_value is not None else max_allowed
     if requested <= ZERO:
         raise ValueError("Allocation value must be greater than zero")
     if requested > max_allowed:
         raise ValueError(f"Allocation exceeds available value-only amount. Max allowed: {max_allowed}")
+    stored_value = requested
+    if mode_name == _ALLOCATION_MODE_ADJ_TALLY:
+        stored_value = requested if source.amount >= ZERO else -requested
 
     tag = _upsert_tag_for_source(
         db,
         company_id=company_id,
         source_signature_hash=source.signature_hash,
         source_signature=source.signature,
-        mode="manual",
+        mode=mode_name,
         notes=notes,
         user_name=user_name,
     )
@@ -1410,8 +4168,8 @@ def create_or_update_stock_value_adjustment_allocation(
             source_signature=source.signature,
             target_signature_hash=target.signature_hash,
             target_signature=target.signature,
-            allocation_value=requested,
-            mode="manual",
+            allocation_value=stored_value,
+            mode=mode_name,
             is_active=True,
             notes=(notes or None),
             created_by=user_name,
@@ -1423,12 +4181,12 @@ def create_or_update_stock_value_adjustment_allocation(
         return {
             "id": row.id,
             "action": "created",
-            "allocation_value": _as_float(requested),
+            "allocation_value": _as_float(stored_value),
         }
 
-    current_pair.allocation_value = requested
+    current_pair.allocation_value = stored_value
     current_pair.tag_id = tag.id
-    current_pair.mode = "manual"
+    current_pair.mode = mode_name
     if notes is not None:
         current_pair.notes = notes
     current_pair.updated_by = user_name
@@ -1437,7 +4195,7 @@ def create_or_update_stock_value_adjustment_allocation(
     return {
         "id": current_pair.id,
         "action": "updated",
-        "allocation_value": _as_float(requested),
+        "allocation_value": _as_float(stored_value),
     }
 
 
@@ -1451,18 +4209,24 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
     date_to: str | date | None = None,
     notes: str | None = None,
     user_name: str | None = None,
+    mode: str = _ALLOCATION_MODE_MANUAL,
+    adj_tally: bool = False,
+    allow_future_target: bool = False,
 ) -> dict[str, Any]:
+    mode_name = _ALLOCATION_MODE_ADJ_TALLY if adj_tally or mode == _ALLOCATION_MODE_ADJ_TALLY else _ALLOCATION_MODE_MANUAL
     source_lines = _resolve_candidates_by_voucher_id(
         db,
         company_id,
         voucher_id=source_voucher_id,
         expected_kind=_CANDIDATE_KIND_VALUE_ONLY,
+        adj_tally=mode_name == _ALLOCATION_MODE_ADJ_TALLY,
     )
     target_lines = _resolve_candidates_by_voucher_id(
         db,
         company_id,
         voucher_id=target_voucher_id,
         expected_kind=_CANDIDATE_KIND_PURCHASE,
+        adj_tally=mode_name == _ALLOCATION_MODE_ADJ_TALLY,
     )
     if not source_lines:
         raise ValueError("No value-only candidate lines found for selected source voucher")
@@ -1476,19 +4240,28 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
             start_date, end_date = end_date, start_date
         if any(not (start_date <= row.voucher_date <= end_date) for row in source_lines):
             raise ValueError("Selected source voucher rows are outside selected date range")
-        if any(not (start_date <= row.voucher_date <= end_date) for row in target_lines):
+        if mode_name == _ALLOCATION_MODE_ADJ_TALLY:
+            source_voucher_date = max(row.voucher_date for row in source_lines)
+            if not allow_future_target and any(row.voucher_date > source_voucher_date for row in target_lines):
+                raise ValueError("Selected purchase voucher must be on or before the source voucher date")
+        elif any(not (start_date <= row.voucher_date <= end_date) for row in target_lines):
             raise ValueError("Selected purchase voucher rows are outside selected date range")
 
     target_by_item_godown: dict[tuple[str, str], list[CandidateLine]] = defaultdict(list)
     for row in target_lines:
         target_by_item_godown[(row.item_key, row.godown_key)].append(row)
 
-    existing_rows = _allocations_for_company(db, company_id, active_only=True)
+    existing_rows = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes={_ALLOCATION_MODE_ADJ_TALLY} if mode_name == _ALLOCATION_MODE_ADJ_TALLY else _STANDARD_ALLOCATION_MODES,
+    )
     existing_pair_map: dict[tuple[str, str], StockValueAdjustmentAllocation] = {}
     source_usage_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     for row in existing_rows:
         existing_pair_map[(row.source_signature_hash, row.target_signature_hash)] = row
-        source_usage_map[row.source_signature_hash] += _to_decimal(row.allocation_value)
+        source_usage_map[row.source_signature_hash] += abs(_to_decimal(row.allocation_value))
 
     created = 0
     updated = 0
@@ -1508,7 +4281,7 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
             if row.source_signature_hash == source.signature_hash
             and row.target_signature_hash not in {t.signature_hash for t in matches}
         ]
-        used_other = sum((_to_decimal(row.allocation_value) for row in existing_for_source), ZERO)
+        used_other = sum((abs(_to_decimal(row.allocation_value)) for row in existing_for_source), ZERO)
         source_total = abs(source.amount)
         available = source_total - used_other
         if available <= ZERO:
@@ -1543,12 +4316,14 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
             company_id=company_id,
             source_signature_hash=source.signature_hash,
             source_signature=source.signature,
-            mode="manual",
+            mode=mode_name,
             notes=notes,
             user_name=user_name,
         )
+        sign = Decimal(1) if source.amount >= ZERO else Decimal(-1)
 
         for target, alloc_value in allocations_for_targets:
+            stored_value = alloc_value if mode_name != _ALLOCATION_MODE_ADJ_TALLY else sign * alloc_value
             pair_key = (source.signature_hash, target.signature_hash)
             current_pair = existing_pair_map.get(pair_key)
             if current_pair is None:
@@ -1559,8 +4334,8 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
                     source_signature=source.signature,
                     target_signature_hash=target.signature_hash,
                     target_signature=target.signature,
-                    allocation_value=alloc_value,
-                    mode="manual",
+                    allocation_value=stored_value,
+                    mode=mode_name,
                     is_active=True,
                     notes=(notes or None),
                     created_by=user_name,
@@ -1572,14 +4347,14 @@ def create_or_update_stock_value_adjustment_allocation_by_voucher(
                 existing_rows.append(row)
                 created += 1
             else:
-                current_pair.allocation_value = alloc_value
+                current_pair.allocation_value = stored_value
                 current_pair.tag_id = tag.id
-                current_pair.mode = "manual"
+                current_pair.mode = mode_name
                 if notes is not None:
                     current_pair.notes = notes
                 current_pair.updated_by = user_name
                 updated += 1
-            source_usage_map[source.signature_hash] += alloc_value
+            source_usage_map[source.signature_hash] += abs(stored_value)
         affected_source += 1
 
     if created == 0 and updated == 0:
@@ -1606,6 +4381,7 @@ def update_stock_value_adjustment_allocation(
     allocation_value: Decimal,
     notes: str | None = None,
     user_name: str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     row = (
         db.query(StockValueAdjustmentAllocation)
@@ -1616,21 +4392,27 @@ def update_stock_value_adjustment_allocation(
     if row is None or not row.is_active:
         raise ValueError("Tag allocation not found")
 
-    requested = _to_decimal(allocation_value)
+    mode_name = _ALLOCATION_MODE_ADJ_TALLY if mode == _ALLOCATION_MODE_ADJ_TALLY or row.mode == _ALLOCATION_MODE_ADJ_TALLY else _ALLOCATION_MODE_MANUAL
+    requested = abs(_to_decimal(allocation_value))
     if requested <= ZERO:
         raise ValueError("Allocation value must be greater than zero")
 
     source_total = abs(_to_decimal((row.source_signature or {}).get("amount_abs")))
     if source_total <= ZERO:
         source_total = requested
-    existing_rows = _allocations_for_company(db, company_id, active_only=True)
+    existing_rows = _allocations_for_company(
+        db,
+        company_id,
+        active_only=True,
+        modes={_ALLOCATION_MODE_ADJ_TALLY} if mode_name == _ALLOCATION_MODE_ADJ_TALLY else _STANDARD_ALLOCATION_MODES,
+    )
     used_other = ZERO
     for peer in existing_rows:
         if peer.id == row.id:
             continue
         if peer.source_signature_hash != row.source_signature_hash:
             continue
-        used_other += _to_decimal(peer.allocation_value)
+        used_other += abs(_to_decimal(peer.allocation_value))
     max_allowed = source_total - used_other
     if max_allowed < ZERO:
         max_allowed = ZERO
@@ -1642,13 +4424,16 @@ def update_stock_value_adjustment_allocation(
         company_id=company_id,
         source_signature_hash=row.source_signature_hash,
         source_signature=row.source_signature or {},
-        mode="manual",
+        mode=mode_name,
         notes=notes,
         user_name=user_name,
     )
+    stored_value = requested
+    if mode_name == _ALLOCATION_MODE_ADJ_TALLY:
+        stored_value = requested if _to_decimal(row.allocation_value) >= ZERO else -requested
     row.tag_id = tag.id
-    row.allocation_value = requested
-    row.mode = "manual"
+    row.allocation_value = stored_value
+    row.mode = mode_name
     if notes is not None:
         row.notes = notes
     row.updated_by = user_name
@@ -1657,7 +4442,7 @@ def update_stock_value_adjustment_allocation(
     return {
         "id": row.id,
         "action": "updated",
-        "allocation_value": _as_float(requested),
+        "allocation_value": _as_float(stored_value),
     }
 
 
@@ -1705,6 +4490,91 @@ def delete_stock_value_adjustment_allocation(
     return True
 
 
+def ignore_stock_value_adjustment_source(
+    db: Session,
+    *,
+    company_id: int,
+    source_line_id: int,
+    date_from: str | date | None = None,
+    date_to: str | date | None = None,
+    notes: str | None = None,
+    user_name: str | None = None,
+) -> dict[str, Any]:
+    source = _resolve_single_candidate_by_line_id(
+        db,
+        company_id,
+        line_id=source_line_id,
+        expected_kind=_CANDIDATE_KIND_VALUE_ONLY,
+        adj_tally=True,
+    )
+    if date_from is not None and date_to is not None:
+        start_date = _parse_date(date_from)
+        end_date = _parse_date(date_to)
+        if end_date < start_date:
+            start_date, end_date = end_date, start_date
+        if not (start_date <= source.voucher_date <= end_date):
+            raise ValueError("Selected source row is outside selected date range")
+
+    deactivated_allocations = (
+        db.query(StockValueAdjustmentAllocation)
+        .filter(StockValueAdjustmentAllocation.company_id == company_id)
+        .filter(StockValueAdjustmentAllocation.mode == _ALLOCATION_MODE_ADJ_TALLY)
+        .filter(StockValueAdjustmentAllocation.is_active == True)
+        .filter(StockValueAdjustmentAllocation.source_signature_hash == source.signature_hash)
+        .update(
+            {
+                StockValueAdjustmentAllocation.is_active: False,
+                StockValueAdjustmentAllocation.updated_by: user_name,
+            },
+            synchronize_session=False,
+        )
+    )
+
+    tag = (
+        db.query(StockValueAdjustmentTag)
+        .filter(StockValueAdjustmentTag.company_id == company_id)
+        .filter(StockValueAdjustmentTag.mode == _ALLOCATION_MODE_ADJ_TALLY)
+        .filter(StockValueAdjustmentTag.source_signature_hash == source.signature_hash)
+        .order_by(StockValueAdjustmentTag.id.asc())
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if tag is None:
+        tag = StockValueAdjustmentTag(
+            company_id=company_id,
+            source_signature_hash=source.signature_hash,
+            source_signature=source.signature,
+            mode=_ALLOCATION_MODE_ADJ_TALLY,
+            is_active=True,
+            notes=notes or "Ignored",
+            created_by=user_name,
+            updated_by=user_name,
+            last_matched_status=_TAG_STATUS_IGNORED,
+            last_matched_at=now,
+        )
+        db.add(tag)
+        db.flush()
+        action = "created"
+    else:
+        tag.source_signature = source.signature
+        tag.is_active = True
+        tag.notes = notes or "Ignored"
+        tag.updated_by = user_name
+        tag.last_matched_status = _TAG_STATUS_IGNORED
+        tag.last_matched_at = now
+        action = "updated"
+
+    db.commit()
+    db.refresh(tag)
+    return {
+        "id": tag.id,
+        "action": action,
+        "source_signature_hash": source.signature_hash,
+        "deactivated_allocations": int(deactivated_allocations or 0),
+        "tag_match_status": _TAG_STATUS_IGNORED,
+    }
+
+
 def compute_stock_valuation_adjusted_report(
     db: Session,
     company_id: int,
@@ -1715,11 +4585,19 @@ def compute_stock_valuation_adjusted_report(
     include_zero_rows: bool = False,
     exclude_exact_match_stock_journal_pairs: bool = False,
     split_all_godowns: bool = False,
+    exclude_closing_valuation_categories: Any = None,
+    allocation_modes: Any = None,
+    use_calendar_weighted_closing: bool = False,
 ) -> dict[str, Any]:
     start_date = _parse_date(date_from)
     end_date = _parse_date(date_to)
     if end_date < start_date:
         start_date, end_date = end_date, start_date
+
+    closing_excluded_categories = _parse_closing_valuation_excluded_categories(
+        exclude_closing_valuation_categories
+    )
+    voucher_category_lookup = _voucher_type_category_lookup(db, company_id)
 
     key_display: dict[tuple[str, str], dict[str, str | None]] = {}
     openings: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}
@@ -1729,16 +4607,41 @@ def compute_stock_valuation_adjusted_report(
     split_by_godown = bool(godown_filter_norm) or bool(split_all_godowns)
     item_filter_norm = _normalize(item_search)
     apply_pre_period_rollforward = split_by_godown or (start_date != _financial_year_start(start_date))
+
+    inv_rows = _load_rows_for_company(db, company_id, end_date=end_date)
     nonzero_amount_items_in_period: set[str] = set()
     if not split_by_godown:
-        nonzero_amount_items_in_period = _items_with_nonzero_amount_movement(
-            db,
-            company_id,
-            start_date,
-            end_date,
-            item_search=item_search,
-            godown_filter_norm=None,
-        )
+        for (
+            _line_id,
+            _voucher_id,
+            voucher_date,
+            voucher_type,
+            _voucher_number,
+            _reference_number,
+            _party_name,
+            _narration,
+            item_name,
+            _row_godown,
+            _quantity,
+            _rate,
+            amount,
+            _line_extra,
+        ) in inv_rows:
+            if voucher_date < start_date:
+                continue
+            scan_category = _voucher_category(voucher_type, voucher_category_lookup)
+            if _is_proforma_voucher(voucher_type, scan_category) or scan_category == "order":
+                continue
+            if not _is_stock_affecting_voucher(voucher_type):
+                continue
+            if not item_name:
+                continue
+            item_key = _normalize(item_name)
+            if item_filter_norm and item_filter_norm not in item_key:
+                continue
+            if _to_decimal(amount) == ZERO:
+                continue
+            nonzero_amount_items_in_period.add(item_key)
 
     stock_query = db.query(StockItemMaster).filter(StockItemMaster.company_id == company_id)
     if item_search:
@@ -1779,19 +4682,14 @@ def compute_stock_valuation_adjusted_report(
                 if qty != ZERO or value != ZERO:
                     used_godown_opening_master = True
 
-    inv_rows = _load_rows_for_company(db, company_id, end_date=end_date)
-    allocations = _allocations_for_company(db, company_id, active_only=True)
-    _ensure_tag_links_for_allocations(
+    mode_set = _effective_allocation_modes(allocation_modes)
+    adj_tally_mode = _ALLOCATION_MODE_ADJ_TALLY in mode_set
+    target_alloc_map, source_alloc_map, source_signed_alloc_map = _allocation_value_maps_for_company(
         db,
-        company_id=company_id,
-        allocations=allocations,
-        commit=True,
+        company_id,
+        active_only=True,
+        modes=mode_set,
     )
-    target_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
-    source_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
-    for row in allocations:
-        target_alloc_map[row.target_signature_hash] += _to_decimal(row.allocation_value)
-        source_alloc_map[row.source_signature_hash] += _to_decimal(row.allocation_value)
 
     grouped_all_raw: dict[tuple[str, str], list[tuple[MovementRow, bool, str | None]]] = defaultdict(list)
     grouped_value_only: dict[tuple[str, str], list[tuple[MovementRow, str | None]]] = defaultdict(list)
@@ -1803,6 +4701,7 @@ def compute_stock_valuation_adjusted_report(
         voucher_date,
         voucher_type,
         voucher_number,
+        reference_number,
         party_name,
         narration,
         item_name,
@@ -1812,8 +4711,6 @@ def compute_stock_valuation_adjusted_report(
         amount,
         line_extra,
     ) in inv_rows:
-        if not _is_stock_affecting_voucher(voucher_type):
-            continue
         if not item_name:
             continue
         item_key = _normalize(item_name)
@@ -1829,13 +4726,37 @@ def compute_stock_valuation_adjusted_report(
         amt = _to_decimal(amount)
         if qty == ZERO and amt == ZERO:
             continue
-        if qty == ZERO and not _include_value_only_movement(voucher_type, line_extra):
+        voucher_category = _voucher_category(voucher_type, voucher_category_lookup)
+        if not _is_adjusted_stock_row_allowed(
+            voucher_type,
+            qty,
+            amt,
+            item_name,
+            adj_tally=adj_tally_mode,
+            voucher_category=voucher_category,
+        ):
+            continue
+        if qty == ZERO and not _include_adjusted_value_only_movement(
+            voucher_type,
+            line_extra,
+            adj_tally=adj_tally_mode,
+            voucher_category=voucher_category,
+        ):
             continue
 
-        extra_direction = _line_direction_from_extra(line_extra)
-        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        direction = _classify_direction_with_category(
+            voucher_type,
+            qty,
+            amt,
+            line_extra,
+            voucher_category,
+        )
         if qty == ZERO:
-            direction = _value_only_direction(voucher_type, direction)
+            direction = (
+                _adj_tally_value_only_direction(voucher_type, amt, line_extra, voucher_category)
+                if adj_tally_mode
+                else _value_only_direction(voucher_type, direction)
+            )
         source_norm = _normalize(line_extra.get("source") if isinstance(line_extra, dict) else None)
         key = (item_key, godown_norm if split_by_godown else "all")
         key_display.setdefault(
@@ -1843,6 +4764,11 @@ def compute_stock_valuation_adjusted_report(
             {"item_name": item_name, "godown": godown_name if split_by_godown else "All Godowns", "unit": None},
         )
         particulars = (str(party_name or "").strip() or str(narration or "").strip() or str(item_name))
+        movement_value = (
+            _signed_adj_tally_value_only_amount(amt, direction, voucher_type, voucher_category)
+            if qty == ZERO and adj_tally_mode
+            else (amt if qty == ZERO else abs(amt))
+        )
         movement = MovementRow(
             voucher_id=voucher_id,
             voucher_date=voucher_date,
@@ -1851,16 +4777,17 @@ def compute_stock_valuation_adjusted_report(
             voucher_type=voucher_type or "",
             source_tag=(line_extra.get("source") if isinstance(line_extra, dict) else None),
             qty=abs(qty),
-            value=(amt if qty == ZERO else abs(amt)),
+            value=movement_value,
             direction=direction,
             voucher_number=voucher_number,
             particulars=particulars,
             is_value_only=qty == ZERO,
+            line_id=int(line_id),
         )
 
         signature_hash: str | None = None
-        is_purchase_inward = _is_purchase_inward_voucher(voucher_type, direction, abs(qty))
-        if qty == ZERO and direction == "in":
+        is_purchase_inward = _is_purchase_inward_voucher(voucher_type, direction, abs(qty), voucher_category)
+        if qty == ZERO and (adj_tally_mode or direction == "in"):
             kind = _CANDIDATE_KIND_VALUE_ONLY
             occ_key = (
                 voucher_id,
@@ -1929,6 +4856,9 @@ def compute_stock_valuation_adjusted_report(
         "outward_qty": ZERO,
         "outward_value": ZERO,
         "closing_qty": ZERO,
+        "closing_valued_qty": ZERO,
+        "closing_unvalued_qty": ZERO,
+        "allocated_value_only_inward": ZERO,
         "adjusted_inward_value": ZERO,
         "unallocated_value_only_inward": ZERO,
     }
@@ -1936,15 +4866,22 @@ def compute_stock_valuation_adjusted_report(
     totals_adjusted_by_method: dict[str, ValuationSummary] = {method: ValuationSummary() for method in METHOD_SEQUENCE}
 
     all_keys = set(key_display.keys()) | set(grouped_all_raw.keys()) | set(grouped_value_only.keys())
-    for key in sorted(
-        all_keys,
-        key=lambda k: (key_display.get(k, {}).get("item_name") or "", key_display.get(k, {}).get("godown") or ""),
-    ):
+
+    def _report_sort_key(key: tuple[str, str]) -> tuple[str, str, str]:
+        display = key_display.get(key, {})
+        item_name = str(display.get("item_name") or key[0] or "")
+        godown_name = str(display.get("godown") or key[1] or "")
+        if split_by_godown:
+            return (godown_name.lower(), item_name.lower(), key[0])
+        return (item_name.lower(), godown_name.lower(), key[0])
+
+    for key in sorted(all_keys, key=_report_sort_key):
         display = key_display.get(key, {"item_name": key[0], "godown": key[1], "unit": None})
         opening_qty, opening_value = openings.get(key, (ZERO, ZERO))
 
         raw_rows = grouped_all_raw.get(key, [])
-        base_all_movements = [row[0] for row in raw_rows]
+        raw_all_movements_for_display = [_clone_movement(row[0]) for row in raw_rows]
+        base_all_movements = [_clone_movement(row[0]) for row in raw_rows]
         base_all_movements = _net_reversal_pairs(base_all_movements)
         if exclude_exact_match_stock_journal_pairs:
             base_all_movements = _exclude_exact_match_stock_journal_qty_pairs(
@@ -1968,6 +4905,7 @@ def compute_stock_valuation_adjusted_report(
                 voucher_number=movement.voucher_number,
                 particulars=movement.particulars,
                 is_value_only=False,
+                line_id=movement.line_id,
             )
             if is_purchase_inward and signature_hash:
                 adjusted.value += target_alloc_map.get(signature_hash, ZERO)
@@ -1989,32 +4927,117 @@ def compute_stock_valuation_adjusted_report(
         adjusted_period_movements = [movement for movement in adjusted_all_movements if movement.voucher_date >= start_date]
         period_value_only = [row for row in value_only_rows if row[0].voucher_date >= start_date]
         period_value_only_movements = [row[0] for row in period_value_only]
-
-        base_inward_input_value = sum(
-            (movement.value for movement in base_period_movements if movement.direction == "in"),
-            ZERO,
-        ) + sum(
-            (movement.value for movement in value_only_movements if movement.voucher_date >= start_date and movement.direction == "in"),
-            ZERO,
+        period_value_only_valuation_movements = (
+            [
+                _adj_tally_inward_adjustment_movement(
+                    movement,
+                    _voucher_category(movement.voucher_type, voucher_category_lookup),
+                )
+                for movement in period_value_only_movements
+            ]
+            if adj_tally_mode
+            else period_value_only_movements
         )
+        display_period_movements = [
+            movement for movement in raw_all_movements_for_display if movement.voucher_date >= start_date
+        ]
+        display_value_only_movements = (
+            [
+                _adj_tally_display_value_only_movement(
+                    movement,
+                    _voucher_category(movement.voucher_type, voucher_category_lookup),
+                )
+                for movement in period_value_only_movements
+            ]
+            if adj_tally_mode
+            else period_value_only_movements
+        )
+        display_totals = _display_movement_totals(
+            display_period_movements + display_value_only_movements,
+            voucher_category_lookup,
+        )
+
+        base_closing_valuation_pre = base_pre_movements
+        base_closing_valuation_period = base_period_movements
+        adjusted_closing_valuation_pre = adjusted_pre_movements
+        adjusted_closing_valuation_period = adjusted_period_movements
+        closing_valuation_stats = {
+            "excluded_qty": ZERO,
+            "fallback_qty": ZERO,
+            "unvalued_source_qty": ZERO,
+        }
+        closing_unvalued_qty = ZERO
+        if closing_excluded_categories:
+            (
+                base_closing_valuation_pre,
+                base_closing_valuation_period,
+                closing_valuation_stats,
+            ) = _closing_valuation_movement_sets(
+                opening_qty=opening_qty,
+                opening_value=opening_value,
+                pre_movements=base_pre_movements,
+                period_movements=base_period_movements,
+                excluded_categories=closing_excluded_categories,
+                voucher_category_lookup=voucher_category_lookup,
+            )
+            (
+                adjusted_closing_valuation_pre,
+                adjusted_closing_valuation_period,
+                _adjusted_closing_valuation_stats,
+            ) = _closing_valuation_movement_sets(
+                opening_qty=opening_qty,
+                opening_value=opening_value,
+                pre_movements=adjusted_pre_movements,
+                period_movements=adjusted_period_movements,
+                excluded_categories=closing_excluded_categories,
+                voucher_category_lookup=voucher_category_lookup,
+            )
+            closing_unvalued_qty = _closing_unvalued_qty(
+                opening_qty,
+                opening_value,
+                (base_closing_valuation_pre if apply_pre_period_rollforward else [])
+                + base_closing_valuation_period,
+            )
+
+        base_calendar_value_only_movements = _closing_valuation_value_only_movements(
+            period_value_only_valuation_movements,
+            closing_excluded_categories,
+            voucher_category_lookup,
+        )
+        base_inward_input_value = display_totals["in"]["value"]
         adjusted_inward_value = sum(
             (movement.value for movement in adjusted_period_movements if movement.direction == "in"),
             ZERO,
         )
-        period_outward_input_value = sum(
-            (movement.value for movement in base_period_movements if movement.direction == "out"),
-            ZERO,
-        ) + sum(
-            (movement.value for movement in value_only_movements if movement.voucher_date >= start_date and movement.direction == "out"),
-            ZERO,
+        period_outward_input_value = display_totals["out"]["value"]
+        base_annual_inward_qty, base_annual_inward_value, _base_annual_inward_rows = _weighted_calendar_source_rows(
+            base_closing_valuation_period if closing_excluded_categories else base_period_movements,
+            start_date,
+            end_date,
+            base_calendar_value_only_movements,
+        )
+        adjusted_annual_inward_qty, adjusted_annual_inward_value, _adjusted_annual_inward_rows = _weighted_calendar_source_rows(
+            adjusted_closing_valuation_period if closing_excluded_categories else adjusted_period_movements,
+            start_date,
+            end_date,
+            None,
         )
 
+        allocated_value_only_inward = ZERO
         unallocated_value_only_inward = ZERO
         for movement, signature_hash in period_value_only:
-            if movement.direction != "in":
+            if not adj_tally_mode and movement.direction != "in":
                 continue
             total_amt = abs(movement.value)
             allocated_amt = source_alloc_map.get(signature_hash or "", ZERO)
+            if allocated_amt < ZERO:
+                allocated_amt = ZERO
+            if allocated_amt > total_amt:
+                allocated_amt = total_amt
+            allocated_value_only_inward += _clamp_signed_allocation(
+                source_signed_alloc_map.get(signature_hash or "", ZERO),
+                total_amt,
+            )
             residual = total_amt - allocated_amt
             if residual > ZERO:
                 unallocated_value_only_inward += residual
@@ -2025,46 +5048,198 @@ def compute_stock_valuation_adjusted_report(
         adjusted_method_summaries: dict[str, ValuationSummary] = {}
         common_qtys: dict[str, float] | None = None
         common_rates_values: dict[str, float] | None = None
+        base_reference_summary: ValuationSummary | None = None
+        adjusted_reference_summary: ValuationSummary | None = None
         for method in METHOD_SEQUENCE:
-            base_summary, _ = _build_method_summary(
-                method,
-                opening_qty,
-                opening_value,
-                start_date,
-                base_pre_movements if apply_pre_period_rollforward else [],
-                base_period_movements,
-                period_value_only_movements,
-                include_trace=False,
+            use_calendar_weighted_method = bool(
+                use_calendar_weighted_closing and method.startswith("weighted_rolling")
             )
-            adjusted_summary, _ = _build_method_summary(
-                method,
-                opening_qty,
-                opening_value,
-                start_date,
-                adjusted_pre_movements if apply_pre_period_rollforward else [],
-                adjusted_period_movements,
-                [],
-                include_trace=False,
-            )
+            if use_calendar_weighted_method and base_reference_summary is not None and adjusted_reference_summary is not None:
+                base_weighted_info = _calendar_weighted_closing_info(
+                    method=method,
+                    opening_qty=opening_qty,
+                    opening_value=opening_value,
+                    start_date=start_date,
+                    end_date=end_date,
+                    period_movements=base_closing_valuation_period if closing_excluded_categories else base_period_movements,
+                    period_value_only_movements=base_calendar_value_only_movements,
+                    closing_qty=base_reference_summary.closing.qty,
+                )
+                adjusted_weighted_info = _calendar_weighted_closing_info(
+                    method=method,
+                    opening_qty=opening_qty,
+                    opening_value=opening_value,
+                    start_date=start_date,
+                    end_date=end_date,
+                    period_movements=(
+                        adjusted_closing_valuation_period
+                        if closing_excluded_categories
+                        else adjusted_period_movements
+                    ),
+                    closing_qty=adjusted_reference_summary.closing.qty,
+                )
+                base_summary = _copy_summary_for_closing_value(
+                    base_reference_summary,
+                    _to_decimal(base_weighted_info.get("closing_value")) if base_weighted_info else base_reference_summary.closing.value,
+                )
+                adjusted_summary = _copy_summary_for_closing_value(
+                    adjusted_reference_summary,
+                    _to_decimal(adjusted_weighted_info.get("closing_value"))
+                    if adjusted_weighted_info
+                    else adjusted_reference_summary.closing.value,
+                )
+            else:
+                base_summary, _ = _build_method_summary(
+                    method,
+                    opening_qty,
+                    opening_value,
+                    start_date,
+                    base_pre_movements if apply_pre_period_rollforward else [],
+                    base_period_movements,
+                    period_value_only_valuation_movements,
+                    include_trace=False,
+                )
+                adjusted_summary, _ = _build_method_summary(
+                    method,
+                    opening_qty,
+                    opening_value,
+                    start_date,
+                    adjusted_pre_movements if apply_pre_period_rollforward else [],
+                    adjusted_period_movements,
+                    [],
+                    include_trace=False,
+                )
+                if closing_excluded_categories:
+                    base_closing_summary, _ = _build_method_summary(
+                        method,
+                        opening_qty,
+                        opening_value,
+                        start_date,
+                        base_closing_valuation_pre if apply_pre_period_rollforward else [],
+                        base_closing_valuation_period,
+                        [],
+                        include_trace=False,
+                    )
+                    adjusted_closing_summary, _ = _build_method_summary(
+                        method,
+                        opening_qty,
+                        opening_value,
+                        start_date,
+                        adjusted_closing_valuation_pre if apply_pre_period_rollforward else [],
+                        adjusted_closing_valuation_period,
+                        [],
+                        include_trace=False,
+                    )
+                    if method == "fifo":
+                        base_fifo_value, _base_fifo_layers = _periodic_fifo_allowed_source_closing_detail(
+                            opening_qty=opening_qty,
+                            opening_value=opening_value,
+                            source_movements=(
+                                (base_closing_valuation_pre if apply_pre_period_rollforward else [])
+                                + base_closing_valuation_period
+                            ),
+                            physical_closing_qty=base_summary.closing.qty,
+                        )
+                        adjusted_fifo_value, _adjusted_fifo_layers = _periodic_fifo_allowed_source_closing_detail(
+                            opening_qty=opening_qty,
+                            opening_value=opening_value,
+                            source_movements=(
+                                (adjusted_closing_valuation_pre if apply_pre_period_rollforward else [])
+                                + adjusted_closing_valuation_period
+                            ),
+                            physical_closing_qty=adjusted_summary.closing.qty,
+                        )
+                        base_closing_summary.closing.value = base_fifo_value
+                        adjusted_closing_summary.closing.value = adjusted_fifo_value
+                    if use_calendar_weighted_method:
+                        _apply_calendar_weighted_closing(
+                            base_closing_summary,
+                            method=method,
+                            start_date=start_date,
+                            end_date=end_date,
+                            period_movements=base_closing_valuation_period,
+                            period_value_only_movements=base_calendar_value_only_movements,
+                        )
+                        _apply_calendar_weighted_closing(
+                            adjusted_closing_summary,
+                            method=method,
+                            start_date=start_date,
+                            end_date=end_date,
+                            period_movements=adjusted_closing_valuation_period,
+                        )
+                    base_summary.closing.value = base_closing_summary.closing.value
+                    adjusted_summary.closing.value = adjusted_closing_summary.closing.value
+                elif use_calendar_weighted_method:
+                    _apply_calendar_weighted_closing(
+                        base_summary,
+                        method=method,
+                        start_date=start_date,
+                        end_date=end_date,
+                        period_movements=base_period_movements,
+                        period_value_only_movements=base_calendar_value_only_movements,
+                    )
+                    _apply_calendar_weighted_closing(
+                        adjusted_summary,
+                        method=method,
+                        start_date=start_date,
+                        end_date=end_date,
+                        period_movements=adjusted_period_movements,
+                    )
+                if base_reference_summary is None:
+                    base_reference_summary = base_summary
+                    adjusted_reference_summary = adjusted_summary
+            _move_zero_qty_closing_residual(base_summary)
+            _move_zero_qty_closing_residual(adjusted_summary)
+            _move_negative_closing_value_residual(base_summary)
+            _move_negative_closing_value_residual(adjusted_summary)
             method_summaries[method] = base_summary
             adjusted_method_summaries[method] = adjusted_summary
             row_methods[method] = _serialize_summary(base_summary)
             row_adjusted_methods[method] = _serialize_summary(adjusted_summary)
             if common_qtys is None:
+                effective_closing_unvalued_qty = min(
+                    max(closing_unvalued_qty, ZERO),
+                    max(base_summary.closing.qty, ZERO),
+                )
+                effective_closing_valued_qty = max(
+                    base_summary.closing.qty - effective_closing_unvalued_qty,
+                    ZERO,
+                )
                 common_qtys = {
                     "opening_qty": _as_float(base_summary.opening.qty, 3),
                     "inward_qty": _as_float(base_summary.inward.qty, 3),
                     "outward_qty": _as_float(base_summary.outward.qty, 3),
                     "closing_qty": _as_float(base_summary.closing.qty, 3),
+                    "closing_valued_qty": _as_float(effective_closing_valued_qty, 3),
+                    "closing_unvalued_qty": _as_float(effective_closing_unvalued_qty, 3),
                 }
                 common_rates_values = {
                     "opening_rate": _as_float(base_summary.opening.rate),
                     "opening_value": _as_float(base_summary.opening.value),
-                    "inward_rate": _as_float(_safe_rate(base_inward_input_value, base_summary.inward.qty)),
+                    "inward_rate": _as_float(
+                        _safe_rate(
+                            base_annual_inward_value
+                            if base_annual_inward_qty > ZERO
+                            else (opening_value if opening_qty > ZERO else base_inward_input_value),
+                            base_annual_inward_qty
+                            if base_annual_inward_qty > ZERO
+                            else (opening_qty if opening_qty > ZERO else base_summary.inward.qty),
+                        )
+                    ),
                     "inward_value": _as_float(base_inward_input_value),
                     "outward_rate": _as_float(_safe_rate(period_outward_input_value, base_summary.outward.qty)),
                     "outward_value": _as_float(period_outward_input_value),
-                    "adjusted_inward_rate": _as_float(_safe_rate(adjusted_inward_value, base_summary.inward.qty)),
+                    "allocated_value_only_inward": _as_float(allocated_value_only_inward),
+                    "adjusted_inward_rate": _as_float(
+                        _safe_rate(
+                            adjusted_annual_inward_value
+                            if adjusted_annual_inward_qty > ZERO
+                            else (opening_value if opening_qty > ZERO else adjusted_inward_value),
+                            adjusted_annual_inward_qty
+                            if adjusted_annual_inward_qty > ZERO
+                            else (opening_qty if opening_qty > ZERO else base_summary.inward.qty),
+                        )
+                    ),
                     "adjusted_inward_value": _as_float(adjusted_inward_value),
                     "unallocated_value_only_inward": _as_float(unallocated_value_only_inward),
                 }
@@ -2079,6 +5254,7 @@ def compute_stock_valuation_adjusted_report(
             "inward_qty": common_qtys["inward_qty"] if common_qtys else 0.0,
             "inward_rate": common_rates_values["inward_rate"] if common_rates_values else 0.0,
             "inward_value": common_rates_values["inward_value"] if common_rates_values else 0.0,
+            "allocated_value_only_inward": common_rates_values["allocated_value_only_inward"] if common_rates_values else 0.0,
             "adjusted_inward_rate": common_rates_values["adjusted_inward_rate"] if common_rates_values else 0.0,
             "adjusted_inward_value": common_rates_values["adjusted_inward_value"] if common_rates_values else 0.0,
             "unallocated_value_only_inward": common_rates_values["unallocated_value_only_inward"] if common_rates_values else 0.0,
@@ -2086,6 +5262,15 @@ def compute_stock_valuation_adjusted_report(
             "outward_rate": common_rates_values["outward_rate"] if common_rates_values else 0.0,
             "outward_value": common_rates_values["outward_value"] if common_rates_values else 0.0,
             "closing_qty": common_qtys["closing_qty"] if common_qtys else 0.0,
+            "closing_valued_qty": common_qtys["closing_valued_qty"] if common_qtys else 0.0,
+            "closing_unvalued_qty": common_qtys["closing_unvalued_qty"] if common_qtys else 0.0,
+            "closing_valuation_note": (
+                "Closing valuation has unvalued quantity because excluded voucher types had no prior opening/allowed inward rate."
+                if common_qtys and _to_decimal(common_qtys["closing_unvalued_qty"]) > ZERO
+                else None
+            ),
+            "closing_valuation_excluded_qty": _as_float(closing_valuation_stats["excluded_qty"], 3),
+            "closing_valuation_fallback_qty": _as_float(closing_valuation_stats["fallback_qty"], 3),
             "methods": row_methods,
             "adjusted_methods": row_adjusted_methods,
         }
@@ -2095,11 +5280,14 @@ def compute_stock_valuation_adjusted_report(
             totals_common["opening_value"] += _to_decimal(row["opening_value"])
             totals_common["inward_qty"] += _to_decimal(row["inward_qty"])
             totals_common["inward_value"] += _to_decimal(row["inward_value"])
+            totals_common["allocated_value_only_inward"] += _to_decimal(row["allocated_value_only_inward"])
             totals_common["adjusted_inward_value"] += _to_decimal(row["adjusted_inward_value"])
             totals_common["unallocated_value_only_inward"] += _to_decimal(row["unallocated_value_only_inward"])
             totals_common["outward_qty"] += _to_decimal(row["outward_qty"])
             totals_common["outward_value"] += _to_decimal(row["outward_value"])
             totals_common["closing_qty"] += _to_decimal(row["closing_qty"])
+            totals_common["closing_valued_qty"] += _to_decimal(row["closing_valued_qty"])
+            totals_common["closing_unvalued_qty"] += _to_decimal(row["closing_unvalued_qty"])
             for method, summary in method_summaries.items():
                 totals_by_method[method].opening.qty += summary.opening.qty
                 totals_by_method[method].opening.value += summary.opening.value
@@ -2109,6 +5297,7 @@ def compute_stock_valuation_adjusted_report(
                 totals_by_method[method].outward.value += summary.outward.value
                 totals_by_method[method].closing.qty += summary.closing.qty
                 totals_by_method[method].closing.value += summary.closing.value
+                totals_by_method[method].closing.residual_value += summary.closing.residual_value
             for method, summary in adjusted_method_summaries.items():
                 totals_adjusted_by_method[method].opening.qty += summary.opening.qty
                 totals_adjusted_by_method[method].opening.value += summary.opening.value
@@ -2118,6 +5307,13 @@ def compute_stock_valuation_adjusted_report(
                 totals_adjusted_by_method[method].outward.value += summary.outward.value
                 totals_adjusted_by_method[method].closing.qty += summary.closing.qty
                 totals_adjusted_by_method[method].closing.value += summary.closing.value
+                totals_adjusted_by_method[method].closing.residual_value += summary.closing.residual_value
+
+    totals_closing_unvalued_qty = min(
+        max(totals_common["closing_unvalued_qty"], ZERO),
+        max(totals_common["closing_qty"], ZERO),
+    )
+    totals_closing_valued_qty = max(totals_common["closing_qty"] - totals_closing_unvalued_qty, ZERO)
 
     totals = {
         "opening_qty": _as_float(totals_common["opening_qty"], 3),
@@ -2128,11 +5324,14 @@ def compute_stock_valuation_adjusted_report(
         "opening_value": _as_float(totals_common["opening_value"]),
         "inward_rate": _as_float(_safe_rate(totals_common["inward_value"], totals_common["inward_qty"])),
         "inward_value": _as_float(totals_common["inward_value"]),
+        "allocated_value_only_inward": _as_float(totals_common["allocated_value_only_inward"]),
         "adjusted_inward_rate": _as_float(_safe_rate(totals_common["adjusted_inward_value"], totals_common["inward_qty"])),
         "adjusted_inward_value": _as_float(totals_common["adjusted_inward_value"]),
         "unallocated_value_only_inward": _as_float(totals_common["unallocated_value_only_inward"]),
         "outward_rate": _as_float(_safe_rate(totals_common["outward_value"], totals_common["outward_qty"])),
         "outward_value": _as_float(totals_common["outward_value"]),
+        "closing_valued_qty": _as_float(totals_closing_valued_qty, 3),
+        "closing_unvalued_qty": _as_float(totals_closing_unvalued_qty, 3),
         "methods": {
             method: _serialize_summary(summary)
             for method, summary in totals_by_method.items()
@@ -2150,6 +5349,16 @@ def compute_stock_valuation_adjusted_report(
             "scope": "company_godown",
             "methods": [{"key": method, "label": METHOD_LABELS[method]} for method in METHOD_SEQUENCE],
             "exclude_exact_match_stock_journal_pairs": bool(exclude_exact_match_stock_journal_pairs),
+            "exclude_closing_valuation_categories": sorted(closing_excluded_categories),
+            "allocation_modes": sorted(mode_set),
+            "calendar_weighted_closing": bool(use_calendar_weighted_closing),
+            "valuation_scope": "godown" if split_by_godown else "all_godowns",
+            "with_godowns": bool(split_by_godown),
+            "closing_valuation_note": (
+                "Excluded voucher types still affect quantity; closing value/rate uses opening or prior allowed inward rate, otherwise quantity is marked unvalued."
+                if closing_excluded_categories
+                else None
+            ),
             "opening_note": (
                 (
                     "Specific godown opening uses stock-item batch allocations plus pre-period roll-forward."
@@ -2192,7 +5401,7 @@ def compute_stock_valuation_adjusted_godown_report(
     )
 
     def _empty_bucket() -> dict[str, Decimal]:
-        return {"qty": ZERO, "value": ZERO}
+        return {"qty": ZERO, "value": ZERO, "residual_value": ZERO}
 
     def _empty_summary() -> dict[str, dict[str, Decimal]]:
         return {
@@ -2221,6 +5430,7 @@ def compute_stock_valuation_adjusted_godown_report(
                 "outward_qty": ZERO,
                 "outward_value": ZERO,
                 "closing_qty": ZERO,
+                "allocated_value_only_inward": ZERO,
                 "adjusted_inward_value": ZERO,
                 "unallocated_value_only_inward": ZERO,
                 "methods": {method: _empty_summary() for method in METHOD_SEQUENCE},
@@ -2235,6 +5445,7 @@ def compute_stock_valuation_adjusted_godown_report(
         agg["outward_qty"] += _to_decimal(row.get("outward_qty"))
         agg["outward_value"] += _to_decimal(row.get("outward_value"))
         agg["closing_qty"] += _to_decimal(row.get("closing_qty"))
+        agg["allocated_value_only_inward"] += _to_decimal(row.get("allocated_value_only_inward"))
         agg["adjusted_inward_value"] += _to_decimal(row.get("adjusted_inward_value"))
         agg["unallocated_value_only_inward"] += _to_decimal(row.get("unallocated_value_only_inward"))
 
@@ -2246,8 +5457,10 @@ def compute_stock_valuation_adjusted_godown_report(
                 adj_bucket = adjusted_method_row.get(section, {})
                 agg["methods"][method][section]["qty"] += _to_decimal(method_bucket.get("qty"))
                 agg["methods"][method][section]["value"] += _to_decimal(method_bucket.get("value"))
+                agg["methods"][method][section]["residual_value"] += _to_decimal(method_bucket.get("residual_value"))
                 agg["adjusted_methods"][method][section]["qty"] += _to_decimal(adj_bucket.get("qty"))
                 agg["adjusted_methods"][method][section]["value"] += _to_decimal(adj_bucket.get("value"))
+                agg["adjusted_methods"][method][section]["residual_value"] += _to_decimal(adj_bucket.get("residual_value"))
 
     rows: list[dict[str, Any]] = []
     for key in sorted(grouped.keys(), key=lambda k: (grouped[k]["godown"], grouped[k]["item_name"], grouped[k]["unit"] or "")):
@@ -2262,6 +5475,7 @@ def compute_stock_valuation_adjusted_godown_report(
                         _safe_rate(agg["methods"][method][section]["value"], agg["methods"][method][section]["qty"])
                     ),
                     "value": _as_float(agg["methods"][method][section]["value"]),
+                    "residual_value": _as_float(agg["methods"][method][section]["residual_value"]),
                 }
                 for section in ("opening", "inward", "outward", "closing")
             }
@@ -2275,6 +5489,7 @@ def compute_stock_valuation_adjusted_godown_report(
                         )
                     ),
                     "value": _as_float(agg["adjusted_methods"][method][section]["value"]),
+                    "residual_value": _as_float(agg["adjusted_methods"][method][section]["residual_value"]),
                 }
                 for section in ("opening", "inward", "outward", "closing")
             }
@@ -2289,6 +5504,7 @@ def compute_stock_valuation_adjusted_godown_report(
             "inward_qty": _as_float(agg["inward_qty"], 3),
             "inward_rate": _as_float(_safe_rate(agg["inward_value"], agg["inward_qty"])),
             "inward_value": _as_float(agg["inward_value"]),
+            "allocated_value_only_inward": _as_float(agg["allocated_value_only_inward"]),
             "adjusted_inward_rate": _as_float(_safe_rate(agg["adjusted_inward_value"], agg["inward_qty"])),
             "adjusted_inward_value": _as_float(agg["adjusted_inward_value"]),
             "unallocated_value_only_inward": _as_float(agg["unallocated_value_only_inward"]),
@@ -2310,6 +5526,7 @@ def compute_stock_valuation_adjusted_godown_report(
         "outward_qty": sum((_to_decimal(row.get("outward_qty")) for row in rows), ZERO),
         "outward_value": sum((_to_decimal(row.get("outward_value")) for row in rows), ZERO),
         "closing_qty": sum((_to_decimal(row.get("closing_qty")) for row in rows), ZERO),
+        "allocated_value_only_inward": sum((_to_decimal(row.get("allocated_value_only_inward")) for row in rows), ZERO),
         "adjusted_inward_value": sum((_to_decimal(row.get("adjusted_inward_value")) for row in rows), ZERO),
         "unallocated_value_only_inward": sum((_to_decimal(row.get("unallocated_value_only_inward")) for row in rows), ZERO),
     }
@@ -2322,11 +5539,13 @@ def compute_stock_valuation_adjusted_godown_report(
                 totals_bucket = getattr(totals_by_method[method], section)
                 totals_bucket.qty += _to_decimal(sec.get("qty"))
                 totals_bucket.value += _to_decimal(sec.get("value"))
+                totals_bucket.residual_value += _to_decimal(sec.get("residual_value"))
 
                 adj_sec = row.get("adjusted_methods", {}).get(method, {}).get(section, {})
                 totals_adj_bucket = getattr(totals_adjusted_by_method[method], section)
                 totals_adj_bucket.qty += _to_decimal(adj_sec.get("qty"))
                 totals_adj_bucket.value += _to_decimal(adj_sec.get("value"))
+                totals_adj_bucket.residual_value += _to_decimal(adj_sec.get("residual_value"))
 
     totals = {
         "opening_qty": _as_float(totals_common["opening_qty"], 3),
@@ -2337,6 +5556,7 @@ def compute_stock_valuation_adjusted_godown_report(
         "opening_value": _as_float(totals_common["opening_value"]),
         "inward_rate": _as_float(_safe_rate(totals_common["inward_value"], totals_common["inward_qty"])),
         "inward_value": _as_float(totals_common["inward_value"]),
+        "allocated_value_only_inward": _as_float(totals_common["allocated_value_only_inward"]),
         "adjusted_inward_rate": _as_float(_safe_rate(totals_common["adjusted_inward_value"], totals_common["inward_qty"])),
         "adjusted_inward_value": _as_float(totals_common["adjusted_inward_value"]),
         "unallocated_value_only_inward": _as_float(totals_common["unallocated_value_only_inward"]),
@@ -2412,6 +5632,128 @@ def _attach_adjusted_input_columns(
         row["input_value_after_adj"] = _as_float(after_value)
 
 
+_ADJUSTED_INPUT_COLUMN_KEYS = (
+    "input_rate_before_adj",
+    "input_value_before_adj",
+    "allocation_amount",
+    "input_rate_after_adj",
+    "input_value_after_adj",
+)
+
+_CLOSING_VALUATION_CALCULATION_EVENT_KEYS = (
+    "effective_rate",
+    "effective_value",
+    "before_qty",
+    "before_value",
+    "before_rate",
+    "after_qty",
+    "after_value",
+    "after_rate",
+    "window_days",
+)
+
+
+def _copy_adjusted_input_columns(
+    display_rows: list[dict[str, Any]] | None,
+    adjusted_rows: list[dict[str, Any]] | None,
+) -> None:
+    if not isinstance(display_rows, list) or not isinstance(adjusted_rows, list):
+        return
+
+    rows_by_line_id: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    rows_by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in adjusted_rows:
+        if not isinstance(row, dict):
+            continue
+        line_id = row.get("line_id")
+        if line_id is not None:
+            try:
+                rows_by_line_id[int(line_id)].append(row)
+            except (TypeError, ValueError):
+                pass
+        rows_by_key[_explain_row_match_key(row)].append(row)
+
+    for row in display_rows:
+        if not isinstance(row, dict):
+            continue
+        adjusted_row: dict[str, Any] | None = None
+        line_id = row.get("line_id")
+        if line_id is not None:
+            try:
+                candidates = rows_by_line_id.get(int(line_id))
+            except (TypeError, ValueError):
+                candidates = None
+            adjusted_row = candidates.pop(0) if candidates else None
+        if adjusted_row is None:
+            candidates = rows_by_key.get(_explain_row_match_key(row))
+            adjusted_row = candidates.pop(0) if candidates else None
+        if not isinstance(adjusted_row, dict):
+            continue
+        for key in _ADJUSTED_INPUT_COLUMN_KEYS:
+            if key in adjusted_row:
+                row[key] = adjusted_row[key]
+
+
+def _explain_display_row_match_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    line_id = row.get("line_id")
+    qty = _to_decimal(row.get("qty"))
+    if line_id is not None:
+        return (
+            "line",
+            int(line_id or 0),
+            str(row.get("voucher_date") or ""),
+            _normalize(row.get("direction")),
+            _decimal_string(abs(qty), "0.001"),
+        )
+    return ("row",) + _explain_row_match_key(row)
+
+
+def _blank_closing_valuation_calculation_columns(row: dict[str, Any]) -> None:
+    for key in _CLOSING_VALUATION_CALCULATION_EVENT_KEYS:
+        row[key] = None
+    row["detail_kind"] = "closing_valuation_excluded"
+    row["detail_rows"] = []
+
+
+def _copy_closing_valuation_display_calculation_columns(
+    display_rows: list[dict[str, Any]] | None,
+    calculation_rows: list[dict[str, Any]] | None,
+    *,
+    excluded_categories: set[str],
+    voucher_category_lookup: dict[str, str],
+) -> None:
+    if not isinstance(display_rows, list) or not excluded_categories:
+        return
+
+    rows_by_key: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    if isinstance(calculation_rows, list):
+        for calculation_row in calculation_rows:
+            if isinstance(calculation_row, dict):
+                rows_by_key[_explain_display_row_match_key(calculation_row)].append(calculation_row)
+
+    for row in display_rows:
+        if not isinstance(row, dict):
+            continue
+        category = _voucher_category(row.get("voucher_type"), voucher_category_lookup)
+        if category in excluded_categories:
+            row["closing_valuation_excluded"] = True
+            row["closing_valuation_excluded_category"] = category
+            row["closing_valuation_exclusion_note"] = "Excluded from closing valuation"
+            _blank_closing_valuation_calculation_columns(row)
+            continue
+
+        row["closing_valuation_excluded"] = False
+        candidates = rows_by_key.get(_explain_display_row_match_key(row))
+        calculation_row = candidates.pop(0) if candidates else None
+        if not calculation_row:
+            continue
+        for key in _CLOSING_VALUATION_CALCULATION_EVENT_KEYS:
+            if key in calculation_row:
+                row[key] = calculation_row[key]
+        row["detail_kind"] = calculation_row.get("detail_kind")
+        row["detail_rows"] = calculation_row.get("detail_rows", [])
+
+
 def stock_valuation_adjusted_explain(
     db: Session,
     company_id: int,
@@ -2424,6 +5766,9 @@ def stock_valuation_adjusted_explain(
     *,
     godown: str | None = None,
     exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Any = None,
+    allocation_modes: Any = None,
+    use_calendar_weighted_closing: bool = False,
     adjusted: bool = False,
 ) -> dict[str, Any]:
     start_date = _parse_date(date_from)
@@ -2442,6 +5787,10 @@ def stock_valuation_adjusted_explain(
     metric = (metric or "value").strip().lower()
     if metric not in {"rate", "value"}:
         metric = "value"
+    closing_excluded_categories = _parse_closing_valuation_excluded_categories(
+        exclude_closing_valuation_categories
+    )
+    voucher_category_lookup = _voucher_type_category_lookup(db, company_id)
 
     item_key = _normalize(item_name)
     godown_filter_norm = _normalize(godown)
@@ -2476,23 +5825,34 @@ def stock_valuation_adjusted_explain(
             if opening_value == ZERO and item_key in nonzero_amount_for_item:
                 opening_qty = ZERO
 
-    allocations = _allocations_for_company(db, company_id, active_only=True)
+    mode_set = _effective_allocation_modes(allocation_modes)
+    adj_tally_mode = _ALLOCATION_MODE_ADJ_TALLY in mode_set
+    allocations = _allocations_for_company(db, company_id, active_only=True, modes=mode_set)
     target_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     source_alloc_map: dict[str, Decimal] = defaultdict(lambda: ZERO)
     for row in allocations:
+        if not _allocation_counts_for_adjusted_value(row.mode, row.source_signature, row.target_signature):
+            continue
         target_alloc_map[row.target_signature_hash] += _to_decimal(row.allocation_value)
-        source_alloc_map[row.source_signature_hash] += _to_decimal(row.allocation_value)
+        source_alloc_map[row.source_signature_hash] += abs(_to_decimal(row.allocation_value))
 
-    inv_rows = _load_rows_for_company(db, company_id, end_date=end_date)
+    inv_rows = _load_rows_for_company(
+        db,
+        company_id,
+        end_date=end_date,
+        item_name=item_name,
+        godown=godown if godown_filter_norm else None,
+    )
     occurrence_map: dict[tuple[Any, ...], int] = defaultdict(int)
     raw_rows: list[tuple[MovementRow, bool, str | None]] = []
     value_only_rows: list[tuple[MovementRow, str | None]] = []
     for (
-        _line_id,
+        line_id,
         voucher_id,
         voucher_date,
         voucher_type,
         voucher_number,
+        reference_number,
         party_name,
         narration,
         row_item_name,
@@ -2502,8 +5862,6 @@ def stock_valuation_adjusted_explain(
         amount,
         line_extra,
     ) in inv_rows:
-        if not _is_stock_affecting_voucher(voucher_type):
-            continue
         if _normalize(row_item_name) != item_key:
             continue
         godown_name = (str(row_godown or "").strip() or "Main Location")
@@ -2515,15 +5873,44 @@ def stock_valuation_adjusted_explain(
         amt = _to_decimal(amount)
         if qty == ZERO and amt == ZERO:
             continue
-        if qty == ZERO and not _include_value_only_movement(voucher_type, line_extra):
+        voucher_category = _voucher_category(voucher_type, voucher_category_lookup)
+        if not _is_adjusted_stock_row_allowed(
+            voucher_type,
+            qty,
+            amt,
+            row_item_name,
+            adj_tally=adj_tally_mode,
+            voucher_category=voucher_category,
+        ):
+            continue
+        if qty == ZERO and not _include_adjusted_value_only_movement(
+            voucher_type,
+            line_extra,
+            adj_tally=adj_tally_mode,
+            voucher_category=voucher_category,
+        ):
             continue
 
-        extra_direction = _line_direction_from_extra(line_extra)
-        direction = extra_direction or _classify_direction(voucher_type, qty, amt)
+        direction = _classify_direction_with_category(
+            voucher_type,
+            qty,
+            amt,
+            line_extra,
+            voucher_category,
+        )
         if qty == ZERO:
-            direction = _value_only_direction(voucher_type, direction)
+            direction = (
+                _adj_tally_value_only_direction(voucher_type, amt, line_extra, voucher_category)
+                if adj_tally_mode
+                else _value_only_direction(voucher_type, direction)
+            )
         source_norm = _normalize(line_extra.get("source") if isinstance(line_extra, dict) else None)
         particulars = (str(party_name or "").strip() or str(narration or "").strip() or str(row_item_name))
+        movement_value = (
+            _signed_adj_tally_value_only_amount(amt, direction, voucher_type, voucher_category)
+            if qty == ZERO and adj_tally_mode
+            else (amt if qty == ZERO else abs(amt))
+        )
         movement = MovementRow(
             voucher_id=voucher_id,
             voucher_date=voucher_date,
@@ -2532,16 +5919,17 @@ def stock_valuation_adjusted_explain(
             voucher_type=voucher_type or "",
             source_tag=(line_extra.get("source") if isinstance(line_extra, dict) else None),
             qty=abs(qty),
-            value=(amt if qty == ZERO else abs(amt)),
+            value=movement_value,
             direction=direction,
             voucher_number=voucher_number,
             particulars=particulars,
             is_value_only=qty == ZERO,
+            line_id=int(line_id),
         )
 
         signature_hash: str | None = None
-        is_purchase_inward = _is_purchase_inward_voucher(voucher_type, direction, abs(qty))
-        if qty == ZERO and direction == "in":
+        is_purchase_inward = _is_purchase_inward_voucher(voucher_type, direction, abs(qty), voucher_category)
+        if qty == ZERO and (adj_tally_mode or direction == "in"):
             kind = _CANDIDATE_KIND_VALUE_ONLY
             occ_key = (
                 voucher_id,
@@ -2601,7 +5989,8 @@ def stock_valuation_adjusted_explain(
         else:
             raw_rows.append((movement, is_purchase_inward, signature_hash))
 
-    base_all_movements = _net_reversal_pairs([row[0] for row in raw_rows])
+    raw_all_movements_for_popup = [_clone_movement(row[0]) for row in raw_rows]
+    base_all_movements = _net_reversal_pairs([_clone_movement(row[0]) for row in raw_rows])
     if exclude_exact_match_stock_journal_pairs:
         base_all_movements = _exclude_exact_match_stock_journal_qty_pairs(
             base_all_movements,
@@ -2624,6 +6013,7 @@ def stock_valuation_adjusted_explain(
             voucher_number=movement.voucher_number,
             particulars=movement.particulars,
             is_value_only=False,
+            line_id=movement.line_id,
         )
         if is_purchase_inward and signature_hash:
             adjusted_movement.value += target_alloc_map.get(signature_hash, ZERO)
@@ -2637,6 +6027,17 @@ def stock_valuation_adjusted_explain(
     adjusted_all_movements = _net_same_voucher_item_godown_stock_journal_moves(adjusted_all_movements)
 
     value_only_movements = [row[0] for row in value_only_rows if row[0].voucher_date >= start_date]
+    value_only_valuation_movements = (
+        [
+            _adj_tally_inward_adjustment_movement(
+                movement,
+                _voucher_category(movement.voucher_type, voucher_category_lookup),
+            )
+            for movement in value_only_movements
+        ]
+        if adj_tally_mode
+        else value_only_movements
+    )
     base_pre_movements = [movement for movement in base_all_movements if movement.voucher_date < start_date]
     base_period_movements = [movement for movement in base_all_movements if movement.voucher_date >= start_date]
     adjusted_pre_movements = [movement for movement in adjusted_all_movements if movement.voucher_date < start_date]
@@ -2649,7 +6050,16 @@ def stock_valuation_adjusted_explain(
     else:
         pre_movements = base_pre_movements
         period_movements = base_period_movements
-        period_value_only = value_only_movements
+        period_value_only = value_only_valuation_movements
+    calendar_value_only_movements = (
+        []
+        if adjusted
+        else _closing_valuation_value_only_movements(
+            value_only_valuation_movements,
+            closing_excluded_categories,
+            voucher_category_lookup,
+        )
+    )
 
     summary, trace = _build_method_summary(
         method,
@@ -2662,19 +6072,113 @@ def stock_valuation_adjusted_explain(
         include_trace=True,
     )
     trace = trace or {"opening_events": [], "period_events": [], "closing_layers": [], "notes": []}
+    calendar_weighted_info: dict[str, Any] | None = None
+    use_calendar_weighted_method = bool(
+        use_calendar_weighted_closing and method.startswith("weighted_rolling")
+    )
 
+    if closing_excluded_categories:
+        closing_pre_movements, closing_period_movements, closing_valuation_stats = _closing_valuation_movement_sets(
+            opening_qty=opening_qty,
+            opening_value=opening_value,
+            pre_movements=pre_movements,
+            period_movements=period_movements,
+            excluded_categories=closing_excluded_categories,
+            voucher_category_lookup=voucher_category_lookup,
+        )
+        closing_summary, closing_trace = _build_method_summary(
+            method,
+            opening_qty,
+            opening_value,
+            start_date,
+            closing_pre_movements if apply_pre_period_rollforward else [],
+            closing_period_movements,
+            [],
+            include_trace=section == "closing",
+        )
+        if method == "fifo":
+            fifo_closing_value, fifo_closing_layers = _periodic_fifo_allowed_source_closing_detail(
+                opening_qty=opening_qty,
+                opening_value=opening_value,
+                source_movements=(
+                    (closing_pre_movements if apply_pre_period_rollforward else [])
+                    + closing_period_movements
+                ),
+                physical_closing_qty=summary.closing.qty,
+            )
+            closing_summary.closing.value = fifo_closing_value
+            if section == "closing" and closing_trace is not None:
+                closing_trace["closing_layers"] = fifo_closing_layers
+        if use_calendar_weighted_method:
+            calendar_weighted_info = _apply_calendar_weighted_closing(
+                closing_summary,
+                method=method,
+                start_date=start_date,
+                end_date=end_date,
+                period_movements=closing_period_movements,
+                period_value_only_movements=calendar_value_only_movements,
+            )
+        summary.closing.value = closing_summary.closing.value
+        if section == "closing" and closing_trace is not None:
+            trace = closing_trace
+        labels = ", ".join(sorted(closing_excluded_categories))
+        trace["notes"].append(
+            "Closing valuation excludes selected voucher categories: "
+            f"{labels}. Quantities and inward/outward report values are unchanged."
+        )
+        if closing_valuation_stats["fallback_qty"] > ZERO:
+            trace["notes"].append(
+                "Excluded inward quantity valued using opening or last allowed inward rate: "
+                f"{_as_float(closing_valuation_stats['fallback_qty'], 3)}"
+            )
+        if closing_valuation_stats["unvalued_source_qty"] > ZERO:
+            trace["notes"].append(
+                "Excluded inward quantity omitted from closing valuation sources: "
+                f"{_as_float(closing_valuation_stats['unvalued_source_qty'], 3)}"
+            )
+    elif use_calendar_weighted_method:
+        calendar_weighted_info = _apply_calendar_weighted_closing(
+            summary,
+            method=method,
+            start_date=start_date,
+            end_date=end_date,
+            period_movements=period_movements,
+            period_value_only_movements=calendar_value_only_movements,
+        )
+
+    if use_calendar_weighted_method:
+        source_label = (calendar_weighted_info or {}).get("rate_source") or "calendar_weighted"
+        trace["notes"].append(
+            "Metalco weighted closing valuation uses calendar inward averages only for closing value/rate; "
+            f"outward valuation is unchanged. Rate source: {source_label}."
+        )
+
+    adjusted_input_column_rows: list[dict[str, Any]] | None = None
     if adjusted:
         trace["notes"].append("Adjusted mode applies tagged value-only allocations into purchase inward values.")
         unallocated_value_only = ZERO
         for movement, signature_hash in value_only_rows:
-            if movement.voucher_date < start_date or movement.direction != "in":
+            if movement.voucher_date < start_date:
+                continue
+            if not adj_tally_mode and movement.direction != "in":
                 continue
             unallocated_value_only += max(ZERO, abs(movement.value) - source_alloc_map.get(signature_hash or "", ZERO))
         if unallocated_value_only > ZERO:
+            value_only_label = "value-only adjustments" if adj_tally_mode else "value-only inward"
             trace["notes"].append(
-                f"Unallocated value-only inward excluded from adjusted valuation: {_as_float(unallocated_value_only)}"
+                f"Unallocated {value_only_label} excluded from adjusted valuation: {_as_float(unallocated_value_only)}"
             )
-        _, base_compare_trace = _build_method_summary(
+        _, full_adjusted_input_trace = _build_method_summary(
+            method,
+            opening_qty,
+            opening_value,
+            start_date,
+            adjusted_pre_movements if apply_pre_period_rollforward else [],
+            adjusted_period_movements,
+            [],
+            include_trace=True,
+        )
+        _, full_base_input_trace = _build_method_summary(
             method,
             opening_qty,
             opening_value,
@@ -2684,14 +6188,83 @@ def stock_valuation_adjusted_explain(
             [],
             include_trace=True,
         )
-        _attach_adjusted_input_columns(trace, base_compare_trace)
+        _attach_adjusted_input_columns(full_adjusted_input_trace, full_base_input_trace)
+        adjusted_input_column_rows = (
+            full_adjusted_input_trace.get("period_events", [])
+            if isinstance(full_adjusted_input_trace, dict)
+            else []
+        )
+        _copy_adjusted_input_columns(trace.get("period_events"), adjusted_input_column_rows)
 
+    closing_residual = _move_zero_qty_closing_residual(summary)
+    if closing_residual != ZERO:
+        trace["notes"].append(
+            "Closing quantity is zero, so closing stock value/rate are shown as zero. "
+            f"The remaining valuation difference is shown separately as valuation residual: {_as_float(closing_residual)}."
+        )
+    negative_closing_residual = _move_negative_closing_value_residual(summary)
+    if negative_closing_residual != ZERO:
+        trace["notes"].append(
+            "Closing stock valuation calculated below zero, so closing stock value/rate are shown as zero. "
+            f"The negative valuation difference is shown separately as valuation residual: {_as_float(negative_closing_residual)}."
+        )
+
+    popup_period_events: list[dict[str, Any]] | None = None
+    if section in {"inward", "outward", "closing"}:
+        popup_value_only_movements = (
+            [
+                _adj_tally_display_value_only_movement(
+                    movement,
+                    _voucher_category(movement.voucher_type, voucher_category_lookup),
+                )
+                for movement in value_only_movements
+            ]
+            if adj_tally_mode
+            else value_only_movements
+        )
+        popup_pre_movements = [
+            movement for movement in raw_all_movements_for_popup if movement.voucher_date < start_date
+        ]
+        popup_period_movements = [
+            movement for movement in raw_all_movements_for_popup if movement.voucher_date >= start_date
+        ]
+        _, popup_trace = _build_method_summary(
+            method,
+            opening_qty,
+            opening_value,
+            start_date,
+            popup_pre_movements if apply_pre_period_rollforward else [],
+            popup_period_movements,
+            popup_value_only_movements,
+            include_trace=True,
+        )
+        if popup_trace is not None:
+            popup_period_events = [
+                _signed_reversal_popup_event(row, voucher_category_lookup)
+                for row in popup_trace.get("period_events", [])
+            ]
+            if adjusted:
+                _copy_adjusted_input_columns(popup_period_events, adjusted_input_column_rows)
+            if section == "closing" and closing_excluded_categories:
+                _copy_closing_valuation_display_calculation_columns(
+                    popup_period_events,
+                    trace.get("period_events"),
+                    excluded_categories=closing_excluded_categories,
+                    voucher_category_lookup=voucher_category_lookup,
+                )
+            popup_totals = _display_event_totals(popup_period_events)
+            summary.inward.qty = popup_totals["in"]["qty"]
+            summary.inward.value = popup_totals["in"]["value"]
+            summary.outward.qty = popup_totals["out"]["qty"]
+            summary.outward.value = popup_totals["out"]["value"]
+
+    display_period_events = popup_period_events or trace["period_events"]
     if section == "opening":
         rows = trace["opening_events"]
     elif section == "inward":
-        rows = [row for row in trace["period_events"] if row.get("direction") == "in"]
+        rows = [row for row in display_period_events if row.get("direction") == "in"]
     elif section == "outward":
-        rows = [row for row in trace["period_events"] if row.get("direction") == "out"]
+        rows = [row for row in display_period_events if row.get("direction") == "out"]
     else:
         rows = trace["closing_layers"] if trace["closing_layers"] else trace["period_events"]
 
@@ -2707,13 +6280,25 @@ def stock_valuation_adjusted_explain(
             "date_from": start_date.isoformat(),
             "date_to": end_date.isoformat(),
             "exclude_exact_match_stock_journal_pairs": bool(exclude_exact_match_stock_journal_pairs),
+            "exclude_closing_valuation_categories": sorted(closing_excluded_categories),
+            "allocation_modes": sorted(mode_set),
+            "calendar_weighted_closing": bool(use_calendar_weighted_closing),
             "adjusted": bool(adjusted),
         },
         "summary": _serialize_summary(summary),
         "rows": rows,
         "opening_events": trace["opening_events"],
-        "period_events": trace["period_events"],
+        "period_events": display_period_events,
         "closing_layers": trace["closing_layers"],
-        "formula_lines": _build_explain_formula_lines(method, section, summary),
+        "weighted_closing_sources": (
+            list((calendar_weighted_info or {}).get("rows", []))
+            if use_calendar_weighted_method and section == "closing"
+            else []
+        ),
+        "formula_lines": (
+            _calendar_weighted_formula_lines(method, summary, calendar_weighted_info)
+            if use_calendar_weighted_method and section == "closing"
+            else _build_explain_formula_lines(method, section, summary)
+        ),
         "notes": trace["notes"],
     }

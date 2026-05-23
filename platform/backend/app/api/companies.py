@@ -11,7 +11,7 @@ from app.core.gstn_credentials import encrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.company import Company
-from app.models.masters import VoucherTypeMaster
+from app.models.masters import GroupMaster, LedgerMaster, VoucherTypeMaster
 from app.models.tenancy import (
     BranchBookMapping,
     BranchGstinMapping,
@@ -21,7 +21,7 @@ from app.models.tenancy import (
     TenantGroup,
     WorkspaceLicense,
 )
-from app.models.voucher import VoucherHeader, VoucherTaxLine
+from app.models.voucher import VoucherHeader, VoucherLedgerLine, VoucherTaxLine
 from app.schemas.company import (
     BranchCreate,
     BranchBookAssignIn,
@@ -76,10 +76,22 @@ VOUCHER_CATEGORIES = [
 
 LEDGER_TAX_TAGS = [
     "normal",
+    "outward_gst",
+    "inward_gst",
     "rcm",
     "import",
+    "cash_ledger",
+    "credit_ledger",
+    "duties_taxes",
+    "adjustments",
+    "tds_payable",
+    "tds_receivable",
+    "expense_base",
+    "asset_base",
+    "party_ledgers",
     "ignore",
 ]
+TDS_SECTION_RE = re.compile(r"\b(194[A-Z]?|195|196[A-Z]?|197|206[A-Z]{1,2})\b", re.IGNORECASE)
 
 DEFAULT_GROUP_NAME = "Default Group"
 DEFAULT_GROUP_CODE = "DEF"
@@ -157,6 +169,51 @@ def _normalize_ledger_key(name: str | None) -> str:
     return re.sub(r"\s+", " ", (name or "").strip().lower())
 
 
+def _normalize_group_key(value: str | None) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _is_root_primary_group(value: str | None) -> bool:
+    return _normalize_group_key(value) in {"primary", "primary group"}
+
+
+def _resolve_primary_group(
+    parent_name: str | None,
+    parent_by_key: Dict[str, str],
+    display_by_key: Dict[str, str],
+    explicit_primary_by_key: Dict[str, str],
+) -> str | None:
+    current = (parent_name or "").strip()
+    if not current:
+        return None
+
+    seen: set[str] = set()
+    fallback = current
+    while current:
+        key = _normalize_group_key(current)
+        if not key or key in seen:
+            break
+        seen.add(key)
+        fallback = display_by_key.get(key) or current
+
+        explicit = (explicit_primary_by_key.get(key) or "").strip()
+        if explicit and not _is_root_primary_group(explicit):
+            return explicit
+
+        next_parent = (parent_by_key.get(key) or "").strip()
+        if not next_parent:
+            return fallback
+
+        next_key = _normalize_group_key(next_parent)
+        if not next_key or next_key == key:
+            return fallback
+        if _is_root_primary_group(next_parent):
+            return fallback
+        current = display_by_key.get(next_key) or next_parent
+
+    return fallback
+
+
 def _normalize_ledger_tax_tag(value: str | None) -> str | None:
     if not value:
         return None
@@ -166,6 +223,31 @@ def _normalize_ledger_tax_tag(value: str | None) -> str | None:
         "tax": "normal",
         "default": "normal",
         "auto": "normal",
+        "outward": "outward_gst",
+        "output": "outward_gst",
+        "output_gst": "outward_gst",
+        "inward": "inward_gst",
+        "input": "inward_gst",
+        "input_gst": "inward_gst",
+        "reverse_charge": "rcm",
+        "gst_rcm": "rcm",
+        "gst_cash": "cash_ledger",
+        "cash": "cash_ledger",
+        "gst_credit": "credit_ledger",
+        "credit": "credit_ledger",
+        "duties": "duties_taxes",
+        "duties_and_taxes": "duties_taxes",
+        "tds": "tds_payable",
+        "tds_payable_ledger": "tds_payable",
+        "tds_receivable_ledger": "tds_receivable",
+        "expense": "expense_base",
+        "expenses": "expense_base",
+        "purchase_base": "expense_base",
+        "fixed_asset": "asset_base",
+        "fixed_assets": "asset_base",
+        "asset": "asset_base",
+        "party": "party_ledgers",
+        "party_ledger": "party_ledgers",
     }
     txt = aliases.get(txt, txt)
     return txt if txt in LEDGER_TAX_TAGS else None
@@ -189,9 +271,54 @@ def _load_company_ledger_tax_tag_map(company: Company) -> Dict[str, str]:
     return cleaned
 
 
-def _suggest_ledger_tax_tag(ledger_name: str | None, tax_type: str | None) -> str | None:
-    txt = re.sub(r"[^A-Z0-9]+", " ", f"{ledger_name or ''} {tax_type or ''}".upper()).strip()
+def _looks_like_tds_tax_ledger(
+    ledger_name: str | None,
+    tax_type: str | None = None,
+    primary_group: str | None = None,
+    parent: str | None = None,
+) -> bool:
+    text = re.sub(
+        r"[^A-Z0-9]+",
+        " ",
+        f"{ledger_name or ''} {tax_type or ''}".upper(),
+    ).strip()
+    padded = f" {text} "
+    if " TDS " in padded or padded.startswith("TDS ") or " TAX DEDUCTED " in padded or " DEDUCTED AT SOURCE " in padded:
+        return True
+    if TDS_SECTION_RE.search(text):
+        group_key = _normalize_group_key(primary_group or parent)
+        return group_key in {"duties & taxes", "duties taxes"} or any(
+            token in padded for token in (" PAYABLE ", " RECEIVABLE ", " DEDUCT ", " DEDUCTION ")
+        )
+    return False
+
+
+def _suggest_ledger_tax_tag(
+    ledger_name: str | None,
+    tax_type: str | None,
+    primary_group: str | None = None,
+    parent: str | None = None,
+) -> str | None:
+    txt = re.sub(
+        r"[^A-Z0-9]+",
+        " ",
+        f"{ledger_name or ''} {tax_type or ''} {primary_group or ''} {parent or ''}".upper(),
+    ).strip()
     padded = f" {txt} "
+    group_key = _normalize_group_key(primary_group or parent)
+
+    if _looks_like_tds_tax_ledger(ledger_name, tax_type, primary_group, parent):
+        if any(token in padded for token in (" RECEIVABLE ", " RECOVERABLE ", " REFUND ")):
+            return "tds_receivable"
+        return "tds_payable"
+
+    if group_key in {"purchases accounts", "purchase accounts", "direct expenses", "indirect expenses"}:
+        return "expense_base"
+    if group_key in {"fixed assets", "fixed asset"}:
+        return "asset_base"
+    if group_key in {"sundry debtors", "sundry creditors"}:
+        return "party_ledgers"
+
     if (
         " RCM " in padded
         or " REVERSE CHARGE " in padded
@@ -207,6 +334,18 @@ def _suggest_ledger_tax_tag(ledger_name: str | None, tax_type: str | None) -> st
         or " OVERSEAS " in padded
     ):
         return "import"
+    if " GST " in padded or " CGST " in padded or " SGST " in padded or " IGST " in padded or " CESS " in padded:
+        if any(token in padded for token in (" CASH LEDGER ", " ELECTRONIC CASH ", " CHALLAN ")):
+            return "cash_ledger"
+        if any(token in padded for token in (" CREDIT LEDGER ", " ELECTRONIC CREDIT ", " ITC ")):
+            return "credit_ledger"
+        if any(token in padded for token in (" OUTPUT ", " PAYABLE ", " SALES ")):
+            return "outward_gst"
+        if any(token in padded for token in (" INPUT ", " RECEIVABLE ", " PURCHASE ")):
+            return "inward_gst"
+        return "duties_taxes"
+    if group_key in {"duties & taxes", "duties taxes"}:
+        return "duties_taxes"
     return "normal"
 
 
@@ -1818,16 +1957,78 @@ def ledger_tax_mapping(
         .all()
     )
 
+    usage_rows = (
+        db.query(
+            VoucherLedgerLine.ledger_name,
+            sqlfunc.count(VoucherLedgerLine.id),
+        )
+        .join(VoucherHeader, VoucherHeader.id == VoucherLedgerLine.voucher_id)
+        .filter(VoucherHeader.company_id == company_id)
+        .filter(VoucherLedgerLine.ledger_name.isnot(None))
+        .group_by(VoucherLedgerLine.ledger_name)
+        .all()
+    )
+    usage_count_by_key = {
+        _normalize_ledger_key(ledger_name): int(count_rows or 0)
+        for ledger_name, count_rows in usage_rows
+        if isinstance(ledger_name, str) and ledger_name.strip()
+    }
+    usage_name_by_key = {
+        _normalize_ledger_key(ledger_name): ledger_name.strip()
+        for ledger_name, _count_rows in usage_rows
+        if isinstance(ledger_name, str) and ledger_name.strip()
+    }
+
+    parent_by_key: Dict[str, str] = {}
+    display_by_key: Dict[str, str] = {}
+    explicit_primary_by_key: Dict[str, str] = {}
+    group_rows = db.query(GroupMaster).filter(GroupMaster.company_id == company_id).all()
+    for group in group_rows:
+        name = (group.name or "").strip()
+        if not name:
+            continue
+        key = _normalize_group_key(name)
+        if not key:
+            continue
+        display_by_key[key] = name
+        if (group.parent or "").strip():
+            parent_by_key[key] = group.parent.strip()
+        if (group.primary_group or "").strip():
+            explicit_primary_by_key[key] = group.primary_group.strip()
+
+    ledger_master_rows = (
+        db.query(LedgerMaster.name, LedgerMaster.parent, LedgerMaster.primary_group)
+        .filter(LedgerMaster.company_id == company_id)
+        .all()
+    )
+    ledger_meta_by_key: Dict[str, Dict[str, Optional[str]]] = {}
+    for ledger_name, parent, primary_group in ledger_master_rows:
+        if not isinstance(ledger_name, str) or not ledger_name.strip():
+            continue
+        resolved_primary_group = (primary_group or "").strip()
+        if not resolved_primary_group or _is_root_primary_group(resolved_primary_group):
+            resolved_primary_group = (
+                _resolve_primary_group(parent, parent_by_key, display_by_key, explicit_primary_by_key)
+                or resolved_primary_group
+            )
+        ledger_meta_by_key[_normalize_ledger_key(ledger_name)] = {
+            "parent": parent,
+            "primary_group": resolved_primary_group,
+        }
+
     grouped: Dict[str, Dict[str, object]] = {}
     for ledger_name, tax_type, count_rows in tax_rows:
         name = (ledger_name or "").strip()
         if not name:
             continue
+        meta = ledger_meta_by_key.get(_normalize_ledger_key(name), {})
         slot = grouped.setdefault(
             name,
             {
                 "tax_types": set(),
                 "voucher_count": 0,
+                "parent": meta.get("parent"),
+                "primary_group": meta.get("primary_group"),
                 "suggested_tag": None,
             },
         )
@@ -1835,20 +2036,86 @@ def ledger_tax_mapping(
             cast_set: set[str] = slot["tax_types"]  # type: ignore[assignment]
             cast_set.add(tax_type.strip().upper())
         slot["voucher_count"] = int(slot["voucher_count"]) + int(count_rows or 0)
-        suggested = _suggest_ledger_tax_tag(name, tax_type if isinstance(tax_type, str) else None)
+        suggested = _suggest_ledger_tax_tag(
+            name,
+            tax_type if isinstance(tax_type, str) else None,
+            meta.get("primary_group"),
+            meta.get("parent"),
+        )
         if slot["suggested_tag"] != "rcm":
             if suggested == "rcm" or (suggested == "import" and slot["suggested_tag"] not in ("rcm", "import")):
                 slot["suggested_tag"] = suggested
             elif not slot["suggested_tag"]:
                 slot["suggested_tag"] = suggested
 
+    for ledger_name, parent, primary_group in ledger_master_rows:
+        name = (ledger_name or "").strip() if isinstance(ledger_name, str) else ""
+        if not name:
+            continue
+        key = _normalize_ledger_key(name)
+        meta = ledger_meta_by_key.get(key, {})
+        suggested = _suggest_ledger_tax_tag(name, None, meta.get("primary_group"), meta.get("parent"))
+        mapped_tag = normalized_mapping.get(key)
+        if not mapped_tag and suggested == "normal":
+            continue
+        slot = grouped.setdefault(
+            name,
+            {
+                "tax_types": set(),
+                "voucher_count": usage_count_by_key.get(key, 0),
+                "parent": meta.get("parent") or parent,
+                "primary_group": meta.get("primary_group") or primary_group,
+                "suggested_tag": suggested,
+            },
+        )
+        slot["parent"] = slot.get("parent") or meta.get("parent") or parent
+        slot["primary_group"] = slot.get("primary_group") or meta.get("primary_group") or primary_group
+        if not slot.get("suggested_tag"):
+            slot["suggested_tag"] = suggested
+        if usage_count_by_key.get(key) and int(slot.get("voucher_count") or 0) == 0:
+            slot["voucher_count"] = usage_count_by_key[key]
+
+    for key, usage_count in usage_count_by_key.items():
+        name = usage_name_by_key.get(key, "").strip()
+        if not name:
+            continue
+        meta = ledger_meta_by_key.get(key, {})
+        mapped_tag = normalized_mapping.get(key)
+        suggested = _suggest_ledger_tax_tag(name, None, meta.get("primary_group"), meta.get("parent"))
+        if not mapped_tag and suggested == "normal":
+            continue
+        slot = grouped.setdefault(
+            name,
+            {
+                "tax_types": set(),
+                "voucher_count": usage_count,
+                "parent": meta.get("parent"),
+                "primary_group": meta.get("primary_group"),
+                "suggested_tag": suggested,
+            },
+        )
+        slot["parent"] = slot.get("parent") or meta.get("parent")
+        slot["primary_group"] = slot.get("primary_group") or meta.get("primary_group")
+        if not slot.get("suggested_tag"):
+            slot["suggested_tag"] = suggested
+        if usage_count and int(slot.get("voucher_count") or 0) == 0:
+            slot["voucher_count"] = usage_count
+
     for mapped_ledger in mapping.keys():
+        meta = ledger_meta_by_key.get(_normalize_ledger_key(mapped_ledger), {})
         grouped.setdefault(
             mapped_ledger,
             {
                 "tax_types": set(),
                 "voucher_count": 0,
-                "suggested_tag": _suggest_ledger_tax_tag(mapped_ledger, None),
+                "parent": meta.get("parent"),
+                "primary_group": meta.get("primary_group"),
+                "suggested_tag": _suggest_ledger_tax_tag(
+                    mapped_ledger,
+                    None,
+                    meta.get("primary_group"),
+                    meta.get("parent"),
+                ),
             },
         )
 
@@ -1866,6 +2133,8 @@ def ledger_tax_mapping(
                 ledger_name=ledger_name,
                 tax_types=tax_types,
                 voucher_count=voucher_count,
+                parent=row.get("parent") if isinstance(row.get("parent"), str) else None,
+                primary_group=row.get("primary_group") if isinstance(row.get("primary_group"), str) else None,
                 mapped_tag=mapped_tag,
                 suggested_tag=suggested_tag if isinstance(suggested_tag, str) else None,
                 effective_tag=effective_tag if isinstance(effective_tag, str) else None,

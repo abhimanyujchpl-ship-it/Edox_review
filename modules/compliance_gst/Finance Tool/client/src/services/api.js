@@ -167,6 +167,41 @@ export const gstr2bAPI = {
   delete: (id) => api.delete(`/gstr2b/${id}`),
   deleteByPeriod: (clientId, financialYearId, returnPeriod) => 
     api.delete(`/gstr2b/client/${clientId}/period/${returnPeriod}?financialYearId=${financialYearId}`),
+  deleteByRange: (clientId, financialYearId, start_date, end_date) =>
+    api.delete(`/gstr2b/client/${clientId}/range`, { params: { financialYearId, start_date, end_date } }),
+};
+
+// IMS APIs
+export const imsAPI = {
+  getSummary: (clientId, params) => api.get(`/ims/summary/${clientId}`, { params }),
+  getRecords: (clientId, params) => api.get(`/ims/records/${clientId}`, { params }),
+  updateActions: (clientId, data) => api.post(`/ims/records/${clientId}/actions`, data),
+  exportRecords: (clientId, params) => api.get(`/ims/export/${clientId}`, { params, responseType: 'blob' }),
+  getApprovals: (clientId, params) => api.get(`/ims/approvals/${clientId}`, { params }),
+  decideApproval: (clientId, approvalId, data) => api.post(`/ims/approvals/${clientId}/${approvalId}/decision`, data),
+  pushPortalInteractive: (clientId, data) => api.post(`/ims/push-portal-interactive/${clientId}`, data),
+};
+
+// GST Month Close APIs
+export const monthCloseAPI = {
+  getPeriod: (clientId, returnPeriod, params) =>
+    api.get(`/month-close/${clientId}/period/${returnPeriod}`, { params }),
+  saveProfile: (clientId, data) =>
+    api.put(`/month-close/${clientId}/profile`, data),
+  updateGstr1a: (clientId, returnPeriod, data) =>
+    api.put(`/month-close/${clientId}/period/${returnPeriod}/gstr1a`, data),
+  updatePmt06: (clientId, returnPeriod, data) =>
+    api.put(`/month-close/${clientId}/period/${returnPeriod}/pmt06`, data),
+  updateApproval: (clientId, returnPeriod, data) =>
+    api.post(`/month-close/${clientId}/period/${returnPeriod}/approval`, data),
+  updateFreeze: (clientId, returnPeriod, data) =>
+    api.post(`/month-close/${clientId}/period/${returnPeriod}/freeze`, data),
+  requestUploadRollback: (clientId, uploadId, data) =>
+    api.post(`/month-close/${clientId}/uploads/${uploadId}/rollback-request`, data),
+  exportReviewPack: (clientId, returnPeriod, params) =>
+    api.get(`/month-close/${clientId}/period/${returnPeriod}/review-pack.xlsx`, { params, responseType: 'blob' }),
+  exportReviewPackHtml: (clientId, returnPeriod, params) =>
+    api.get(`/month-close/${clientId}/period/${returnPeriod}/review-pack.html`, { params, responseType: 'blob' }),
 };
 
 // GSTR-3B APIs
@@ -432,6 +467,10 @@ export const reportsAPI = {
     api.get(`/reports/compliance-settings/${clientId}`),
   saveComplianceSettings: (clientId, data) => 
     api.put(`/reports/compliance-settings/${clientId}`, data),
+  getComplianceVerifications: (clientId, params) =>
+    api.get(`/reports/compliance-verifications/${clientId}`, { params }),
+  saveComplianceVerification: (clientId, returnPeriod, data) =>
+    api.put(`/reports/compliance-verifications/${clientId}/${returnPeriod}`, data),
   
   // Dashboard Summary
   getDashboardSummary: (clientId, params) => 
@@ -440,6 +479,8 @@ export const reportsAPI = {
   // Overall Dashboard (all clients)
   getOverallDashboard: (workspaceId, params) =>
     api.get(`/reports/dashboard-overall/${workspaceId}`, { params }),
+  getAuditEvents: (clientId, params) =>
+    api.get(`/reports/audit-events/${clientId}`, { params }),
 };
 
 // Advanced Reports APIs

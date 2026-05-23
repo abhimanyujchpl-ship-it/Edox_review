@@ -15,6 +15,8 @@ type MappingItem = {
   ledger_name: string;
   tax_types: string[];
   voucher_count: number;
+  parent: string | null;
+  primary_group: string | null;
   mapped_tag: string | null;
   suggested_tag: string | null;
   effective_tag: string | null;
@@ -40,8 +42,19 @@ function getStoredCompanyId(): number | null {
 function labelizeTag(value: string | null | undefined): string {
   if (!value) return "-";
   if (value === "normal") return "GST (Normal)";
+  if (value === "outward_gst") return "GST Outward";
+  if (value === "inward_gst") return "GST Inward / ITC";
   if (value === "rcm") return "RCM";
   if (value === "import") return "Import";
+  if (value === "cash_ledger") return "GST Cash Ledger";
+  if (value === "credit_ledger") return "GST Credit Ledger";
+  if (value === "duties_taxes") return "Duties & Taxes";
+  if (value === "adjustments") return "GST Adjustments";
+  if (value === "tds_payable") return "TDS Payable";
+  if (value === "tds_receivable") return "TDS Receivable";
+  if (value === "expense_base") return "Expense / Purchase Base";
+  if (value === "asset_base") return "Fixed Asset Base";
+  if (value === "party_ledgers") return "Party Ledgers";
   if (value === "ignore") return "Ignore";
   return value.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
@@ -119,7 +132,7 @@ export default function LedgerTaxMappingPage() {
     const needle = search.trim().toLowerCase();
     if (!needle) return list;
     return list.filter((row) => {
-      const source = `${row.ledger_name} ${(row.tax_types || []).join(" ")} ${row.effective_tag || ""}`.toLowerCase();
+      const source = `${row.ledger_name} ${row.parent || ""} ${row.primary_group || ""} ${(row.tax_types || []).join(" ")} ${row.effective_tag || ""}`.toLowerCase();
       return source.includes(needle);
     });
   }, [payload, search]);
@@ -268,7 +281,7 @@ export default function LedgerTaxMappingPage() {
         </div>
 
         <div className="text-[11px] text-slate-500">
-          Map each tax ledger to GST normal, RCM, Import, or Ignore. Reports use this mapping first, then fallback to auto-detection.
+          Map GST and TDS ledgers into report categories. Reports use this mapping first, then fallback to auto-detection.
         </div>
       </div>
 
@@ -278,6 +291,7 @@ export default function LedgerTaxMappingPage() {
             <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase tracking-wider">
               <tr>
                 <th className="px-3 py-2.5 text-left font-semibold">Ledger Name</th>
+                <th className="px-3 py-2.5 text-left font-semibold">Group</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Tax Type(s)</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Rows</th>
                 <th className="px-3 py-2.5 text-left font-semibold">Suggested</th>
@@ -288,14 +302,14 @@ export default function LedgerTaxMappingPage() {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
                     Loading mappings...
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
-                    No tax ledgers found.
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
+                    No GST/TDS ledger candidates found.
                   </td>
                 </tr>
               ) : (
@@ -305,6 +319,7 @@ export default function LedgerTaxMappingPage() {
                   return (
                     <tr key={row.ledger_name} className="hover:bg-slate-50">
                       <td className="px-3 py-2.5 font-medium text-slate-800">{row.ledger_name}</td>
+                      <td className="px-3 py-2.5 text-slate-600">{row.primary_group || row.parent || "-"}</td>
                       <td className="px-3 py-2.5 text-slate-600">{(row.tax_types || []).join(", ") || "-"}</td>
                       <td className="px-3 py-2.5 text-slate-600">{row.voucher_count.toLocaleString()}</td>
                       <td className="px-3 py-2.5 text-slate-600">{labelizeTag(row.suggested_tag)}</td>

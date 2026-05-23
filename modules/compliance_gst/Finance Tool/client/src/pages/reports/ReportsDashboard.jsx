@@ -49,7 +49,7 @@ const ReportsDashboard = () => {
       });
       const raw = response.data?.data || response.data || {};
       setData({
-        gstr1: { count: 0, total: 0, ...raw.gstr1 },
+        gstr1: { count: 0, total: 0, tax: 0, ...raw.gstr1 },
         gstr2b: { count: 0, total: 0, itcAvailable: 0, ...raw.gstr2b },
         booksSales: { count: 0, total: 0, ...raw.booksSales },
         booksPurchases: { count: 0, total: 0, ...raw.booksPurchases },
@@ -257,7 +257,7 @@ const ReportsDashboard = () => {
                   </Box>
                   <Typography variant="caption" color="text.secondary">Outward Tax</Typography>
                   <Typography variant="body1" fontWeight="bold" color="text.primary">
-                    {formatCurrency(data.gstr1.total * 0.18)}
+                    {formatCurrency(data.gstr1.tax)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">Less: ITC</Typography>
                   <Typography variant="body1" fontWeight="bold" sx={{ color: '#10b981' }}>

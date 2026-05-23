@@ -124,6 +124,8 @@ import StockReconciliationPage from "./modules/connectors/pages/StockReconciliat
 import StockValuationExplainPage from "./modules/connectors/pages/StockValuationExplainPage";
 import StockValuationAdjustedPage from "./modules/connectors/pages/StockValuationAdjustedPage";
 import StockValuationAdjustedGodownPage from "./modules/connectors/pages/StockValuationAdjustedGodownPage";
+import TaxComplianceReportsPage from "./modules/connectors/pages/TaxComplianceReportsPage";
+import MetalcoAdjStockValuationPage from "./modules/connectors/pages/MetalcoAdjStockValuationPage";
 import StockValuationPage from "./modules/connectors/pages/StockValuationPage";
 import SyncPage from "./modules/connectors/pages/SyncPage";
 import VoucherWiseStockMovementPage from "./modules/connectors/pages/VoucherWiseStockMovementPage";
@@ -358,9 +360,12 @@ function AppRoutes() {
         <Route path="reports/registers" element={<RegistersPage />} />
         <Route path="reports/data" element={<DataBookPage />} />
         <Route path="reports/duties-taxes" element={<ReportsPage />} />
+        <Route path="reports/gst" element={<TaxComplianceReportsPage mode="gst" />} />
+        <Route path="reports/tds" element={<TaxComplianceReportsPage mode="tds" />} />
         <Route path="reports/stock-reco" element={<StockReconciliationPage />} />
         <Route path="reports/stock-valuation" element={<StockValuationPage />} />
         <Route path="reports/stock-valuation-adjusted" element={<StockValuationAdjustedPage />} />
+        <Route path="reports/metalco-adj-stock-valuation" element={<MetalcoAdjStockValuationPage />} />
         <Route path="reports/stock-valuation-adjusted-godown" element={<StockValuationAdjustedGodownPage />} />
         <Route path="reports/stock-valuation/explain" element={<StockValuationExplainPage />} />
         <Route path="reports/voucher-wise-stock-movement" element={<VoucherWiseStockMovementPage />} />

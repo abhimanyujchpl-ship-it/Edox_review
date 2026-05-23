@@ -82,14 +82,20 @@ type VoucherDetail = {
 export default function VoucherDetailDrawer({
   open,
   voucherId,
+  companyId,
+  bookId,
   onClose
 }: {
   open: boolean;
   voucherId: number | null;
+  companyId?: number | null;
+  bookId?: number | null;
   onClose: () => void;
 }) {
   const selectedCompanyId = useSelectedCompanyId();
   const selectedBookId = useSelectedBookId();
+  const effectiveCompanyId = companyId === undefined ? selectedCompanyId : companyId;
+  const effectiveBookId = bookId === undefined ? selectedBookId : bookId;
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detail, setDetail] = useState<VoucherDetail | null>(null);
@@ -100,24 +106,54 @@ export default function VoucherDetailDrawer({
       setDetailError(null);
       return;
     }
+    let cancelled = false;
     setDetailLoading(true);
     setDetailError(null);
-    api
-      .get<VoucherDetail>(`/reports/vouchers/${voucherId}`, {
-        params: {
-          company_id: selectedCompanyId || undefined,
-          entity_book_id: selectedBookId || undefined,
-        },
-      })
-      .then((response) => setDetail(response.data))
-      .catch((err: unknown) => {
+
+    const loadVoucherDetail = async () => {
+      const fetchDetail = (includeSelectedBook: boolean) =>
+        api.get<VoucherDetail>(`/reports/vouchers/${voucherId}`, {
+          params: {
+            company_id: effectiveCompanyId || undefined,
+            entity_book_id: includeSelectedBook && effectiveBookId ? effectiveBookId : undefined,
+          },
+        });
+
+      try {
+        const response = await fetchDetail(true);
+        if (!cancelled) setDetail(response.data);
+      } catch (err: unknown) {
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        if (status === 404 && effectiveBookId) {
+          try {
+            const response = await fetchDetail(false);
+            if (!cancelled) setDetail(response.data);
+            return;
+          } catch (fallbackErr: unknown) {
+            if (cancelled) return;
+            const message =
+              (fallbackErr as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+              "Could not load voucher details.";
+            setDetailError(message);
+            return;
+          }
+        }
+        if (cancelled) return;
         const message =
           (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
           "Could not load voucher details.";
         setDetailError(message);
-      })
-      .finally(() => setDetailLoading(false));
-  }, [open, voucherId, selectedCompanyId, selectedBookId]);
+      } finally {
+        if (!cancelled) setDetailLoading(false);
+      }
+    };
+
+    void loadVoucherDetail();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, voucherId, effectiveCompanyId, effectiveBookId]);
 
   useEffect(() => {
     if (!open) return;
@@ -137,7 +173,7 @@ export default function VoucherDetailDrawer({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[130]">
+    <div className="fixed inset-0 z-[180]">
       <div className="absolute inset-0 bg-slate-900/45 backdrop-blur-[2px]" onClick={onClose} />
       <div className="absolute inset-y-3 right-3 left-3 md:left-auto md:w-[78vw] lg:w-[70vw] xl:w-[64vw] bg-slate-50 shadow-2xl border border-slate-200 rounded-2xl overflow-hidden">
         <div className="sticky top-0 z-10 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">

@@ -23,7 +23,7 @@ class SyncRun(Base):
     progress_note = Column(Text, nullable=True)
     windows_done = Column(Integer, default=0)
 
-    strategy = Column(String(30), nullable=False, default="hybrid")
+    strategy = Column(String(30), nullable=False, default="offline_only")
     load_mode = Column(String(30), nullable=False, default="full")
     offline_source_id = Column(Integer, ForeignKey("sync_offline_sources.id", ondelete="SET NULL"), nullable=True, index=True)
     stage = Column(String(50), nullable=True)
@@ -75,6 +75,7 @@ class SyncCollectorPairing(Base):
     requested_api_base_url = Column(String(500), nullable=True)
     status = Column(String(30), nullable=False, default="pending", index=True)  # pending,completed,claimed,expired
     issued_agent_token = Column(String(255), nullable=True)
+    workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="SET NULL"), nullable=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
     completed_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
     issued_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -92,6 +93,7 @@ class SyncAgentRegistration(Base):
     status = Column(String(30), nullable=False, default="active", index=True)  # active,revoked
     collector_version = Column(String(40), nullable=True)
     machine_name = Column(String(255), nullable=True)
+    workspace_id = Column(Integer, ForeignKey("workspace_licenses.id", ondelete="SET NULL"), nullable=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
     paired_by_user_id = Column(Integer, ForeignKey("global_users.id", ondelete="SET NULL"), nullable=True, index=True)
     paired_at = Column(DateTime(timezone=True), nullable=True)

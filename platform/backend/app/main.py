@@ -574,7 +574,8 @@ def apply_schema_migrations() -> None:
         """,
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS progress_note TEXT",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS windows_done INTEGER DEFAULT 0",
-        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS strategy VARCHAR(30) DEFAULT 'hybrid'",
+        "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS strategy VARCHAR(30) DEFAULT 'offline_only'",
+        "ALTER TABLE sync_runs ALTER COLUMN strategy SET DEFAULT 'offline_only'",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS load_mode VARCHAR(30) DEFAULT 'full'",
         "ALTER TABLE sync_runs ALTER COLUMN load_mode SET DEFAULT 'full'",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS offline_source_id INTEGER REFERENCES sync_offline_sources(id) ON DELETE SET NULL",
@@ -583,6 +584,26 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS fallback_reason TEXT",
         "ALTER TABLE sync_runs ADD COLUMN IF NOT EXISTS checkpoint_token TEXT",
+        "ALTER TABLE sync_collector_pairings ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE SET NULL",
+        "ALTER TABLE sync_agent_registrations ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE SET NULL",
+        "CREATE INDEX IF NOT EXISTS ix_sync_collector_pairings_workspace_id ON sync_collector_pairings (workspace_id)",
+        "CREATE INDEX IF NOT EXISTS ix_sync_agent_registrations_workspace_id ON sync_agent_registrations (workspace_id)",
+        """
+        UPDATE sync_collector_pairings scp
+        SET workspace_id = c.workspace_id
+        FROM companies c
+        WHERE scp.workspace_id IS NULL
+          AND scp.company_id = c.id
+          AND c.workspace_id IS NOT NULL
+        """,
+        """
+        UPDATE sync_agent_registrations sar
+        SET workspace_id = c.workspace_id
+        FROM companies c
+        WHERE sar.workspace_id IS NULL
+          AND sar.company_id = c.id
+          AND c.workspace_id IS NOT NULL
+        """,
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS voucher_type_category_map JSON",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS ledger_tax_tag_map JSON",
         # Performance indexes for stock and reconciliation APIs
@@ -631,6 +652,7 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_svat_source_hash ON stock_value_adjustment_tags (source_signature_hash)",
         "CREATE INDEX IF NOT EXISTS ix_svat_company_active ON stock_value_adjustment_tags (company_id, is_active)",
         "CREATE INDEX IF NOT EXISTS ix_svat_company_source_active ON stock_value_adjustment_tags (company_id, source_signature_hash, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_svat_company_mode_active_source ON stock_value_adjustment_tags (company_id, mode, is_active, source_signature_hash)",
         """
         CREATE TABLE IF NOT EXISTS stock_value_adjustment_allocations (
             id SERIAL PRIMARY KEY,
@@ -657,6 +679,7 @@ def apply_schema_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_sva_target_hash ON stock_value_adjustment_allocations (target_signature_hash)",
         "CREATE INDEX IF NOT EXISTS ix_sva_company_active ON stock_value_adjustment_allocations (company_id, is_active)",
         "CREATE INDEX IF NOT EXISTS ix_sva_company_source_target_active ON stock_value_adjustment_allocations (company_id, source_signature_hash, target_signature_hash, is_active)",
+        "CREATE INDEX IF NOT EXISTS ix_sva_company_mode_active_source ON stock_value_adjustment_allocations (company_id, mode, is_active, source_signature_hash)",
         "ALTER TABLE financial_periods ADD COLUMN IF NOT EXISTS financial_basis VARCHAR(40)",
         "UPDATE financial_periods SET financial_basis = 'general_mis_fin' WHERE COALESCE(financial_basis, '') = ''",
         "ALTER TABLE financial_periods ALTER COLUMN financial_basis SET DEFAULT 'general_mis_fin'",

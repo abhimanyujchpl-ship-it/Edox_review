@@ -2669,7 +2669,8 @@ async function extractJsonPayloadsFromBuffer(buffer, filename = '') {
 async function extractJsonPayloadsFromDownload(download) {
   const filename = String(download.suggestedFilename?.() || '').trim();
   const buffer = await readDownloadBuffer(download);
-  return extractJsonPayloadsFromBuffer(buffer, filename);
+  const extracted = await extractJsonPayloadsFromBuffer(buffer, filename);
+  return { ...extracted, buffer };
 }
 
 async function fetchImsRowsViaOfflineDownload(page, timeoutMs, gstin, periods, options = {}) {
@@ -2735,9 +2736,14 @@ async function fetchImsRowsViaOfflineDownload(page, timeoutMs, gstin, periods, o
     });
   }
 
-  const { filename, payloads } = directBuffer
-    ? await extractJsonPayloadsFromBuffer(directBuffer, String(downloadResult?.filename || 'ims.zip'))
+  const extractedDownload = directBuffer
+    ? {
+        ...(await extractJsonPayloadsFromBuffer(directBuffer, String(downloadResult?.filename || 'ims.zip'))),
+        buffer: directBuffer,
+      }
     : await extractJsonPayloadsFromDownload(download);
+  const { filename, payloads } = extractedDownload;
+  const downloadedBuffer = Buffer.isBuffer(extractedDownload?.buffer) ? extractedDownload.buffer : null;
   const periodSet = new Set(periods);
   const filterByPeriod = periodSet.size > 0;
   const allRows = [];
@@ -2766,6 +2772,17 @@ async function fetchImsRowsViaOfflineDownload(page, timeoutMs, gstin, periods, o
     downloadSource: downloadResult.downloadSource || null,
     generatedAtText: downloadResult.generatedAtText || null,
     availableFileText: downloadResult.availableFileText || null,
+    downloadFile: downloadedBuffer
+      ? {
+          buffer: downloadedBuffer,
+          filename,
+          contentType:
+            looksLikeZipBuffer(downloadedBuffer) || String(filename || '').toLowerCase().endsWith('.zip')
+              ? 'application/zip'
+              : 'application/json',
+          bytes: downloadedBuffer.length,
+        }
+      : null,
     basePath: 'ims-offline-json-download',
   };
 }
@@ -3309,6 +3326,7 @@ async function fetchPortalImsRowsViaPlaywright({
           downloadSource: offlineResult.downloadSource || null,
           generatedAtText: offlineResult.generatedAtText || null,
           availableFileText: offlineResult.availableFileText || null,
+          downloadFile: offlineResult.downloadFile || null,
           attemptsUsed: attempt,
         };
       } catch (error) {
@@ -3646,6 +3664,7 @@ async function fetchImsInteractiveBrowser({
       downloadSource: offlineResult.downloadSource || null,
       generatedAtText: offlineResult.generatedAtText || null,
       availableFileText: offlineResult.availableFileText || null,
+      downloadFile: offlineResult.downloadFile || null,
       attemptsUsed: 1,
     };
   } finally {

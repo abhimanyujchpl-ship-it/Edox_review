@@ -40,7 +40,12 @@ if (-not $SkipDocker -and $dockerCmd -and (Test-Path $composeFile)) {
 
 Push-Location $root
 try {
-    & $venvPython -m uvicorn app.main:app --host 0.0.0.0 --port 8016
+    $reloadArgs = @()
+    if (($env:EDOX_BACKEND_RELOAD -ne "0") -and ($env:EDOX_BACKEND_RELOAD -ne "false")) {
+        $reloadArgs += "--reload"
+        Write-Host "Backend auto-reload enabled. Set EDOX_BACKEND_RELOAD=0 to disable."
+    }
+    & $venvPython -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8016
 } finally {
     Pop-Location
 }

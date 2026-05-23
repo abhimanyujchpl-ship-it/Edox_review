@@ -1938,25 +1938,9 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
-    let periodCondition = '';
-    const params = [clientId, financialYearId];
-
-    if (returnPeriod) {
-      params.push(returnPeriod);
-      periodCondition = ` AND return_period = $${params.length}`;
-    }
-    if (start_date) {
-      params.push(start_date);
-      periodCondition += ` AND to_date(return_period, 'MMYYYY') >= to_date($${params.length}, 'MMYYYY')`;
-    }
-    if (end_date) {
-      params.push(end_date);
-      periodCondition += ` AND to_date(return_period, 'MMYYYY') <= to_date($${params.length}, 'MMYYYY')`;
-    }
-
     // Get GSTR-1 B2CS totals (aggregated by POS and rate)
-    const b2csGstr = await pool.query(
-      `SELECT 
+    const b2csParams = [clientId, financialYearId];
+    let b2csQuery = `SELECT
         place_of_supply as pos,
         rate,
         return_period,
@@ -1966,24 +1950,41 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
         SUM(sgst) as sgst,
         SUM(cess) as cess
       FROM gstr1_data 
-      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CS'${periodCondition}
-      GROUP BY place_of_supply, rate, return_period
-      ORDER BY return_period, place_of_supply, rate`,
-      params
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CS'`;
+    b2csQuery = appendPeriodFilters(
+      b2csQuery,
+      b2csParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
     );
+    b2csQuery += `
+      GROUP BY place_of_supply, rate, return_period
+      ORDER BY return_period, place_of_supply, rate`;
+    const b2csGstr = await pool.query(b2csQuery, b2csParams);
 
     // Get GSTR-1 B2CL (individual invoices)
-    const b2clGstr = await pool.query(
-      `SELECT * FROM gstr1_data 
-      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CL'${periodCondition}
-      ORDER BY invoice_date DESC`,
-      params
+    const b2clParams = [clientId, financialYearId];
+    let b2clQuery = `SELECT * FROM gstr1_data
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type = 'B2CL'`;
+    b2clQuery = appendPeriodFilters(
+      b2clQuery,
+      b2clParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
     );
+    b2clQuery += ` ORDER BY invoice_date DESC`;
+    const b2clGstr = await pool.query(b2clQuery, b2clParams);
 
     // Get Books B2C sales (where GSTIN is empty or B2C flag)
     // Assuming B2C transactions have no GSTIN or customer_gstin is empty/NA
-    const b2cBooks = await pool.query(
-      `SELECT 
+    const b2cBooksParams = [clientId, financialYearId];
+    let b2cBooksQuery = `SELECT
         place_of_supply as pos,
         rate,
         return_period,
@@ -1995,11 +1996,20 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
         COUNT(*) as invoice_count
       FROM books_sales 
       WHERE client_id = $1 AND financial_year_id = $2 
-        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')${periodCondition}
-      GROUP BY place_of_supply, rate, return_period
-      ORDER BY return_period, place_of_supply, rate`,
-      params
+        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')`;
+    b2cBooksQuery = appendPeriodFilters(
+      b2cBooksQuery,
+      b2cBooksParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
     );
+    b2cBooksQuery += `
+      GROUP BY place_of_supply, rate, return_period
+      ORDER BY return_period, place_of_supply, rate`;
+    const b2cBooks = await pool.query(b2cBooksQuery, b2cBooksParams);
 
     // Calculate totals
     const gstrB2csTotal = b2csGstr.rows.reduce((acc, r) => ({
@@ -2049,36 +2059,37 @@ router.get('/b2c/summary/:clientId', async (req, res) => {
 router.get('/b2c/detailed/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const { financialYearId, returnPeriod } = req.query;
+    const { financialYearId, returnPeriod, start_date, end_date } = req.query;
 
     if (!await verifyAccess(clientId, req.user.id)) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
-    const params = [clientId, financialYearId];
-    let periodCondition = '';
-    if (returnPeriod) {
-      params.push(returnPeriod);
-      periodCondition = ` AND return_period = $${params.length}`;
-    }
-
     // Get GSTR-1 B2CS by POS
-    const gstrByPos = await pool.query(
-      `SELECT 
+    const gstrByPosParams = [clientId, financialYearId];
+    let gstrByPosQuery = `SELECT
         place_of_supply as pos,
         SUM(taxable_value) as gstr1_taxable,
         SUM(igst) as gstr1_igst,
         SUM(cgst) as gstr1_cgst,
         SUM(sgst) as gstr1_sgst
       FROM gstr1_data 
-      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type IN ('B2CS', 'B2CL')${periodCondition}
-      GROUP BY place_of_supply`,
-      params
+      WHERE client_id = $1 AND financial_year_id = $2 AND invoice_type IN ('B2CS', 'B2CL')`;
+    gstrByPosQuery = appendPeriodFilters(
+      gstrByPosQuery,
+      gstrByPosParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(invoice_date, to_date(return_period, 'MMYYYY'))`
     );
+    gstrByPosQuery += ` GROUP BY place_of_supply`;
+    const gstrByPos = await pool.query(gstrByPosQuery, gstrByPosParams);
 
     // Get Books B2C by POS
-    const booksByPos = await pool.query(
-      `SELECT 
+    const booksByPosParams = [clientId, financialYearId];
+    let booksByPosQuery = `SELECT
         place_of_supply as pos,
         SUM(taxable_value) as books_taxable,
         SUM(igst) as books_igst,
@@ -2087,10 +2098,18 @@ router.get('/b2c/detailed/:clientId', async (req, res) => {
         COUNT(*) as invoice_count
       FROM books_sales 
       WHERE client_id = $1 AND financial_year_id = $2 
-        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')${periodCondition}
-      GROUP BY place_of_supply`,
-      params
+        AND (customer_gstin IS NULL OR customer_gstin = '' OR customer_gstin = 'NA' OR customer_gstin = 'B2C')`;
+    booksByPosQuery = appendPeriodFilters(
+      booksByPosQuery,
+      booksByPosParams,
+      returnPeriod,
+      start_date,
+      end_date,
+      '',
+      `COALESCE(book_date, invoice_date, to_date(return_period, 'MMYYYY'))`
     );
+    booksByPosQuery += ` GROUP BY place_of_supply`;
+    const booksByPos = await pool.query(booksByPosQuery, booksByPosParams);
 
     // Merge data by POS
     const posMap = new Map();

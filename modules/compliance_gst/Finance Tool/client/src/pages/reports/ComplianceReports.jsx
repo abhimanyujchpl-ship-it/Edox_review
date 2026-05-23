@@ -70,19 +70,33 @@ import { formatDisplayDate } from '../../utils/formatDate';
 
 const DEFAULT_SETTINGS = {
   timezone: 'Asia/Kolkata',
-  filingFrequency: 'monthly', // monthly | quarterly (UI-ready)
+  filingFrequency: 'monthly', // monthly | quarterly
   statutory: {
     gstr1DueDay: 11,
     gstr3bDueDay: 20,
     gstr2bExpectedDay: 14, // 2B availability expectation (not a filing due date)
+    quarterlyGstr1DueDay: 13,
+    quarterlyGstr3bDueDay: 22, // QRMP 3B can be 22/24 by state; keep client-configurable.
   },
   internal: {
     gstr1TargetDay: 9,
     gstr3bTargetDay: 18,
     gstr2bTargetDay: 14,
+    quarterlyGstr1TargetDay: 11,
+    quarterlyGstr3bTargetDay: 20,
   },
   graceDays: 0,
 };
+
+function mergeComplianceSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    ...DEFAULT_SETTINGS,
+    ...src,
+    statutory: { ...DEFAULT_SETTINGS.statutory, ...(src.statutory || {}) },
+    internal: { ...DEFAULT_SETTINGS.internal, ...(src.internal || {}) },
+  };
+}
 
 const monthMap = {
   jan: 1, january: 1,
@@ -154,7 +168,7 @@ function isOverdue(dueDateString, now = new Date()) {
 function buildDueDatesForReturnPeriod(ym, settings) {
   // returns due dates for next month days (statutory + internal)
   // ym: {year, month} month is 1-12 for the period (e.g. 2025-04 means April 2025)
-  if (!ym?.year || !ym?.month) return { statutory: {}, internal: {}, expected: {} };
+  if (!ym?.year || !ym?.month) return { statutory: {}, internal: {}, expected: {}, applicability: {} };
 
   const nextMonthIndex0 = ym.month; // JS: 0=Jan, so next month for month(1-12) is month index = ym.month
   const yearForNext = ym.month === 12 ? ym.year + 1 : ym.year;
@@ -162,27 +176,38 @@ function buildDueDatesForReturnPeriod(ym, settings) {
 
   const s = settings?.statutory || DEFAULT_SETTINGS.statutory;
   const i = settings?.internal || DEFAULT_SETTINGS.internal;
+  const isQuarterly = settings?.filingFrequency === 'quarterly';
+  const isQuarterEnd = [3, 6, 9, 12].includes(ym.month);
+  const gstrReturnsApplicable = !isQuarterly || isQuarterEnd;
+  const gstr1DueDay = isQuarterly ? safeNum(s.quarterlyGstr1DueDay, 13) : safeNum(s.gstr1DueDay, 11);
+  const gstr3bDueDay = isQuarterly ? safeNum(s.quarterlyGstr3bDueDay, 22) : safeNum(s.gstr3bDueDay, 20);
+  const gstr1TargetDay = isQuarterly ? safeNum(i.quarterlyGstr1TargetDay, 11) : safeNum(i.gstr1TargetDay, 9);
+  const gstr3bTargetDay = isQuarterly ? safeNum(i.quarterlyGstr3bTargetDay, 20) : safeNum(i.gstr3bTargetDay, 18);
 
-  const gstr1Stat = new Date(yearForNext, monthIndexForNext, safeNum(s.gstr1DueDay, 11));
-  const gstr3bStat = new Date(yearForNext, monthIndexForNext, safeNum(s.gstr3bDueDay, 20));
+  const gstr1Stat = gstrReturnsApplicable ? new Date(yearForNext, monthIndexForNext, gstr1DueDay) : null;
+  const gstr3bStat = gstrReturnsApplicable ? new Date(yearForNext, monthIndexForNext, gstr3bDueDay) : null;
   const gstr2bExp = new Date(yearForNext, monthIndexForNext, safeNum(s.gstr2bExpectedDay, 14));
 
-  const gstr1Int = new Date(yearForNext, monthIndexForNext, safeNum(i.gstr1TargetDay, 9));
-  const gstr3bInt = new Date(yearForNext, monthIndexForNext, safeNum(i.gstr3bTargetDay, 18));
+  const gstr1Int = gstrReturnsApplicable ? new Date(yearForNext, monthIndexForNext, gstr1TargetDay) : null;
+  const gstr3bInt = gstrReturnsApplicable ? new Date(yearForNext, monthIndexForNext, gstr3bTargetDay) : null;
   const gstr2bInt = new Date(yearForNext, monthIndexForNext, safeNum(i.gstr2bTargetDay, 14));
 
   return {
     statutory: {
-      gstr1: gstr1Stat.toISOString(),
-      gstr3b: gstr3bStat.toISOString(),
+      gstr1: gstr1Stat?.toISOString() || null,
+      gstr3b: gstr3bStat?.toISOString() || null,
     },
     internal: {
-      gstr1: gstr1Int.toISOString(),
-      gstr3b: gstr3bInt.toISOString(),
+      gstr1: gstr1Int?.toISOString() || null,
+      gstr3b: gstr3bInt?.toISOString() || null,
       gstr2b: gstr2bInt.toISOString(),
     },
     expected: {
       gstr2b: gstr2bExp.toISOString(),
+    },
+    applicability: {
+      gstr1: gstrReturnsApplicable,
+      gstr3b: gstrReturnsApplicable,
     },
   };
 }
@@ -312,11 +337,7 @@ const ComplianceReports = () => {
   const [activeMonth, setActiveMonth] = useState(null);
   const [gstr1ArnDraft, setGstr1ArnDraft] = useState('');
   const [gstr1ArnSaving, setGstr1ArnSaving] = useState(false);
-  const [verifiedPeriods, setVerifiedPeriods] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('compliance_verified') || '{}');
-    } catch { return {}; }
-  });
+  const [verifiedPeriods, setVerifiedPeriods] = useState({});
 
   useEffect(() => {
     if (!selectedClient?.id) return;
@@ -325,9 +346,9 @@ const ComplianceReports = () => {
     try {
       const ls = localStorage.getItem(`compliance_settings_${selectedClient.id}`);
       if (ls) {
-        const parsed = JSON.parse(ls);
-        setSettings({ ...DEFAULT_SETTINGS, ...parsed });
-        setSettingsDraft({ ...DEFAULT_SETTINGS, ...parsed });
+        const parsed = mergeComplianceSettings(JSON.parse(ls));
+        setSettings(parsed);
+        setSettingsDraft(parsed);
       } else {
         setSettings(DEFAULT_SETTINGS);
         setSettingsDraft(DEFAULT_SETTINGS);
@@ -355,7 +376,7 @@ const ComplianceReports = () => {
         const sRes = await reportsAPI.getComplianceSettings?.(selectedClient.id);
         const sRaw = sRes?.data?.data || sRes?.data;
         if (sRaw) {
-          const merged = { ...DEFAULT_SETTINGS, ...sRaw };
+          const merged = mergeComplianceSettings(sRaw);
           setSettings(merged);
           setSettingsDraft(merged);
           localStorage.setItem(`compliance_settings_${selectedClient.id}`, JSON.stringify(merged));
@@ -369,6 +390,20 @@ const ComplianceReports = () => {
       });
 
       const raw = response.data?.data || response.data || {};
+
+      try {
+        const verificationRes = await reportsAPI.getComplianceVerifications?.(selectedClient.id, {
+          financialYearId: selectedFinancialYear.id,
+        });
+        const rows = verificationRes?.data?.data?.verifications || [];
+        const mapped = {};
+        rows.forEach((row) => {
+          if (row.returnPeriod) mapped[`${selectedClient.id}_${row.returnPeriod}`] = row;
+        });
+        setVerifiedPeriods(mapped);
+      } catch {
+        setVerifiedPeriods({});
+      }
 
       setData({
         complianceStatus: raw.complianceStatus || [],
@@ -401,10 +436,20 @@ const ComplianceReports = () => {
       const ym = parseReturnPeriodToYearMonth(row);
       const due = buildDueDatesForReturnPeriod(ym, settings);
 
-      const gstr1Status = normalizeStatusLabel('gstr1', row?.gstr1?.status);
+      let gstr1Status = normalizeStatusLabel('gstr1', row?.gstr1?.status);
       const gstr2bStatus = normalizeStatusLabel('gstr2b', row?.gstr2b?.status);
-      const gstr3bStatus = normalizeStatusLabel('gstr3b', row?.gstr3b?.status);
+      let gstr3bStatus = normalizeStatusLabel('gstr3b', row?.gstr3b?.status);
       const booksStatus = normalizeStatusLabel('books', row?.booksData?.status);
+      const apiApplicability = row?.dueDate?.applicability || {};
+      const gstr1Applicable = apiApplicability.gstr1 !== undefined ? apiApplicability.gstr1 : due.applicability.gstr1;
+      const gstr3bApplicable = apiApplicability.gstr3b !== undefined ? apiApplicability.gstr3b : due.applicability.gstr3b;
+
+      if (!gstr1Applicable && !row?.gstr1?.arn && !row?.gstr1?.filedDate && safeNum(row?.gstr1?.invoices, 0) === 0) {
+        gstr1Status = 'Not Applicable';
+      }
+      if (!gstr3bApplicable && !row?.gstr3b?.arn && !row?.gstr3b?.filedDate && safeNum(row?.gstr3b?.taxPayable, 0) === 0) {
+        gstr3bStatus = 'Not Applicable';
+      }
 
       return {
         ...row,
@@ -454,6 +499,10 @@ const ComplianceReports = () => {
           gstr3b: row?.dueDate?.gstr3b || due.statutory.gstr3b,
           // 2B is expected availability (not filing)
           gstr2bExpected: row?.dueDate?.gstr2bExpected || due.expected.gstr2b,
+          applicability: {
+            gstr1: gstr1Applicable,
+            gstr3b: gstr3bApplicable,
+          },
           internal: {
             gstr1: row?.dueDate?.internal?.gstr1 || due.internal.gstr1,
             gstr3b: row?.dueDate?.internal?.gstr3b || due.internal.gstr3b,
@@ -811,7 +860,7 @@ const ComplianceReports = () => {
   }, [normalizedRows, selectedClient?.name, selectedFinancialYear?.year_name, selectedFinancialYear?.name, summaryComputed, buildDerivedWorklist, exceptions]);
 
   const saveSettings = useCallback(async () => {
-    const merged = { ...DEFAULT_SETTINGS, ...settingsDraft };
+    const merged = mergeComplianceSettings(settingsDraft);
     setSettings(merged);
     setSettingsOpen(false);
 
@@ -830,6 +879,37 @@ const ComplianceReports = () => {
       toast.success('Compliance settings saved (local)');
     }
   }, [settingsDraft, selectedClient?.id]);
+
+  const isPeriodVerified = useCallback(
+    (returnPeriod) => Boolean(verifiedPeriods[`${selectedClient?.id}_${returnPeriod}`]?.isVerified),
+    [selectedClient?.id, verifiedPeriods]
+  );
+
+  const togglePeriodVerification = useCallback(async (returnPeriod) => {
+    if (!selectedClient?.id || !selectedFinancialYear?.id || !returnPeriod) return;
+    const key = `${selectedClient.id}_${returnPeriod}`;
+    const nextVerified = !isPeriodVerified(returnPeriod);
+    const optimisticRow = {
+      ...(verifiedPeriods[key] || {}),
+      returnPeriod,
+      isVerified: nextVerified,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setVerifiedPeriods((prev) => ({ ...prev, [key]: optimisticRow }));
+    try {
+      const res = await reportsAPI.saveComplianceVerification?.(selectedClient.id, returnPeriod, {
+        financialYearId: selectedFinancialYear.id,
+        isVerified: nextVerified,
+      });
+      const saved = res?.data?.data || optimisticRow;
+      setVerifiedPeriods((prev) => ({ ...prev, [key]: saved }));
+      toast.success(res?.data?.message || (nextVerified ? 'Period marked as verified' : 'Verification removed'));
+    } catch (error) {
+      setVerifiedPeriods((prev) => ({ ...prev, [key]: verifiedPeriods[key] || { returnPeriod, isVerified: false } }));
+      toast.error(error.response?.data?.message || 'Failed to save verification');
+    }
+  }, [isPeriodVerified, selectedClient?.id, selectedFinancialYear?.id, verifiedPeriods]);
 
   const header = (
     <Paper
@@ -1536,11 +1616,35 @@ const ComplianceReports = () => {
 
                 <List dense disablePadding sx={{ maxHeight: 220, overflow: 'auto' }}>
                   {[
-                    { label: 'GSTR-1 (Statutory)', value: `${settings.statutory.gstr1DueDay}th of following month`, dot: '#3b82f6' },
-                    { label: 'GSTR-1 (Internal)', value: `${settings.internal.gstr1TargetDay}th of following month`, dot: '#93c5fd' },
+                    {
+                      label: 'GSTR-1 (Statutory)',
+                      value: settings.filingFrequency === 'quarterly'
+                        ? `${settings.statutory.quarterlyGstr1DueDay}th after quarter-end month`
+                        : `${settings.statutory.gstr1DueDay}th of following month`,
+                      dot: '#3b82f6',
+                    },
+                    {
+                      label: 'GSTR-1 (Internal)',
+                      value: settings.filingFrequency === 'quarterly'
+                        ? `${settings.internal.quarterlyGstr1TargetDay}th after quarter-end month`
+                        : `${settings.internal.gstr1TargetDay}th of following month`,
+                      dot: '#93c5fd',
+                    },
                     { label: 'GSTR-2B (Expected)', value: `${settings.statutory.gstr2bExpectedDay}th of following month`, dot: '#8b5cf6' },
-                    { label: 'GSTR-3B (Statutory)', value: `${settings.statutory.gstr3bDueDay}th of following month`, dot: '#ef4444' },
-                    { label: 'GSTR-3B (Internal)', value: `${settings.internal.gstr3bTargetDay}th of following month`, dot: '#fecaca' },
+                    {
+                      label: 'GSTR-3B (Statutory)',
+                      value: settings.filingFrequency === 'quarterly'
+                        ? `${settings.statutory.quarterlyGstr3bDueDay}th after quarter-end month`
+                        : `${settings.statutory.gstr3bDueDay}th of following month`,
+                      dot: '#ef4444',
+                    },
+                    {
+                      label: 'GSTR-3B (Internal)',
+                      value: settings.filingFrequency === 'quarterly'
+                        ? `${settings.internal.quarterlyGstr3bTargetDay}th after quarter-end month`
+                        : `${settings.internal.gstr3bTargetDay}th of following month`,
+                      dot: '#fecaca',
+                    },
                   ].map((item, idx) => (
                     <Box key={idx}>
                       <ListItem sx={{ px: 2, py: 1 }}>
@@ -1618,20 +1722,13 @@ const ComplianceReports = () => {
                 </Button>
                 <Button
                   size="small"
-                  variant={verifiedPeriods[`${selectedClient?.id}_${activeMonth?.returnPeriod}`] ? 'contained' : 'outlined'}
+                  variant={isPeriodVerified(activeMonth?.returnPeriod) ? 'contained' : 'outlined'}
                   startIcon={<VerifyIcon />}
-                  color={verifiedPeriods[`${selectedClient?.id}_${activeMonth?.returnPeriod}`] ? 'success' : 'primary'}
+                  color={isPeriodVerified(activeMonth?.returnPeriod) ? 'success' : 'primary'}
                   sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 900 }}
-                  onClick={() => {
-                    const key = `${selectedClient?.id}_${activeMonth?.returnPeriod}`;
-                    const isVerified = !!verifiedPeriods[key];
-                    const updated = { ...verifiedPeriods, [key]: !isVerified };
-                    setVerifiedPeriods(updated);
-                    try { localStorage.setItem('compliance_verified', JSON.stringify(updated)); } catch {}
-                    toast.success(isVerified ? 'Verification removed' : 'Period marked as verified ✅');
-                  }}
+                  onClick={() => togglePeriodVerification(activeMonth?.returnPeriod)}
                 >
-                  {verifiedPeriods[`${selectedClient?.id}_${activeMonth?.returnPeriod}`] ? '✅ Verified' : 'Mark Verified'}
+                  {isPeriodVerified(activeMonth?.returnPeriod) ? 'Verified' : 'Mark Verified'}
                 </Button>
                 <Button
                   size="small"
@@ -1854,7 +1951,7 @@ const ComplianceReports = () => {
                 onChange={(e) => setSettingsDraft((p) => ({ ...p, filingFrequency: e.target.value }))}
               >
                 <MenuItem value="monthly">Monthly</MenuItem>
-                <MenuItem value="quarterly">Quarterly (UI ready)</MenuItem>
+                <MenuItem value="quarterly">Quarterly / QRMP</MenuItem>
               </Select>
             </FormControl>
 
@@ -1905,6 +2002,38 @@ const ComplianceReports = () => {
                     }
                   />
                 </Grid>
+                {settingsDraft.filingFrequency === 'quarterly' && (
+                  <>
+                    <Grid item xs={6}>
+                      <TextField
+                        size="small"
+                        label="QRMP GSTR-1 due day"
+                        type="number"
+                        value={settingsDraft?.statutory?.quarterlyGstr1DueDay ?? 13}
+                        onChange={(e) =>
+                          setSettingsDraft((p) => ({
+                            ...p,
+                            statutory: { ...(p.statutory || {}), quarterlyGstr1DueDay: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </Grid>
+                    <Grid item xs={6}>
+                      <TextField
+                        size="small"
+                        label="QRMP GSTR-3B due day"
+                        type="number"
+                        value={settingsDraft?.statutory?.quarterlyGstr3bDueDay ?? 22}
+                        onChange={(e) =>
+                          setSettingsDraft((p) => ({
+                            ...p,
+                            statutory: { ...(p.statutory || {}), quarterlyGstr3bDueDay: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </Grid>
+                  </>
+                )}
               </Grid>
             </Paper>
 
@@ -1955,6 +2084,38 @@ const ComplianceReports = () => {
                     }
                   />
                 </Grid>
+                {settingsDraft.filingFrequency === 'quarterly' && (
+                  <>
+                    <Grid item xs={6}>
+                      <TextField
+                        size="small"
+                        label="QRMP GSTR-1 target"
+                        type="number"
+                        value={settingsDraft?.internal?.quarterlyGstr1TargetDay ?? 11}
+                        onChange={(e) =>
+                          setSettingsDraft((p) => ({
+                            ...p,
+                            internal: { ...(p.internal || {}), quarterlyGstr1TargetDay: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </Grid>
+                    <Grid item xs={6}>
+                      <TextField
+                        size="small"
+                        label="QRMP 3B target"
+                        type="number"
+                        value={settingsDraft?.internal?.quarterlyGstr3bTargetDay ?? 20}
+                        onChange={(e) =>
+                          setSettingsDraft((p) => ({
+                            ...p,
+                            internal: { ...(p.internal || {}), quarterlyGstr3bTargetDay: Number(e.target.value) },
+                          }))
+                        }
+                      />
+                    </Grid>
+                  </>
+                )}
               </Grid>
             </Paper>
           </Stack>

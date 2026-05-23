@@ -376,8 +376,9 @@ const rateLimiters = {
 
 rateLimiters.smartApi = (req, res, next) => {
   const method = String(req.method || 'GET').toUpperCase();
-  const url = String(req.originalUrl || '');
-  if (url.includes('/export') || url.includes('/download')) {
+  const url = String(req.originalUrl || '').split('?')[0];
+  const isExportEndpoint = /\/(?:export|download)(?:\/|$)/i.test(url) || /\/gstr1-json(?:\/|$)/i.test(url);
+  if (isExportEndpoint) {
     return rateLimiters.export(req, res, next);
   }
   if (method === 'GET' || method === 'HEAD') {

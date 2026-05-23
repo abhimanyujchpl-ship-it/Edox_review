@@ -268,7 +268,7 @@ def execute_sync(sync_run_id: int):
         run.started_at = datetime.now(timezone.utc)
         run.last_activity_at = datetime.now(timezone.utc)
         if not run.strategy:
-            run.strategy = "hybrid"
+            run.strategy = "offline_only"
         if not run.load_mode:
             run.load_mode = "full"
         run.stage = "init"
@@ -735,6 +735,196 @@ def _sync_masters(db, connector, company, tally_company_name, run, total_process
     return total_processed, total_failed, errors
 
 
+def import_master_xml_payload(
+    db: Session,
+    company: Company,
+    run: SyncRun,
+    master_type: str,
+    xml_text: str,
+    *,
+    include_stock: bool = True,
+    include_cost_centres: bool = False,
+    lookup_xml: str | None = None,
+) -> tuple[int, int, list[str]]:
+    """Import one master XML payload pushed by a local Collector agent."""
+    now = datetime.now(timezone.utc)
+    kind = (master_type or "").strip().lower().replace("-", "_")
+    xml_text = xml_text or ""
+    processed = 0
+    errors: list[str] = []
+
+    if kind in {"stock_items", "stock_groups", "godowns", "units"} and not include_stock:
+        return 0, 0, []
+    if kind == "cost_centres" and not include_cost_centres:
+        return 0, 0, []
+
+    try:
+        if kind == "ledgers":
+            _save_raw_xml(db, company.id, run.id, "agent_ledgers", "agent:masters", xml_text)
+            items = xml_parser.parse_ledgers(xml_text)
+            for item in items:
+                existing = db.query(LedgerMaster).filter(
+                    LedgerMaster.company_id == company.id,
+                    LedgerMaster.name == item["name"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(LedgerMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+
+        elif kind == "stock_items":
+            if lookup_xml:
+                _save_raw_xml(db, company.id, run.id, "agent_stock_groups_lookup", "agent:masters", lookup_xml)
+            stock_group_map = xml_parser.parse_stock_groups(lookup_xml or "")
+            _save_raw_xml(db, company.id, run.id, "agent_stock_items", "agent:masters", xml_text)
+            items = xml_parser.parse_stock_items(xml_text)
+            for item in items:
+                parent = (item.get("parent") or "").strip()
+                sg = stock_group_map.get(parent) if parent else None
+                extra = dict(item.get("extra") or {})
+                if sg:
+                    if not item.get("hsn_code"):
+                        item["hsn_code"] = sg.get("hsn_code")
+                    if item.get("gst_rate") in (None, 0):
+                        item["gst_rate"] = sg.get("gst_rate")
+                    extra.setdefault("gst_taxability", sg.get("gst_taxability"))
+                    extra.setdefault("reporting_uom", sg.get("reporting_uom"))
+                    extra.setdefault("gst_details_source", sg.get("gst_details_source"))
+                    extra.setdefault("hsn_details_source", sg.get("hsn_details_source"))
+                item["extra"] = {k: v for k, v in extra.items() if v not in (None, "")}
+
+                existing = db.query(StockItemMaster).filter(
+                    StockItemMaster.company_id == company.id,
+                    StockItemMaster.name == item["name"],
+                ).first()
+                if existing:
+                    _update_existing_stock_item_master(existing, item, now)
+                else:
+                    db.add(StockItemMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+
+        elif kind == "groups":
+            _save_raw_xml(db, company.id, run.id, "agent_groups", "agent:masters", xml_text)
+            items = xml_parser.parse_groups(xml_text)
+            for item in items:
+                existing = db.query(GroupMaster).filter(
+                    GroupMaster.company_id == company.id,
+                    GroupMaster.name == item["name"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(GroupMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+            db.flush()
+            _backfill_ledger_primary_groups(db, company.id, now)
+
+        elif kind == "voucher_types":
+            _save_raw_xml(db, company.id, run.id, "agent_voucher_types", "agent:masters", xml_text)
+            items = xml_parser.parse_voucher_types(xml_text)
+            for item in items:
+                existing = db.query(VoucherTypeMaster).filter(
+                    VoucherTypeMaster.company_id == company.id,
+                    VoucherTypeMaster.name == item["name"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(VoucherTypeMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+
+        elif kind == "godowns":
+            _save_raw_xml(db, company.id, run.id, "agent_godowns", "agent:masters", xml_text)
+            items = xml_parser.parse_godowns(xml_text)
+            for item in items:
+                existing = db.query(GodownMaster).filter(
+                    GodownMaster.company_id == company.id,
+                    GodownMaster.name == item["name"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(GodownMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+
+        elif kind == "cost_centres":
+            _save_raw_xml(db, company.id, run.id, "agent_cost_centres", "agent:masters", xml_text)
+            items = xml_parser.parse_cost_centres(xml_text)
+            category_names = set()
+            for item in items:
+                existing = db.query(CostCentreMaster).filter(
+                    CostCentreMaster.company_id == company.id,
+                    CostCentreMaster.name == item["name"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(CostCentreMaster(company_id=company.id, last_synced_at=now, **item))
+
+                category = (item.get("category") or "").strip()
+                if category:
+                    category_names.add(category)
+
+            for category_name in category_names:
+                existing_category = db.query(CostCategoryMaster).filter(
+                    CostCategoryMaster.company_id == company.id,
+                    CostCategoryMaster.name == category_name,
+                ).first()
+                if existing_category:
+                    existing_category.last_synced_at = now
+                else:
+                    db.add(CostCategoryMaster(
+                        company_id=company.id,
+                        name=category_name,
+                        parent=None,
+                        last_synced_at=now,
+                    ))
+            processed = len(items) + len(category_names)
+
+        elif kind == "units":
+            _save_raw_xml(db, company.id, run.id, "agent_units", "agent:masters", xml_text)
+            items = xml_parser.parse_units(xml_text)
+            for item in items:
+                existing = db.query(UnitMaster).filter(
+                    UnitMaster.company_id == company.id,
+                    UnitMaster.symbol == item["symbol"],
+                ).first()
+                if existing:
+                    for k, v in item.items():
+                        if v is not None:
+                            setattr(existing, k, v)
+                    existing.last_synced_at = now
+                else:
+                    db.add(UnitMaster(company_id=company.id, last_synced_at=now, **item))
+            processed = len(items)
+
+        else:
+            return 0, 1, [f"Unsupported master_type '{master_type}'"]
+
+        db.commit()
+        return processed, 0, []
+    except Exception as exc:
+        db.rollback()
+        errors.append(f"{kind or 'masters'}: {str(exc)[:200]}")
+        return 0, 1, errors
+
+
 def _month_chunks(from_date: str, to_date: str):
     """Yield (YYYYMMDD_start, YYYYMMDD_end, label) for each calendar month."""
     import calendar
@@ -1153,10 +1343,10 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
     to_date = run.date_to or datetime.now().strftime("%Y-%m-%d")
     d_from, d_to = _normalize_date_range(from_date, to_date)
 
-    strategy = (run.strategy or "hybrid").strip().lower()
+    strategy = (run.strategy or "offline_only").strip().lower()
     load_mode = "full"
-    if strategy not in ("hybrid", "live_only", "offline_only"):
-        strategy = "hybrid"
+    if strategy != "offline_only":
+        strategy = "offline_only"
     run.strategy = strategy
     run.load_mode = load_mode
 
@@ -1383,45 +1573,9 @@ def _sync_vouchers(db, connector, company, tally_company_name, run, total_proces
             _set_stage(db, run, "enrich", "failed", fallback_reason=msg)
             return False
 
-    live_success = False
-    if strategy != "offline_only":
-        if strategy == "live_only" and not stock_enabled:
-            _set_stage(
-                db,
-                run,
-                "live_primary",
-                "queued",
-                note="Vouchers - compact monthly live import (stock disabled)",
-            )
-        live_success = _run_live_stage("live_primary")
-        if not live_success and strategy == "hybrid":
-            _set_stage(db, run, "live_retry", "running", note="Vouchers - live_retry started")
-            live_success = _run_live_stage("live_retry")
-
-    if strategy == "live_only":
-        live_only_fallback_ran = False
-        if (not stock_enabled) and (total_processed - starting_processed) == 0:
-            run.fallback_reason = "monthly live path returned zero vouchers; switching to full-dump live path"
-            db.commit()
-            live_only_fallback_ran = _run_offline_stage()
-        if not live_success and not live_only_fallback_ran:
-            errors.append("Live-only strategy failed before completion")
-        _run_enrich_stage()
-        if stock_enabled:
-            try:
-                _update_progress(db, run, "Vouchers - Rebuilding daily stock cache...")
-                cache_rows = rebuild_daily_stock_movements_for_range(db, company.id, d_from, d_to)
-                _update_progress(db, run, f"Vouchers - Daily stock cache ready ({cache_rows:,} rows)")
-            except Exception as e:
-                errors.append(f"StockCache: {str(e)[:200]}")
-        else:
-            _update_progress(db, run, "Vouchers - Stock cache skipped (stock disabled)")
-        return total_processed, total_failed, errors
-
-    if not live_success or (total_processed - starting_processed) == 0:
-        run.fallback_reason = "live stages produced no progress"
-        db.commit()
-        _run_offline_stage()
+    run.fallback_reason = None
+    db.commit()
+    _run_offline_stage()
 
     _run_enrich_stage()
     if stock_enabled:

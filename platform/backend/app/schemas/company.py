@@ -199,6 +199,8 @@ class LedgerTaxMappingItem(BaseModel):
     ledger_name: str
     tax_types: List[str]
     voucher_count: int
+    parent: Optional[str] = None
+    primary_group: Optional[str] = None
     mapped_tag: Optional[str] = None
     suggested_tag: Optional[str] = None
     effective_tag: Optional[str] = None

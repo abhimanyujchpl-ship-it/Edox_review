@@ -13973,55 +13973,10 @@ async def gst_platform_context(
     request: Request,
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
-) -> dict:
-    workspace = resolve_user_workspace(db=db, user_id=user.id, request=request)
-    selected_company_id = (
-        _parse_positive_int(request.query_params.get("company_id"))
-        or _parse_positive_int(request.headers.get("x-company-id"))
-        or _parse_positive_int(request.headers.get("x-selected-company-id"))
-    )
-    company_query = db.query(Company).filter(Company.workspace_id == workspace.id)
-    company = None
-    if selected_company_id:
-        company = company_query.filter(Company.id == selected_company_id).first()
-    if not company:
-        company = (
-            company_query.filter(Company.is_active.is_(True))
-            .order_by(Company.display_name.asc(), Company.id.asc())
-            .first()
-        )
-    if not company:
-        company = company_query.order_by(Company.display_name.asc(), Company.id.asc()).first()
-
-    financial_years = _list_workspace_financial_year_payloads(db, workspace.id)
-    active_financial_year = next((year for year in financial_years if year.get("is_active")), None)
-    if not active_financial_year and financial_years:
-        active_financial_year = financial_years[0]
-
-    client_name = (
-        (getattr(company, "display_name", "") or getattr(company, "tally_company_name", "") or "").strip()
-        if company
-        else ""
-    )
-    payload = {
-        "workspaceId": int(workspace.id),
-        "clientId": int(company.id) if company else None,
-        "activeFinancialYearId": active_financial_year.get("id") if active_financial_year else None,
-        "financialYears": financial_years,
-        "workspace": {
-            "id": int(workspace.id),
-            "name": workspace.license_name,
-            "license_name": workspace.license_name,
-        },
-        "client": {
-            "id": int(company.id) if company else None,
-            "name": client_name,
-            "display_name": client_name,
-            "gstin": (getattr(company, "gstin", "") or "").strip() if company else "",
-            "is_active": bool(getattr(company, "is_active", False)) if company else False,
-        },
-    }
-    return {"data": payload}
+) -> Response:
+    # GST data screens must use the sidecar financial_years ids. Admin financial
+    # years are workspace metadata and do not match imported GST rows.
+    return await _forward_request(request, "platform/context", db, user)
 
 
 @router.get("/platform/entities")

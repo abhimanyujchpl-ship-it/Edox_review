@@ -49,6 +49,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import api from '../services/api';
 import { formatDisplayDate } from '../utils/formatDate';
 import { formatReturnPeriodMMMYY } from '../utils/dateUtils';
+import toast from 'react-hot-toast';
 
 function TabPanel({ children, value, index, ...other }) {
   return (
@@ -60,6 +61,8 @@ function TabPanel({ children, value, index, ...other }) {
 
 function TaggingInterface() {
   const { selectedClient, selectedFinancialYear } = useWorkspace();
+  const selectedClientId = selectedClient?.id;
+  const selectedFinancialYearId = selectedFinancialYear?.id;
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(false);
   const [autoTagging, setAutoTagging] = useState(false);
@@ -95,10 +98,10 @@ function TaggingInterface() {
   const [searchTerm, setSearchTerm] = useState('');
   
   useEffect(() => {
-    if (selectedClient && selectedFinancialYear) {
+    if (selectedClientId && selectedFinancialYearId) {
       loadData();
     }
-  }, [selectedClient, selectedFinancialYear, tabValue]);
+  }, [selectedClientId, selectedFinancialYearId, tabValue]);
 
   const loadData = async () => {
     setLoading(true);
@@ -125,10 +128,10 @@ function TaggingInterface() {
 
   const loadGstr1Data = async () => {
     const [summaryRes, pendingRes, untaggedGstr1, untaggedBooks] = await Promise.all([
-      api.get(`/tagging/gstr1-books/summary/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/gstr1-books/pending/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/gstr1-books/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=gstr1`),
-      api.get(`/tagging/gstr1-books/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=books`),
+      api.get(`/tagging/gstr1-books/summary/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/gstr1-books/pending/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/gstr1-books/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=gstr1`),
+      api.get(`/tagging/gstr1-books/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=books`),
     ]);
     
     setGstr1Summary(summaryRes.data.data);
@@ -137,21 +140,21 @@ function TaggingInterface() {
   };
   
   const loadAllGstr1Transactions = async () => {
-    const res = await api.get(`/tagging/gstr1-books/all/${selectedClient}?financialYearId=${selectedFinancialYear}`);
+    const res = await api.get(`/tagging/gstr1-books/all/${selectedClientId}?financialYearId=${selectedFinancialYearId}`);
     setGstr1All(res.data.data.records || []);
   };
   
   const loadAllGstr2bTransactions = async () => {
-    const res = await api.get(`/tagging/gstr2b-purchases/all/${selectedClient}?financialYearId=${selectedFinancialYear}`);
+    const res = await api.get(`/tagging/gstr2b-purchases/all/${selectedClientId}?financialYearId=${selectedFinancialYearId}`);
     setGstr2bAll(res.data.data.records || []);
   };
 
   const loadGstr2bData = async () => {
     const [summaryRes, pendingRes, untaggedGstr2b, untaggedBooks] = await Promise.all([
-      api.get(`/tagging/gstr2b-purchases/summary/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/gstr2b-purchases/pending/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/gstr2b-purchases/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=gstr2b`),
-      api.get(`/tagging/gstr2b-purchases/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=books`),
+      api.get(`/tagging/gstr2b-purchases/summary/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/gstr2b-purchases/pending/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/gstr2b-purchases/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=gstr2b`),
+      api.get(`/tagging/gstr2b-purchases/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=books`),
     ]);
     
     setGstr2bSummary(summaryRes.data.data);
@@ -161,10 +164,10 @@ function TaggingInterface() {
 
   const loadEinvoiceData = async () => {
     const [summaryRes, pendingRes, untaggedEinvoice, untaggedBooks] = await Promise.all([
-      api.get(`/tagging/einvoice-books/summary/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/einvoice-books/pending/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/einvoice-books/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=einvoice`),
-      api.get(`/tagging/einvoice-books/untagged/${selectedClient}?financialYearId=${selectedFinancialYear}&source=books`),
+      api.get(`/tagging/einvoice-books/summary/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/einvoice-books/pending/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/einvoice-books/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=einvoice`),
+      api.get(`/tagging/einvoice-books/untagged/${selectedClientId}?financialYearId=${selectedFinancialYearId}&source=books`),
     ]);
 
     setEinvoiceSummary(summaryRes.data.data);
@@ -174,8 +177,8 @@ function TaggingInterface() {
 
   const loadB2cData = async () => {
     const [summaryRes, detailedRes] = await Promise.all([
-      api.get(`/tagging/b2c/summary/${selectedClient}?financialYearId=${selectedFinancialYear}`),
-      api.get(`/tagging/b2c/detailed/${selectedClient}?financialYearId=${selectedFinancialYear}`),
+      api.get(`/tagging/b2c/summary/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
+      api.get(`/tagging/b2c/detailed/${selectedClientId}?financialYearId=${selectedFinancialYearId}`),
     ]);
     
     setB2cSummary(summaryRes.data.data);
@@ -186,20 +189,20 @@ function TaggingInterface() {
     setAutoTagging(true);
     try {
       const endpoint = type === 'gstr1'
-        ? `/tagging/gstr1-books/auto-tag/${selectedClient}`
+        ? `/tagging/gstr1-books/auto-tag/${selectedClientId}`
         : type === 'gstr2b'
-          ? `/tagging/gstr2b-purchases/auto-tag/${selectedClient}`
-          : `/tagging/einvoice-books/auto-tag/${selectedClient}`;
+          ? `/tagging/gstr2b-purchases/auto-tag/${selectedClientId}`
+          : `/tagging/einvoice-books/auto-tag/${selectedClientId}`;
       
-      const res = await api.post(endpoint, { financialYearId: selectedFinancialYear });
+      const res = await api.post(endpoint, { financialYearId: selectedFinancialYearId });
       
       if (res.data.success) {
-        alert(`Auto-tagging complete!\n\nExact matches: ${res.data.data.exactMatches}\nPartial matches: ${res.data.data.partialMatches}\nUnmatched: ${res.data.data.unmatched}`);
+        toast.success(`Auto-tagging complete: ${res.data.data.exactMatches} exact, ${res.data.data.partialMatches} partial, ${res.data.data.unmatched} unmatched`);
         loadData();
       }
     } catch (error) {
       console.error('Auto-tag error:', error);
-      alert('Auto-tagging failed. Please try again.');
+      toast.error(error.response?.data?.message || 'Auto-tagging failed. Please try again.');
     } finally {
       setAutoTagging(false);
     }
@@ -232,10 +235,10 @@ function TaggingInterface() {
           : '/tagging/einvoice-books/manual';
       
       const body = type === 'gstr1'
-        ? { clientId: selectedClient, financialYearId: selectedFinancialYear, gstr1Id: selectedForTag.source, booksSalesId: selectedForTag.target }
+        ? { clientId: selectedClientId, financialYearId: selectedFinancialYearId, gstr1Id: selectedForTag.source, booksSalesId: selectedForTag.target }
         : type === 'gstr2b'
-          ? { clientId: selectedClient, financialYearId: selectedFinancialYear, gstr2bId: selectedForTag.source, booksPurchasesId: selectedForTag.target }
-          : { clientId: selectedClient, financialYearId: selectedFinancialYear, einvoiceId: selectedForTag.source, booksSalesId: selectedForTag.target };
+          ? { clientId: selectedClientId, financialYearId: selectedFinancialYearId, gstr2bId: selectedForTag.source, booksPurchasesId: selectedForTag.target }
+          : { clientId: selectedClientId, financialYearId: selectedFinancialYearId, einvoiceId: selectedForTag.source, booksSalesId: selectedForTag.target };
       
       await api.post(endpoint, body);
       setManualTagDialog({ open: false, type: null, source: null });

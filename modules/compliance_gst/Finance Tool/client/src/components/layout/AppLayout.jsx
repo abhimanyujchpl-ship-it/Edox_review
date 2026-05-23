@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import {
   AppBar,
@@ -18,6 +18,8 @@ import {
   List,
   ListItemButton,
   Collapse,
+  Chip,
+  LinearProgress,
 } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import {
@@ -44,12 +46,18 @@ import {
   ChevronLeft as ChevronLeftIcon,
   ChevronRight as ChevronRightIcon,
   Keyboard as KeyboardIcon,
+  CalendarMonth as CalendarIcon,
+  Badge as GstinIcon,
+  DataUsage as DataIcon,
+  FactCheck as FilingIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../../context/AuthContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import AddWorkspaceModal from '../modals/AddWorkspaceModal';
 import KeyboardShortcutsDialog from '../common/KeyboardShortcutsDialog';
 import { useKeyboardShortcuts } from '../../hooks';
+import { reportsAPI } from '../../services/api';
+import { getReturnPeriodRangeParams } from '../../utils/returnPeriodRange';
 
 const drawerWidthExpanded = 220;
 const drawerWidthCollapsed = 62;
@@ -103,36 +111,34 @@ const formatReturnPeriod = (value, includeYear = false) => {
 
 const menuItems = [
   {
-    title: 'Dashboard',
-    path: '/dashboard',
-    icon: <DashboardIcon sx={{ fontSize: 20 }} />,
-    color: '#6366f1',
+    title: 'Setup',
+    icon: <SettingsIcon sx={{ fontSize: 20 }} />,
+    color: '#64748b',
+    subItems: [
+      { title: 'Clients', path: '/clients', icon: <ClientsIcon sx={{ fontSize: 18 }} /> },
+    ],
   },
   {
-    title: 'Clients',
-    path: '/clients',
-    icon: <ClientsIcon sx={{ fontSize: 20 }} />,
-    color: '#8b5cf6',
-  },
-  {
-    title: 'GST Returns',
+    title: 'Portal Data',
     icon: <GSTIcon sx={{ fontSize: 20 }} />,
     color: '#3b82f6',
     subItems: [
       { title: 'GSTR-1', path: '/gstr1', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
       { title: 'E-Invoice', path: '/einvoice', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
       { title: 'GSTR-2B', path: '/gstr2b', icon: <GSTR2BIcon sx={{ fontSize: 18 }} /> },
+      { title: 'IMS / ITC Actions', path: '/ims', icon: <ReconcileIcon sx={{ fontSize: 18 }} /> },
       { title: 'GSTR-3B', path: '/gstr3b', icon: <GSTR3BIcon sx={{ fontSize: 18 }} /> },
       { title: 'Ledgers', path: '/ledgers', icon: <ReconcileIcon sx={{ fontSize: 18 }} /> },
     ],
   },
   {
-    title: 'Books',
+    title: 'Books Data',
     icon: <BooksIcon sx={{ fontSize: 20 }} />,
     color: '#10b981',
     subItems: [
       { title: 'Sales', path: '/books/sales', icon: <SalesIcon sx={{ fontSize: 18 }} /> },
       { title: 'Purchases', path: '/books/purchases', icon: <PurchasesIcon sx={{ fontSize: 18 }} /> },
+      { title: 'Uploaded Files', path: '/uploads', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
     ],
   },
   {
@@ -144,6 +150,18 @@ const menuItems = [
       { title: 'Sales vs E-Invoice', path: '/reconciliation/einvoice', icon: <SalesIcon sx={{ fontSize: 18 }} /> },
       { title: 'Books ITC vs 2B', path: '/reconciliation/purchases', icon: <PurchasesIcon sx={{ fontSize: 18 }} /> },
       { title: 'GSTR-3B Analysis', path: '/reconciliation/gstr3b', icon: <ReportIcon sx={{ fontSize: 18 }} /> },
+      { title: 'Tagging Rules', path: '/tagging', icon: <ReconcileIcon sx={{ fontSize: 18 }} /> },
+    ],
+  },
+  {
+    title: 'Filing & Close',
+    icon: <FilingIcon sx={{ fontSize: 20 }} />,
+    color: '#ef4444',
+    subItems: [
+      { title: 'Month Close', path: '/month-close', icon: <DashboardIcon sx={{ fontSize: 18 }} /> },
+      { title: 'Compliance Calendar', path: '/reports/compliance', icon: <GSTR3BIcon sx={{ fontSize: 18 }} /> },
+      { title: 'GSTR-1 Filing', path: '/reports/filing/gstr1', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
+      { title: 'GSTR-3B Filing', path: '/reports/filing/gstr3b', icon: <GSTR3BIcon sx={{ fontSize: 18 }} /> },
     ],
   },
   {
@@ -151,28 +169,18 @@ const menuItems = [
     icon: <ReportIcon sx={{ fontSize: 20 }} />,
     color: '#ec4899',
     subItems: [
-      { title: 'Dashboard', path: '/reports', icon: <DashboardIcon sx={{ fontSize: 18 }} /> },
-      { title: 'Compliance', path: '/reports/compliance', icon: <GSTR3BIcon sx={{ fontSize: 18 }} /> },
+      { title: 'Reports Dashboard', path: '/reports', icon: <DashboardIcon sx={{ fontSize: 18 }} /> },
       { title: 'GST Reports', path: '/reports/gst', icon: <GSTIcon sx={{ fontSize: 18 }} /> },
       { title: 'Advanced Reports', path: '/reports/advanced', icon: <ReportIcon sx={{ fontSize: 18 }} /> },
-      { title: 'GSTR-1 Filing', path: '/reports/filing/gstr1', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
-      { title: 'GSTR-3B Filing', path: '/reports/filing/gstr3b', icon: <GSTR3BIcon sx={{ fontSize: 18 }} /> },
     ],
   },
   {
-    title: 'Data Mgmt',
-    icon: <ReconcileIcon sx={{ fontSize: 20 }} />,
+    title: 'Admin',
+    icon: <SettingsIcon sx={{ fontSize: 20 }} />,
     color: '#14b8a6',
     subItems: [
-      { title: 'Tagging', path: '/tagging', icon: <ReconcileIcon sx={{ fontSize: 18 }} /> },
-      { title: 'Uploaded', path: '/uploads', icon: <GSTR1Icon sx={{ fontSize: 18 }} /> },
+      { title: 'Settings', path: '/settings', icon: <SettingsIcon sx={{ fontSize: 18 }} /> },
     ],
-  },
-  {
-    title: 'Settings',
-    path: '/settings',
-    icon: <SettingsIcon sx={{ fontSize: 20 }} />,
-    color: '#64748b',
   },
 ];
 
@@ -186,6 +194,7 @@ const AppLayout = () => {
     currentWorkspace,
     selectWorkspace,
     currentClient,
+    selectedGstin,
     selectedFinancialYear,
     selectedReturnPeriod,
     selectedReturnPeriodRange,
@@ -204,11 +213,19 @@ const AppLayout = () => {
   });
 
   const [openSubMenus, setOpenSubMenus] = useState({
-    'GST Returns': true,
-    Books: true,
+    Setup: true,
+    'Portal Data': true,
+    'Books Data': true,
     Reconciliation: true,
+    'Filing & Close': true,
     Reports: true,
-    'Data Mgmt': true,
+    Admin: true,
+  });
+  const [contextMeta, setContextMeta] = useState({
+    filingFrequency: 'monthly',
+    completenessLabel: 'Setup pending',
+    completenessColor: 'default',
+    completenessValue: 0,
   });
 
   // Collapsed-mode submenu popup (so ALL submenu icons are still accessible in collapsed mode)
@@ -288,6 +305,113 @@ const AppLayout = () => {
     }
     return parts.length > 0 ? parts.join(' - ') : '';
   }, [currentClient, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+
+  const contextPeriodLabel = useMemo(() => {
+    if (selectedReturnPeriodRange?.from && selectedReturnPeriodRange?.to) {
+      const fromLabel = formatReturnPeriod(selectedReturnPeriodRange.from, true);
+      const toLabel = formatReturnPeriod(selectedReturnPeriodRange.to, true);
+      return fromLabel && toLabel ? `${fromLabel} - ${toLabel}` : 'Period range';
+    }
+    return selectedReturnPeriod ? formatReturnPeriod(selectedReturnPeriod, true) : 'All periods';
+  }, [selectedReturnPeriod, selectedReturnPeriodRange?.from, selectedReturnPeriodRange?.to]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    const loadContextMeta = async () => {
+      if (!currentClient?.id) {
+        if (mounted) {
+          setContextMeta({
+            filingFrequency: 'monthly',
+            completenessLabel: 'Setup pending',
+            completenessColor: 'default',
+            completenessValue: 0,
+          });
+        }
+        return;
+      }
+
+      const rangeParams = getReturnPeriodRangeParams(selectedReturnPeriodRange);
+      const summaryParams = {};
+      if (selectedFinancialYear?.id) summaryParams.financialYearId = selectedFinancialYear.id;
+      if (rangeParams) {
+        Object.assign(summaryParams, rangeParams);
+      } else if (selectedReturnPeriod) {
+        summaryParams.returnPeriod = selectedReturnPeriod;
+      }
+
+      try {
+        const [settingsRes, summaryRes] = await Promise.all([
+          reportsAPI.getComplianceSettings(currentClient.id).catch(() => null),
+          selectedFinancialYear?.id
+            ? reportsAPI.getDashboardSummary(currentClient.id, summaryParams).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        if (!mounted) return;
+
+        const settings = settingsRes?.data?.data || settingsRes?.data || {};
+        const raw = summaryRes?.data?.data || summaryRes?.data || {};
+        const sourceChecks = [
+          Number(raw.gstr1?.count || 0) > 0,
+          Number(raw.gstr2b?.count || 0) > 0,
+          Number(raw.booksSales?.count || 0) > 0,
+          Number(raw.booksPurchases?.count || 0) > 0,
+          Number(raw.gstr3b?.monthsFiled || 0) > 0,
+        ];
+        const readyCount = selectedFinancialYear?.id ? sourceChecks.filter(Boolean).length : 0;
+        const totalChecks = selectedFinancialYear?.id ? sourceChecks.length : 0;
+        const completenessValue = totalChecks ? Math.round((readyCount / totalChecks) * 100) : 0;
+
+        setContextMeta({
+          filingFrequency: settings.filingFrequency || 'monthly',
+          completenessLabel: totalChecks ? `${readyCount}/${totalChecks} sources` : 'FY needed',
+          completenessColor: readyCount >= 4 ? 'success' : readyCount >= 2 ? 'warning' : totalChecks ? 'error' : 'default',
+          completenessValue,
+        });
+      } catch {
+        if (mounted) {
+          setContextMeta((prev) => ({
+            ...prev,
+            completenessLabel: selectedFinancialYear?.id ? 'Status unavailable' : 'FY needed',
+            completenessColor: 'default',
+            completenessValue: 0,
+          }));
+        }
+      }
+    };
+
+    loadContextMeta();
+    return () => {
+      mounted = false;
+    };
+  }, [
+    currentClient?.id,
+    selectedFinancialYear?.id,
+    selectedReturnPeriod,
+    selectedReturnPeriodRange?.from,
+    selectedReturnPeriodRange?.to,
+  ]);
+
+  const contextBarItems = useMemo(() => {
+    const clientLabel = currentClient?.name ? formatClientName(currentClient.name) : 'No client selected';
+    const gstinLabel = selectedGstin?.gstin || currentClient?.gstin || 'All GSTINs';
+    const fyLabel = selectedFinancialYear?.name
+      ? formatFinancialYear(selectedFinancialYear.name)
+      : selectedFinancialYear?.year_name
+        ? formatFinancialYear(selectedFinancialYear.year_name)
+        : 'No FY selected';
+    const frequencyLabel = contextMeta.filingFrequency === 'quarterly' ? 'Quarterly / QRMP' : 'Monthly';
+
+    return [
+      { key: 'client', icon: <ClientsIcon />, label: clientLabel, color: currentClient ? 'primary' : 'default' },
+      { key: 'gstin', icon: <GstinIcon />, label: gstinLabel, color: selectedGstin || currentClient?.gstin ? 'success' : 'default' },
+      { key: 'fy', icon: <CalendarIcon />, label: fyLabel, color: selectedFinancialYear ? 'info' : 'default' },
+      { key: 'period', icon: <CalendarIcon />, label: contextPeriodLabel, color: selectedReturnPeriod || selectedReturnPeriodRange ? 'info' : 'default' },
+      { key: 'frequency', icon: <FilingIcon />, label: frequencyLabel, color: 'secondary' },
+      { key: 'completeness', icon: <DataIcon />, label: `Data: ${contextMeta.completenessLabel}`, color: contextMeta.completenessColor },
+    ];
+  }, [currentClient, selectedGstin, selectedFinancialYear, selectedReturnPeriod, selectedReturnPeriodRange, contextPeriodLabel, contextMeta]);
 
   const handleProfileClick = (event) => setProfileAnchor(event.currentTarget);
   const handleProfileClose = () => setProfileAnchor(null);
@@ -906,6 +1030,54 @@ const AppLayout = () => {
         }}
       >
         <Toolbar />
+        <Box
+          sx={{
+            position: 'sticky',
+            top: 56,
+            zIndex: (t) => t.zIndex.appBar - 1,
+            borderBottom: '1px solid',
+            borderColor: 'divider',
+            bgcolor: (t) => alpha(t.palette.background.paper, t.palette.mode === 'dark' ? 0.9 : 0.96),
+            backdropFilter: 'blur(10px)',
+            px: { xs: 1, sm: 2 },
+            py: 0.75,
+          }}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+            {contextBarItems.map((item) => (
+              <Chip
+                key={item.key}
+                size="small"
+                icon={item.icon}
+                label={item.label}
+                color={item.color === 'default' ? undefined : item.color}
+                variant={item.color === 'default' ? 'outlined' : 'filled'}
+                sx={{
+                  maxWidth: { xs: item.key === 'client' ? 220 : 180, md: item.key === 'client' ? 280 : 220 },
+                  height: 26,
+                  borderRadius: 1.5,
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  '& .MuiChip-label': {
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  },
+                  '& .MuiChip-icon': {
+                    fontSize: 16,
+                  },
+                }}
+              />
+            ))}
+            <Box sx={{ width: 96, display: { xs: 'none', md: 'block' }, ml: 0.25 }}>
+              <LinearProgress
+                variant="determinate"
+                value={contextMeta.completenessValue}
+                color={contextMeta.completenessColor === 'default' ? 'inherit' : contextMeta.completenessColor}
+                sx={{ height: 6, borderRadius: 4, bgcolor: alpha(theme.palette.text.primary, 0.08) }}
+              />
+            </Box>
+          </Box>
+        </Box>
         <Outlet />
       </Box>
 

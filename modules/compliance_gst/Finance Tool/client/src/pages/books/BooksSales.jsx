@@ -337,8 +337,8 @@ const BooksSales = () => {
     'Applicable % of Tax Rate (only for leasing business)',
     'E-Commerce GSTIN',
     'Sales Ledger Name',
-    'Vch Type',
     'Voucher Reference',
+    'Voucher Type',
     'Other Amount',
     'Invoice Value',
     'Taxable Value',
@@ -364,8 +364,8 @@ const BooksSales = () => {
     'Applicable % of Tax Rate (only for leasing business)': 100,
     'E-Commerce GSTIN': '',
     'Sales Ledger Name': 'Sales',
-    'Vch Type': 'Sales',
     'Voucher Reference': 'VCH-1001',
+    'Voucher Type': 'Sales',
     'Other Amount': 0,
     'Invoice Value': 118000,
     'Taxable Value': 100000,
@@ -780,8 +780,8 @@ const BooksSales = () => {
     { id: 'applicable_tax_rate_pct', label: 'Applicable %', exportValue: (row) => row.applicable_tax_rate_pct != null ? row.applicable_tax_rate_pct : '' },
     { id: 'other_amount', label: 'Other Amount', exportValue: (row) => row.other_amount || 0 },
     { id: 'sales_ledger_name', label: 'Sales Ledger', exportValue: (row) => row.sales_ledger_name || '' },
-    { id: 'vch_type', label: 'Vch Type', exportValue: (row) => row.vch_type || '' },
     { id: 'voucher_reference', label: 'Voucher Ref', exportValue: (row) => row.voucher_reference || '' },
+    { id: 'vch_type', label: 'Voucher Type', exportValue: (row) => row.vch_type || '' },
     { id: 'taxable_value', label: 'Taxable Value', exportValue: (row) => row.taxable_value || 0 },
     { id: 'igst', label: 'IGST', exportValue: (row) => row.igst || 0 },
     { id: 'cgst', label: 'CGST', exportValue: (row) => row.cgst || 0 },
@@ -1062,8 +1062,8 @@ const BooksSales = () => {
                     <TableCell align="right">Applicable %</TableCell>
                     <TableCell align="right">Other Amount</TableCell>
                     <TableCell>Sales Ledger</TableCell>
-                    <TableCell>Vch Type</TableCell>
                     <TableCell>Voucher Ref</TableCell>
+                    <TableCell>Voucher Type</TableCell>
                     <TableCell align="right">Taxable Value</TableCell>
                     <TableCell align="right">IGST</TableCell>
                     <TableCell align="right">CGST</TableCell>
@@ -1091,8 +1091,8 @@ const BooksSales = () => {
                     <TableCell align="right">{row.applicable_tax_rate_pct != null ? `${row.applicable_tax_rate_pct}%` : '-'}</TableCell>
                     <TableCell align="right">{formatCurrency(row.other_amount)}</TableCell>
                     <TableCell>{row.sales_ledger_name || '-'}</TableCell>
-                    <TableCell>{row.vch_type || '-'}</TableCell>
                     <TableCell>{row.voucher_reference || '-'}</TableCell>
+                    <TableCell>{row.vch_type || '-'}</TableCell>
                     <TableCell align="right">{formatCurrency(row.taxable_value)}</TableCell>
                     <TableCell align="right">{formatCurrency(row.igst)}</TableCell>
                     <TableCell align="right">{formatCurrency(row.cgst)}</TableCell>
@@ -1455,7 +1455,7 @@ const BooksSales = () => {
                   name="vchType"
                   control={control}
                   render={({ field }) => (
-                    <TextField {...field} fullWidth label="Vch Type" />
+                    <TextField {...field} fullWidth label="Voucher Type" />
                   )}
                 />
               </Grid>

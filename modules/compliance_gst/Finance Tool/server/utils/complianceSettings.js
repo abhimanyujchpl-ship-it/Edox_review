@@ -1,6 +1,23 @@
 const pool = require('../config/database');
 
 const DEFAULT_COMPLIANCE_SETTINGS = {
+  timezone: 'Asia/Kolkata',
+  filingFrequency: 'monthly',
+  statutory: {
+    gstr1DueDay: 11,
+    gstr3bDueDay: 20,
+    gstr2bExpectedDay: 14,
+    quarterlyGstr1DueDay: 13,
+    quarterlyGstr3bDueDay: 22,
+  },
+  internal: {
+    gstr1TargetDay: 9,
+    gstr3bTargetDay: 18,
+    gstr2bTargetDay: 14,
+    quarterlyGstr1TargetDay: 11,
+    quarterlyGstr3bTargetDay: 20,
+  },
+  graceDays: 0,
   imsApprovalWorkflow: {
     enabled: false,
     allowSelfApproval: false,
@@ -45,14 +62,52 @@ function safeObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
+function normalizeFilingFrequency(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  return normalized === 'quarterly' ? 'quarterly' : 'monthly';
+}
+
 function normalizeComplianceSettings(raw) {
   const root = safeObject(raw);
+  const statutoryRaw = safeObject(root.statutory);
+  const internalRaw = safeObject(root.internal);
   const imsApprovalRaw = safeObject(root.imsApprovalWorkflow);
   const overrideRaw = safeObject(root.complianceOverrideWorkflow);
   const controlRaw = safeObject(root.complianceControl);
   const qualityRaw = safeObject(root.dataQuality);
 
   return {
+    timezone: typeof root.timezone === 'string' && root.timezone.trim()
+      ? root.timezone.trim()
+      : DEFAULT_COMPLIANCE_SETTINGS.timezone,
+    filingFrequency: normalizeFilingFrequency(root.filingFrequency),
+    statutory: {
+      gstr1DueDay: toPositiveInteger(statutoryRaw.gstr1DueDay, DEFAULT_COMPLIANCE_SETTINGS.statutory.gstr1DueDay),
+      gstr3bDueDay: toPositiveInteger(statutoryRaw.gstr3bDueDay, DEFAULT_COMPLIANCE_SETTINGS.statutory.gstr3bDueDay),
+      gstr2bExpectedDay: toPositiveInteger(statutoryRaw.gstr2bExpectedDay, DEFAULT_COMPLIANCE_SETTINGS.statutory.gstr2bExpectedDay),
+      quarterlyGstr1DueDay: toPositiveInteger(
+        statutoryRaw.quarterlyGstr1DueDay,
+        DEFAULT_COMPLIANCE_SETTINGS.statutory.quarterlyGstr1DueDay
+      ),
+      quarterlyGstr3bDueDay: toPositiveInteger(
+        statutoryRaw.quarterlyGstr3bDueDay,
+        DEFAULT_COMPLIANCE_SETTINGS.statutory.quarterlyGstr3bDueDay
+      ),
+    },
+    internal: {
+      gstr1TargetDay: toPositiveInteger(internalRaw.gstr1TargetDay, DEFAULT_COMPLIANCE_SETTINGS.internal.gstr1TargetDay),
+      gstr3bTargetDay: toPositiveInteger(internalRaw.gstr3bTargetDay, DEFAULT_COMPLIANCE_SETTINGS.internal.gstr3bTargetDay),
+      gstr2bTargetDay: toPositiveInteger(internalRaw.gstr2bTargetDay, DEFAULT_COMPLIANCE_SETTINGS.internal.gstr2bTargetDay),
+      quarterlyGstr1TargetDay: toPositiveInteger(
+        internalRaw.quarterlyGstr1TargetDay,
+        DEFAULT_COMPLIANCE_SETTINGS.internal.quarterlyGstr1TargetDay
+      ),
+      quarterlyGstr3bTargetDay: toPositiveInteger(
+        internalRaw.quarterlyGstr3bTargetDay,
+        DEFAULT_COMPLIANCE_SETTINGS.internal.quarterlyGstr3bTargetDay
+      ),
+    },
+    graceDays: Math.max(0, Number.parseInt(String(root.graceDays ?? DEFAULT_COMPLIANCE_SETTINGS.graceDays), 10) || 0),
     imsApprovalWorkflow: {
       enabled: toBoolean(imsApprovalRaw.enabled, DEFAULT_COMPLIANCE_SETTINGS.imsApprovalWorkflow.enabled),
       allowSelfApproval: toBoolean(

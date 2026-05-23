@@ -1,4 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
+import { lazy, Suspense } from 'react';
 import { useAuth } from './context/AuthContext';
 import { Box, CircularProgress } from '@mui/material';
 
@@ -14,53 +15,42 @@ import AuthCallback from './pages/auth/AuthCallback';
 import AppLayout from './components/layout/AppLayout';
 import ProtectedRoute from './components/common/ProtectedRoute';
 
-// Dashboard
-import Dashboard from './pages/dashboard/Dashboard';
-
-// Client Management
-import ClientManagement from './pages/clients/ClientManagement';
-
-// GST Returns
-import GSTR1Import from './pages/gstr/GSTR1Import';
-import GSTR2BImport from './pages/gstr/GSTR2BImport';
-import GSTR3BEntry from './pages/gstr/GSTR3BEntry';
-import EInvoiceImport from './pages/gstr/EInvoiceImport';
-import LedgersPage from './pages/ledgers/LedgersPage';
-
-// Books
-import BooksSales from './pages/books/BooksSales';
-import BooksPurchases from './pages/books/BooksPurchases';
-
-// Reconciliation
-import { SalesReconciliation, PurchaseReconciliation, GSTR3BReconciliation, EInvoiceReconciliation } from './pages/reconciliation';
-
-// Reports
-import { ReportsDashboard, ReconciliationReports, ComplianceReports } from './pages/reports';
-import {
-  AdvancedReportsHub,
-  OutwardReports,
-  Gstr3bControlReports,
-  InwardReports,
-  ItcControlReports,
-  AuditReports,
-} from './pages/reports/advanced';
-import Gstr1VsBooksReports from './pages/reports/Gstr1VsBooksReports';
-import Gstr3bVsGstr1Reports from './pages/reports/Gstr3bVsGstr1Reports';
-import Gstr2bVsBooksReports from './pages/reports/Gstr2bVsBooksReports';
-import Gstr3bVs2bReports from './pages/reports/Gstr3bVs2bReports';
-import BooksVs3bReports from './pages/reports/BooksVs3bReports';
-import ActionListsReports from './pages/reports/ActionListsReports';
-import ManagementDashboard from './pages/reports/ManagementDashboard';
-import GstReportsHub from './pages/reports/GstReportsHub';
-import Gstr1Filing from './pages/reports/Gstr1Filing';
-import Gstr3bFiling from './pages/reports/Gstr3bFiling';
-
-// Settings
-import Settings from './pages/settings/Settings';
-
-// Tagging & Uploads
-import TaggingInterface from './pages/TaggingInterface';
-import UploadsList from './pages/UploadsList';
+const Dashboard = lazy(() => import('./pages/dashboard/Dashboard'));
+const MonthClosePage = lazy(() => import('./pages/monthClose/MonthClosePage'));
+const ClientManagement = lazy(() => import('./pages/clients/ClientManagement'));
+const GSTR1Import = lazy(() => import('./pages/gstr/GSTR1Import'));
+const GSTR2BImport = lazy(() => import('./pages/gstr/GSTR2BImport'));
+const GSTR3BEntry = lazy(() => import('./pages/gstr/GSTR3BEntry'));
+const EInvoiceImport = lazy(() => import('./pages/gstr/EInvoiceImport'));
+const LedgersPage = lazy(() => import('./pages/ledgers/LedgersPage'));
+const IMSPage = lazy(() => import('./pages/ims/IMSPage'));
+const BooksSales = lazy(() => import('./pages/books/BooksSales'));
+const BooksPurchases = lazy(() => import('./pages/books/BooksPurchases'));
+const SalesReconciliation = lazy(() => import('./pages/reconciliation').then((m) => ({ default: m.SalesReconciliation })));
+const PurchaseReconciliation = lazy(() => import('./pages/reconciliation').then((m) => ({ default: m.PurchaseReconciliation })));
+const GSTR3BReconciliation = lazy(() => import('./pages/reconciliation').then((m) => ({ default: m.GSTR3BReconciliation })));
+const EInvoiceReconciliation = lazy(() => import('./pages/reconciliation').then((m) => ({ default: m.EInvoiceReconciliation })));
+const ReportsDashboard = lazy(() => import('./pages/reports').then((m) => ({ default: m.ReportsDashboard })));
+const ComplianceReports = lazy(() => import('./pages/reports').then((m) => ({ default: m.ComplianceReports })));
+const AdvancedReportsHub = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.AdvancedReportsHub })));
+const OutwardReports = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.OutwardReports })));
+const Gstr3bControlReports = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.Gstr3bControlReports })));
+const InwardReports = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.InwardReports })));
+const ItcControlReports = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.ItcControlReports })));
+const AuditReports = lazy(() => import('./pages/reports/advanced').then((m) => ({ default: m.AuditReports })));
+const Gstr1VsBooksReports = lazy(() => import('./pages/reports/Gstr1VsBooksReports'));
+const Gstr3bVsGstr1Reports = lazy(() => import('./pages/reports/Gstr3bVsGstr1Reports'));
+const Gstr2bVsBooksReports = lazy(() => import('./pages/reports/Gstr2bVsBooksReports'));
+const Gstr3bVs2bReports = lazy(() => import('./pages/reports/Gstr3bVs2bReports'));
+const BooksVs3bReports = lazy(() => import('./pages/reports/BooksVs3bReports'));
+const ActionListsReports = lazy(() => import('./pages/reports/ActionListsReports'));
+const ManagementDashboard = lazy(() => import('./pages/reports/ManagementDashboard'));
+const GstReportsHub = lazy(() => import('./pages/reports/GstReportsHub'));
+const Gstr1Filing = lazy(() => import('./pages/reports/Gstr1Filing'));
+const Gstr3bFiling = lazy(() => import('./pages/reports/Gstr3bFiling'));
+const Settings = lazy(() => import('./pages/settings/Settings'));
+const TaggingInterface = lazy(() => import('./pages/TaggingInterface'));
+const UploadsList = lazy(() => import('./pages/UploadsList'));
 
 function App() {
   const { isAuthenticated, loading } = useAuth();
@@ -83,21 +73,35 @@ function App() {
     return isAuthenticated ? <Navigate to="/dashboard" replace /> : fallback;
   };
 
+  const routeFallback = (
+    <Box
+      sx={{
+        minHeight: '60vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <CircularProgress />
+    </Box>
+  );
+
   return (
-    <Routes>
-      {/* Public Routes */}
-      <Route
-        path="/login"
-        element={authGate(<Login />)}
-      />
-      <Route
-        path="/register"
-        element={authGate(<Register />)}
-      />
-      <Route path="/forgot-password" element={<ForgotPassword />} />
-      <Route path="/verify-otp" element={<VerifyOTP />} />
-      <Route path="/reset-password" element={<ResetPassword />} />
-      <Route path="/auth/callback" element={<AuthCallback />} />
+    <Suspense fallback={routeFallback}>
+      <Routes>
+        {/* Public Routes */}
+        <Route
+          path="/login"
+          element={authGate(<Login />)}
+        />
+        <Route
+          path="/register"
+          element={authGate(<Register />)}
+        />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/verify-otp" element={<VerifyOTP />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/auth/callback" element={<AuthCallback />} />
 
       {/* Protected Routes */}
       <Route
@@ -110,6 +114,7 @@ function App() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
+        <Route path="month-close" element={<MonthClosePage />} />
         
         {/* Client Management */}
         <Route path="clients" element={<ClientManagement />} />
@@ -119,6 +124,7 @@ function App() {
         <Route path="gstr2b" element={<GSTR2BImport />} />
         <Route path="gstr3b" element={<GSTR3BEntry />} />
         <Route path="einvoice" element={<EInvoiceImport />} />
+        <Route path="ims" element={<IMSPage />} />
         <Route path="ledgers" element={<LedgersPage />} />
         
         {/* Books */}
@@ -164,17 +170,18 @@ function App() {
       </Route>
 
       {/* 404 - Redirect to dashboard or login */}
-      <Route
-        path="*"
-        element={
-          isAuthenticated ? (
-            <Navigate to="/dashboard" replace />
-          ) : (
-            <Navigate to="/login" replace />
-          )
-        }
-      />
-    </Routes>
+        <Route
+          path="*"
+          element={
+            isAuthenticated ? (
+              <Navigate to="/dashboard" replace />
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
+        />
+      </Routes>
+    </Suspense>
   );
 }
 

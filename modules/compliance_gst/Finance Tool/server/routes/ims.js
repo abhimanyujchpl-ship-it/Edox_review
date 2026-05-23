@@ -1,4 +1,6 @@
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const pool = require('../config/database');
 const XLSX = require('xlsx');
 const authMiddleware = require('../middleware/auth');
@@ -26,6 +28,8 @@ const PORTAL_MAX_RETRY_ATTEMPTS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGH
 const PORTAL_PLAYWRIGHT_TIMEOUT_MS = toPositiveInt(process.env.GST_PORTAL_PLAYWRIGHT_TIMEOUT_MS) || 60000;
 const PORTAL_USER_LOGIN_WAIT_MS = toPositiveInt(process.env.GST_PORTAL_USER_LOGIN_WAIT_MS) || 240000;
 const IMS_PORTAL_DOWNLOAD_MODES = new Set(['download_available', 'generate_latest']);
+const UPLOADS_ROOT = path.resolve(path.join(__dirname, '../uploads'));
+const PORTAL_FETCH_DOWNLOAD_ROOT = path.resolve(path.join(UPLOADS_ROOT, 'portal-fetch', 'ims'));
 
 function toPositiveInt(value) {
   const parsed = Number(value);
@@ -727,6 +731,96 @@ async function logGstActivity({
   } catch (error) {
     console.error('IMS activity log error:', error);
   }
+}
+
+function sanitizePortalFetchFilename(value, fallback = 'ims_portal_fetch.json') {
+  const raw = String(value || fallback).replace(/\\/g, '/').split(/[?#]/)[0];
+  const base = path.basename(raw) || fallback;
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 180);
+  return cleaned || fallback;
+}
+
+function timestampForFilename() {
+  return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function inferPortalFetchContentType(filename, buffer, explicitType) {
+  const explicit = String(explicitType || '').trim();
+  if (explicit) return explicit;
+  const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.zip') || (Buffer.isBuffer(buffer) && buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
+    return 'application/zip';
+  }
+  if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+function ensurePortalFetchFileExtension(filename, contentType) {
+  const lower = String(filename || '').toLowerCase();
+  const type = String(contentType || '').toLowerCase();
+  const base = lower.endsWith('.zip') || lower.endsWith('.json') ? String(filename).replace(/\.(zip|json)$/i, '') : filename;
+  if (type.includes('zip')) return `${base}.zip`;
+  if (type.includes('json')) return `${base}.json`;
+  if (lower.endsWith('.zip') || lower.endsWith('.json')) return filename;
+  return filename;
+}
+
+async function savePortalFetchDownloadFile({
+  clientId,
+  financialYearId = null,
+  selectedGstin = null,
+  returnPeriods = [],
+  portalResult = {},
+  portalRows = [],
+}) {
+  const directFile = portalResult?.downloadFile || null;
+  let buffer = Buffer.isBuffer(directFile?.buffer) ? directFile.buffer : null;
+  if (!buffer || buffer.length === 0) {
+    return null;
+  }
+  let filename = sanitizePortalFetchFilename(directFile?.filename || portalResult?.filename || '');
+  let contentType = inferPortalFetchContentType(filename, buffer, directFile?.contentType);
+  filename = ensurePortalFetchFileExtension(filename, contentType);
+  let storedFrom = 'portal_download';
+
+  const clientDir = `client-${toPositiveInt(clientId) || 'unknown'}`;
+  const fyDir = financialYearId ? `fy-${toPositiveInt(financialYearId) || financialYearId}` : 'fy-unknown';
+  const targetDir = path.resolve(path.join(PORTAL_FETCH_DOWNLOAD_ROOT, clientDir, fyDir));
+  if (!targetDir.startsWith(PORTAL_FETCH_DOWNLOAD_ROOT + path.sep) && targetDir !== PORTAL_FETCH_DOWNLOAD_ROOT) {
+    throw new Error('Invalid portal fetch download directory.');
+  }
+
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  const storedFilename = `${timestampForFilename()}_${filename}`;
+  const targetPath = path.resolve(path.join(targetDir, storedFilename));
+  if (!targetPath.startsWith(PORTAL_FETCH_DOWNLOAD_ROOT + path.sep)) {
+    throw new Error('Invalid portal fetch download path.');
+  }
+  await fs.promises.writeFile(targetPath, buffer);
+
+  return {
+    path: path.relative(UPLOADS_ROOT, targetPath).replace(/\\/g, '/'),
+    filename,
+    contentType,
+    bytes: buffer.length,
+    storedFrom,
+  };
+}
+
+function resolvePortalFetchStoredFilePath(storedPath) {
+  const normalized = String(storedPath || '').replace(/\\/g, '/').trim();
+  if (!normalized || normalized.includes('\0') || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    return null;
+  }
+  if (!normalized.startsWith('portal-fetch/ims/')) return null;
+  const targetPath = path.resolve(path.join(UPLOADS_ROOT, normalized));
+  if (!targetPath.startsWith(PORTAL_FETCH_DOWNLOAD_ROOT + path.sep)) return null;
+  return targetPath;
 }
 
 async function appendImsActionHistory({
@@ -1465,6 +1559,17 @@ const handleFetchPortal = async (req, res) => {
     await db.query('COMMIT');
     portalResult.importedRecords = portalImport.upserted;
     portalResult.skippedRecords = portalImport.skipped;
+    const portalDownloadFile = await savePortalFetchDownloadFile({
+      clientId,
+      financialYearId,
+      selectedGstin,
+      returnPeriods,
+      portalResult,
+      portalRows,
+    }).catch((error) => {
+      console.error('IMS portal fetch file save error:', error);
+      return null;
+    });
 
     await logGstActivity({
       clientId,
@@ -1483,6 +1588,7 @@ const handleFetchPortal = async (req, res) => {
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
         portalFileGeneratedAt: portalResult?.generatedAtText || null,
+        portalDownloadFile,
         portalRows: portalRows.length,
         portalImported: portalImport.upserted,
         portalImportSkipped: portalImport.skipped,
@@ -1512,6 +1618,7 @@ const handleFetchPortal = async (req, res) => {
         portalFilename: portalResult?.filename || null,
         portalFileGeneratedAt: portalResult?.generatedAtText || null,
         availableFileText: portalResult?.availableFileText || null,
+        portalDownloadAvailable: Boolean(portalDownloadFile?.path),
       },
     });
   } catch (error) {
@@ -1685,6 +1792,17 @@ const handleFetchPortalInteractive = async (req, res) => {
     await db.query('COMMIT');
     portalResult.importedRecords = portalImport.upserted;
     portalResult.skippedRecords = portalImport.skipped;
+    const portalDownloadFile = await savePortalFetchDownloadFile({
+      clientId,
+      financialYearId: financialYearId || null,
+      selectedGstin,
+      returnPeriods,
+      portalResult,
+      portalRows,
+    }).catch((error) => {
+      console.error('IMS interactive portal fetch file save error:', error);
+      return null;
+    });
 
     await logGstActivity({
       clientId,
@@ -1708,6 +1826,7 @@ const handleFetchPortalInteractive = async (req, res) => {
         downloadSource: portalResult?.downloadSource || null,
         portalFilename: portalResult?.filename || null,
         portalFileGeneratedAt: portalResult?.generatedAtText || null,
+        portalDownloadFile,
       },
       createdBy: toPositiveInt(req.user?.id),
     });
@@ -1731,6 +1850,7 @@ const handleFetchPortalInteractive = async (req, res) => {
         portalFilename: portalResult?.filename || null,
         portalFileGeneratedAt: portalResult?.generatedAtText || null,
         availableFileText: portalResult?.availableFileText || null,
+        portalDownloadAvailable: Boolean(portalDownloadFile?.path),
       },
     });
   } catch (error) {
@@ -1766,6 +1886,52 @@ const handleFetchPortalInteractive = async (req, res) => {
 
 router.post('/fetch-portal-interactive/:clientId', handleFetchPortalInteractive);
 router.post('/fetch-portal-interactive', handleFetchPortalInteractive);
+
+router.get('/portal-fetch-requests/:clientId/:requestId/download', async (req, res) => {
+  try {
+    const clientId = toPositiveInt(req.params.clientId);
+    const requestId = toPositiveInt(req.params.requestId);
+    if (!clientId || !requestId) {
+      return res.status(400).json({ success: false, message: 'clientId and requestId are required.' });
+    }
+
+    const result = await pool.query(
+      `SELECT id, client_id, financial_year_id, action_type, entity_ids, details, created_at
+       FROM gst_activity_log
+       WHERE id = $1
+         AND client_id = $2
+         AND module_key = 'ims'
+         AND action_type IN ('ims_portal_fetch', 'ims_portal_fetch_interactive')
+       LIMIT 1`,
+      [requestId, clientId]
+    );
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'GST portal fetch request not found.' });
+    }
+
+    const details = result.rows[0]?.details || {};
+    const fileInfo = details?.portalDownloadFile || null;
+    const filePath = resolvePortalFetchStoredFilePath(fileInfo?.path);
+    if (!fileInfo?.path || !filePath) {
+      return res.status(404).json({ success: false, message: 'GST portal fetch file is not available for this request.' });
+    }
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ success: false, message: 'GST portal fetch file not found on server.' });
+    }
+
+    const rawDownloadName = sanitizePortalFetchFilename(
+      fileInfo?.filename || details?.portalFilename || path.basename(filePath),
+      path.basename(filePath)
+    );
+    const contentType = inferPortalFetchContentType(rawDownloadName, null, fileInfo?.contentType);
+    const downloadName = ensurePortalFetchFileExtension(rawDownloadName, contentType);
+    res.setHeader('Content-Type', contentType);
+    return res.download(filePath, downloadName);
+  } catch (error) {
+    console.error('IMS portal fetch file download error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to download IMS portal fetch file.' });
+  }
+});
 
 router.get('/portal-fetch-requests/:clientId', async (req, res) => {
   try {

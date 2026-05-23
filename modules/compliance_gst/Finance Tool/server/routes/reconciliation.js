@@ -47,12 +47,11 @@ router.get('/sales/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, returnPeriod, start_date, end_date } = req.query;
-    const hasRange = start_date || end_date;
 
-    if (!financialYearId || (!returnPeriod && !hasRange)) {
+    if (!financialYearId) {
       return res.status(400).json({
         success: false,
-        message: 'Financial year and return period or range are required',
+        message: 'Financial year is required',
       });
     }
 
@@ -304,12 +303,11 @@ router.get('/einvoice/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, returnPeriod, start_date, end_date } = req.query;
-    const hasRange = start_date || end_date;
 
-    if (!financialYearId || (!returnPeriod && !hasRange)) {
+    if (!financialYearId) {
       return res.status(400).json({
         success: false,
-        message: 'Financial year and return period or range are required',
+        message: 'Financial year is required',
       });
     }
 
@@ -526,12 +524,11 @@ router.get('/purchases/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, returnPeriod, start_date, end_date } = req.query;
-    const hasRange = start_date || end_date;
 
-    if (!financialYearId || (!returnPeriod && !hasRange)) {
+    if (!financialYearId) {
       return res.status(400).json({
         success: false,
-        message: 'Financial year and return period or range are required',
+        message: 'Financial year is required',
       });
     }
 
@@ -815,12 +812,11 @@ router.get('/gstr3b/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
     const { financialYearId, returnPeriod, start_date, end_date } = req.query;
-    const hasRange = start_date || end_date;
 
-    if (!financialYearId || (!returnPeriod && !hasRange)) {
+    if (!financialYearId) {
       return res.status(400).json({
         success: false,
-        message: 'Financial year and return period or range are required',
+        message: 'Financial year is required',
       });
     }
 

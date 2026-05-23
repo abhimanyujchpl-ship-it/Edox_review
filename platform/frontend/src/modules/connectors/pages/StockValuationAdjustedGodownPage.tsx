@@ -1079,6 +1079,8 @@ export default function StockValuationAdjustedGodownPage() {
       <VoucherDetailDrawer
         voucherId={selectedVoucherId}
         open={selectedVoucherId != null}
+        companyId={selectedCompanyId}
+        bookId={null}
         onClose={() => setSelectedVoucherId(null)}
       />
     </div>
@@ -1213,8 +1215,9 @@ function UnallocatedValueOnlyModal({
   onOpenVoucher: (voucherId: number) => void;
 }) {
   if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-[85] bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[150] bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">
       <div className="w-[min(1500px,95vw)] h-[min(88vh,860px)] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <div>
@@ -1291,7 +1294,8 @@ function UnallocatedValueOnlyModal({
           </table>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

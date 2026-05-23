@@ -963,6 +963,7 @@ router.get('/compliance/:clientId', async (req, res) => {
     }
 
     const financialYear = fyResult.rows[0];
+    const settings = await getComplianceSettings(clientId);
     const months = generateMonths(financialYear.year_start, financialYear.year_end);
     let filteredMonths = months;
 
@@ -1205,7 +1206,7 @@ router.get('/compliance/:clientId', async (req, res) => {
         }
       }
 
-      const dueDates = getDueDate(returnPeriod);
+      const dueDates = getDueDate(returnPeriod, settings);
       const gstr1FilingSummary = filingSummaryMap.get(`${returnPeriod}:GSTR1`) || null;
       const gstr3bFilingSummary = filingSummaryMap.get(`${returnPeriod}:GSTR3B`) || null;
 
@@ -1234,6 +1235,9 @@ router.get('/compliance/:clientId', async (req, res) => {
         dueDate: {
           gstr1: parseIsoDateValue(gstr1FilingSummary?.due_date) || dueDates.gstr1,
           gstr3b: parseIsoDateValue(gstr3bFilingSummary?.due_date) || dueDates.gstr3b,
+          gstr2bExpected: dueDates.gstr2bExpected,
+          internal: dueDates.internal,
+          applicability: dueDates.applicability,
         },
         gstr1: {
           status: filingStatusToComplianceStatus(gstr1FilingStatus),
@@ -2030,7 +2034,9 @@ router.get('/dashboard/:clientId', async (req, res) => {
       liabilityLedgerSummary,
     ] = await Promise.all([
       pool.query(
-        `SELECT COUNT(*) as count, COALESCE(SUM(taxable_value), 0) as total
+        `SELECT COUNT(*) as count,
+                COALESCE(SUM(taxable_value), 0) as total,
+                COALESCE(SUM(igst + cgst + sgst + cess), 0) as tax
          FROM gstr1_data g
          WHERE g.client_id = $1 AND g.financial_year_id = $2${gstr1PeriodFilter}`,
         gstr1Params
@@ -2182,6 +2188,7 @@ router.get('/dashboard/:clientId', async (req, res) => {
         gstr1: {
           count: parseInt(gstr1Count.rows[0].count),
           total: parseFloat(gstr1Count.rows[0].total),
+          tax: parseFloat(gstr1Count.rows[0].tax),
         },
         gstr2b: {
           count: parseInt(gstr2bCount.rows[0].count),
@@ -2272,22 +2279,60 @@ function generateMonths(startDate, endDate) {
   return months;
 }
 
-// Helper function to get due dates for returns
-function getDueDate(returnPeriod) {
+function dateForFollowingMonth(returnPeriod, day) {
   const month = parseInt(returnPeriod.substring(0, 2));
   const year = parseInt(returnPeriod.substring(2));
-  
-  // Next month calculation
+
   let nextMonth = month + 1;
   let nextYear = year;
   if (nextMonth > 12) {
     nextMonth = 1;
     nextYear = year + 1;
   }
-  
+
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function isQuarterEndReturnPeriod(returnPeriod) {
+  const month = parseInt(String(returnPeriod || '').substring(0, 2), 10);
+  return [3, 6, 9, 12].includes(month);
+}
+
+// Helper function to get due dates for returns
+function getDueDate(returnPeriod, settings = {}) {
+  const statutory = settings.statutory || {};
+  const internal = settings.internal || {};
+  const isQuarterly = settings.filingFrequency === 'quarterly';
+  const isQuarterEnd = isQuarterEndReturnPeriod(returnPeriod);
+  const gstr1DueDay = isQuarterly
+    ? (statutory.quarterlyGstr1DueDay || 13)
+    : (statutory.gstr1DueDay || 11);
+  const gstr3bDueDay = isQuarterly
+    ? (statutory.quarterlyGstr3bDueDay || 22)
+    : (statutory.gstr3bDueDay || 20);
+  const gstr1InternalDay = isQuarterly
+    ? (internal.quarterlyGstr1TargetDay || 11)
+    : (internal.gstr1TargetDay || 9);
+  const gstr3bInternalDay = isQuarterly
+    ? (internal.quarterlyGstr3bTargetDay || 20)
+    : (internal.gstr3bTargetDay || 18);
+  const gstr2bExpectedDay = statutory.gstr2bExpectedDay || 14;
+  const gstr2bInternalDay = internal.gstr2bTargetDay || 14;
+  const gstrReturnsApplicable = !isQuarterly || isQuarterEnd;
+
   return {
-    gstr1: `${nextYear}-${String(nextMonth).padStart(2, '0')}-11`,
-    gstr3b: `${nextYear}-${String(nextMonth).padStart(2, '0')}-20`,
+    gstr1: gstrReturnsApplicable ? dateForFollowingMonth(returnPeriod, gstr1DueDay) : null,
+    gstr3b: gstrReturnsApplicable ? dateForFollowingMonth(returnPeriod, gstr3bDueDay) : null,
+    gstr2bExpected: dateForFollowingMonth(returnPeriod, gstr2bExpectedDay),
+    internal: {
+      gstr1: gstrReturnsApplicable ? dateForFollowingMonth(returnPeriod, gstr1InternalDay) : null,
+      gstr3b: gstrReturnsApplicable ? dateForFollowingMonth(returnPeriod, gstr3bInternalDay) : null,
+      gstr2b: dateForFollowingMonth(returnPeriod, gstr2bInternalDay),
+    },
+    applicability: {
+      gstr1: gstrReturnsApplicable,
+      gstr3b: gstrReturnsApplicable,
+    },
   };
 }
 
@@ -2311,7 +2356,21 @@ router.get('/compliance-settings/:clientId', async (req, res) => {
 router.put('/compliance-settings/:clientId', async (req, res) => {
   try {
     const { clientId } = req.params;
-    const settings = normalizeComplianceSettings(req.body);
+    const existing = await getComplianceSettings(clientId);
+    const incoming = req.body && typeof req.body === 'object' ? req.body : {};
+    const settings = normalizeComplianceSettings({
+      ...existing,
+      ...incoming,
+      statutory: { ...(existing.statutory || {}), ...(incoming.statutory || {}) },
+      internal: { ...(existing.internal || {}), ...(incoming.internal || {}) },
+      imsApprovalWorkflow: { ...(existing.imsApprovalWorkflow || {}), ...(incoming.imsApprovalWorkflow || {}) },
+      complianceOverrideWorkflow: {
+        ...(existing.complianceOverrideWorkflow || {}),
+        ...(incoming.complianceOverrideWorkflow || {}),
+      },
+      complianceControl: { ...(existing.complianceControl || {}), ...(incoming.complianceControl || {}) },
+      dataQuality: { ...(existing.dataQuality || {}), ...(incoming.dataQuality || {}) },
+    });
 
     await pool.query(
       `INSERT INTO compliance_settings (client_id, settings)
@@ -2324,6 +2383,134 @@ router.put('/compliance-settings/:clientId', async (req, res) => {
     res.json({ success: true, message: 'Settings saved.' });
   } catch (error) {
     console.error('Save compliance settings error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+router.get('/compliance-verifications/:clientId', async (req, res) => {
+  try {
+    const { clientId } = req.params;
+    const financialYearId = toPositiveInt(req.query.financialYearId);
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         return_period,
+         is_verified,
+         notes,
+         verified_by,
+         verified_at,
+         unverified_by,
+         unverified_at,
+         updated_at
+       FROM compliance_period_verifications
+       WHERE client_id = $1
+         AND financial_year_id = $2
+       ORDER BY return_period`,
+      [clientId, financialYearId]
+    );
+
+    res.json({
+      success: true,
+      data: {
+        verifications: result.rows.map((row) => ({
+          returnPeriod: row.return_period,
+          isVerified: Boolean(row.is_verified),
+          notes: row.notes || null,
+          verifiedBy: row.verified_by || null,
+          verifiedAt: row.verified_at || null,
+          unverifiedBy: row.unverified_by || null,
+          unverifiedAt: row.unverified_at || null,
+          updatedAt: row.updated_at || null,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('Get compliance verifications error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+router.put('/compliance-verifications/:clientId/:returnPeriod', async (req, res) => {
+  try {
+    const { clientId, returnPeriod } = req.params;
+    const actorId = toPositiveInt(req.user?.id);
+    const financialYearId = toPositiveInt(req.body?.financialYearId);
+    const isVerified = req.body?.isVerified === true;
+    const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 1000) : null;
+
+    if (!financialYearId) {
+      return res.status(400).json({ success: false, message: 'financialYearId is required.' });
+    }
+    if (!String(returnPeriod || '').trim()) {
+      return res.status(400).json({ success: false, message: 'returnPeriod is required.' });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO compliance_period_verifications (
+         client_id,
+         financial_year_id,
+         return_period,
+         is_verified,
+         notes,
+         verified_by,
+         verified_at,
+         unverified_by,
+         unverified_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5,
+         CASE WHEN $4 THEN $6 ELSE NULL END,
+         CASE WHEN $4 THEN CURRENT_TIMESTAMP ELSE NULL END,
+         CASE WHEN $4 THEN NULL ELSE $6 END,
+         CASE WHEN $4 THEN NULL ELSE CURRENT_TIMESTAMP END,
+         CURRENT_TIMESTAMP
+       )
+       ON CONFLICT (client_id, financial_year_id, return_period)
+       DO UPDATE SET
+         is_verified = EXCLUDED.is_verified,
+         notes = EXCLUDED.notes,
+         verified_by = CASE WHEN EXCLUDED.is_verified THEN EXCLUDED.verified_by ELSE compliance_period_verifications.verified_by END,
+         verified_at = CASE WHEN EXCLUDED.is_verified THEN CURRENT_TIMESTAMP ELSE compliance_period_verifications.verified_at END,
+         unverified_by = CASE WHEN EXCLUDED.is_verified THEN compliance_period_verifications.unverified_by ELSE EXCLUDED.unverified_by END,
+         unverified_at = CASE WHEN EXCLUDED.is_verified THEN compliance_period_verifications.unverified_at ELSE CURRENT_TIMESTAMP END,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING return_period, is_verified, notes, verified_by, verified_at, unverified_by, unverified_at, updated_at`,
+      [clientId, financialYearId, returnPeriod, isVerified, notes, actorId]
+    );
+
+    await logGstActivity({
+      clientId,
+      financialYearId,
+      moduleKey: 'compliance',
+      actionType: isVerified ? 'period_verified' : 'period_verification_removed',
+      severity: isVerified ? 'info' : 'warning',
+      entityType: 'compliance_period_verification',
+      entityIds: [returnPeriod],
+      details: { returnPeriod, notes },
+      createdBy: actorId,
+    });
+
+    const row = result.rows[0] || {};
+    res.json({
+      success: true,
+      message: isVerified ? 'Period marked as verified.' : 'Period verification removed.',
+      data: {
+        returnPeriod: row.return_period,
+        isVerified: Boolean(row.is_verified),
+        notes: row.notes || null,
+        verifiedBy: row.verified_by || null,
+        verifiedAt: row.verified_at || null,
+        unverifiedBy: row.unverified_by || null,
+        unverifiedAt: row.unverified_at || null,
+        updatedAt: row.updated_at || null,
+      },
+    });
+  } catch (error) {
+    console.error('Save compliance verification error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
   }
 });

@@ -57,9 +57,8 @@ import {
 } from 'recharts';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import DataTable from '../../components/common/DataTable';
-import axios from 'axios';
+import api from '../../services/api';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5002';
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8'];
 
 const LedgersPage = () => {
@@ -106,10 +105,9 @@ const LedgersPage = () => {
     setError(null);
     
     try {
-      const response = await axios.get(
-        `${API_BASE}/api/ledgers/${type}/${currentClient.id}/${selectedFinancialYear.id}`,
-        { withCredentials: true, params: { compact: true } }
-      );
+      const response = await api.get(`/ledgers/${type}/${currentClient.id}/${selectedFinancialYear.id}`, {
+        params: { compact: true },
+      });
       
       if (type === 'credit') {
         setCreditLedger(response.data);
@@ -144,14 +142,9 @@ const LedgersPage = () => {
       formData.append('financialYearId', selectedFinancialYear.id);
       formData.append('gstin', currentClient.gstin || '');
       
-      const response = await axios.post(
-        `${API_BASE}/api/ledgers/${currentLedgerType.id}/import`,
-        formData,
-        {
-          headers: { 'Content-Type': 'multipart/form-data' },
-          withCredentials: true,
-        }
-      );
+      const response = await api.post(`/ledgers/${currentLedgerType.id}/import`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
       
       setSuccessMessage(response.data.message);
       setUploadDialogOpen(false);
@@ -176,10 +169,9 @@ const LedgersPage = () => {
     setError(null);
     
     try {
-      const response = await axios.put(
-        `${API_BASE}/api/ledgers/${currentLedgerType.id}/freeze/${currentClient.id}/${selectedFinancialYear.id}`,
-        {},
-        { withCredentials: true }
+      const response = await api.put(
+        `/ledgers/${currentLedgerType.id}/freeze/${currentClient.id}/${selectedFinancialYear.id}`,
+        {}
       );
       
       setSuccessMessage(response.data.message);
@@ -213,11 +205,7 @@ const LedgersPage = () => {
     setError(null);
     
     try {
-      const response = await axios.put(
-        `${API_BASE}/api/ledgers/${currentLedgerType.id}/update/${editingRowId}`,
-        editFormData,
-        { withCredentials: true }
-      );
+      await api.put(`/ledgers/${currentLedgerType.id}/update/${editingRowId}`, editFormData);
       
       setSuccessMessage('Record updated successfully');
       setEditingRowId(null);

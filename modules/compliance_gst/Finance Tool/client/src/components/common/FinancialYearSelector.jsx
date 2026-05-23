@@ -116,10 +116,29 @@ const FinancialYearSelector = ({
         }
         onFinancialYearChange(activeYears[0]);
       }
+      const selectedInList = selectedFinancialYear
+        ? fyList.find((f) => f.id === selectedFinancialYear.id)
+        : null;
+
       // If selected FY doesn't exist for this client, reset FY + return period
       if (selectedFinancialYear && !fyList.find((f) => f.id === selectedFinancialYear.id)) {
         onFinancialYearChange(null);
         handleReturnPeriodChange('');
+        return;
+      }
+
+      // If a saved FY is now inactive, move to the first active FY so the
+      // dropdown and report filters cannot remain on a hidden year.
+      if (selectedFinancialYear && selectedInList?.is_active === false) {
+        const nextFy = activeYears[0] || null;
+        onFinancialYearChange(nextFy);
+        if (nextFy) {
+          const startDate = nextFy.year_start || nextFy.start_date;
+          const startYear = new Date(startDate).getFullYear();
+          handleReturnPeriodChange(getSuggestedReturnPeriod({ startYear, endYear: startYear + 1 }));
+        } else {
+          handleReturnPeriodChange('');
+        }
       }
     } catch (error) {
       console.error('Error fetching financial years:', error);

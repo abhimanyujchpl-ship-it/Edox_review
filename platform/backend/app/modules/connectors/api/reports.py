@@ -32,9 +32,11 @@ from app.modules.connectors.services.stock_valuation_adjusted import (
     create_or_update_stock_value_adjustment_allocation,
     create_or_update_stock_value_adjustment_allocation_by_voucher,
     delete_stock_value_adjustment_allocation,
+    ignore_stock_value_adjustment_source,
     list_stock_value_adjustment_allocations,
     list_unallocated_value_only_vouchers,
     rebuild_stock_value_adjustment_tag_links,
+    run_stock_value_adjustment_adj_tally_tag,
     run_stock_value_adjustment_auto_tag,
     stock_valuation_adjusted_explain,
     update_stock_value_adjustment_allocation,
@@ -97,7 +99,35 @@ _REGISTER_LABELS = {
     "stock_journal": "Stock Journal Register",
 }
 
-_LEDGER_TAX_TAGS = {"normal", "rcm", "import", "ignore"}
+_LEDGER_TAX_TAGS = {
+    "normal",
+    "outward_gst",
+    "inward_gst",
+    "rcm",
+    "import",
+    "cash_ledger",
+    "credit_ledger",
+    "duties_taxes",
+    "adjustments",
+    "tds_payable",
+    "tds_receivable",
+    "expense_base",
+    "asset_base",
+    "party_ledgers",
+    "ignore",
+}
+
+_GST_NORMAL_TAGS = {"normal", "outward_gst", "inward_gst", "duties_taxes", "adjustments"}
+_GST_RCM_TAGS = {"rcm"}
+_GST_IMPORT_TAGS = {"import"}
+_GST_CASH_LEDGER_TAGS = {"cash_ledger"}
+_GST_CREDIT_LEDGER_TAGS = {"credit_ledger"}
+_TDS_LEDGER_TAGS = {"tds_payable", "tds_receivable"}
+_TDS_BASE_TAGS = {"expense_base", "asset_base"}
+_PARTY_LEDGER_TAGS = {"party_ledgers"}
+_TDS_GROSS_GROUPS = {"purchases accounts", "purchase accounts", "direct expenses", "indirect expenses", "fixed assets", "fixed asset"}
+_GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$")
+_TDS_SECTION_RE = re.compile(r"\b(194[A-Z]?|195|196[A-Z]?|197|206[A-Z]{1,2})\b", re.IGNORECASE)
 
 
 def _normalize_voucher_category(value: Optional[str]) -> Optional[str]:
@@ -346,6 +376,31 @@ def _normalize_ledger_tax_tag(value: Optional[str]) -> Optional[str]:
         "tax": "normal",
         "default": "normal",
         "auto": "normal",
+        "outward": "outward_gst",
+        "output": "outward_gst",
+        "output_gst": "outward_gst",
+        "inward": "inward_gst",
+        "input": "inward_gst",
+        "input_gst": "inward_gst",
+        "reverse_charge": "rcm",
+        "gst_rcm": "rcm",
+        "gst_cash": "cash_ledger",
+        "cash": "cash_ledger",
+        "gst_credit": "credit_ledger",
+        "credit": "credit_ledger",
+        "duties": "duties_taxes",
+        "duties_and_taxes": "duties_taxes",
+        "tds": "tds_payable",
+        "tds_payable_ledger": "tds_payable",
+        "tds_receivable_ledger": "tds_receivable",
+        "expense": "expense_base",
+        "expenses": "expense_base",
+        "purchase_base": "expense_base",
+        "fixed_asset": "asset_base",
+        "fixed_assets": "asset_base",
+        "asset": "asset_base",
+        "party": "party_ledgers",
+        "party_ledger": "party_ledgers",
     }
     txt = aliases.get(txt, txt)
     return txt if txt in _LEDGER_TAX_TAGS else None
@@ -1152,15 +1207,20 @@ def book_data(
             if component not in {"igst", "cgst", "sgst"}:
                 continue
 
-            if mapped_tag == "rcm":
+            if mapped_tag in _GST_RCM_TAGS:
                 is_rcm, is_import = True, False
-            elif mapped_tag == "import":
+            elif mapped_tag in _GST_IMPORT_TAGS:
                 is_rcm, is_import = False, True
-            elif mapped_tag == "normal":
+            elif mapped_tag in _GST_NORMAL_TAGS:
                 is_rcm, is_import = False, False
             else:
                 is_rcm, is_import = _classify_tax_flags(tax_type, ledger_name, tax_extra)
-            side = voucher_side_map.get(int(voucher_id))
+            if mapped_tag == "outward_gst":
+                side = "output"
+            elif mapped_tag == "inward_gst":
+                side = "input"
+            else:
+                side = voucher_side_map.get(int(voucher_id))
 
             if component == "igst" and is_import:
                 slot["igst_import_amount"] += amount
@@ -1247,6 +1307,1450 @@ def book_data(
         "page": page,
         "page_size": page_size,
         "totals": {"dr_amount": total_dr, "cr_amount": total_cr},
+        "items": items,
+    }
+
+
+def _is_credit_note(voucher_type: Optional[str]) -> bool:
+    category = _suggest_voucher_category(voucher_type, None)
+    if category == "credit_note":
+        return True
+    return "credit note" in (voucher_type or "").strip().lower()
+
+
+def _voucher_report_sign(voucher_type: Optional[str]) -> float:
+    return -1.0 if _is_credit_note(voucher_type) else 1.0
+
+
+def _looks_like_tds_tax_ledger(
+    ledger_name: Optional[str],
+    tax_type: Optional[str] = None,
+    primary_group: Optional[str] = None,
+) -> bool:
+    text = re.sub(
+        r"[^A-Z0-9]+",
+        " ",
+        f"{ledger_name or ''} {tax_type or ''}".upper(),
+    ).strip()
+    padded = f" {text} "
+    if " TDS " in padded or padded.startswith("TDS ") or " TAX DEDUCTED " in padded or " DEDUCTED AT SOURCE " in padded:
+        return True
+    if _TDS_SECTION_RE.search(text):
+        group_key = _normalize_group_key(primary_group)
+        return group_key in {"duties & taxes", "duties taxes"} or any(
+            token in padded for token in (" PAYABLE ", " RECEIVABLE ", " DEDUCT ", " DEDUCTION ")
+        )
+    return False
+
+
+def _normalize_tax_report_tag(
+    tag: Optional[str],
+    ledger_name: Optional[str] = None,
+    tax_type: Optional[str] = None,
+    primary_group: Optional[str] = None,
+) -> Optional[str]:
+    normalized = _normalize_ledger_tax_tag(tag)
+    if normalized:
+        return normalized
+
+    text = re.sub(
+        r"[^A-Z0-9]+",
+        " ",
+        f"{ledger_name or ''} {tax_type or ''} {primary_group or ''}".upper(),
+    ).strip()
+    padded = f" {text} "
+    group_key = _normalize_group_key(primary_group)
+
+    if _looks_like_tds_tax_ledger(ledger_name, tax_type, primary_group):
+        if any(token in padded for token in (" RECEIVABLE ", " RECOVERABLE ", " REFUND ")):
+            return "tds_receivable"
+        return "tds_payable"
+    if group_key in {"purchases accounts", "purchase accounts", "direct expenses", "indirect expenses"}:
+        return "expense_base"
+    if group_key in {"fixed assets", "fixed asset"}:
+        return "asset_base"
+    if group_key in {"sundry debtors", "sundry creditors"}:
+        return "party_ledgers"
+    if (
+        " RCM " in padded
+        or " REVERSE CHARGE " in padded
+        or " REVERSECHARGE " in padded
+        or " REV CHARGE " in padded
+    ):
+        return "rcm"
+    if any(token in padded for token in (" IMPORT ", " CUSTOMS ", " BILL OF ENTRY ", " BOE ", " OVERSEAS ")):
+        return "import"
+    if any(token in padded for token in (" GST ", " CGST ", " SGST ", " IGST ", " CESS ")):
+        if any(token in padded for token in (" CASH LEDGER ", " ELECTRONIC CASH ", " CHALLAN ")):
+            return "cash_ledger"
+        if any(token in padded for token in (" CREDIT LEDGER ", " ELECTRONIC CREDIT ", " ITC ")):
+            return "credit_ledger"
+        if any(token in padded for token in (" OUTPUT ", " PAYABLE ", " SALES ")):
+            return "outward_gst"
+        if any(token in padded for token in (" INPUT ", " RECEIVABLE ", " PURCHASE ")):
+            return "inward_gst"
+        return "duties_taxes"
+    return None
+
+
+def _ledger_signed_amount(line: VoucherLedgerLine) -> float:
+    amount = abs(_to_float(line.amount))
+    return amount if bool(line.is_debit) else -amount
+
+
+def _ledger_debit_amount(line: VoucherLedgerLine) -> float:
+    return abs(_to_float(line.amount)) if bool(line.is_debit) else 0.0
+
+
+def _ledger_credit_amount(line: VoucherLedgerLine) -> float:
+    return abs(_to_float(line.amount)) if not bool(line.is_debit) else 0.0
+
+
+def _tds_line_signed_amount(line: VoucherLedgerLine) -> float:
+    return _ledger_credit_amount(line) - _ledger_debit_amount(line)
+
+
+def _ledger_dr_cr_label(line: VoucherLedgerLine) -> str:
+    if abs(_to_float(line.amount)) < 0.005:
+        return ""
+    return "Dr" if bool(line.is_debit) else "Cr"
+
+
+def _amount_dr_cr_label(debit_amount: float, credit_amount: float) -> str:
+    debit = abs(_to_float(debit_amount))
+    credit = abs(_to_float(credit_amount))
+    if debit < 0.005 and credit < 0.005:
+        return ""
+    if debit > 0.005 and credit > 0.005:
+        return "Dr/Cr"
+    return "Dr" if debit > 0.005 else "Cr"
+
+
+def _signed_values_dr_cr_label(values: list[float]) -> str:
+    has_dr = any(_to_float(value) > 0.005 for value in values)
+    has_cr = any(_to_float(value) < -0.005 for value in values)
+    if has_dr and has_cr:
+        return "Dr/Cr"
+    if has_dr:
+        return "Dr"
+    if has_cr:
+        return "Cr"
+    return ""
+
+
+def _money(value: Any) -> float:
+    return round(_to_float(value), 2)
+
+
+def _percentage(numerator: float, denominator: float) -> Optional[float]:
+    if abs(denominator) < 0.005:
+        return None
+    return round((abs(numerator) / abs(denominator)) * 100, 2)
+
+
+def _signed_percentage(numerator: float, denominator: float) -> Optional[float]:
+    if abs(denominator) < 0.005:
+        return None
+    return round((_to_float(numerator) / _to_float(denominator)) * 100, 2)
+
+
+def _extract_extra_text(extra: Any, *keys: str) -> Optional[str]:
+    if not isinstance(extra, dict):
+        return None
+    for key in keys:
+        value = extra.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if value is not None and not isinstance(value, str):
+            return str(value)
+    return None
+
+
+def _build_report_context(db: Session, vouchers: list[VoucherHeader]):
+    voucher_ids = [int(v.id) for v in vouchers]
+    company_ids = {int(v.company_id) for v in vouchers if v.company_id}
+    company_tag_maps = _load_company_ledger_tax_tag_maps(db, company_ids)
+
+    ledger_meta: dict[tuple[int, str], dict[str, Any]] = {}
+    if company_ids:
+        parent_by_company: dict[int, dict[str, str]] = {}
+        display_by_company: dict[int, dict[str, str]] = {}
+        explicit_primary_by_company: dict[int, dict[str, str]] = {}
+        group_rows = (
+            db.query(GroupMaster)
+            .filter(GroupMaster.company_id.in_(company_ids))
+            .all()
+        )
+        for group in group_rows:
+            name = (group.name or "").strip()
+            if not name:
+                continue
+            company_id = int(group.company_id)
+            key = _normalize_group_key(name)
+            if not key:
+                continue
+            display_by_company.setdefault(company_id, {})[key] = name
+            if (group.parent or "").strip():
+                parent_by_company.setdefault(company_id, {})[key] = group.parent.strip()
+            if (group.primary_group or "").strip():
+                explicit_primary_by_company.setdefault(company_id, {})[key] = group.primary_group.strip()
+
+        ledger_rows = (
+            db.query(LedgerMaster)
+            .filter(LedgerMaster.company_id.in_(company_ids))
+            .all()
+        )
+        for ledger in ledger_rows:
+            company_id = int(ledger.company_id)
+            primary_group = (ledger.primary_group or "").strip()
+            if not primary_group or _is_root_primary_group(primary_group):
+                primary_group = (
+                    _resolve_primary_group(
+                        ledger.parent,
+                        parent_by_company.get(company_id, {}),
+                        display_by_company.get(company_id, {}),
+                        explicit_primary_by_company.get(company_id, {}),
+                    )
+                    or primary_group
+                )
+            key = (company_id, _normalize_ledger_key(ledger.name))
+            ledger_meta[key] = {
+                "name": ledger.name,
+                "parent": ledger.parent,
+                "primary_group": primary_group,
+                "gstin": ledger.gstin,
+                "pan": ledger.pan,
+                "state": ledger.state,
+                "address": ledger.address,
+            }
+
+    ledger_lines_by_voucher: dict[int, list[VoucherLedgerLine]] = {int(v.id): [] for v in vouchers}
+    tax_lines_by_voucher: dict[int, list[VoucherTaxLine]] = {int(v.id): [] for v in vouchers}
+    inventory_lines_by_voucher: dict[int, list[VoucherInventoryLine]] = {int(v.id): [] for v in vouchers}
+
+    if voucher_ids:
+        for line in (
+            db.query(VoucherLedgerLine)
+            .filter(VoucherLedgerLine.voucher_id.in_(voucher_ids))
+            .order_by(VoucherLedgerLine.voucher_id.asc(), VoucherLedgerLine.id.asc())
+            .all()
+        ):
+            ledger_lines_by_voucher.setdefault(int(line.voucher_id), []).append(line)
+        for tax_line in db.query(VoucherTaxLine).filter(VoucherTaxLine.voucher_id.in_(voucher_ids)).all():
+            tax_lines_by_voucher.setdefault(int(tax_line.voucher_id), []).append(tax_line)
+        for inv_line in db.query(VoucherInventoryLine).filter(VoucherInventoryLine.voucher_id.in_(voucher_ids)).all():
+            inventory_lines_by_voucher.setdefault(int(inv_line.voucher_id), []).append(inv_line)
+
+    gstin_ids = {int(v.entity_gstin_id) for v in vouchers if v.entity_gstin_id}
+    entity_gstin_map = {}
+    if gstin_ids:
+        entity_gstin_map = {
+            int(row.id): row
+            for row in db.query(EntityGstin).filter(EntityGstin.id.in_(gstin_ids)).all()
+        }
+
+    company_map = {}
+    if company_ids:
+        company_map = {
+            int(row.id): row
+            for row in db.query(Company).filter(Company.id.in_(company_ids)).all()
+        }
+
+    return {
+        "company_tag_maps": company_tag_maps,
+        "ledger_meta": ledger_meta,
+        "ledger_lines_by_voucher": ledger_lines_by_voucher,
+        "tax_lines_by_voucher": tax_lines_by_voucher,
+        "inventory_lines_by_voucher": inventory_lines_by_voucher,
+        "entity_gstin_map": entity_gstin_map,
+        "company_map": company_map,
+    }
+
+
+def _ledger_meta_for(ctx: dict[str, Any], company_id: int, ledger_name: Optional[str]) -> dict[str, Any]:
+    return ctx["ledger_meta"].get((int(company_id), _normalize_ledger_key(ledger_name)), {})
+
+
+def _mapped_tag_for(ctx: dict[str, Any], company_id: int, ledger_name: Optional[str]) -> Optional[str]:
+    return (ctx["company_tag_maps"].get(int(company_id), {}) or {}).get(_normalize_ledger_key(ledger_name))
+
+
+def _effective_tag_for_ledger(ctx: dict[str, Any], company_id: int, ledger_name: Optional[str]) -> Optional[str]:
+    meta = _ledger_meta_for(ctx, company_id, ledger_name)
+    mapped = _mapped_tag_for(ctx, company_id, ledger_name)
+    return _normalize_tax_report_tag(mapped, ledger_name, None, meta.get("primary_group"))
+
+
+def _tds_base_fallback_amount(
+    ctx: dict[str, Any],
+    voucher: VoucherHeader,
+    ledger_lines: list[VoucherLedgerLine],
+    tds_lines: list[VoucherLedgerLine],
+) -> float:
+    tds_line_ids = {int(line.id) for line in tds_lines if getattr(line, "id", None) is not None}
+    excluded_groups = {
+        "duties & taxes",
+        "sundry debtors",
+        "sundry creditors",
+        "bank accounts",
+        "cash-in-hand",
+        "cash in hand",
+        "bank od a/c",
+        "secured loans",
+        "unsecured loans",
+    }
+    excluded_tags = (
+        _GST_NORMAL_TAGS
+        | _GST_RCM_TAGS
+        | _GST_IMPORT_TAGS
+        | _GST_CASH_LEDGER_TAGS
+        | _GST_CREDIT_LEDGER_TAGS
+        | _TDS_LEDGER_TAGS
+        | _PARTY_LEDGER_TAGS
+        | {"ignore"}
+    )
+    party_key = _normalize_ledger_key(voucher.party_name)
+
+    fallback_lines: list[VoucherLedgerLine] = []
+    for line in ledger_lines:
+        if getattr(line, "id", None) is not None and int(line.id) in tds_line_ids:
+            continue
+        ledger_key = _normalize_ledger_key(line.ledger_name)
+        if party_key and ledger_key == party_key:
+            continue
+        meta = _ledger_meta_for(ctx, int(voucher.company_id), line.ledger_name)
+        group_key = _normalize_group_key(meta.get("primary_group") or meta.get("parent"))
+        tag = _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+        if tag in excluded_tags or group_key in excluded_groups:
+            continue
+        if re.search(r"\b(tds|gst|cgst|sgst|igst|utgst|cess|cash|bank)\b", ledger_key, flags=re.IGNORECASE):
+            continue
+        fallback_lines.append(line)
+
+    debit_total = sum(_ledger_debit_amount(line) for line in fallback_lines)
+    credit_total = sum(_ledger_credit_amount(line) for line in fallback_lines)
+    tds_tags = {
+        _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+        for line in tds_lines
+    }
+    if "tds_receivable" in tds_tags and credit_total > 0:
+        return credit_total
+    if debit_total > 0:
+        return debit_total
+    if credit_total > 0:
+        return credit_total
+
+    tds_total = sum(abs(_tds_line_signed_amount(line)) for line in tds_lines)
+    voucher_total = abs(_to_float(voucher.amount))
+    if voucher_total > 0 and tds_total > 0:
+        return voucher_total + tds_total
+    return voucher_total
+
+
+def _base_report_query(
+    db: Session,
+    *,
+    company_id: int,
+    branch_id: Optional[int],
+    entity_gstin_id: Optional[int],
+    entity_book_id: Optional[int],
+    date_from: Optional[str],
+    date_to: Optional[str],
+    voucher_type: Optional[str],
+    search: Optional[str],
+    include_cancelled: bool,
+):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    _ensure_dimension_belongs_to_entity(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
+    query = db.query(VoucherHeader).filter(VoucherHeader.company_id == company_id)
+    query = _apply_voucher_scope_filters(
+        query,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+    )
+    if date_from:
+        query = query.filter(VoucherHeader.voucher_date >= date_from)
+    if date_to:
+        query = query.filter(VoucherHeader.voucher_date <= date_to)
+    query = _apply_voucher_type_filter(query, voucher_type, db=db, company_id=company_id)
+    if not include_cancelled:
+        query = query.filter(or_(VoucherHeader.is_cancelled == False, VoucherHeader.is_cancelled.is_(None)))
+    if search:
+        query = query.filter(
+            or_(
+                VoucherHeader.party_name.ilike(f"%{search}%"),
+                VoucherHeader.party_gstin.ilike(f"%{search}%"),
+                VoucherHeader.voucher_number.ilike(f"%{search}%"),
+                VoucherHeader.reference_number.ilike(f"%{search}%"),
+                VoucherHeader.narration.ilike(f"%{search}%"),
+            )
+        )
+    return query
+
+
+def _financial_year_range_for_date(value: date) -> tuple[str, str]:
+    year = value.year if value.month >= 4 else value.year - 1
+    return f"{year}-04-01", f"{year + 1}-03-31"
+
+
+def _is_current_fy_to_date_default(date_from: Optional[str], date_to: Optional[str]) -> bool:
+    if not date_from or not date_to:
+        return False
+    today = date.today()
+    current_fy_from, _ = _financial_year_range_for_date(today)
+    return date_from == current_fy_from and date_to == today.isoformat()
+
+
+def _voucher_total_amount(voucher: VoucherHeader, ledger_lines: list[VoucherLedgerLine]) -> float:
+    total = abs(_to_float(voucher.amount))
+    if total > 0:
+        return total
+    debit = sum(abs(_to_float(line.amount)) for line in ledger_lines if bool(line.is_debit))
+    credit = sum(abs(_to_float(line.amount)) for line in ledger_lines if not bool(line.is_debit))
+    return max(debit, credit)
+
+
+def _inventory_base_amount(inventory_lines: list[VoucherInventoryLine]) -> float:
+    return sum(abs(_to_float(line.amount)) for line in inventory_lines if _to_float(line.amount) != 0)
+
+
+def _ledger_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: list[VoucherLedgerLine]) -> tuple[float, str]:
+    base_total = 0.0
+    categories: set[str] = set()
+    excluded_groups = {
+        "duties & taxes",
+        "sundry debtors",
+        "sundry creditors",
+        "bank accounts",
+        "cash-in-hand",
+        "cash in hand",
+        "bank od a/c",
+        "secured loans",
+        "unsecured loans",
+    }
+    base_groups = {
+        "sales accounts": "Sales",
+        "sale accounts": "Sales",
+        "purchases accounts": "Purchase",
+        "purchase accounts": "Purchase",
+        "direct expenses": "Expense",
+        "indirect expenses": "Expense",
+        "fixed assets": "Asset",
+        "fixed asset": "Asset",
+    }
+    for line in ledger_lines:
+        meta = _ledger_meta_for(ctx, int(voucher.company_id), line.ledger_name)
+        group_key = _normalize_group_key(meta.get("primary_group") or meta.get("parent"))
+        tag = _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+        if tag == "ignore":
+            continue
+        if tag in _TDS_BASE_TAGS:
+            category = "Asset" if tag == "asset_base" else "Expense"
+        else:
+            category = base_groups.get(group_key)
+        if not category:
+            if group_key in excluded_groups or tag in (_GST_NORMAL_TAGS | _GST_RCM_TAGS | _GST_IMPORT_TAGS | _GST_CASH_LEDGER_TAGS | _GST_CREDIT_LEDGER_TAGS | _TDS_LEDGER_TAGS | _PARTY_LEDGER_TAGS):
+                continue
+            continue
+        categories.add(category)
+        base_total += abs(_to_float(line.amount))
+    return base_total, ", ".join(sorted(categories))
+
+
+def _gst_base_amount(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: list[VoucherLedgerLine]) -> tuple[float, str, str, str]:
+    base_total = 0.0
+    debit_total = 0.0
+    credit_total = 0.0
+    categories: set[str] = set()
+    base_lines: list[VoucherLedgerLine] = []
+    excluded_groups = {
+        "duties & taxes",
+        "sundry debtors",
+        "sundry creditors",
+        "bank accounts",
+        "cash-in-hand",
+        "cash in hand",
+        "bank od a/c",
+        "secured loans",
+        "unsecured loans",
+    }
+    base_groups = {
+        "sales accounts": "Sales",
+        "sale accounts": "Sales",
+        "purchases accounts": "Purchase",
+        "purchase accounts": "Purchase",
+        "direct expenses": "Expense",
+        "indirect expenses": "Expense",
+        "fixed assets": "Asset",
+        "fixed asset": "Asset",
+    }
+    excluded_tags = (
+        _GST_NORMAL_TAGS
+        | _GST_RCM_TAGS
+        | _GST_IMPORT_TAGS
+        | _GST_CASH_LEDGER_TAGS
+        | _GST_CREDIT_LEDGER_TAGS
+        | _TDS_LEDGER_TAGS
+        | _PARTY_LEDGER_TAGS
+        | {"ignore"}
+    )
+    for line in ledger_lines:
+        meta = _ledger_meta_for(ctx, int(voucher.company_id), line.ledger_name)
+        group_key = _normalize_group_key(meta.get("primary_group") or meta.get("parent"))
+        tag = _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+        if tag in excluded_tags or group_key in excluded_groups:
+            continue
+        if tag in _TDS_BASE_TAGS:
+            category = "Asset" if tag == "asset_base" else "Expense"
+        else:
+            category = base_groups.get(group_key)
+        if not category:
+            continue
+        categories.add(category)
+        base_lines.append(line)
+        base_total += _ledger_signed_amount(line)
+        debit_total += _ledger_debit_amount(line)
+        credit_total += _ledger_credit_amount(line)
+
+    return (
+        _money(base_total),
+        ", ".join(sorted(categories)),
+        _join_unique_ledger_names(base_lines),
+        _amount_dr_cr_label(debit_total, credit_total),
+    )
+
+
+def _voucher_entity_gstin(ctx: dict[str, Any], voucher: VoucherHeader) -> tuple[Optional[str], Optional[str]]:
+    entity_gstin = ctx["entity_gstin_map"].get(int(voucher.entity_gstin_id)) if voucher.entity_gstin_id else None
+    if entity_gstin:
+        return entity_gstin.gstin, entity_gstin.state_name or entity_gstin.state_code
+    company = ctx["company_map"].get(int(voucher.company_id))
+    if company:
+        return company.gstin, None
+    return None, None
+
+
+def _party_details(ctx: dict[str, Any], voucher: VoucherHeader) -> dict[str, Optional[str]]:
+    meta = _ledger_meta_for(ctx, int(voucher.company_id), voucher.party_name)
+    return {
+        "gstin": voucher.party_gstin or meta.get("gstin"),
+        "pan": meta.get("pan"),
+        "state": meta.get("state"),
+        "address": meta.get("address"),
+    }
+
+
+def _gst_row_exception(
+    voucher: VoucherHeader,
+    issue: str,
+    why: str,
+    severity: str = "warning",
+    amount: float = 0.0,
+    details: Optional[str] = None,
+) -> dict[str, Any]:
+    return {
+        "issue": issue,
+        "severity": severity,
+        "why": why,
+        "voucher_id": voucher.id,
+        "voucher_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+        "voucher_reference": voucher.reference_number or voucher.voucher_number,
+        "voucher_number": voucher.voucher_number,
+        "voucher_type": voucher.voucher_type,
+        "party_name": voucher.party_name,
+        "gstin": voucher.party_gstin,
+        "amount": _money(amount),
+        "details": details or "",
+    }
+
+
+def _signed_gst_tax_amount(
+    voucher: VoucherHeader,
+    tax_line: VoucherTaxLine,
+    signed_ledger_amounts: dict[str, float],
+) -> float:
+    tax_amount = abs(_to_float(tax_line.tax_amount))
+    ledger_key = _normalize_ledger_key(tax_line.ledger_name)
+    signed_ledger_amount = signed_ledger_amounts.get(ledger_key, 0.0)
+    if tax_amount < 0.005 and abs(signed_ledger_amount) > 0.005:
+        return _money(signed_ledger_amount)
+    if abs(signed_ledger_amount) > 0.005:
+        return _money(tax_amount if signed_ledger_amount > 0 else -tax_amount)
+    return _money(_voucher_report_sign(voucher.voucher_type) * tax_amount)
+
+
+def _build_gst_report_rows(vouchers: list[VoucherHeader], ctx: dict[str, Any]):
+    outward_rows: list[dict[str, Any]] = []
+    inward_rows: list[dict[str, Any]] = []
+    rcm_rows: list[dict[str, Any]] = []
+    exceptions: list[dict[str, Any]] = []
+    summary = {
+        "total_outward_taxable_value": 0.0,
+        "output_cgst": 0.0,
+        "output_sgst": 0.0,
+        "output_igst": 0.0,
+        "output_cess": 0.0,
+        "total_output_tax": 0.0,
+        "total_inward_taxable_value": 0.0,
+        "eligible_itc_cgst": 0.0,
+        "eligible_itc_sgst": 0.0,
+        "eligible_itc_igst": 0.0,
+        "eligible_itc_cess": 0.0,
+        "total_eligible_itc": 0.0,
+        "ineligible_itc": 0.0,
+        "rcm_liability": 0.0,
+        "gst_paid_through_cash": 0.0,
+        "gst_paid_through_credit": 0.0,
+        "net_gst_payable": 0.0,
+    }
+
+    for voucher in vouchers:
+        ledger_lines = ctx["ledger_lines_by_voucher"].get(int(voucher.id), [])
+        tax_lines = ctx["tax_lines_by_voucher"].get(int(voucher.id), [])
+        inventory_lines = ctx["inventory_lines_by_voucher"].get(int(voucher.id), [])
+        side = _voucher_tax_side(voucher.voucher_type)
+        entity_gstin, entity_state = _voucher_entity_gstin(ctx, voucher)
+        party = _party_details(ctx, voucher)
+
+        taxable_value, ledger_category, base_ledger_names, base_dr_cr = _gst_base_amount(ctx, voucher, ledger_lines)
+        signed_ledger_amounts: dict[str, float] = {}
+        for line in ledger_lines:
+            key = _normalize_ledger_key(line.ledger_name)
+            if not key:
+                continue
+            signed_ledger_amounts[key] = signed_ledger_amounts.get(key, 0.0) + _ledger_signed_amount(line)
+        rates: set[str] = set()
+        normal_tax = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0}
+        output_tax = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0}
+        input_tax = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0}
+        rcm_tax = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0}
+        import_tax = {"cgst": 0.0, "sgst": 0.0, "igst": 0.0, "cess": 0.0}
+        tax_ledgers: set[str] = set()
+        unmapped_tax_ledgers: set[str] = set()
+        has_rcm = False
+
+        for tax_line in tax_lines:
+            component = _tax_component(tax_line.tax_type)
+            if not component:
+                continue
+            mapped_tag = _mapped_tag_for(ctx, int(voucher.company_id), tax_line.ledger_name)
+            if not mapped_tag:
+                if _normalize_tax_report_tag(
+                    None,
+                    tax_line.ledger_name,
+                    tax_line.tax_type,
+                    _ledger_meta_for(ctx, int(voucher.company_id), tax_line.ledger_name).get("primary_group"),
+                ):
+                    unmapped_tax_ledgers.add(tax_line.ledger_name or tax_line.tax_type or "GST ledger")
+                continue
+            tag = _normalize_tax_report_tag(
+                mapped_tag,
+                tax_line.ledger_name,
+                tax_line.tax_type,
+                _ledger_meta_for(ctx, int(voucher.company_id), tax_line.ledger_name).get("primary_group"),
+            )
+            if tag == "ignore":
+                continue
+            if tag not in (_GST_NORMAL_TAGS | _GST_RCM_TAGS | _GST_IMPORT_TAGS):
+                continue
+            amount = _signed_gst_tax_amount(voucher, tax_line, signed_ledger_amounts)
+            if tax_line.ledger_name:
+                tax_ledgers.add(tax_line.ledger_name)
+            if _to_float(tax_line.tax_rate) != 0:
+                rates.add(str(_money(tax_line.tax_rate)).rstrip("0").rstrip("."))
+
+            line_side = side
+            if tag == "outward_gst":
+                line_side = "output"
+            elif tag == "inward_gst":
+                line_side = "input"
+            elif tag in _GST_NORMAL_TAGS and not line_side:
+                if amount < -0.005:
+                    line_side = "output"
+                elif amount > 0.005:
+                    line_side = "input"
+            if tag in _GST_RCM_TAGS:
+                has_rcm = True
+                rcm_tax[component] += amount
+                continue
+            if tag in _GST_IMPORT_TAGS:
+                import_tax[component] += amount
+                continue
+
+            normal_tax[component] += amount
+            if line_side == "output":
+                output_tax[component] += amount
+            elif line_side == "input":
+                input_tax[component] += amount
+
+        for line in ledger_lines:
+            tag = _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+            if tag in _GST_CASH_LEDGER_TAGS:
+                summary["gst_paid_through_cash"] += abs(_ledger_signed_amount(line))
+            elif tag in _GST_CREDIT_LEDGER_TAGS:
+                summary["gst_paid_through_credit"] += abs(_ledger_signed_amount(line))
+
+        total_output_tax = sum(output_tax.values())
+        total_input_tax = sum(input_tax.values())
+        total_rcm_tax = sum(rcm_tax.values())
+        total_import_tax = sum(import_tax.values())
+        invoice_total = taxable_value + total_output_tax + total_input_tax + total_rcm_tax + total_import_tax
+        hsn_sac = ", ".join(
+            sorted(
+                {
+                    str(value).strip()
+                    for line in inventory_lines
+                    for value in (line.hsn_code, line.sac_code)
+                    if value and str(value).strip()
+                }
+            )
+        )
+        effective_rate = ", ".join(sorted(rates, key=lambda item: float(item) if item.replace(".", "", 1).isdigit() else 0))
+        if not effective_rate:
+            rate_value = _percentage(total_output_tax or total_input_tax or total_rcm_tax or sum(normal_tax.values()), taxable_value)
+            effective_rate = "" if rate_value is None else str(rate_value).rstrip("0").rstrip(".")
+
+        base_row = {
+            "voucher_id": voucher.id,
+            "voucher_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+            "voucher_number": voucher.voucher_number,
+            "voucher_reference": voucher.reference_number or voucher.voucher_number,
+            "voucher_type": voucher.voucher_type,
+            "party_name": voucher.party_name,
+            "party_gstin": party.get("gstin"),
+            "entity_gstin": entity_gstin,
+            "bill_to": voucher.bill_to_name or _extract_extra_text(voucher.extra, "bill_to_place") or voucher.bill_to_address,
+            "ship_to": voucher.ship_to_name or _extract_extra_text(voucher.extra, "ship_to_place") or voucher.ship_to_address,
+            "place_of_supply": voucher.place_of_supply or _extract_extra_text(voucher.extra, "place_of_party"),
+            "base_dr_cr": base_dr_cr,
+            "base_ledger_names": base_ledger_names,
+            "taxable_value": _money(taxable_value),
+            "invoice_total": _money(invoice_total),
+            "gst_rate": effective_rate,
+            "hsn_sac": hsn_sac,
+            "reverse_charge_flag": "Yes" if has_rcm else "No",
+            "export_sez_flag": "Yes" if any(token in (voucher.narration or "").upper() for token in ("EXPORT", "SEZ")) else "No",
+            "ledger_category": ledger_category,
+            "tax_ledgers": ", ".join(sorted(tax_ledgers)),
+            "is_cancelled": bool(voucher.is_cancelled),
+        }
+
+        if side == "output" or total_output_tax:
+            row = {
+                **base_row,
+                "gst_category": "Outward",
+                "gstin": party.get("gstin"),
+                "gst_dr_cr": _signed_values_dr_cr_label(list(output_tax.values())),
+                "cgst_amount": _money(output_tax["cgst"]),
+                "sgst_amount": _money(output_tax["sgst"]),
+                "igst_amount": _money(output_tax["igst"]),
+                "cess_amount": _money(output_tax["cess"]),
+                "total_tax": _money(total_output_tax),
+            }
+            if taxable_value or total_output_tax:
+                outward_rows.append(row)
+                summary["total_outward_taxable_value"] += taxable_value
+                summary["output_cgst"] += output_tax["cgst"]
+                summary["output_sgst"] += output_tax["sgst"]
+                summary["output_igst"] += output_tax["igst"]
+                summary["output_cess"] += output_tax["cess"]
+
+        if side == "input" or total_input_tax:
+            itc_eligible = bool(party.get("gstin")) and not has_rcm
+            row = {
+                **base_row,
+                "gst_category": "Inward",
+                "supplier_gstin": party.get("gstin"),
+                "gst_dr_cr": _signed_values_dr_cr_label(list(input_tax.values())),
+                "cgst_itc": _money(input_tax["cgst"]),
+                "sgst_itc": _money(input_tax["sgst"]),
+                "igst_itc": _money(input_tax["igst"]),
+                "cess_itc": _money(input_tax["cess"]),
+                "total_itc": _money(total_input_tax),
+                "rcm_applicable": "Yes" if has_rcm else "No",
+                "itc_eligibility": "Eligible" if itc_eligible else "Ineligible" if total_input_tax else "",
+            }
+            if taxable_value or total_input_tax:
+                inward_rows.append(row)
+                summary["total_inward_taxable_value"] += taxable_value
+                if itc_eligible:
+                    summary["eligible_itc_cgst"] += input_tax["cgst"]
+                    summary["eligible_itc_sgst"] += input_tax["sgst"]
+                    summary["eligible_itc_igst"] += input_tax["igst"]
+                    summary["eligible_itc_cess"] += input_tax["cess"]
+                else:
+                    summary["ineligible_itc"] += abs(total_input_tax)
+
+        if has_rcm or total_rcm_tax:
+            rcm_rows.append(
+                {
+                    **base_row,
+                    "gst_category": "RCM",
+                    "expense_ledger": ledger_category,
+                    "gst_dr_cr": _signed_values_dr_cr_label(list(rcm_tax.values())),
+                    "cgst_rcm": _money(rcm_tax["cgst"]),
+                    "sgst_rcm": _money(rcm_tax["sgst"]),
+                    "igst_rcm": _money(rcm_tax["igst"]),
+                    "cess_rcm": _money(rcm_tax["cess"]),
+                    "total_rcm_tax": _money(total_rcm_tax),
+                    "payment_status": "Unverified",
+                    "itc_claimed_status": "Unverified",
+                }
+            )
+            summary["rcm_liability"] += abs(total_rcm_tax)
+
+        if (side in {"output", "input"} or total_output_tax or total_input_tax or total_rcm_tax) and not party.get("gstin"):
+            exceptions.append(
+                _gst_row_exception(
+                    voucher,
+                    "Missing GSTIN",
+                    "Party GSTIN is required for GST reconciliation and filing checks.",
+                    amount=invoice_total,
+                )
+            )
+        elif party.get("gstin") and not _GSTIN_RE.match(str(party.get("gstin")).upper()):
+            exceptions.append(
+                _gst_row_exception(
+                    voucher,
+                    "GSTIN invalid format",
+                    "GSTIN does not match the expected 15-character format.",
+                    amount=invoice_total,
+                    details=str(party.get("gstin")),
+                )
+            )
+        if unmapped_tax_ledgers:
+            exceptions.append(
+                _gst_row_exception(
+                    voucher,
+                    "Tax ledger not mapped",
+                    "Ledger Tax Map has no manual category for one or more GST ledgers.",
+                    amount=sum(abs(value) for value in normal_tax.values()) + abs(total_rcm_tax),
+                    details=", ".join(sorted(unmapped_tax_ledgers)),
+                )
+            )
+        party_gstin = str(party.get("gstin") or "").upper()
+        entity_gstin_text = str(entity_gstin or "").upper()
+        if len(party_gstin) >= 2 and len(entity_gstin_text) >= 2:
+            same_state = party_gstin[:2] == entity_gstin_text[:2]
+            if same_state and abs(output_tax["igst"] + input_tax["igst"]) > 0.005:
+                exceptions.append(
+                    _gst_row_exception(
+                        voucher,
+                        "IGST used for same-state party",
+                        "Same-state GSTINs normally require CGST and SGST.",
+                        amount=output_tax["igst"] + input_tax["igst"],
+                    )
+                )
+            if not same_state and abs(output_tax["cgst"] + output_tax["sgst"] + input_tax["cgst"] + input_tax["sgst"]) > 0.005:
+                exceptions.append(
+                    _gst_row_exception(
+                        voucher,
+                        "CGST/SGST used for interstate party",
+                        "Different-state GSTINs normally require IGST.",
+                        amount=output_tax["cgst"] + output_tax["sgst"] + input_tax["cgst"] + input_tax["sgst"],
+                    )
+                )
+        reported_total = taxable_value + total_output_tax + total_input_tax + total_rcm_tax + total_import_tax
+        voucher_total = _voucher_total_amount(voucher, ledger_lines)
+        if abs(reported_total) > 0.005 and voucher_total > 0.005 and abs(abs(reported_total) - voucher_total) > max(2.0, voucher_total * 0.03):
+            exceptions.append(
+                _gst_row_exception(
+                    voucher,
+                    "Taxable value mismatch",
+                    "Taxable plus tax does not reconcile closely with voucher total.",
+                    amount=invoice_total,
+                    details=f"Taxable {taxable_value:.2f}, tax {(total_output_tax + total_input_tax + total_rcm_tax + total_import_tax):.2f}",
+                )
+            )
+
+    summary["total_output_tax"] = summary["output_cgst"] + summary["output_sgst"] + summary["output_igst"] + summary["output_cess"]
+    summary["total_eligible_itc"] = (
+        summary["eligible_itc_cgst"]
+        + summary["eligible_itc_sgst"]
+        + summary["eligible_itc_igst"]
+        + summary["eligible_itc_cess"]
+    )
+    summary["net_gst_payable"] = summary["total_output_tax"] + summary["rcm_liability"] - summary["total_eligible_itc"]
+    summary = {key: _money(value) for key, value in summary.items()}
+
+    return outward_rows, inward_rows, rcm_rows, summary, exceptions
+
+
+def _paginate_rows(rows: list[dict[str, Any]], page: int, page_size: int) -> tuple[list[dict[str, Any]], int, int, int]:
+    if page < 1:
+        page = 1
+    if page_size not in (50, 100, 250, 500, 1000):
+        page_size = 100
+    total = len(rows)
+    return rows[(page - 1) * page_size : page * page_size], total, page, page_size
+
+
+def _combined_gst_report_rows(
+    outward_rows: list[dict[str, Any]],
+    inward_rows: list[dict[str, Any]],
+    rcm_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    rows = [*outward_rows, *inward_rows, *rcm_rows]
+    return sorted(
+        rows,
+        key=lambda row: (
+            str(row.get("voucher_date") or ""),
+            int(row.get("voucher_id") or 0),
+            {"Outward": 0, "Inward": 1, "RCM": 2}.get(str(row.get("gst_category") or ""), 9),
+        ),
+        reverse=True,
+    )
+
+
+@router.get("/gst-compliance")
+def gst_compliance_report(
+    company_id: int,
+    report_type: str = "outward",
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    voucher_type: Optional[str] = None,
+    search: Optional[str] = None,
+    exception_only: bool = False,
+    include_cancelled: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    normalized_report_type = (report_type or "outward").strip().lower().replace("-", "_")
+    if normalized_report_type in {"all", "combined_report"}:
+        normalized_report_type = "combined"
+    if normalized_report_type not in {"combined", "outward", "inward", "rcm", "summary", "exceptions"}:
+        raise HTTPException(status_code=400, detail="Unsupported GST report_type")
+    effective_date_from = date_from
+    effective_date_to = date_to
+    query = _base_report_query(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+        date_from=date_from,
+        date_to=date_to,
+        voucher_type=voucher_type,
+        search=search,
+        include_cancelled=include_cancelled,
+    )
+    vouchers = query.order_by(VoucherHeader.voucher_date.desc(), VoucherHeader.id.desc()).all()
+    if not vouchers and _is_current_fy_to_date_default(date_from, date_to):
+        latest_voucher = (
+            _base_report_query(
+                db,
+                company_id=company_id,
+                branch_id=branch_id,
+                entity_gstin_id=entity_gstin_id,
+                entity_book_id=entity_book_id,
+                date_from=None,
+                date_to=None,
+                voucher_type=voucher_type,
+                search=search,
+                include_cancelled=include_cancelled,
+            )
+            .order_by(VoucherHeader.voucher_date.desc(), VoucherHeader.id.desc())
+            .first()
+        )
+        if latest_voucher:
+            effective_date_from, effective_date_to = _financial_year_range_for_date(latest_voucher.voucher_date)
+            if (effective_date_from, effective_date_to) != (date_from, date_to):
+                vouchers = (
+                    _base_report_query(
+                        db,
+                        company_id=company_id,
+                        branch_id=branch_id,
+                        entity_gstin_id=entity_gstin_id,
+                        entity_book_id=entity_book_id,
+                        date_from=effective_date_from,
+                        date_to=effective_date_to,
+                        voucher_type=voucher_type,
+                        search=search,
+                        include_cancelled=include_cancelled,
+                    )
+                    .order_by(VoucherHeader.voucher_date.desc(), VoucherHeader.id.desc())
+                    .all()
+                )
+    ctx = _build_report_context(db, vouchers)
+    outward_rows, inward_rows, rcm_rows, summary, exceptions = _build_gst_report_rows(vouchers, ctx)
+
+    if normalized_report_type == "summary":
+        rows = [{"section": _gst_summary_section(key), "metric": _gst_summary_label(key), "amount": value} for key, value in summary.items()]
+    elif normalized_report_type == "exceptions" or exception_only:
+        rows = exceptions
+    elif normalized_report_type == "combined":
+        rows = _combined_gst_report_rows(outward_rows, inward_rows, rcm_rows)
+    elif normalized_report_type == "inward":
+        rows = inward_rows
+    elif normalized_report_type == "rcm":
+        rows = rcm_rows
+    else:
+        rows = outward_rows
+
+    items, total, page, page_size = _paginate_rows(rows, page, page_size)
+    return {
+        "meta": {
+            "company_id": company_id,
+            "report_type": normalized_report_type,
+            "date_from": effective_date_from,
+            "date_to": effective_date_to,
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
+        },
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "summary": summary,
+        "items": items,
+    }
+
+
+def _gst_summary_section(key: str) -> str:
+    if key.startswith("output") or key.startswith("total_output"):
+        return "Output"
+    if key.startswith("eligible") or key.startswith("total_eligible") or key.startswith("ineligible") or key.startswith("total_inward"):
+        return "ITC"
+    if key.startswith("rcm"):
+        return "RCM"
+    if key.startswith("gst_paid"):
+        return "Payment"
+    return "Net"
+
+
+def _gst_summary_label(key: str) -> str:
+    labels = {
+        "total_outward_taxable_value": "Total Outward Taxable Value",
+        "output_cgst": "Output CGST",
+        "output_sgst": "Output SGST",
+        "output_igst": "Output IGST",
+        "output_cess": "Output CESS",
+        "total_output_tax": "Total Output Tax",
+        "total_inward_taxable_value": "Total Inward Taxable Value",
+        "eligible_itc_cgst": "Eligible ITC CGST",
+        "eligible_itc_sgst": "Eligible ITC SGST",
+        "eligible_itc_igst": "Eligible ITC IGST",
+        "eligible_itc_cess": "Eligible ITC CESS",
+        "total_eligible_itc": "Total Eligible ITC",
+        "ineligible_itc": "Ineligible ITC",
+        "rcm_liability": "RCM Liability",
+        "gst_paid_through_cash": "GST Paid Through Cash",
+        "gst_paid_through_credit": "GST Paid Through Credit",
+        "net_gst_payable": "Net GST Payable",
+    }
+    return labels.get(key, key.replace("_", " ").title())
+
+
+def _tds_section_from_name(name: Optional[str]) -> str:
+    text = (name or "").upper()
+    match = re.search(r"\b(194[A-Z]?|195|196[A-Z]?|197|206[A-Z]{1,2})\b", text)
+    if match:
+        return match.group(1)
+    match = re.search(r"SECTION\s*([0-9]{3}[A-Z]?)", text)
+    return match.group(1) if match else ""
+
+
+def _tds_exception(
+    voucher: VoucherHeader,
+    issue: str,
+    why: str,
+    severity: str = "warning",
+    amount: float = 0.0,
+    details: Optional[str] = None,
+) -> dict[str, Any]:
+    return {
+        "issue": issue,
+        "severity": severity,
+        "why": why,
+        "voucher_id": voucher.id,
+        "voucher_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+        "voucher_reference": voucher.reference_number or voucher.voucher_number,
+        "voucher_number": voucher.voucher_number,
+        "voucher_type": voucher.voucher_type,
+        "party_name": voucher.party_name,
+        "amount": _money(amount),
+        "details": details or "",
+    }
+
+
+def _find_party_meta(ctx: dict[str, Any], voucher: VoucherHeader, ledger_lines: list[VoucherLedgerLine]) -> tuple[str, dict[str, Any]]:
+    if voucher.party_name:
+        meta = _ledger_meta_for(ctx, int(voucher.company_id), voucher.party_name)
+        if meta:
+            return voucher.party_name, meta
+    for line in ledger_lines:
+        meta = _ledger_meta_for(ctx, int(voucher.company_id), line.ledger_name)
+        group_key = _normalize_group_key(meta.get("primary_group") or meta.get("parent"))
+        tag = _effective_tag_for_ledger(ctx, int(voucher.company_id), line.ledger_name)
+        if tag in _PARTY_LEDGER_TAGS or group_key in {"sundry creditors", "sundry debtors"}:
+            return line.ledger_name, meta
+    return voucher.party_name or "", {}
+
+
+def _tds_base_group_label(group_key: str) -> Optional[str]:
+    if group_key not in _TDS_GROSS_GROUPS:
+        return None
+    if group_key in {"fixed assets", "fixed asset"}:
+        return "Fixed Assets"
+    if group_key in {"purchases accounts", "purchase accounts"}:
+        return "Purchases"
+    if group_key == "direct expenses":
+        return "Direct Expenses"
+    if group_key == "indirect expenses":
+        return "Indirect Expenses"
+    return None
+
+
+def _join_unique_ledger_names(lines: list[VoucherLedgerLine]) -> str:
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        name = (line.ledger_name or "").strip()
+        key = _normalize_ledger_key(name)
+        if not name or not key or key in seen:
+            continue
+        names.append(name)
+        seen.add(key)
+    return ", ".join(names)
+
+
+def _looks_like_tds_receivable_name(name: Optional[str]) -> bool:
+    text = re.sub(r"[^A-Z0-9]+", " ", (name or "").upper()).strip()
+    padded = f" {text} "
+    return any(token in padded for token in (" RECEIVABLE ", " RECOVERABLE ", " REFUND "))
+
+
+def _build_tds_report_rows(vouchers: list[VoucherHeader], ctx: dict[str, Any]):
+    voucher_rows: list[dict[str, Any]] = []
+    exceptions: list[dict[str, Any]] = []
+
+    for voucher in vouchers:
+        ledger_lines = ctx["ledger_lines_by_voucher"].get(int(voucher.id), [])
+        tds_lines: list[VoucherLedgerLine] = []
+        base_lines: list[VoucherLedgerLine] = []
+        base_group_by_line_id: dict[int, str] = {}
+        fixed_asset_base = False
+
+        for line in ledger_lines:
+            meta = _ledger_meta_for(ctx, int(voucher.company_id), line.ledger_name)
+            mapped_tag = _mapped_tag_for(ctx, int(voucher.company_id), line.ledger_name)
+            group_key = _normalize_group_key(meta.get("primary_group") or meta.get("parent"))
+            if mapped_tag == "tds_payable" and not _looks_like_tds_receivable_name(line.ledger_name):
+                tds_lines.append(line)
+                continue
+
+            group_label = _tds_base_group_label(group_key)
+            if group_label:
+                base_lines.append(line)
+                if getattr(line, "id", None) is not None:
+                    base_group_by_line_id[int(line.id)] = group_label
+                if group_label == "Fixed Assets":
+                    fixed_asset_base = True
+
+        party_name, party_meta = _find_party_meta(ctx, voucher, ledger_lines)
+        pan = party_meta.get("pan")
+        gstn = getattr(voucher, "party_gstin", None) or party_meta.get("gstin")
+        narration = getattr(voucher, "narration", None) or ""
+        base_total = sum(abs(_to_float(line.amount)) for line in base_lines)
+        tds_ledger_name = _join_unique_ledger_names(tds_lines)
+        signed_tds = sum(_tds_line_signed_amount(line) for line in tds_lines)
+        dr_amount = sum(_ledger_debit_amount(line) for line in tds_lines)
+        cr_amount = sum(_ledger_credit_amount(line) for line in tds_lines)
+        section_values = sorted(
+            {
+                section
+                for section in (_tds_section_from_name(line.ledger_name) for line in tds_lines)
+                if section
+            }
+        )
+        tds_section = ", ".join(section_values)
+
+        tds_target_base_index: Optional[int] = None
+        if tds_lines and base_lines:
+            tds_target_base_index = max(
+                range(len(base_lines)),
+                key=lambda idx: abs(_to_float(base_lines[idx].amount)),
+            )
+
+        for index, line in enumerate(base_lines):
+            gross_amount = _ledger_signed_amount(line)
+            row_has_tds = tds_target_base_index == index
+            if row_has_tds:
+                row_tds = signed_tds
+                row_dr = dr_amount
+                row_cr = cr_amount
+            else:
+                row_tds = 0.0
+                row_dr = 0.0
+                row_cr = 0.0
+
+            rate = _signed_percentage(row_tds, gross_amount) if row_has_tds else None
+            expense_dr_amount = _ledger_debit_amount(line)
+            expense_cr_amount = _ledger_credit_amount(line)
+            display_tds_amount: float | str = _money(row_tds)
+            if tds_lines and not row_has_tds:
+                display_tds_amount = ""
+            voucher_rows.append(
+                {
+                    "voucher_id": voucher.id,
+                    "voucher_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+                    "voucher_reference": voucher.reference_number or voucher.voucher_number,
+                    "voucher_number": voucher.voucher_number,
+                    "voucher_type": voucher.voucher_type,
+                    "party_name": party_name,
+                    "gstn": gstn or "",
+                    "expense_ledger_name": line.ledger_name,
+                    "tds_ledger_name": tds_ledger_name if row_has_tds else "",
+                    "group": base_group_by_line_id.get(int(line.id), "") if getattr(line, "id", None) is not None else "",
+                    "pan": pan or "",
+                    "expense_dr_cr": _ledger_dr_cr_label(line),
+                    "expense_dr_amount": _money(expense_dr_amount),
+                    "expense_cr_amount": _money(expense_cr_amount),
+                    "gross_amount": _money(gross_amount),
+                    "tds_dr_cr": _amount_dr_cr_label(row_dr, row_cr),
+                    "tds_dr_amount": _money(row_dr),
+                    "tds_cr_amount": _money(row_cr),
+                    "tds_amount": display_tds_amount,
+                    "dr_amount": _money(row_dr),
+                    "cr_amount": _money(row_cr),
+                    "net_payable": _money(gross_amount - row_tds),
+                    "tds_section": tds_section if row_has_tds else "",
+                    "tds_rate": "" if rate is None else rate,
+                    "deduction_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+                    "payment_date": "",
+                    "challan_reference": "",
+                    "narration": narration,
+                    "remarks": "",
+                }
+            )
+
+        if not base_lines and tds_lines:
+            for line in tds_lines:
+                line_signed_tds = _tds_line_signed_amount(line)
+                rate = _percentage(line_signed_tds, 0)
+                voucher_rows.append(
+                    {
+                        "voucher_id": voucher.id,
+                        "voucher_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+                        "voucher_reference": voucher.reference_number or voucher.voucher_number,
+                        "voucher_number": voucher.voucher_number,
+                        "voucher_type": voucher.voucher_type,
+                    "party_name": party_name,
+                    "gstn": gstn or "",
+                    "expense_ledger_name": "",
+                    "tds_ledger_name": line.ledger_name,
+                    "group": "",
+                    "pan": pan or "",
+                    "expense_dr_cr": "",
+                    "expense_dr_amount": 0.0,
+                    "expense_cr_amount": 0.0,
+                    "gross_amount": 0.0,
+                    "tds_dr_cr": _amount_dr_cr_label(_ledger_debit_amount(line), _ledger_credit_amount(line)),
+                    "tds_dr_amount": _money(_ledger_debit_amount(line)),
+                    "tds_cr_amount": _money(_ledger_credit_amount(line)),
+                    "tds_amount": _money(line_signed_tds),
+                        "dr_amount": _money(_ledger_debit_amount(line)),
+                        "cr_amount": _money(_ledger_credit_amount(line)),
+                        "net_payable": _money(0 - line_signed_tds),
+                        "tds_section": _tds_section_from_name(line.ledger_name),
+                        "tds_rate": "" if rate is None else rate,
+                        "deduction_date": voucher.voucher_date.isoformat() if voucher.voucher_date else None,
+                        "payment_date": "",
+                        "challan_reference": "",
+                        "narration": narration,
+                        "remarks": "",
+                    }
+                )
+
+        if tds_lines:
+            for line in tds_lines:
+                line_signed_tds = _tds_line_signed_amount(line)
+                if not pan:
+                    exceptions.append(
+                        _tds_exception(
+                            voucher,
+                            "TDS deducted but no party PAN",
+                            "PAN is required for TDS return filing and rate validation.",
+                            amount=line_signed_tds,
+                            details=line.ledger_name,
+                        )
+                    )
+                if line_signed_tds < 0:
+                    exceptions.append(
+                        _tds_exception(
+                            voucher,
+                            "Negative / reversal entry",
+                            "Debit movement in TDS ledger may indicate reversal or adjustment.",
+                            amount=line_signed_tds,
+                            details=line.ledger_name,
+                        )
+                    )
+        elif base_lines and party_name:
+            exceptions.append(
+                _tds_exception(
+                    voucher,
+                    "Expense booked but TDS not deducted",
+                    "Voucher has purchase/expense/asset base ledgers and party ledger but no TDS ledger.",
+                    amount=base_total,
+                    details=", ".join(sorted(set(base_group_by_line_id.values()))),
+                )
+            )
+            if fixed_asset_base:
+                exceptions.append(
+                    _tds_exception(
+                        voucher,
+                        "Fixed asset with TDS not captured",
+                        "Fixed asset base voucher has no TDS ledger mapped or detected.",
+                        amount=gross_amount,
+                    )
+                )
+
+    return voucher_rows, exceptions
+
+
+def _aggregate_tds(rows: list[dict[str, Any]], key_fields: list[str]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        key = tuple(row.get(field) or "" for field in key_fields)
+        slot = grouped.setdefault(
+            key,
+            {field: row.get(field) or "" for field in key_fields} | {
+                "voucher_count": 0,
+                "expense_dr_amount": 0.0,
+                "expense_cr_amount": 0.0,
+                "gross_amount": 0.0,
+                "tds_dr_amount": 0.0,
+                "tds_cr_amount": 0.0,
+                "tds_amount": 0.0,
+                "dr_amount": 0.0,
+                "cr_amount": 0.0,
+                "net_payable": 0.0,
+            },
+        )
+        slot["voucher_count"] += 1
+        for field in (
+            "expense_dr_amount",
+            "expense_cr_amount",
+            "gross_amount",
+            "tds_dr_amount",
+            "tds_cr_amount",
+            "tds_amount",
+            "dr_amount",
+            "cr_amount",
+            "net_payable",
+        ):
+            slot[field] += _to_float(row.get(field))
+    return [
+        {
+            **slot,
+            "expense_dr_amount": _money(slot["expense_dr_amount"]),
+            "expense_cr_amount": _money(slot["expense_cr_amount"]),
+            "gross_amount": _money(slot["gross_amount"]),
+            "tds_dr_amount": _money(slot["tds_dr_amount"]),
+            "tds_cr_amount": _money(slot["tds_cr_amount"]),
+            "tds_amount": _money(slot["tds_amount"]),
+            "dr_amount": _money(slot["dr_amount"]),
+            "cr_amount": _money(slot["cr_amount"]),
+            "net_payable": _money(slot["net_payable"]),
+        }
+        for slot in sorted(grouped.values(), key=lambda item: tuple(str(item.get(field) or "") for field in key_fields))
+    ]
+
+
+@router.get("/tds-compliance")
+def tds_compliance_report(
+    company_id: int,
+    report_type: str = "vouchers",
+    branch_id: Optional[int] = None,
+    entity_gstin_id: Optional[int] = None,
+    entity_book_id: Optional[int] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    voucher_type: Optional[str] = None,
+    search: Optional[str] = None,
+    tds_section: Optional[str] = None,
+    exception_only: bool = False,
+    include_cancelled: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    normalized_report_type = (report_type or "vouchers").strip().lower().replace("-", "_")
+    if normalized_report_type not in {"vouchers", "party_summary", "ledger_summary", "section_summary", "exceptions"}:
+        raise HTTPException(status_code=400, detail="Unsupported TDS report_type")
+    query = _base_report_query(
+        db,
+        company_id=company_id,
+        branch_id=branch_id,
+        entity_gstin_id=entity_gstin_id,
+        entity_book_id=entity_book_id,
+        date_from=date_from,
+        date_to=date_to,
+        voucher_type=voucher_type,
+        search=search,
+        include_cancelled=include_cancelled,
+    )
+    vouchers = query.order_by(VoucherHeader.voucher_date.desc(), VoucherHeader.id.desc()).all()
+    ctx = _build_report_context(db, vouchers)
+    voucher_rows, exceptions = _build_tds_report_rows(vouchers, ctx)
+    if tds_section:
+        needle = tds_section.strip().upper()
+        voucher_rows = [row for row in voucher_rows if str(row.get("tds_section") or "").upper() == needle]
+
+    summary = {
+        "voucher_count": len(voucher_rows),
+        "expense_dr_amount": _money(sum(_to_float(row.get("expense_dr_amount")) for row in voucher_rows)),
+        "expense_cr_amount": _money(sum(_to_float(row.get("expense_cr_amount")) for row in voucher_rows)),
+        "gross_amount": _money(sum(_to_float(row.get("gross_amount")) for row in voucher_rows)),
+        "tds_dr_amount": _money(sum(_to_float(row.get("tds_dr_amount")) for row in voucher_rows)),
+        "tds_cr_amount": _money(sum(_to_float(row.get("tds_cr_amount")) for row in voucher_rows)),
+        "tds_amount": _money(sum(_to_float(row.get("tds_amount")) for row in voucher_rows)),
+        "dr_amount": _money(sum(_to_float(row.get("dr_amount")) for row in voucher_rows)),
+        "cr_amount": _money(sum(_to_float(row.get("cr_amount")) for row in voucher_rows)),
+        "net_payable": _money(sum(_to_float(row.get("net_payable")) for row in voucher_rows)),
+        "exception_count": len(exceptions),
+    }
+
+    if normalized_report_type == "exceptions" or exception_only:
+        rows = exceptions
+    elif normalized_report_type == "party_summary":
+        rows = _aggregate_tds(voucher_rows, ["party_name", "pan"])
+    elif normalized_report_type == "ledger_summary":
+        rows = _aggregate_tds(voucher_rows, ["tds_ledger_name"])
+    elif normalized_report_type == "section_summary":
+        rows = _aggregate_tds(voucher_rows, ["tds_section"])
+    else:
+        rows = voucher_rows
+
+    items, total, page, page_size = _paginate_rows(rows, page, page_size)
+    return {
+        "meta": {
+            "company_id": company_id,
+            "report_type": normalized_report_type,
+            "date_from": date_from,
+            "date_to": date_to,
+            "branch_id": branch_id,
+            "entity_gstin_id": entity_gstin_id,
+            "entity_book_id": entity_book_id,
+            "tds_section": tds_section,
+        },
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "summary": summary,
         "items": items,
     }
 
@@ -1670,6 +3174,10 @@ def stock_valuation_adjusted(
     item_search: Optional[str] = None,
     include_zero_rows: bool = False,
     exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    use_calendar_weighted_closing: bool = False,
+    with_godowns: bool = False,
     page: int = 1,
     page_size: int = 100,
     db: Session = Depends(get_db),
@@ -1689,6 +3197,10 @@ def stock_valuation_adjusted(
         item_search=item_search,
         include_zero_rows=include_zero_rows,
         exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes=allocation_modes,
+        use_calendar_weighted_closing=use_calendar_weighted_closing,
+        split_all_godowns=with_godowns,
     )
     all_rows = result.get("rows", [])
     total = len(all_rows)
@@ -1758,6 +3270,9 @@ def stock_valuation_adjusted_explanation(
     metric: str = "value",
     godown: Optional[str] = None,
     exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    use_calendar_weighted_closing: bool = False,
     adjusted: bool = False,
     db: Session = Depends(get_db),
 ):
@@ -1772,6 +3287,9 @@ def stock_valuation_adjusted_explanation(
         metric=metric,
         godown=godown,
         exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes=allocation_modes,
+        use_calendar_weighted_closing=use_calendar_weighted_closing,
         adjusted=adjusted,
     )
 
@@ -1783,6 +3301,10 @@ def stock_valuation_adjusted_unallocated_value_only(
     date_from: str,
     date_to: str,
     godown: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    adj_tally: bool = False,
+    allocation_view: str = "unallocated",
+    target_line_id: Optional[int] = None,
     db: Session = Depends(get_db),
 ):
     try:
@@ -1793,6 +3315,10 @@ def stock_valuation_adjusted_unallocated_value_only(
             date_from=date_from,
             date_to=date_to,
             godown=godown,
+            allocation_modes=allocation_modes,
+            adj_tally=adj_tally,
+            allocation_view=allocation_view,
+            target_line_id=target_line_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1805,6 +3331,8 @@ def stock_valuation_adjusted_candidates(
     date_to: str,
     godown: Optional[str] = None,
     item_search: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    adj_tally: bool = False,
     db: Session = Depends(get_db),
 ):
     return collect_stock_value_adjustment_candidates(
@@ -1814,6 +3342,8 @@ def stock_valuation_adjusted_candidates(
         date_to=date_to,
         godown=godown,
         item_search=item_search,
+        allocation_modes=allocation_modes,
+        adj_tally=adj_tally,
     )
 
 
@@ -1836,12 +3366,39 @@ def stock_valuation_adjusted_auto_tag(
     )
 
 
+@router.post("/stock-valuation-adjusted/adj-tally-tag")
+def stock_valuation_adjusted_adj_tally_tag(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    user_name: Optional[str] = None,
+    dry_run: bool = False,
+    include_suggestions: bool = True,
+    db: Session = Depends(get_db),
+):
+    return run_stock_value_adjustment_adj_tally_tag(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        user_name=(user_name.strip() if isinstance(user_name, str) and user_name.strip() else None),
+        dry_run=dry_run,
+        include_suggestions=include_suggestions,
+    )
+
+
 @router.post("/stock-valuation-adjusted/rebuild-tag-links")
 def stock_valuation_adjusted_rebuild_tag_links(
     company_id: int,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     user_name: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    adj_tally: bool = False,
     db: Session = Depends(get_db),
 ):
     return rebuild_stock_value_adjustment_tag_links(
@@ -1850,6 +3407,8 @@ def stock_valuation_adjusted_rebuild_tag_links(
         date_from=date_from,
         date_to=date_to,
         user_name=(user_name.strip() if isinstance(user_name, str) and user_name.strip() else None),
+        allocation_modes=allocation_modes,
+        adj_tally=adj_tally,
     )
 
 
@@ -1857,6 +3416,7 @@ def stock_valuation_adjusted_rebuild_tag_links(
 def stock_valuation_adjusted_tags(
     company_id: int,
     active_only: bool = True,
+    allocation_modes: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     return {
@@ -1864,6 +3424,7 @@ def stock_valuation_adjusted_tags(
             db=db,
             company_id=company_id,
             active_only=active_only,
+            allocation_modes=allocation_modes,
         )
     }
 
@@ -1880,6 +3441,10 @@ def stock_valuation_adjusted_create_tag(
     target_voucher_id = int(payload.get("target_voucher_id") or 0)
     if company_id <= 0:
         raise HTTPException(status_code=400, detail="company_id is required")
+    requested_mode = str(payload.get("allocation_mode") or payload.get("mode") or "").strip().lower()
+    adj_tally = bool(payload.get("adj_tally")) or requested_mode == "adj_tally"
+    allocation_mode = "adj_tally" if adj_tally else "manual"
+    allow_future_target = bool(payload.get("allow_future_target"))
     by_voucher = source_voucher_id > 0 and target_voucher_id > 0
     if not by_voucher and (source_line_id <= 0 or target_line_id <= 0):
         raise HTTPException(
@@ -1906,6 +3471,9 @@ def stock_valuation_adjusted_create_tag(
                 date_to=(str(payload.get("date_to") or "").strip() or None),
                 notes=(str(payload.get("notes") or "").strip() or None),
                 user_name=(str(payload.get("user_name") or "").strip() or None),
+                mode=allocation_mode,
+                adj_tally=adj_tally,
+                allow_future_target=allow_future_target,
             )
         else:
             result = create_or_update_stock_value_adjustment_allocation(
@@ -1918,6 +3486,9 @@ def stock_valuation_adjusted_create_tag(
                 date_to=(str(payload.get("date_to") or "").strip() or None),
                 notes=(str(payload.get("notes") or "").strip() or None),
                 user_name=(str(payload.get("user_name") or "").strip() or None),
+                mode=allocation_mode,
+                adj_tally=adj_tally,
+                allow_future_target=allow_future_target,
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1941,11 +3512,38 @@ def stock_valuation_adjusted_update_tag(
     except (InvalidOperation, ValueError) as exc:
         raise HTTPException(status_code=400, detail="Invalid allocation_value") from exc
     try:
+        requested_mode = str(payload.get("allocation_mode") or payload.get("mode") or "").strip().lower()
         return update_stock_value_adjustment_allocation(
             db=db,
             company_id=company_id,
             allocation_id=allocation_id,
             allocation_value=allocation_value,
+            notes=(str(payload.get("notes") or "").strip() or None),
+            user_name=(str(payload.get("user_name") or "").strip() or None),
+            mode=("adj_tally" if requested_mode == "adj_tally" or bool(payload.get("adj_tally")) else None),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/stock-valuation-adjusted/ignore-source")
+def stock_valuation_adjusted_ignore_source(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    company_id = int(payload.get("company_id") or 0)
+    source_line_id = int(payload.get("source_line_id") or 0)
+    if company_id <= 0:
+        raise HTTPException(status_code=400, detail="company_id is required")
+    if source_line_id <= 0:
+        raise HTTPException(status_code=400, detail="source_line_id is required")
+    try:
+        return ignore_stock_value_adjustment_source(
+            db=db,
+            company_id=company_id,
+            source_line_id=source_line_id,
+            date_from=(str(payload.get("date_from") or "").strip() or None),
+            date_to=(str(payload.get("date_to") or "").strip() or None),
             notes=(str(payload.get("notes") or "").strip() or None),
             user_name=(str(payload.get("user_name") or "").strip() or None),
         )
@@ -1969,6 +3567,250 @@ def stock_valuation_adjusted_delete_tag(
     if not deleted:
         raise HTTPException(status_code=404, detail="Tag allocation not found")
     return {"ok": True}
+
+
+@router.get("/metalco-adj-stock-valuation")
+def metalco_adj_stock_valuation(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Optional[str] = None,
+    with_godowns: bool = False,
+    page: int = 1,
+    page_size: int = 100,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted(
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes="adj_tally",
+        use_calendar_weighted_closing=True,
+        with_godowns=with_godowns,
+        page=page,
+        page_size=page_size,
+        db=db,
+    )
+
+
+@router.get("/metalco-adj-stock-valuation/explain")
+def metalco_adj_stock_valuation_explanation(
+    company_id: int,
+    item_name: str,
+    date_from: str,
+    date_to: str,
+    method: str,
+    section: str = "closing",
+    metric: str = "value",
+    godown: Optional[str] = None,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Optional[str] = None,
+    adjusted: bool = False,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_explanation(
+        company_id=company_id,
+        item_name=item_name,
+        date_from=date_from,
+        date_to=date_to,
+        method=method,
+        section=section,
+        metric=metric,
+        godown=godown,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes="adj_tally",
+        use_calendar_weighted_closing=True,
+        adjusted=adjusted,
+        db=db,
+    )
+
+
+@router.get("/metalco-adj-stock-valuation/unallocated-value-only")
+def metalco_adj_stock_valuation_unallocated_value_only(
+    company_id: int,
+    item_name: str,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    allocation_view: str = "unallocated",
+    target_line_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_unallocated_value_only(
+        company_id=company_id,
+        item_name=item_name,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        allocation_modes="adj_tally",
+        adj_tally=True,
+        allocation_view=allocation_view,
+        target_line_id=target_line_id,
+        db=db,
+    )
+
+
+@router.get("/metalco-adj-stock-valuation/candidates")
+def metalco_adj_stock_valuation_candidates(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    allocation_modes: Optional[str] = None,
+    adj_tally: bool = False,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_candidates(
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        allocation_modes="adj_tally",
+        adj_tally=True,
+        db=db,
+    )
+
+
+@router.post("/metalco-adj-stock-valuation/auto-tag")
+def metalco_adj_stock_valuation_auto_tag(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_auto_tag(
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        db=db,
+    )
+
+
+@router.post("/metalco-adj-stock-valuation/adj-tally-tag")
+def metalco_adj_stock_valuation_adj_tally_tag(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    user_name: Optional[str] = None,
+    dry_run: bool = False,
+    include_suggestions: bool = True,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_adj_tally_tag(
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        godown=godown,
+        item_search=item_search,
+        user_name=user_name,
+        dry_run=dry_run,
+        include_suggestions=include_suggestions,
+        db=db,
+    )
+
+
+@router.post("/metalco-adj-stock-valuation/rebuild-tag-links")
+def metalco_adj_stock_valuation_rebuild_tag_links(
+    company_id: int,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    user_name: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_rebuild_tag_links(
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        user_name=user_name,
+        allocation_modes="adj_tally",
+        adj_tally=True,
+        db=db,
+    )
+
+
+@router.get("/metalco-adj-stock-valuation/tags")
+def metalco_adj_stock_valuation_tags(
+    company_id: int,
+    active_only: bool = True,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_tags(
+        company_id=company_id,
+        active_only=active_only,
+        allocation_modes="adj_tally",
+        db=db,
+    )
+
+
+@router.post("/metalco-adj-stock-valuation/tags")
+def metalco_adj_stock_valuation_create_tag(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    payload = dict(payload)
+    payload["allocation_mode"] = "adj_tally"
+    payload["adj_tally"] = True
+    return stock_valuation_adjusted_create_tag(payload=payload, db=db)
+
+
+@router.put("/metalco-adj-stock-valuation/tags/{allocation_id}")
+def metalco_adj_stock_valuation_update_tag(
+    allocation_id: int,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    payload = dict(payload)
+    payload["allocation_mode"] = "adj_tally"
+    payload["adj_tally"] = True
+    return stock_valuation_adjusted_update_tag(
+        allocation_id=allocation_id,
+        payload=payload,
+        db=db,
+    )
+
+
+@router.post("/metalco-adj-stock-valuation/ignore-source")
+def metalco_adj_stock_valuation_ignore_source(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+):
+    payload = dict(payload)
+    payload["allocation_mode"] = "adj_tally"
+    payload["adj_tally"] = True
+    return stock_valuation_adjusted_ignore_source(payload=payload, db=db)
+
+
+@router.delete("/metalco-adj-stock-valuation/tags/{allocation_id}")
+def metalco_adj_stock_valuation_delete_tag(
+    allocation_id: int,
+    company_id: int,
+    user_name: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    return stock_valuation_adjusted_delete_tag(
+        allocation_id=allocation_id,
+        company_id=company_id,
+        user_name=user_name,
+        db=db,
+    )
 
 
 @router.get("/voucher-wise-stock-movement")

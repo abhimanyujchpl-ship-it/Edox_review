@@ -35,7 +35,7 @@ type GstContext = {
 };
 
 type GstFilterMode = "period" | "range";
-type GstUploadsTabKey = "uploads" | "portal_fetch";
+type GstUploadsTabKey = "uploads" | "downloads" | "portal_fetch";
 
 type GstFilters = {
   financialYearId: string;
@@ -206,6 +206,7 @@ function readScopedGstFiltersFromStorage(context: GstContext | null): GstPersist
     if (scoped && (scoped.financialYearId || scoped.returnPeriod || scoped.startDate || scoped.endDate)) {
       return normalizeExclusiveFilterSelection(scoped);
     }
+    return null;
   }
   if (persisted.last && (persisted.last.financialYearId || persisted.last.returnPeriod || persisted.last.startDate || persisted.last.endDate)) {
     return normalizeExclusiveFilterSelection(persisted.last);
@@ -258,6 +259,21 @@ function toErrorMessage(error: unknown, fallback: string): string {
     }
   }
   return fallback;
+}
+
+async function toDownloadErrorMessage(error: unknown, fallback: string): Promise<string> {
+  const payload = (error as { response?: { data?: unknown } })?.response?.data;
+  if (typeof Blob !== "undefined" && payload instanceof Blob) {
+    const text = (await payload.text()).trim();
+    if (text) {
+      try {
+        return toErrorMessage({ response: { data: JSON.parse(text) } }, fallback);
+      } catch {
+        return text;
+      }
+    }
+  }
+  return toErrorMessage(error, fallback);
 }
 
 function extractData(payload: unknown): unknown {
@@ -328,6 +344,16 @@ function humanize(key: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function booksColumnLabel(key: string): string {
+  const labels: Record<string, string> = {
+    voucher_reference: "Voucher Ref",
+    book_voucher_number: "Voucher Ref",
+    vch_type: "Voucher Type",
+    voucher_type: "Voucher Type",
+  };
+  return labels[key] || humanize(key);
 }
 
 function formatMetricNumber(value: number): string {
@@ -451,6 +477,7 @@ function toPortalFetchRequestRows(value: unknown): TableRow[] {
   return value.filter(isRecord).map((row) => {
     const parsedDetails = parseJsonCell(row.details);
     const details = isRecord(parsedDetails) ? parsedDetails : {};
+    const portalDownloadPath = readJsonDetail(details, "portalDownloadFile.path", "portalFilePath", "storedFilePath");
     return {
       id: normalizeCell(row.id),
       requested_at: normalizeCell(row.created_at),
@@ -461,7 +488,9 @@ function toPortalFetchRequestRows(value: unknown): TableRow[] {
       gstin: normalizeCell(readJsonDetail(details, "gstin")),
       download_mode: normalizeCell(readJsonDetail(details, "downloadMode", "portalDownloadMode")),
       download_source: normalizeCell(readJsonDetail(details, "downloadSource")),
-      portal_file: normalizeCell(readJsonDetail(details, "portalFilename", "filename")),
+      portal_file: normalizeCell(readJsonDetail(details, "portalFilename", "filename", "portalDownloadFile.filename")),
+      portal_download_filename: normalizeCell(readJsonDetail(details, "portalDownloadFile.filename")),
+      has_download: Boolean(portalDownloadPath),
       generated_at: normalizeCell(readJsonDetail(details, "portalFileGeneratedAt", "generatedAtText", "portalDetails.generatedAtText")),
       portal_rows: normalizeCell(readJsonDetail(details, "portalRows", "rows")),
       imported: normalizeCell(readJsonDetail(details, "portalImported", "importedRecords", "imported")),
@@ -470,6 +499,49 @@ function toPortalFetchRequestRows(value: unknown): TableRow[] {
       updated: normalizeCell(readJsonDetail(details, "updated")),
       ambiguous: normalizeCell(readJsonDetail(details, "ambiguous")),
       periods: normalizeCell(readJsonDetail(details, "periods")),
+      details: normalizeCell(details),
+    };
+  });
+}
+
+function toGeneratedDownloadRows(value: unknown): TableRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isRecord).map((row) => {
+    const parsedDetails = parseJsonCell(row.details);
+    const details = isRecord(parsedDetails) ? parsedDetails : {};
+    const filePath = readJsonDetail(details, "generatedFile.path");
+    const sections = readJsonDetail(details, "sections");
+    const totals = readJsonDetail(details, "totals");
+    return {
+      id: normalizeCell(row.id),
+      generated_at: normalizeCell(row.created_at),
+      financial_year: normalizeCell(row.financial_year_name ?? row.financial_year_id ?? null),
+      action_type: normalizeCell(row.action_type),
+      severity: normalizeCell(row.severity),
+      actor: normalizeCell(row.actor_name ?? row.created_by ?? null),
+      source: normalizeCell(readJsonDetail(details, "source")),
+      format: normalizeCell(readJsonDetail(details, "format")),
+      version: normalizeCell(readJsonDetail(details, "version")),
+      gstin: normalizeCell(readJsonDetail(details, "gstin")),
+      return_period: normalizeCell(readJsonDetail(details, "returnPeriod")),
+      filename: normalizeCell(readJsonDetail(details, "generatedFile.filename", "filename")),
+      bytes: normalizeCell(readJsonDetail(details, "generatedFile.bytes")),
+      has_download: Boolean(filePath),
+      selected_count: normalizeCell(readJsonDetail(details, "selectedCount")),
+      taxable: normalizeCell(isRecord(totals) ? totals.taxable : null),
+      igst: normalizeCell(isRecord(totals) ? totals.igst : null),
+      cgst: normalizeCell(isRecord(totals) ? totals.cgst : null),
+      sgst: normalizeCell(isRecord(totals) ? totals.sgst : null),
+      cess: normalizeCell(isRecord(totals) ? totals.cess : null),
+      invoice_value: normalizeCell(isRecord(totals) ? totals.invoice_value : null),
+      b2b_invoices: normalizeCell(isRecord(sections) ? sections.b2b_invoices : null),
+      b2cs_rows: normalizeCell(isRecord(sections) ? sections.b2cs_rows : null),
+      b2cl_invoices: normalizeCell(isRecord(sections) ? sections.b2cl_invoices : null),
+      cdnr_notes: normalizeCell(isRecord(sections) ? sections.cdnr_notes : null),
+      cdnur_notes: normalizeCell(isRecord(sections) ? sections.cdnur_notes : null),
+      hsn_b2b_rows: normalizeCell(isRecord(sections) ? sections.hsn_b2b_rows : null),
+      hsn_b2c_rows: normalizeCell(isRecord(sections) ? sections.hsn_b2c_rows : null),
+      doc_issue_rows: normalizeCell(isRecord(sections) ? sections.doc_issue_rows : null),
       details: normalizeCell(details),
     };
   });
@@ -907,6 +979,54 @@ function resolveUntaggedTotalValue(row: TableRow): number {
   return resolveUntaggedTaxable(row) + resolveUntaggedTax(row);
 }
 
+function normalizeInvoiceType(value: unknown): string {
+  return toText(value, "").toUpperCase().replace(/\s+/g, "").trim();
+}
+
+function isGstr1B2cRecord(row: Record<string, unknown>): boolean {
+  const type = normalizeInvoiceType(row.invoice_type ?? row.supply_type ?? row.section ?? null);
+  return type.startsWith("B2C");
+}
+
+function isBooksB2cRecord(row: Record<string, unknown>): boolean {
+  const type = normalizeInvoiceType(row.invoice_type ?? row.supply_type ?? row.section ?? null);
+  if (type.startsWith("B2C")) return true;
+  const gstin = toText(row.customer_gstin ?? row.party_gstin ?? row.gstin ?? null, "").toUpperCase().trim();
+  return !gstin || gstin === "NA" || gstin === "B2C" || gstin === "URP" || gstin === "UNREGISTERED";
+}
+
+function isSalesB2cPair(row: JsonRecord): boolean {
+  const gstr1 = isRecord(row.gstr1) ? row.gstr1 : null;
+  const books = isRecord(row.books) ? row.books : null;
+  return Boolean((gstr1 && isGstr1B2cRecord(gstr1)) || (books && isBooksB2cRecord(books)));
+}
+
+function rowMatchesSearch(row: TableRow, query: string): boolean {
+  const tokens = query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const haystack = [
+    ...Object.values(row).map((value) => toText(value, "")),
+    String(resolveUntaggedId(row) ?? ""),
+    resolveUntaggedInvoice(row),
+    resolveUntaggedDate(row),
+    resolveUntaggedPeriod(row),
+    resolveUntaggedGstin(row),
+    resolveUntaggedParty(row),
+    String(resolveUntaggedTaxable(row)),
+    String(resolveUntaggedTax(row)),
+    String(resolveUntaggedTotalValue(row)),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  return tokens.every((token) => haystack.includes(token));
+}
+
 function toRecordArray(value: unknown): JsonRecord[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is JsonRecord => isRecord(item));
@@ -1246,6 +1366,10 @@ function useGstFilters(context: GstContext | null): GstFilters {
   useEffect(() => {
     setStorageHydrated(false);
     const stored = normalizeExclusiveFilterSelection(readScopedGstFiltersFromStorage(context));
+    const availableIds = new Set((context?.financialYears || []).map((year) => String(year.id)));
+    if (stored.financialYearId && availableIds.size > 0 && !availableIds.has(stored.financialYearId)) {
+      stored.financialYearId = "";
+    }
     setFinancialYearId(stored.financialYearId);
     setFilterModeState(stored.filterMode);
     setReturnPeriodState(stored.returnPeriod);
@@ -2698,6 +2822,7 @@ function PeriodDeleteButton({
 export function GstGstr1Page() {
   const { context, loading: contextLoading, error: contextError, refresh: refreshContext, filters } = useGstScope();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadRequestRef = useRef(0);
   const [rows, setRows] = useState<TableRow[]>([]);
   const [summary, setSummary] = useState<unknown>(null);
   const [total, setTotal] = useState<number | null>(null);
@@ -2710,18 +2835,26 @@ export function GstGstr1Page() {
   const [errorMessage, setErrorMessage] = useState("");
 
   const load = useCallback(async () => {
-    if (!context?.clientId) return;
+    if (!context?.clientId || !filters.financialYearId) {
+      setRows([]);
+      setSummary(null);
+      setTotal(null);
+      return;
+    }
+    const requestId = ++loadRequestRef.current;
     setLoading(true);
     setErrorMessage("");
     try {
       const response = await api.get(`/compliance/gst/gstr1/client/${context.clientId}`, {
         params: buildParams(filters, { withPeriod: true, withRange: true }),
       });
+      if (requestId !== loadRequestRef.current) return;
       const payload = extractData(response.data);
       setRows(toTableRows(getAtPath(payload, ["records"])));
       setSummary(getAtPath(payload, ["summary"]) ?? null);
       setTotal(toInteger(getAtPath(payload, ["total"])));
     } catch (error: unknown) {
+      if (requestId !== loadRequestRef.current) return;
       setRows([]);
       setSummary(null);
       setTotal(null);
@@ -6663,6 +6796,7 @@ function BooksPage({
   const [rows, setRows] = useState<TableRow[]>([]);
   const [summary, setSummary] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const [gstr1JsonLoading, setGstr1JsonLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -6725,6 +6859,7 @@ function BooksPage({
           "invoice_date",
           "customer_name",
           "customer_gstin",
+          "voucher_reference",
           "vch_type",
           "taxable_value",
           "igst",
@@ -6740,6 +6875,7 @@ function BooksPage({
           "invoice_date",
           "supplier_name",
           "supplier_gstin",
+          "book_voucher_number",
           "voucher_type",
           "taxable_value",
           "igst",
@@ -6754,6 +6890,29 @@ function BooksPage({
     return [...present, ...extras].slice(0, 18);
   }, [allColumns, endpoint]);
 
+  const normalizeSavedBooksColumns = useCallback(
+    (columns: string[]) => {
+      const available = new Set(allColumns);
+      const insertAfter = (items: string[], column: string, anchor: string) => {
+        if (!available.has(column)) return items;
+        const next = items.filter((item) => item !== column);
+        const anchorIndex = next.indexOf(anchor);
+        next.splice(anchorIndex >= 0 ? anchorIndex + 1 : next.length, 0, column);
+        return next;
+      };
+      let next = columns.filter((column) => available.has(column));
+      if (endpoint === "sales") {
+        next = insertAfter(next, "voucher_reference", "customer_gstin");
+        next = insertAfter(next, "vch_type", "voucher_reference");
+      } else {
+        next = insertAfter(next, "book_voucher_number", "supplier_gstin");
+        next = insertAfter(next, "voucher_type", "book_voucher_number");
+      }
+      return next;
+    },
+    [allColumns, endpoint]
+  );
+
   useEffect(() => {
     if (!allColumns.length) return;
     if (visibleColumns.length === 0) {
@@ -6762,7 +6921,7 @@ function BooksPage({
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            const filtered = parsed.map((item) => toText(item, "")).filter((item) => allColumns.includes(item));
+            const filtered = normalizeSavedBooksColumns(parsed.map((item) => toText(item, "")));
             if (filtered.length > 0) {
               setVisibleColumns(filtered);
               return;
@@ -6781,7 +6940,7 @@ function BooksPage({
     } else if (filtered.length !== visibleColumns.length) {
       setVisibleColumns(filtered);
     }
-  }, [allColumns, booksViewStorageKey, defaultVisibleColumns, visibleColumns]);
+  }, [allColumns, booksViewStorageKey, defaultVisibleColumns, normalizeSavedBooksColumns, visibleColumns]);
 
   useEffect(() => {
     try {
@@ -7076,6 +7235,32 @@ function BooksPage({
     }
   };
 
+  const generateGstr1Json = async () => {
+    if (endpoint !== "sales" || !context?.clientId || !filters.financialYearId) return;
+    if (selectedRowIds.size === 0) {
+      setErrorMessage("Select Books Sales transactions before generating GSTR-1 JSON.");
+      return;
+    }
+    setGstr1JsonLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books/sales/client/${context.clientId}/gstr1-json`, {
+        params: buildBooksParams(false, true),
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `gstr1_books_${filters.returnPeriod || "selected"}.json`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(await toDownloadErrorMessage(error, "Failed to generate GSTR-1 JSON."));
+    } finally {
+      setGstr1JsonLoading(false);
+    }
+  };
+
   const openBatch = async (batchId: number) => {
     try {
       const response = await api.get(`/compliance/gst/books-import/batch/${batchId}`);
@@ -7215,6 +7400,15 @@ function BooksPage({
           >
             Export Selected Excel
           </button>
+          {endpoint === "sales" ? (
+            <button
+              onClick={() => void generateGstr1Json()}
+              disabled={selectedRowIds.size === 0 || gstr1JsonLoading}
+              className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {gstr1JsonLoading ? "Generating JSON..." : "Generate GSTR-1 JSON"}
+            </button>
+          ) : null}
           <PeriodDeleteButton disabled={!filters.returnPeriod || loading} onDelete={() => void deletePeriod()} />
         </div>
       </Header>
@@ -7280,11 +7474,11 @@ function BooksPage({
             <Field label="Sort By">
               <select value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[150px]">
                 {(endpoint === "sales"
-                  ? ["book_date", "invoice_date", "invoice_number", "customer_name", "taxable_value", "invoice_value", "return_period"]
-                  : ["book_voucher_date", "invoice_date", "invoice_number", "supplier_name", "taxable_value", "invoice_value", "return_period"]
+                  ? ["book_date", "invoice_date", "invoice_number", "customer_name", "voucher_reference", "vch_type", "taxable_value", "invoice_value", "return_period"]
+                  : ["book_voucher_date", "invoice_date", "invoice_number", "supplier_name", "book_voucher_number", "voucher_type", "taxable_value", "invoice_value", "return_period"]
                 ).map((key) => (
                   <option key={key} value={key}>
-                    {humanize(key)}
+                    {booksColumnLabel(key)}
                   </option>
                 ))}
               </select>
@@ -7334,7 +7528,7 @@ function BooksPage({
                       checked={sortedColumns.includes(column)}
                       onChange={(event) => toggleColumn(column, event.target.checked)}
                     />
-                    {humanize(column)}
+                    {booksColumnLabel(column)}
                   </label>
                 ))}
               </div>
@@ -7364,7 +7558,7 @@ function BooksPage({
                           className={`px-2 py-2 text-left font-semibold ${stickyClass}`}
                           style={stickyIndex >= 0 ? { left: `${leftPx}px` } : undefined}
                         >
-                          {humanize(column)}
+                          {booksColumnLabel(column)}
                         </th>
                       );
                     })}
@@ -7643,6 +7837,12 @@ function ReconciliationTaggingModal({
   const [b2cSummary, setB2cSummary] = useState<JsonRecord | null>(null);
   const [b2cDetailedRows, setB2cDetailedRows] = useState<TableRow[]>([]);
   const [b2cErrorMessage, setB2cErrorMessage] = useState("");
+  const [bothSearchDraft, setBothSearchDraft] = useState("");
+  const [bothSearch, setBothSearch] = useState("");
+  const [sourceSearchDraft, setSourceSearchDraft] = useState("");
+  const [sourceSearch, setSourceSearch] = useState("");
+  const [booksSearchDraft, setBooksSearchDraft] = useState("");
+  const [booksSearch, setBooksSearch] = useState("");
 
   const config = useMemo(() => {
     if (mode === "sales") {
@@ -7721,9 +7921,11 @@ function ReconciliationTaggingModal({
       const matchedPairs = toRecordArray(getAtPath(recoData, ["matched"]));
       const mismatchedPairs = toRecordArray(getAtPath(recoData, ["mismatched"]));
       const pairedRows = [...matchedPairs, ...mismatchedPairs];
+      const taggedMatchedPairs = config.supportsB2c ? matchedPairs.filter((row) => !isSalesB2cPair(row)) : matchedPairs;
+      const taggedMismatchedPairs = config.supportsB2c ? mismatchedPairs.filter((row) => !isSalesB2cPair(row)) : mismatchedPairs;
       taggedIds = collectTaggedPairIds(pairedRows, config.sourcePrefix);
       taggedSignatures = collectTaggedSignaturesFromPairs(pairedRows, config.sourcePrefix);
-      taggedMatchedDisplayRows = matchedPairs.map((row) =>
+      taggedMatchedDisplayRows = taggedMatchedPairs.map((row) =>
         toReconciliationComparisonRow({
           status: "Tagged & Matched",
           gstRecord: row[config.sourcePrefix],
@@ -7733,7 +7935,7 @@ function ReconciliationTaggingModal({
           booksCount: row.books_count,
         })
       );
-      taggedMismatchedDisplayRows = mismatchedPairs.map((row) =>
+      taggedMismatchedDisplayRows = taggedMismatchedPairs.map((row) =>
         toReconciliationComparisonRow({
           status: "Tagged but Mismatch",
           gstRecord: row[config.sourcePrefix],
@@ -7829,6 +8031,12 @@ function ReconciliationTaggingModal({
       setB2cSummary(null);
       setB2cDetailedRows([]);
       setB2cErrorMessage("");
+      setBothSearchDraft("");
+      setBothSearch("");
+      setSourceSearchDraft("");
+      setSourceSearch("");
+      setBooksSearchDraft("");
+      setBooksSearch("");
     }
   }, [open]);
 
@@ -7858,25 +8066,56 @@ function ReconciliationTaggingModal({
     setSelectedBooksIds([]);
   }, []);
 
-  const sourceTotalPages = totalPagesFor(untaggedSourceRows.length, sourcePageSize);
+  const b2cManualSourceRows = useMemo(
+    () => (config.supportsB2c ? untaggedSourceRows.filter((row) => isGstr1B2cRecord(row)) : []),
+    [config.supportsB2c, untaggedSourceRows]
+  );
+  const b2cManualBooksRows = useMemo(
+    () => (config.supportsB2c ? untaggedBooksRows.filter((row) => isBooksB2cRecord(row)) : []),
+    [config.supportsB2c, untaggedBooksRows]
+  );
+  const b2bManualSourceRows = useMemo(
+    () => (config.supportsB2c ? untaggedSourceRows.filter((row) => !isGstr1B2cRecord(row)) : untaggedSourceRows),
+    [config.supportsB2c, untaggedSourceRows]
+  );
+  const b2bManualBooksRows = useMemo(
+    () => (config.supportsB2c ? untaggedBooksRows.filter((row) => !isBooksB2cRecord(row)) : untaggedBooksRows),
+    [config.supportsB2c, untaggedBooksRows]
+  );
+  const manualTaggingActive = activeTab === "untagged" || (activeTab === "b2c" && config.supportsB2c);
+  const b2cManualActive = activeTab === "b2c" && config.supportsB2c;
+  const activeManualSourceRows = b2cManualActive ? b2cManualSourceRows : b2bManualSourceRows;
+  const activeManualBooksRows = b2cManualActive ? b2cManualBooksRows : b2bManualBooksRows;
+  const filteredManualSourceRows = useMemo(
+    () => activeManualSourceRows.filter((row) => rowMatchesSearch(row, bothSearch) && rowMatchesSearch(row, sourceSearch)),
+    [activeManualSourceRows, bothSearch, sourceSearch]
+  );
+  const filteredManualBooksRows = useMemo(
+    () => activeManualBooksRows.filter((row) => rowMatchesSearch(row, bothSearch) && rowMatchesSearch(row, booksSearch)),
+    [activeManualBooksRows, booksSearch, bothSearch]
+  );
+  const sourceSearchActive = Boolean(bothSearch || sourceSearch);
+  const booksSearchActive = Boolean(bothSearch || booksSearch);
+
+  const sourceTotalPages = totalPagesFor(filteredManualSourceRows.length, sourcePageSize);
   const safeSourcePage = Math.min(sourcePage, sourceTotalPages);
   useEffect(() => {
     if (safeSourcePage !== sourcePage) setSourcePage(safeSourcePage);
   }, [safeSourcePage, sourcePage]);
   const visibleSourceRows = useMemo(() => {
     const start = (safeSourcePage - 1) * sourcePageSize;
-    return untaggedSourceRows.slice(start, start + sourcePageSize);
-  }, [safeSourcePage, sourcePageSize, untaggedSourceRows]);
+    return filteredManualSourceRows.slice(start, start + sourcePageSize);
+  }, [filteredManualSourceRows, safeSourcePage, sourcePageSize]);
 
-  const booksTotalPages = totalPagesFor(untaggedBooksRows.length, booksPageSize);
+  const booksTotalPages = totalPagesFor(filteredManualBooksRows.length, booksPageSize);
   const safeBooksPage = Math.min(booksPage, booksTotalPages);
   useEffect(() => {
     if (safeBooksPage !== booksPage) setBooksPage(safeBooksPage);
   }, [safeBooksPage, booksPage]);
   const visibleBooksRows = useMemo(() => {
     const start = (safeBooksPage - 1) * booksPageSize;
-    return untaggedBooksRows.slice(start, start + booksPageSize);
-  }, [safeBooksPage, booksPageSize, untaggedBooksRows]);
+    return filteredManualBooksRows.slice(start, start + booksPageSize);
+  }, [filteredManualBooksRows, safeBooksPage, booksPageSize]);
 
   const sourcePageIds = useMemo(
     () => visibleSourceRows.map((row) => resolveUntaggedId(row)).filter((id): id is number => id !== null),
@@ -7891,8 +8130,59 @@ function ReconciliationTaggingModal({
   const allBooksPageSelected = booksPageIds.length > 0 && booksPageIds.every((id) => selectedBooksIds.includes(id));
 
   const b2cSummaryMetrics = useMemo(() => inferMetrics(b2cSummary, 16), [b2cSummary]);
-  const sourceHasRows = untaggedSourceRows.length > 0;
-  const booksHasRows = untaggedBooksRows.length > 0;
+  const sourceHasRows = filteredManualSourceRows.length > 0;
+  const booksHasRows = filteredManualBooksRows.length > 0;
+  const sourceRowsLabel = sourceSearchActive
+    ? `Rows: ${formatMetricNumber(filteredManualSourceRows.length)} of ${formatMetricNumber(activeManualSourceRows.length)}`
+    : `Total rows: ${formatMetricNumber(activeManualSourceRows.length)}`;
+  const booksRowsLabel = booksSearchActive
+    ? `Rows: ${formatMetricNumber(filteredManualBooksRows.length)} of ${formatMetricNumber(activeManualBooksRows.length)}`
+    : `Total rows: ${formatMetricNumber(activeManualBooksRows.length)}`;
+  const manualTaggingTitle = b2cManualActive ? "B2C Manual Tagging" : "Manual Tagging";
+  const manualTaggingSubtitle = b2cManualActive
+    ? "Select B2C source and books transactions, then create tags for each selected combination"
+    : "Select source and books transactions, then create tags for each selected combination";
+  const sourceEmptyMessage = b2cManualActive
+    ? loading
+      ? "Loading source B2C rows..."
+      : "No source B2C rows found."
+    : loading
+    ? "Loading source untagged rows..."
+    : "No source untagged rows found.";
+  const booksEmptyMessage = b2cManualActive
+    ? loading
+      ? "Loading books B2C rows..."
+      : "No books B2C rows found."
+    : loading
+    ? "Loading books untagged rows..."
+    : "No books untagged rows found.";
+
+  const applyBothSearch = () => {
+    setBothSearch(bothSearchDraft.trim());
+    setSourcePage(1);
+    setBooksPage(1);
+  };
+
+  const applySourceSearch = () => {
+    setSourceSearch(sourceSearchDraft.trim());
+    setSourcePage(1);
+  };
+
+  const applyBooksSearch = () => {
+    setBooksSearch(booksSearchDraft.trim());
+    setBooksPage(1);
+  };
+
+  const clearManualSearches = () => {
+    setBothSearchDraft("");
+    setBothSearch("");
+    setSourceSearchDraft("");
+    setSourceSearch("");
+    setBooksSearchDraft("");
+    setBooksSearch("");
+    setSourcePage(1);
+    setBooksPage(1);
+  };
 
   const runAutoTag = async () => {
     if (!context?.clientId || !filters.financialYearId) return;
@@ -8015,10 +8305,10 @@ function ReconciliationTaggingModal({
   };
 
   const tabs = [
-    { key: "tagged-matched", label: "Tagged & Matching", count: taggedMatchedRows.length },
-    { key: "tagged-mismatched", label: "Tagged but Mismatch", count: taggedMismatchedRows.length },
-    { key: "untagged", label: "Untagged", count: untaggedSourceRows.length + untaggedBooksRows.length },
-    ...(config.supportsB2c ? [{ key: "b2c", label: "B2C Tagging", count: b2cDetailedRows.length }] : []),
+    { key: "tagged-matched", label: config.supportsB2c ? "B2B Tagged & Matching" : "Tagged & Matching", count: taggedMatchedRows.length },
+    { key: "tagged-mismatched", label: config.supportsB2c ? "B2B Tagged but Mismatch" : "Tagged but Mismatch", count: taggedMismatchedRows.length },
+    { key: "untagged", label: config.supportsB2c ? "B2B Untagged" : "Untagged", count: b2bManualSourceRows.length + b2bManualBooksRows.length },
+    ...(config.supportsB2c ? [{ key: "b2c", label: "B2C Tagging", count: b2cManualSourceRows.length + b2cManualBooksRows.length }] : []),
   ];
 
   if (!open) return null;
@@ -8046,7 +8336,11 @@ function ReconciliationTaggingModal({
           <TabStrip
             tabs={tabs}
             activeKey={activeTab}
-            onChange={(key) => setActiveTab(key as ReconciliationTaggingTabKey)}
+            onChange={(key) => {
+              clearSelections();
+              clearManualSearches();
+              setActiveTab(key as ReconciliationTaggingTabKey);
+            }}
           />
           <div className="flex justify-end">
             <button
@@ -8059,7 +8353,10 @@ function ReconciliationTaggingModal({
           </div>
 
           {activeTab === "tagged-matched" ? (
-            <Section title="Tagged & Matching" subtitle="Confirmed tags with matching tax values">
+            <Section
+              title={config.supportsB2c ? "B2B Tagged & Matching" : "Tagged & Matching"}
+              subtitle="Confirmed tags with matching tax values"
+            >
               <DataTable
                 rows={taggedMatchedRows}
                 emptyMessage={loading ? "Loading tagged matching rows..." : "No tagged matching rows found."}
@@ -8069,7 +8366,10 @@ function ReconciliationTaggingModal({
           ) : null}
 
           {activeTab === "tagged-mismatched" ? (
-            <Section title="Tagged but Mismatch" subtitle="Confirmed tags where values still differ">
+            <Section
+              title={config.supportsB2c ? "B2B Tagged but Mismatch" : "Tagged but Mismatch"}
+              subtitle="Confirmed tags where values still differ"
+            >
               <DataTable
                 rows={taggedMismatchedRows}
                 emptyMessage={loading ? "Loading tagged mismatch rows..." : "No tagged mismatch rows found."}
@@ -8078,11 +8378,11 @@ function ReconciliationTaggingModal({
             </Section>
           ) : null}
 
-          {activeTab === "untagged" ? (
+          {manualTaggingActive ? (
             <div className="space-y-4">
               <Section
-                title="Manual Tagging"
-                subtitle="Select source and books transactions, then create tags for each selected combination"
+                title={manualTaggingTitle}
+                subtitle={manualTaggingSubtitle}
               >
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="rounded-full border border-primary-200 bg-primary-50 px-2 py-1 text-primary-700">
@@ -8094,6 +8394,24 @@ function ReconciliationTaggingModal({
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-slate-700">
                     Links: {formatMetricNumber(selectedSourceIds.length * selectedBooksIds.length)}
                   </span>
+                </div>
+                <div className="pt-3 flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="search"
+                    value={bothSearchDraft}
+                    onChange={(event) => setBothSearchDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") applyBothSearch();
+                    }}
+                    placeholder={`Search ${config.sourceLabel} and ${config.booksLabel}`}
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 outline-none focus:border-primary-300"
+                  />
+                  <button
+                    onClick={applyBothSearch}
+                    className="h-8 px-3 rounded-lg border border-primary-200 text-primary-700 text-xs font-medium hover:bg-primary-50"
+                  >
+                    Search Both
+                  </button>
                 </div>
                 <div className="pt-3 flex flex-wrap items-center gap-2">
                   <button
@@ -8113,16 +8431,37 @@ function ReconciliationTaggingModal({
                 </div>
               </Section>
 
-              <div className="flex flex-col xl:flex-row gap-4 w-full">
+              <div className="flex flex-col lg:flex-row gap-4 w-full">
                 <div
                   className={`w-full min-w-0 ${
-                    sourceHasRows && booksHasRows ? "xl:flex-1" : sourceHasRows ? "xl:flex-[2]" : "xl:flex-1"
+                    sourceHasRows && booksHasRows ? "lg:flex-1" : sourceHasRows ? "lg:flex-[2]" : "lg:flex-1"
                   }`}
                 >
-                  <Section title={`${config.sourceLabel} Untagged`} subtitle="Select source-side rows to tag">
+                  <Section
+                    title={`${config.sourceLabel} ${b2cManualActive ? "B2C Untagged" : "Untagged"}`}
+                    subtitle="Select source-side rows to tag"
+                  >
                     <div className="space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="search"
+                          value={sourceSearchDraft}
+                          onChange={(event) => setSourceSearchDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") applySourceSearch();
+                          }}
+                          placeholder={`Search ${config.sourceLabel}`}
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 outline-none focus:border-primary-300"
+                        />
+                        <button
+                          onClick={applySourceSearch}
+                          className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          Search GST
+                        </button>
+                      </div>
                       <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span>Total rows: {formatMetricNumber(untaggedSourceRows.length)}</span>
+                        <span>{sourceRowsLabel}</span>
                         <button
                           onClick={toggleSourcePageSelection}
                           disabled={sourcePageIds.length === 0}
@@ -8216,14 +8555,12 @@ function ReconciliationTaggingModal({
                           </table>
                         </div>
                       ) : (
-                        <p className="text-sm text-slate-500">
-                          {loading ? "Loading source untagged rows..." : "No source untagged rows found."}
-                        </p>
+                        <p className="text-sm text-slate-500">{sourceEmptyMessage}</p>
                       )}
                       <TablePagination
                         page={safeSourcePage}
                         pageSize={sourcePageSize}
-                        totalRows={untaggedSourceRows.length}
+                        totalRows={filteredManualSourceRows.length}
                         hideWhenSinglePage
                         onPageChange={setSourcePage}
                         onPageSizeChange={(nextPageSize) => {
@@ -8237,13 +8574,34 @@ function ReconciliationTaggingModal({
 
                 <div
                   className={`w-full min-w-0 ${
-                    sourceHasRows && booksHasRows ? "xl:flex-1" : booksHasRows ? "xl:flex-[2]" : "xl:flex-1"
+                    sourceHasRows && booksHasRows ? "lg:flex-1" : booksHasRows ? "lg:flex-[2]" : "lg:flex-1"
                   }`}
                 >
-                  <Section title={`${config.booksLabel} Untagged`} subtitle="Select books-side rows to tag">
+                  <Section
+                    title={`${config.booksLabel} ${b2cManualActive ? "B2C Untagged" : "Untagged"}`}
+                    subtitle="Select books-side rows to tag"
+                  >
                     <div className="space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="search"
+                          value={booksSearchDraft}
+                          onChange={(event) => setBooksSearchDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") applyBooksSearch();
+                          }}
+                          placeholder={`Search ${config.booksLabel}`}
+                          className="h-8 min-w-0 flex-1 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 outline-none focus:border-emerald-300"
+                        />
+                        <button
+                          onClick={applyBooksSearch}
+                          className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+                        >
+                          Search Books
+                        </button>
+                      </div>
                       <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span>Total rows: {formatMetricNumber(untaggedBooksRows.length)}</span>
+                        <span>{booksRowsLabel}</span>
                         <button
                           onClick={toggleBooksPageSelection}
                           disabled={booksPageIds.length === 0}
@@ -8337,14 +8695,12 @@ function ReconciliationTaggingModal({
                           </table>
                         </div>
                       ) : (
-                        <p className="text-sm text-slate-500">
-                          {loading ? "Loading books untagged rows..." : "No books untagged rows found."}
-                        </p>
+                        <p className="text-sm text-slate-500">{booksEmptyMessage}</p>
                       )}
                       <TablePagination
                         page={safeBooksPage}
                         pageSize={booksPageSize}
-                        totalRows={untaggedBooksRows.length}
+                        totalRows={filteredManualBooksRows.length}
                         hideWhenSinglePage
                         onPageChange={setBooksPage}
                         onPageSizeChange={(nextPageSize) => {
@@ -9945,6 +10301,8 @@ export function GstTaggingPage() {
   const currentTaggedMatched = taggedBucketsByModule[module].matched;
   const currentTaggedMismatch = taggedBucketsByModule[module].mismatched;
   const currentUntagged = untaggedByModule[module];
+  const currentSourceHasRows = currentUntagged.source.length > 0;
+  const currentBooksHasRows = currentUntagged.books.length > 0;
   const currentSelection = selectionByModule[module];
   const sourcePaging = sourcePagingByModule[module];
   const booksPaging = booksPagingByModule[module];
@@ -10196,8 +10554,17 @@ export function GstTaggingPage() {
             </div>
           </Section>
 
-          <div className="grid grid-cols-1 gap-4">
-            <Section title={`${moduleConfig.sourceLabel} Untagged`} subtitle="Select source-side rows to tag">
+          <div className="flex flex-col lg:flex-row gap-4">
+            <div
+              className={`w-full min-w-0 ${
+                currentSourceHasRows && currentBooksHasRows
+                  ? "lg:flex-1"
+                  : currentSourceHasRows
+                  ? "lg:flex-[2]"
+                  : "lg:flex-1"
+              }`}
+            >
+              <Section title={`${moduleConfig.sourceLabel} Untagged`} subtitle="Select source-side rows to tag">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span>Total rows: {formatMetricNumber(currentUntagged.source.length)}</span>
@@ -10315,8 +10682,18 @@ export function GstTaggingPage() {
                 />
               </div>
             </Section>
+            </div>
 
-            <Section title={`${moduleConfig.booksLabel} Untagged`} subtitle="Select books-side rows to tag">
+            <div
+              className={`w-full min-w-0 ${
+                currentSourceHasRows && currentBooksHasRows
+                  ? "lg:flex-1"
+                  : currentBooksHasRows
+                  ? "lg:flex-[2]"
+                  : "lg:flex-1"
+              }`}
+            >
+              <Section title={`${moduleConfig.booksLabel} Untagged`} subtitle="Select books-side rows to tag">
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span>Total rows: {formatMetricNumber(currentUntagged.books.length)}</span>
@@ -10434,6 +10811,7 @@ export function GstTaggingPage() {
                 />
               </div>
             </Section>
+            </div>
           </div>
         </div>
       ) : null}
@@ -10454,16 +10832,23 @@ export function GstUploadsPage() {
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [activeTab, setActiveTab] = useState<GstUploadsTabKey>("uploads");
+  const [downloadPage, setDownloadPage] = useState(1);
+  const [downloadRows, setDownloadRows] = useState<TableRow[]>([]);
+  const [downloadSummary, setDownloadSummary] = useState<unknown>(null);
+  const [downloadTotalPages, setDownloadTotalPages] = useState(1);
+  const [downloadLoading, setDownloadLoading] = useState(false);
   const [portalFetchPage, setPortalFetchPage] = useState(1);
   const [portalFetchRows, setPortalFetchRows] = useState<TableRow[]>([]);
   const [portalFetchSummary, setPortalFetchSummary] = useState<unknown>(null);
   const [portalFetchTotalPages, setPortalFetchTotalPages] = useState(1);
   const [portalFetchLoading, setPortalFetchLoading] = useState(false);
   const uploadLoadTokenRef = useRef(0);
+  const downloadLoadTokenRef = useRef(0);
   const portalFetchLoadTokenRef = useRef(0);
 
   useEffect(() => {
     uploadLoadTokenRef.current += 1;
+    downloadLoadTokenRef.current += 1;
     portalFetchLoadTokenRef.current += 1;
     setPage(1);
     setUploads([]);
@@ -10475,6 +10860,11 @@ export function GstUploadsPage() {
     setMessage("");
     setErrorMessage("");
     setActiveTab("uploads");
+    setDownloadPage(1);
+    setDownloadRows([]);
+    setDownloadSummary(null);
+    setDownloadTotalPages(1);
+    setDownloadLoading(false);
     setPortalFetchPage(1);
     setPortalFetchRows([]);
     setPortalFetchSummary(null);
@@ -10529,6 +10919,52 @@ export function GstUploadsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadGeneratedDownloads = useCallback(async () => {
+    const clientId = context?.clientId ?? null;
+    if (!clientId) {
+      downloadLoadTokenRef.current += 1;
+      setDownloadRows([]);
+      setDownloadSummary(null);
+      setDownloadTotalPages(1);
+      setDownloadLoading(false);
+      return;
+    }
+    const loadToken = ++downloadLoadTokenRef.current;
+    setDownloadLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books/downloads/client/${clientId}`, {
+        params: {
+          financialYearId: filters.financialYearId || undefined,
+          page: downloadPage,
+          pageSize: 50,
+        },
+      });
+      if (loadToken !== downloadLoadTokenRef.current) return;
+      const data = extractData(response.data);
+      setDownloadRows(toGeneratedDownloadRows(getAtPath(data, ["rows"])));
+      setDownloadSummary(getAtPath(data, ["summary"]) ?? null);
+      const pages = toInteger(getAtPath(data, ["pagination", "totalPages"])) ?? 1;
+      setDownloadTotalPages(Math.max(pages, 1));
+    } catch (error: unknown) {
+      if (loadToken !== downloadLoadTokenRef.current) return;
+      setDownloadRows([]);
+      setDownloadSummary(null);
+      setDownloadTotalPages(1);
+      setErrorMessage(toErrorMessage(error, "Failed to load generated GST downloads."));
+    } finally {
+      if (loadToken === downloadLoadTokenRef.current) {
+        setDownloadLoading(false);
+      }
+    }
+  }, [context?.clientId, downloadPage, filters.financialYearId]);
+
+  useEffect(() => {
+    if (activeTab === "downloads") {
+      void loadGeneratedDownloads();
+    }
+  }, [activeTab, loadGeneratedDownloads]);
 
   const loadPortalFetchRequests = useCallback(async () => {
     const clientId = context?.clientId ?? null;
@@ -10608,6 +11044,42 @@ export function GstUploadsPage() {
     }
   };
 
+  const downloadGeneratedFile = async (downloadId: number) => {
+    const clientId = context?.clientId ?? null;
+    if (!clientId) return;
+    try {
+      const response = await api.get(`/compliance/gst/books/downloads/client/${clientId}/${downloadId}/download`, {
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `generated_gst_download_${downloadId}.json`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(await toDownloadErrorMessage(error, "Failed to download generated GST file."));
+    }
+  };
+
+  const downloadPortalFetchFile = async (requestId: number) => {
+    const clientId = context?.clientId ?? null;
+    if (!clientId) return;
+    try {
+      const response = await api.get(`/compliance/gst/ims/portal-fetch-requests/${clientId}/${requestId}/download`, {
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `ims_portal_fetch_${requestId}.json`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(await toDownloadErrorMessage(error, "Failed to download GST portal fetch file."));
+    }
+  };
+
   const reprocessUpload = async (uploadId: number) => {
     try {
       await api.patch(`/compliance/gst/uploads/${uploadId}/status`, { status: "processing" });
@@ -10636,16 +11108,22 @@ export function GstUploadsPage() {
   };
 
   const metrics = useMemo(() => inferMetrics(summary, 8), [summary]);
+  const downloadMetrics = useMemo(() => inferMetrics(downloadSummary, 8), [downloadSummary]);
   const portalFetchMetrics = useMemo(() => inferMetrics(portalFetchSummary, 8), [portalFetchSummary]);
   const uploadTabCount = toInteger(getAtPath(summary, ["total"])) ?? uploads.length;
+  const downloadTabCount = toInteger(getAtPath(downloadSummary, ["total"])) ?? downloadRows.length;
   const portalFetchTabCount = toInteger(getAtPath(portalFetchSummary, ["total"])) ?? portalFetchRows.length;
   const refreshCurrentTab = useCallback(() => {
+    if (activeTab === "downloads") {
+      void loadGeneratedDownloads();
+      return;
+    }
     if (activeTab === "portal_fetch") {
       void loadPortalFetchRequests();
       return;
     }
     void load();
-  }, [activeTab, load, loadPortalFetchRequests]);
+  }, [activeTab, load, loadGeneratedDownloads, loadPortalFetchRequests]);
 
   return (
     <div className="space-y-4 max-w-7xl">
@@ -10664,7 +11142,7 @@ export function GstUploadsPage() {
           showPeriod={false}
           showRange={false}
           onRefresh={refreshCurrentTab}
-          refreshing={activeTab === "portal_fetch" ? portalFetchLoading : list.state.loading}
+          refreshing={activeTab === "portal_fetch" ? portalFetchLoading : activeTab === "downloads" ? downloadLoading : list.state.loading}
         />
       </Header>
 
@@ -10675,10 +11153,11 @@ export function GstUploadsPage() {
       <TabStrip
         tabs={[
           { key: "uploads", label: "Uploads", count: uploadTabCount },
+          { key: "downloads", label: "Downloads", count: downloadTabCount },
           { key: "portal_fetch", label: "GST Portal Fetch Requests", count: portalFetchTabCount },
         ]}
         activeKey={activeTab}
-        onChange={(key) => setActiveTab(key === "portal_fetch" ? "portal_fetch" : "uploads")}
+        onChange={(key) => setActiveTab(key as GstUploadsTabKey)}
       />
 
       {activeTab === "uploads" ? (
@@ -10794,6 +11273,165 @@ export function GstUploadsPage() {
         </>
       ) : null}
 
+      {activeTab === "downloads" ? (
+        <>
+          <Section title="Downloads Summary" subtitle="Generated GST files available for re-download">
+            <MetricGrid metrics={downloadMetrics} />
+          </Section>
+
+          <Section
+            title="Downloads"
+            subtitle={`Page ${downloadPage} of ${downloadTotalPages}`}
+            actions={
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => void loadGeneratedDownloads()}
+                  disabled={downloadLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Refresh
+                </button>
+                <button
+                  onClick={() => setDownloadPage((current) => Math.max(1, current - 1))}
+                  disabled={downloadPage <= 1 || downloadLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <button
+                  onClick={() => setDownloadPage((current) => Math.min(downloadTotalPages, current + 1))}
+                  disabled={downloadPage >= downloadTotalPages || downloadLoading}
+                  className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            }
+          >
+            {downloadRows.length ? (
+              <div className="overflow-auto border border-slate-200 rounded-lg">
+                <table className="min-w-[1280px] w-full table-fixed text-xs">
+                  <colgroup>
+                    <col className="w-[190px]" />
+                    <col className="w-[300px]" />
+                    <col className="w-[210px]" />
+                    <col className="w-[250px]" />
+                    <col className="w-[270px]" />
+                    <col className="w-[120px]" />
+                    <col className="w-[120px]" />
+                  </colgroup>
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Generated</th>
+                      <th className="px-3 py-2 text-left font-semibold">File</th>
+                      <th className="px-3 py-2 text-left font-semibold">Return</th>
+                      <th className="px-3 py-2 text-left font-semibold">Totals</th>
+                      <th className="px-3 py-2 text-left font-semibold">Sections</th>
+                      <th className="px-2 py-2 text-left font-semibold">Actor</th>
+                      <th className="px-2 py-2 text-left font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {downloadRows.map((row, index) => {
+                      const downloadId = toInteger(row.id);
+                      const hasDownload = row.has_download === true || toText(row.has_download ?? null, "").toLowerCase() === "true";
+                      const fileText = formatCell(row.filename ?? null);
+                      const sections = [
+                        { label: "B2B", value: row.b2b_invoices },
+                        { label: "B2CS", value: row.b2cs_rows },
+                        { label: "B2CL", value: row.b2cl_invoices },
+                        { label: "CDNR", value: row.cdnr_notes },
+                        { label: "CDNUR", value: row.cdnur_notes },
+                        { label: "HSN B2B", value: row.hsn_b2b_rows },
+                        { label: "HSN B2C", value: row.hsn_b2c_rows },
+                        { label: "Docs", value: row.doc_issue_rows },
+                      ];
+                      const totals = [
+                        { label: "Taxable", value: row.taxable },
+                        { label: "IGST", value: row.igst },
+                        { label: "CGST", value: row.cgst },
+                        { label: "SGST", value: row.sgst },
+                        { label: "CESS", value: row.cess },
+                        { label: "Invoice", value: row.invoice_value },
+                      ];
+                      return (
+                        <tr key={`${downloadId || "generated-download"}-${index}`} className="border-t border-slate-100 align-top">
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="space-y-1">
+                              <div className="font-semibold text-slate-900">#{formatCell(row.id ?? null)}</div>
+                              <div className="text-slate-500">{formatDateTimeLabel(row.generated_at ?? null)}</div>
+                              <div className="text-[11px] text-slate-500">{formatCell(row.financial_year ?? null)}</div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="space-y-1 min-w-0">
+                              <div className="truncate font-medium text-slate-900" title={fileText}>
+                                {fileText}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                  <span className="truncate">Source: {formatCell(row.source ?? null)}</span>
+                                </span>
+                                <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                  <span className="truncate">Version: {formatCell(row.version ?? null)}</span>
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500">Size: {formatCell(row.bytes ?? null)} bytes</div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="space-y-1">
+                              <div className="font-mono text-[11px] break-all">{formatCell(row.gstin ?? null)}</div>
+                              <div>Period: {formatPeriodLabel(row.return_period ?? null)}</div>
+                              <div>Rows: {formatCell(row.selected_count ?? null)}</div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {totals.map((metric) => (
+                                <div key={metric.label} className="min-w-0 rounded border border-slate-200 bg-white px-2 py-1">
+                                  <div className="text-[10px] uppercase tracking-wide text-slate-400">{metric.label}</div>
+                                  <div className="truncate text-right font-semibold text-slate-800">{formatMetricNumber(toFiniteNumber(metric.value))}</div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {sections.map((section) => (
+                                <div key={section.label} className="min-w-0 rounded border border-slate-200 bg-white px-2 py-1">
+                                  <div className="truncate text-[10px] uppercase tracking-wide text-slate-400">{section.label}</div>
+                                  <div className="truncate text-right font-semibold text-slate-800">{formatCell(section.value ?? null)}</div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-2 py-3 text-slate-700 whitespace-normal break-words">{formatCell(row.actor ?? null)}</td>
+                          <td className="px-2 py-3">
+                            <button
+                              onClick={() => downloadId && void downloadGeneratedFile(downloadId)}
+                              disabled={!downloadId || !hasDownload}
+                              title={hasDownload ? "Download generated JSON" : "File was not stored for this generated download"}
+                              className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent"
+                            >
+                              Download
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500">
+                {downloadLoading ? "Loading generated GST downloads..." : "No generated GST downloads found for this client."}
+              </p>
+            )}
+          </Section>
+        </>
+      ) : null}
+
       {activeTab === "portal_fetch" ? (
         <>
           <Section title="GST Portal Fetch Summary" subtitle="IMS portal download/import request counts">
@@ -10831,30 +11469,31 @@ export function GstUploadsPage() {
           >
             {portalFetchRows.length ? (
               <div className="overflow-auto border border-slate-200 rounded-lg">
-                <table className="min-w-full text-xs whitespace-nowrap">
+                <table className="min-w-[1120px] w-full table-fixed text-xs">
+                  <colgroup>
+                    <col className="w-[180px]" />
+                    <col className="w-[310px]" />
+                    <col className="w-[270px]" />
+                    <col className="w-[160px]" />
+                    <col className="w-[140px]" />
+                    <col className="w-[110px]" />
+                    <col className="w-[110px]" />
+                  </colgroup>
                   <thead className="bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-2 py-2 text-left font-semibold">ID</th>
-                      <th className="px-2 py-2 text-left font-semibold">Requested At</th>
-                      <th className="px-2 py-2 text-left font-semibold">GSTIN</th>
-                      <th className="px-2 py-2 text-left font-semibold">Financial Year</th>
-                      <th className="px-2 py-2 text-left font-semibold">Mode</th>
-                      <th className="px-2 py-2 text-left font-semibold">Source</th>
-                      <th className="px-2 py-2 text-left font-semibold">File</th>
-                      <th className="px-2 py-2 text-left font-semibold">Generated At</th>
-                      <th className="px-2 py-2 text-right font-semibold">Portal Rows</th>
-                      <th className="px-2 py-2 text-right font-semibold">Imported</th>
-                      <th className="px-2 py-2 text-right font-semibold">Skipped</th>
-                      <th className="px-2 py-2 text-right font-semibold">Matched</th>
-                      <th className="px-2 py-2 text-right font-semibold">Updated</th>
-                      <th className="px-2 py-2 text-right font-semibold">Ambiguous</th>
-                      <th className="px-2 py-2 text-left font-semibold">Periods</th>
+                      <th className="px-3 py-2 text-left font-semibold">Request</th>
+                      <th className="px-3 py-2 text-left font-semibold">Portal File</th>
+                      <th className="px-3 py-2 text-left font-semibold">Outcome</th>
+                      <th className="px-3 py-2 text-left font-semibold">Periods</th>
                       <th className="px-2 py-2 text-left font-semibold">Actor</th>
                       <th className="px-2 py-2 text-left font-semibold">Severity</th>
+                      <th className="px-2 py-2 text-left font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {portalFetchRows.map((row, index) => {
+                      const requestId = toInteger(row.id);
+                      const hasDownload = row.has_download === true || toText(row.has_download ?? null, "").toLowerCase() === "true";
                       const severity = toText(row.severity ?? null, "info");
                       const severityClass =
                         severity.toLowerCase() === "error"
@@ -10862,34 +11501,78 @@ export function GstUploadsPage() {
                           : severity.toLowerCase() === "warning"
                             ? "bg-amber-100 text-amber-700 border-amber-200"
                             : "bg-emerald-100 text-emerald-700 border-emerald-200";
-                      const fileText = formatCell(row.portal_file ?? null);
+                      const fileText = formatCell(row.portal_download_filename ?? row.portal_file ?? null);
+                      const sourceText = formatCell(row.download_source ?? null);
+                      const modeText = formatCell(row.download_mode ?? null);
+                      const generatedText = formatDateTimeLabel(row.generated_at ?? null);
                       const periodsText = formatCell(row.periods ?? null);
+                      const outcomeMetrics = [
+                        { label: "Rows", value: row.portal_rows ?? null },
+                        { label: "Imported", value: row.imported ?? null },
+                        { label: "Skipped", value: row.skipped ?? null },
+                        { label: "Matched", value: row.matched ?? null },
+                        { label: "Updated", value: row.updated ?? null },
+                        { label: "Ambiguous", value: row.ambiguous ?? null },
+                      ];
                       return (
-                        <tr key={`${row.id ?? "portal-fetch"}-${index}`} className="border-t border-slate-100">
-                          <td className="px-2 py-2 text-slate-700">{formatCell(row.id ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700">{formatDateTimeLabel(row.requested_at ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700 font-mono">{formatCell(row.gstin ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700">{formatCell(row.financial_year ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700">{formatCell(row.download_mode ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700">{formatCell(row.download_source ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700 max-w-[280px]" title={fileText}>
-                            {fileText}
+                        <tr key={`${row.id ?? "portal-fetch"}-${index}`} className="border-t border-slate-100 align-top">
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="space-y-1">
+                              <div className="font-semibold text-slate-900">#{formatCell(row.id ?? null)}</div>
+                              <div className="text-slate-500">{formatDateTimeLabel(row.requested_at ?? null)}</div>
+                              <div className="font-mono text-[11px] text-slate-700 break-all">{formatCell(row.gstin ?? null)}</div>
+                              <div className="text-slate-500">{formatCell(row.financial_year ?? null)}</div>
+                            </div>
                           </td>
-                          <td className="px-2 py-2 text-slate-700">{formatDateTimeLabel(row.generated_at ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.portal_rows ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.imported ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.skipped ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.matched ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.updated ?? null)}</td>
-                          <td className="px-2 py-2 text-right text-slate-700">{formatCell(row.ambiguous ?? null)}</td>
-                          <td className="px-2 py-2 text-slate-700 max-w-[240px]" title={periodsText}>
-                            {periodsText}
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="space-y-1 min-w-0">
+                              <div className="truncate font-medium text-slate-900" title={fileText}>
+                                {fileText}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                  <span className="truncate">Mode: {modeText}</span>
+                                </span>
+                                <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                  <span className="truncate">Source: {sourceText}</span>
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500">Generated: {generatedText}</div>
+                            </div>
                           </td>
-                          <td className="px-2 py-2 text-slate-700">{formatCell(row.actor ?? null)}</td>
-                          <td className="px-2 py-2">
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {outcomeMetrics.map((metric) => (
+                                <div
+                                  key={metric.label}
+                                  className="min-w-0 rounded border border-slate-200 bg-white px-2 py-1"
+                                >
+                                  <div className="text-[10px] uppercase tracking-wide text-slate-400">{metric.label}</div>
+                                  <div className="truncate text-right font-semibold text-slate-800">{formatCell(metric.value)}</div>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-slate-700">
+                            <div className="max-h-16 overflow-hidden whitespace-normal break-words" title={periodsText}>
+                              {periodsText}
+                            </div>
+                          </td>
+                          <td className="px-2 py-3 text-slate-700 whitespace-normal break-words">{formatCell(row.actor ?? null)}</td>
+                          <td className="px-2 py-3">
                             <span className={`inline-flex items-center px-2 py-0.5 rounded border ${severityClass}`}>
                               {severity}
                             </span>
+                          </td>
+                          <td className="px-2 py-3">
+                            <button
+                              onClick={() => requestId && void downloadPortalFetchFile(requestId)}
+                              disabled={!requestId || !hasDownload}
+                              title={hasDownload ? "Download portal ZIP/JSON" : "File was not stored for this request"}
+                              className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent"
+                            >
+                              Download
+                            </button>
                           </td>
                         </tr>
                       );

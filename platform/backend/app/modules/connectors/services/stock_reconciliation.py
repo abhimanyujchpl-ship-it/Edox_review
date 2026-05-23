@@ -927,6 +927,7 @@ class MovementRow:
     voucher_number: str | None = None
     particulars: str | None = None
     is_value_only: bool = False
+    line_id: int | None = None
 
 
 @dataclass
@@ -935,6 +936,7 @@ class ReceiptEntry:
     qty: Decimal
     rate: Decimal
     source_kind: str = "transaction"
+    line_id: int | None = None
     voucher_id: int | None = None
     voucher_number: str | None = None
     voucher_type: str | None = None
@@ -945,6 +947,7 @@ class ReceiptEntry:
 class ValuationBucket:
     qty: Decimal = ZERO
     value: Decimal = ZERO
+    residual_value: Decimal = ZERO
 
     @property
     def rate(self) -> Decimal:
@@ -1020,6 +1023,7 @@ def _init_state(opening_qty: Decimal, opening_value: Decimal, opening_date: date
                 qty=opening_qty,
                 rate=rate,
                 source_kind="opening",
+                line_id=None,
                 particulars="Opening Balance",
                 voucher_type="Opening Balance",
             )
@@ -1044,6 +1048,7 @@ def _consume_fifo(
                 {
                     "source_kind": str(layer.get("source_kind") or "transaction"),
                     "source_date": layer.get("source_date").isoformat() if isinstance(layer.get("source_date"), date) else None,
+                    "line_id": layer.get("line_id"),
                     "voucher_id": layer.get("voucher_id"),
                     "voucher_number": layer.get("voucher_number"),
                     "voucher_type": layer.get("voucher_type"),
@@ -1064,11 +1069,12 @@ def _consume_fifo(
         if trace_layers is not None:
             trace_layers.append(
                 {
-                    "source_kind": "fallback",
-                    "source_date": None,
-                    "voucher_id": None,
-                    "voucher_number": None,
-                    "voucher_type": None,
+                        "source_kind": "fallback",
+                        "source_date": None,
+                        "line_id": None,
+                        "voucher_id": None,
+                        "voucher_number": None,
+                        "voucher_type": None,
                     "particulars": "Fallback rate used for insufficient FIFO layers",
                     "qty_taken": _as_float(need, 3),
                     "layer_rate": _as_float(fallback_rate),
@@ -1110,6 +1116,7 @@ def _rolling_avg_rate(
                     {
                         "source_kind": receipt.source_kind,
                         "source_date": receipt.receipt_date.isoformat(),
+                        "line_id": receipt.line_id,
                         "voucher_id": receipt.voucher_id,
                         "voucher_number": receipt.voucher_number,
                         "voucher_type": receipt.voucher_type,
@@ -1148,6 +1155,7 @@ def _apply_movement(
                 "rate": rate,
                 "source_date": movement.voucher_date,
                 "source_kind": "transaction",
+                "line_id": movement.line_id,
                 "voucher_id": movement.voucher_id,
                 "voucher_number": movement.voucher_number,
                 "voucher_type": movement.voucher_type,
@@ -1160,6 +1168,7 @@ def _apply_movement(
                 qty=qty,
                 rate=rate,
                 source_kind="transaction",
+                line_id=movement.line_id,
                 voucher_id=movement.voucher_id,
                 voucher_number=movement.voucher_number,
                 voucher_type=movement.voucher_type,
@@ -1170,11 +1179,12 @@ def _apply_movement(
             trace_detail["kind"] = "inward_receipt"
             trace_detail["rows"] = [
                 {
-                    "source_kind": "transaction",
-                    "source_date": movement.voucher_date.isoformat(),
-                    "voucher_id": movement.voucher_id,
-                    "voucher_number": movement.voucher_number,
-                    "voucher_type": movement.voucher_type,
+                "source_kind": "transaction",
+                "source_date": movement.voucher_date.isoformat(),
+                "line_id": movement.line_id,
+                "voucher_id": movement.voucher_id,
+                "voucher_number": movement.voucher_number,
+                "voucher_type": movement.voucher_type,
                     "particulars": movement.particulars,
                     "qty_taken": _as_float(qty, 3),
                     "layer_rate": _as_float(rate),
@@ -1253,6 +1263,7 @@ def _serialize_bucket(bucket: ValuationBucket) -> dict[str, float]:
         "qty": _as_float(bucket.qty, 3),
         "rate": _as_float(bucket.rate),
         "value": _as_float(bucket.value),
+        "residual_value": _as_float(bucket.residual_value),
     }
 
 
@@ -1274,6 +1285,7 @@ def _snapshot_fifo_layers(layers: Deque[dict[str, Any]]) -> list[dict[str, Any]]
             {
                 "source_kind": str(layer.get("source_kind") or "transaction"),
                 "source_date": layer.get("source_date").isoformat() if isinstance(layer.get("source_date"), date) else None,
+                "line_id": layer.get("line_id"),
                 "voucher_id": layer.get("voucher_id"),
                 "voucher_number": layer.get("voucher_number"),
                 "voucher_type": layer.get("voucher_type"),
@@ -1300,6 +1312,7 @@ def _periodic_fifo_closing_detail(
                 "rate": rate,
                 "source_kind": "opening",
                 "source_date": None,
+                "line_id": None,
                 "voucher_id": None,
                 "voucher_number": None,
                 "voucher_type": "Opening Balance",
@@ -1316,6 +1329,7 @@ def _periodic_fifo_closing_detail(
                 "rate": rate,
                 "source_kind": "transaction",
                 "source_date": movement.voucher_date,
+                "line_id": movement.line_id,
                 "voucher_id": movement.voucher_id,
                 "voucher_number": movement.voucher_number,
                 "voucher_type": movement.voucher_type,
@@ -1352,6 +1366,7 @@ def _build_trace_event(
     effective_rate = _safe_rate(effective_value, movement.qty)
     return {
         "phase": phase,
+        "line_id": movement.line_id,
         "voucher_id": movement.voucher_id,
         "voucher_number": movement.voucher_number,
         "voucher_date": movement.voucher_date.isoformat(),
@@ -1375,6 +1390,16 @@ def _build_trace_event(
         "window_days": trace_detail.get("window_days") if trace_detail else None,
         "detail_rows": trace_detail.get("rows", []) if trace_detail else [],
     }
+
+
+def _movement_order_key(movement: MovementRow) -> tuple[Any, ...]:
+    return (
+        movement.voucher_date,
+        int(movement.voucher_id or 0),
+        int(movement.line_id) if movement.line_id is not None else 10**18,
+        movement.voucher_number or "",
+        movement.voucher_type or "",
+    )
 
 
 def _build_method_summary(
@@ -1412,8 +1437,36 @@ def _build_method_summary(
     summary = ValuationSummary()
     summary.opening = ValuationBucket(qty=state.qty, value=state.value)
     period_in_movements: list[MovementRow] = []
+    period_value_only_trace = sorted(period_value_only, key=_movement_order_key) if include_trace else []
+    period_value_only_trace_index = 0
+
+    def append_value_only_trace_until(limit_key: tuple[Any, ...] | None, *, inclusive: bool) -> None:
+        nonlocal period_value_only_trace_index
+        if not include_trace or trace_payload is None:
+            return
+        while period_value_only_trace_index < len(period_value_only_trace):
+            movement = period_value_only_trace[period_value_only_trace_index]
+            movement_key = _movement_order_key(movement)
+            if limit_key is not None:
+                if movement_key > limit_key or (movement_key == limit_key and not inclusive):
+                    break
+            trace_payload["period_events"].append(
+                _build_trace_event(
+                    movement,
+                    state.qty,
+                    state.value,
+                    state.qty,
+                    state.value,
+                    movement.value,
+                    {"kind": "value_only_adjustment", "rows": []},
+                    "period",
+                )
+            )
+            period_value_only_trace_index += 1
 
     for movement in period_movements:
+        movement_key = _movement_order_key(movement)
+        append_value_only_trace_until(movement_key, inclusive=False)
         before_qty = state.qty
         before_value = state.value
         trace_detail = {} if include_trace else None
@@ -1432,25 +1485,15 @@ def _build_method_summary(
             trace_payload["period_events"].append(
                 _build_trace_event(movement, before_qty, before_value, state.qty, state.value, effective_value, trace_detail, "period")
             )
+        append_value_only_trace_until(movement_key, inclusive=True)
+
+    append_value_only_trace_until(None, inclusive=True)
 
     for movement in period_value_only:
         if movement.direction == "in":
             summary.inward.value += movement.value
         else:
             summary.outward.value += movement.value
-        if include_trace and trace_payload is not None:
-            trace_payload["period_events"].append(
-                _build_trace_event(
-                    movement,
-                    state.qty,
-                    state.value,
-                    state.qty,
-                    state.value,
-                    movement.value,
-                    {"kind": "value_only_adjustment", "rows": []},
-                    "period",
-                )
-            )
 
     if method == "fifo":
         summary.closing.qty = summary.opening.qty + summary.inward.qty - summary.outward.qty
@@ -2224,6 +2267,8 @@ def _build_explain_formula_lines(method: str, section: str, summary: ValuationSu
     else:
         lines.append(f"Closing Value = {_as_float(summary.closing.value)}")
         lines.append(f"Closing Rate = Closing Value / Closing Qty = {_as_float(summary.closing.rate)}")
+        if summary.closing.residual_value != ZERO:
+            lines.append(f"Valuation Residual = {_as_float(summary.closing.residual_value)}")
         if method == "fifo":
             lines.append("FIFO periodic closing value uses the opening layer plus period inward layers after consuming total outward quantity.")
         elif method == "fifo_perpetual":

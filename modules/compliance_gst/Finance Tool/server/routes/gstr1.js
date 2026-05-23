@@ -44,6 +44,15 @@ const buildGstr1Fingerprint = (record) =>
     record.sgst || 0,
     record.cess || 0,
     record.invoice_value || 0,
+    record.place_of_supply || '',
+    record.note_type || '',
+    record.hsn_code || '',
+    record.description || '',
+    record.uqc || '',
+    record.quantity || 0,
+    record.nil_rated || 0,
+    record.exempted || 0,
+    record.non_gst || 0,
   ]);
 
 // Configure multer for file uploads
@@ -132,6 +141,62 @@ const stateCodeToName = {
   '28': 'Andhra Pradesh (Old)', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep',
   '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry', '35': 'Andaman and Nicobar Islands',
   '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory',
+};
+
+const toAmount = (value) => {
+  const parsed = parseFloat(value || 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const stateValueToName = (value) => stateCodeToName[value] || value || '';
+
+const totalItemAmounts = (items = []) => {
+  const totals = { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0, rate: 0 };
+  if (!Array.isArray(items)) return totals;
+
+  items.forEach((item) => {
+    const det = item?.itm_det || item || {};
+    totals.taxable += toAmount(det.txval || det.ad_amt);
+    totals.igst += toAmount(det.iamt);
+    totals.cgst += toAmount(det.camt);
+    totals.sgst += toAmount(det.samt);
+    totals.cess += toAmount(det.csamt);
+    if (det.rt !== undefined && det.rt !== null && det.rt !== '') totals.rate = toAmount(det.rt);
+  });
+  return totals;
+};
+
+const pushInvoiceRecord = (records, {
+  invoiceType,
+  filerGstin,
+  receiverGstin = '',
+  receiverName = '',
+  invoice = {},
+  placeOfSupply = '',
+  reverseCharge = 'N',
+  rawData = null,
+  noteType = null,
+}) => {
+  const totals = totalItemAmounts(invoice.itms || []);
+  records.push({
+    invoice_type: invoiceType,
+    supplier_gstin: filerGstin,
+    receiver_gstin: receiverGstin,
+    receiver_name: receiverName || receiverGstin || '',
+    invoice_number: invoice.inum || invoice.nt_num || invoice.doc_num || '',
+    invoice_date: parseGSTDate(invoice.idt || invoice.nt_dt || invoice.doc_dt),
+    invoice_value: toAmount(invoice.val),
+    place_of_supply: stateValueToName(placeOfSupply || invoice.pos),
+    reverse_charge: reverseCharge || invoice.rchrg || 'N',
+    taxable_value: totals.taxable,
+    igst: totals.igst,
+    cgst: totals.cgst,
+    sgst: totals.sgst,
+    cess: totals.cess,
+    rate: totals.rate,
+    note_type: noteType,
+    raw_data: rawData || invoice,
+  });
 };
 
 // Parse GSTR-1 JSON from GST Portal
@@ -371,6 +436,200 @@ const parseGSTR1Json = (jsonData) => {
       }
     });
   }
+
+  // Process amended invoice/note/export sections commonly present in GST portal JSON.
+  if (Array.isArray(jsonData.b2ba)) {
+    jsonData.b2ba.forEach((party) => {
+      const receiverGstin = party.ctin || '';
+      (party.inv || []).forEach((inv) => pushInvoiceRecord(records, {
+        invoiceType: 'B2BA',
+        filerGstin,
+        receiverGstin,
+        receiverName: receiverGstin,
+        invoice: inv,
+        placeOfSupply: inv.pos,
+        reverseCharge: inv.rchrg,
+      }));
+    });
+  }
+
+  if (Array.isArray(jsonData.b2cla)) {
+    jsonData.b2cla.forEach((state) => {
+      (state.inv || []).forEach((inv) => pushInvoiceRecord(records, {
+        invoiceType: 'B2CLA',
+        filerGstin,
+        receiverName: 'B2C Large Consumer',
+        invoice: inv,
+        placeOfSupply: state.pos || inv.pos,
+      }));
+    });
+  }
+
+  if (Array.isArray(jsonData.b2csa)) {
+    jsonData.b2csa.forEach((item) => {
+      records.push({
+        invoice_type: 'B2CSA',
+        supplier_gstin: filerGstin,
+        receiver_gstin: '',
+        receiver_name: 'B2C Consumers',
+        invoice_number: '',
+        invoice_date: null,
+        invoice_value: toAmount(item.val),
+        place_of_supply: stateValueToName(item.pos),
+        reverse_charge: 'N',
+        taxable_value: toAmount(item.txval),
+        igst: toAmount(item.iamt),
+        cgst: toAmount(item.camt),
+        sgst: toAmount(item.samt),
+        cess: toAmount(item.csamt),
+        rate: toAmount(item.rt),
+        raw_data: item,
+      });
+    });
+  }
+
+  if (Array.isArray(jsonData.cdnra)) {
+    jsonData.cdnra.forEach((party) => {
+      const receiverGstin = party.ctin || '';
+      (party.nt || []).forEach((note) => pushInvoiceRecord(records, {
+        invoiceType: note.ntty === 'C' ? 'CDNRA-C' : 'CDNRA-D',
+        filerGstin,
+        receiverGstin,
+        receiverName: receiverGstin,
+        invoice: note,
+        placeOfSupply: note.pos,
+        reverseCharge: note.rchrg,
+        noteType: note.ntty === 'C' ? 'Credit Note' : 'Debit Note',
+      }));
+    });
+  }
+
+  if (Array.isArray(jsonData.cdnura)) {
+    jsonData.cdnura.forEach((note) => pushInvoiceRecord(records, {
+      invoiceType: note.ntty === 'C' ? 'CDNURA-C' : 'CDNURA-D',
+      filerGstin,
+      receiverName: 'Unregistered',
+      invoice: note,
+      placeOfSupply: note.pos,
+      noteType: note.ntty === 'C' ? 'Credit Note' : 'Debit Note',
+    }));
+  }
+
+  if (Array.isArray(jsonData.expa)) {
+    jsonData.expa.forEach((expType) => {
+      (expType.inv || []).forEach((inv) => pushInvoiceRecord(records, {
+        invoiceType: 'EXP-A',
+        filerGstin,
+        receiverName: 'Export',
+        invoice: inv,
+        placeOfSupply: '96-Foreign Country',
+      }));
+    });
+  }
+
+  // Advances and advance adjustments.
+  [
+    ['at', 'AT'],
+    ['ata', 'AT'],
+    ['txpd', 'ATADJ'],
+    ['txpda', 'ATADJ'],
+    ['atadj', 'ATADJ'],
+  ].forEach(([key, invoiceType]) => {
+    if (!Array.isArray(jsonData[key])) return;
+    jsonData[key].forEach((item, index) => {
+      const itemTotals = item.itms ? totalItemAmounts(item.itms) : {
+        taxable: toAmount(item.ad_amt || item.txval),
+        igst: toAmount(item.iamt),
+        cgst: toAmount(item.camt),
+        sgst: toAmount(item.samt),
+        cess: toAmount(item.csamt),
+        rate: toAmount(item.rt),
+      };
+      records.push({
+        invoice_type: invoiceType,
+        supplier_gstin: filerGstin,
+        receiver_gstin: '',
+        receiver_name: invoiceType === 'AT' ? 'Advance Tax' : 'Advance Adjustment',
+        invoice_number: `${invoiceType}-${key.toUpperCase()}-${index + 1}`,
+        invoice_date: null,
+        invoice_value: itemTotals.taxable + itemTotals.igst + itemTotals.cgst + itemTotals.sgst + itemTotals.cess,
+        place_of_supply: stateValueToName(item.pos),
+        reverse_charge: 'N',
+        taxable_value: itemTotals.taxable,
+        igst: itemTotals.igst,
+        cgst: itemTotals.cgst,
+        sgst: itemTotals.sgst,
+        cess: itemTotals.cess,
+        rate: itemTotals.rate,
+        raw_data: item,
+      });
+    });
+  });
+
+  const nilRows = Array.isArray(jsonData.nil?.inv)
+    ? jsonData.nil.inv
+    : (Array.isArray(jsonData.nil) ? jsonData.nil : []);
+  nilRows.forEach((item, index) => {
+    const nilRated = toAmount(item.nil_amt || item.nil_rated);
+    const exempted = toAmount(item.expt_amt || item.exempted);
+    const nonGst = toAmount(item.ngsup_amt || item.non_gst);
+    records.push({
+      invoice_type: 'NIL',
+      supplier_gstin: filerGstin,
+      receiver_gstin: '',
+      receiver_name: 'Nil/Exempt Supplies',
+      invoice_number: `NIL-${index + 1}`,
+      invoice_date: null,
+      invoice_value: nilRated + exempted + nonGst,
+      place_of_supply: stateValueToName(item.pos),
+      reverse_charge: 'N',
+      taxable_value: nilRated + exempted + nonGst,
+      igst: 0,
+      cgst: 0,
+      sgst: 0,
+      cess: 0,
+      rate: 0,
+      description: item.sply_ty || 'Nil/Exempt/Non-GST supplies',
+      nil_rated: nilRated,
+      exempted,
+      non_gst: nonGst,
+      raw_data: item,
+    });
+  });
+
+  const hsnRows = Array.isArray(jsonData.hsn?.data)
+    ? jsonData.hsn.data
+    : (Array.isArray(jsonData.hsn) ? jsonData.hsn : []);
+  hsnRows.forEach((item, index) => {
+    const taxable = toAmount(item.txval);
+    const igst = toAmount(item.iamt);
+    const cgst = toAmount(item.camt);
+    const sgst = toAmount(item.samt);
+    const cess = toAmount(item.csamt);
+    const hsnCode = item.hsn_sc || item.hsn || item.hsn_code || '';
+    records.push({
+      invoice_type: 'HSN',
+      supplier_gstin: filerGstin,
+      receiver_gstin: '',
+      receiver_name: 'HSN Summary',
+      invoice_number: `HSN-${hsnCode || index + 1}`,
+      invoice_date: null,
+      invoice_value: toAmount(item.val) || taxable + igst + cgst + sgst + cess,
+      place_of_supply: '',
+      reverse_charge: 'N',
+      taxable_value: taxable,
+      igst,
+      cgst,
+      sgst,
+      cess,
+      rate: toAmount(item.rt),
+      hsn_code: hsnCode,
+      description: item.desc || item.description || '',
+      uqc: item.uqc || '',
+      quantity: toAmount(item.qty || item.quantity),
+      raw_data: item,
+    });
+  });
   
   return { records, returnPeriod, filerGstin, filingDate };
 };
@@ -431,7 +690,136 @@ const normalizeGSTR1CDNR = (data) => {
     sgst: parseFloat(row['State/UT Tax'] || row['SGST'] || 0),
     cess: parseFloat(row['Cess'] || 0),
     invoice_type: row['Note Type'] === 'C' ? 'CDNR-C' : 'CDNR-D',
+    note_type: row['Note Type'] === 'C' ? 'Credit Note' : row['Note Type'] === 'D' ? 'Debit Note' : row['Note Type'] || '',
   }));
+};
+
+const normalizeGSTR1HSN = (data) => {
+  return data.map((row, index) => {
+    const taxable = toAmount(row['Taxable Value'] || row['Taxable value'] || row['Total Taxable Value']);
+    const igst = toAmount(row['Integrated Tax'] || row['IGST']);
+    const cgst = toAmount(row['Central Tax'] || row['CGST']);
+    const sgst = toAmount(row['State/UT Tax'] || row['SGST']);
+    const cess = toAmount(row['Cess']);
+    const hsnCode = row['HSN Code'] || row['HSN'] || row['HSN/SAC'] || row['HSN/SAC Code'] || '';
+    return {
+      invoice_type: 'HSN',
+      receiver_name: 'HSN Summary',
+      invoice_number: `HSN-${hsnCode || index + 1}`,
+      taxable_value: taxable,
+      igst,
+      cgst,
+      sgst,
+      cess,
+      invoice_value: toAmount(row['Total Value'] || row['Invoice Value']) || taxable + igst + cgst + sgst + cess,
+      rate: toAmount(row['Rate'] || row['Tax Rate']),
+      hsn_code: hsnCode,
+      description: row['Description'] || row['Goods Description'] || row['Item Description'] || '',
+      uqc: row['UQC'] || row['Unit'] || '',
+      quantity: toAmount(row['Quantity'] || row['Qty']),
+    };
+  });
+};
+
+const normalizeGSTR1Nil = (data) => {
+  return data.map((row, index) => {
+    const nilRated = toAmount(row['Nil Rated Supplies'] || row['Nil Rated'] || row['Nil Amount']);
+    const exempted = toAmount(row['Exempted'] || row['Exempted Supplies'] || row['Exempted Amount']);
+    const nonGst = toAmount(row['Non-GST'] || row['Non GST'] || row['Non-GST Supplies']);
+    return {
+      invoice_type: 'NIL',
+      receiver_name: 'Nil/Exempt Supplies',
+      invoice_number: `NIL-${index + 1}`,
+      taxable_value: nilRated + exempted + nonGst,
+      invoice_value: nilRated + exempted + nonGst,
+      description: row['Description'] || row['Supply Type'] || 'Nil/Exempt/Non-GST supplies',
+      nil_rated: nilRated,
+      exempted,
+      non_gst: nonGst,
+    };
+  });
+};
+
+const normalizeGSTR1AT = (data, invoiceType = 'AT') => {
+  return data.map((row, index) => {
+    const taxable = toAmount(row['Advance Amount'] || row['Gross Advance Received'] || row['Taxable Value']);
+    const igst = toAmount(row['Integrated Tax'] || row['IGST']);
+    const cgst = toAmount(row['Central Tax'] || row['CGST']);
+    const sgst = toAmount(row['State/UT Tax'] || row['SGST']);
+    const cess = toAmount(row['Cess']);
+    return {
+      invoice_type: invoiceType,
+      receiver_name: invoiceType === 'AT' ? 'Advance Tax' : 'Advance Adjustment',
+      invoice_number: `${invoiceType}-${index + 1}`,
+      place_of_supply: row['Place Of Supply'] || row['POS'] || '',
+      taxable_value: taxable,
+      igst,
+      cgst,
+      sgst,
+      cess,
+      invoice_value: taxable + igst + cgst + sgst + cess,
+      rate: toAmount(row['Rate'] || row['Tax Rate']),
+    };
+  });
+};
+
+const insertGstr1Record = async (db, {
+  clientId,
+  financialYearId,
+  returnPeriod,
+  record,
+  filingDate = null,
+  resolvedGstinId = null,
+}) => {
+  const fingerprint = buildGstr1Fingerprint(record);
+  return db.query(
+    `INSERT INTO gstr1_data (
+      client_id, financial_year_id, return_period, invoice_type,
+      receiver_gstin, receiver_name, invoice_number, invoice_date,
+      invoice_value, place_of_supply, reverse_charge, taxable_value,
+      igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint,
+      note_type, hsn_code, description, uqc, quantity, nil_rated, exempted, non_gst
+    ) VALUES (
+      $1, $2, $3, $4, $5, $6, $7, $8,
+      $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
+      $23, $24, $25, $26, $27, $28, $29, $30
+    )
+    ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
+    WHERE fingerprint IS NOT NULL
+    DO NOTHING`,
+    [
+      clientId,
+      financialYearId,
+      returnPeriod,
+      record.invoice_type || null,
+      record.receiver_gstin || record.party_gstin || null,
+      record.receiver_name || null,
+      record.invoice_number || null,
+      record.invoice_date || null,
+      record.invoice_value || 0,
+      record.place_of_supply || null,
+      record.reverse_charge || 'N',
+      record.taxable_value || 0,
+      record.igst || 0,
+      record.cgst || 0,
+      record.sgst || 0,
+      record.cess || 0,
+      record.rate || 0,
+      filingDate || record.filing_date || null,
+      record.arn || null,
+      JSON.stringify(record.raw_data || record),
+      resolvedGstinId,
+      fingerprint,
+      record.note_type || null,
+      record.hsn_code || null,
+      record.description || null,
+      record.uqc || null,
+      record.quantity || 0,
+      record.nil_rated || 0,
+      record.exempted || 0,
+      record.non_gst || 0,
+    ]
+  );
 };
 
 // Get GSTR-1 data for a client
@@ -685,42 +1073,14 @@ router.get('/client/:clientId', async (req, res) => {
       await withDbTransaction(pool, async (db) => {
         for (const record of records) {
           try {
-            const fingerprint = buildGstr1Fingerprint(record);
-            const insertResult = await db.query(
-              `INSERT INTO gstr1_data (
-                client_id, financial_year_id, return_period, invoice_type,
-                receiver_gstin, receiver_name, invoice_number, invoice_date,
-                invoice_value, place_of_supply, reverse_charge, taxable_value,
-                igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
-              ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
-              WHERE fingerprint IS NOT NULL
-              DO NOTHING`,
-              [
-                clientId,
-                financialYearId,
-                finalReturnPeriod,
-                record.invoice_type,
-                record.receiver_gstin,
-                record.receiver_name,
-                record.invoice_number,
-                record.invoice_date || null,
-                record.invoice_value,
-                record.place_of_supply,
-                record.reverse_charge,
-                record.taxable_value,
-                record.igst,
-                record.cgst,
-                record.sgst,
-                record.cess,
-                record.rate,
-                filingDate || null,
-                null,
-                JSON.stringify(record.raw_data),
-                resolvedGstinId,
-                fingerprint,
-              ]
-            );
+            const insertResult = await insertGstr1Record(db, {
+              clientId,
+              financialYearId,
+              returnPeriod: finalReturnPeriod,
+              record,
+              filingDate,
+              resolvedGstinId,
+            });
             importedCount += insertResult.rowCount || 0;
           } catch (err) {
             errors.push({ row: record.invoice_number || record.invoice_type, error: err.message });
@@ -796,33 +1156,28 @@ router.get('/client/:clientId', async (req, res) => {
     const b2bSheet = sheets['B2B'] || sheets['b2b'] || sheets['B2B Invoices'] || [];
     const b2cSheet = sheets['B2C'] || sheets['b2c'] || sheets['B2CL'] || sheets['B2CS'] || [];
     const cdnrSheet = sheets['CDNR'] || sheets['cdnr'] || sheets['Credit/Debit Notes'] || [];
+    const hsnSheet = sheets['HSN'] || sheets['hsn'] || sheets['HSN Summary'] || [];
+    const nilSheet = sheets['NIL'] || sheets['Nil Rated'] || sheets['Nil Rated Supplies'] || [];
+    const atSheet = sheets['AT'] || sheets['Advance Tax'] || sheets['Advances'] || [];
+    const atAdjSheet = sheets['ATADJ'] || sheets['TXPD'] || sheets['Advance Adjustment'] || [];
     const b2bData = b2bSheet.length > 0 ? normalizeGSTR1B2B(b2bSheet) : [];
     const b2cData = b2cSheet.length > 0 ? normalizeGSTR1B2C(b2cSheet) : [];
     const cdnrData = cdnrSheet.length > 0 ? normalizeGSTR1CDNR(cdnrSheet) : [];
+    const hsnData = hsnSheet.length > 0 ? normalizeGSTR1HSN(hsnSheet) : [];
+    const nilData = nilSheet.length > 0 ? normalizeGSTR1Nil(nilSheet) : [];
+    const atData = atSheet.length > 0 ? normalizeGSTR1AT(atSheet, 'AT') : [];
+    const atAdjData = atAdjSheet.length > 0 ? normalizeGSTR1AT(atAdjSheet, 'ATADJ') : [];
 
     await withDbTransaction(pool, async (db) => {
       for (const record of b2bData) {
         try {
-          const fingerprint = buildGstr1Fingerprint(record);
-          const insertResult = await db.query(
-            `INSERT INTO gstr1_data (
-              client_id, financial_year_id, return_period, invoice_type,
-              receiver_gstin, receiver_name, invoice_number, invoice_date,
-              invoice_value, place_of_supply, reverse_charge, taxable_value,
-              igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
-            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
-            WHERE fingerprint IS NOT NULL
-            DO NOTHING`,
-            [
-              clientId, financialYearId, returnPeriod, record.invoice_type,
-              record.receiver_gstin, record.receiver_name, record.invoice_number,
-              record.invoice_date || null, record.invoice_value, record.place_of_supply,
-              record.reverse_charge, record.taxable_value, record.igst, record.cgst,
-              record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
-              resolvedGstinId, fingerprint,
-            ]
-          );
+          const insertResult = await insertGstr1Record(db, {
+            clientId,
+            financialYearId,
+            returnPeriod,
+            record,
+            resolvedGstinId,
+          });
           importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: record.invoice_number, error: err.message });
@@ -831,22 +1186,13 @@ router.get('/client/:clientId', async (req, res) => {
 
       for (const record of b2cData) {
         try {
-          const fingerprint = buildGstr1Fingerprint(record);
-          const insertResult = await db.query(
-            `INSERT INTO gstr1_data (
-              client_id, financial_year_id, return_period, invoice_type,
-              place_of_supply, taxable_value, igst, cgst, sgst, cess, rate, filing_date, arn, raw_data, gstin_id, fingerprint
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
-            WHERE fingerprint IS NOT NULL
-            DO NOTHING`,
-            [
-              clientId, financialYearId, returnPeriod, record.invoice_type,
-              record.place_of_supply, record.taxable_value, record.igst, record.cgst,
-              record.sgst, record.cess, record.rate, null, null, JSON.stringify(record),
-              resolvedGstinId, fingerprint,
-            ]
-          );
+          const insertResult = await insertGstr1Record(db, {
+            clientId,
+            financialYearId,
+            returnPeriod,
+            record,
+            resolvedGstinId,
+          });
           importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: 'B2C', error: err.message });
@@ -855,28 +1201,31 @@ router.get('/client/:clientId', async (req, res) => {
 
       for (const record of cdnrData) {
         try {
-          const fingerprint = buildGstr1Fingerprint(record);
-          const insertResult = await db.query(
-            `INSERT INTO gstr1_data (
-              client_id, financial_year_id, return_period, invoice_type,
-              receiver_gstin, receiver_name, invoice_number, invoice_date,
-              invoice_value, place_of_supply, taxable_value, igst, cgst, sgst, cess, filing_date, arn, raw_data, gstin_id, fingerprint
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-            ON CONFLICT (client_id, financial_year_id, return_period, fingerprint)
-            WHERE fingerprint IS NOT NULL
-            DO NOTHING`,
-            [
-              clientId, financialYearId, returnPeriod, record.invoice_type,
-              record.receiver_gstin, record.receiver_name, record.invoice_number,
-              record.invoice_date || null, record.invoice_value, record.place_of_supply,
-              record.taxable_value, record.igst, record.cgst, record.sgst, record.cess,
-              null, null, JSON.stringify(record),
-              resolvedGstinId, fingerprint,
-            ]
-          );
+          const insertResult = await insertGstr1Record(db, {
+            clientId,
+            financialYearId,
+            returnPeriod,
+            record,
+            resolvedGstinId,
+          });
           importedCount += insertResult.rowCount || 0;
         } catch (err) {
           errors.push({ row: record.invoice_number, error: err.message });
+        }
+      }
+
+      for (const record of [...hsnData, ...nilData, ...atData, ...atAdjData]) {
+        try {
+          const insertResult = await insertGstr1Record(db, {
+            clientId,
+            financialYearId,
+            returnPeriod,
+            record,
+            resolvedGstinId,
+          });
+          importedCount += insertResult.rowCount || 0;
+        } catch (err) {
+          errors.push({ row: record.invoice_number || record.invoice_type, error: err.message });
         }
       }
     });
