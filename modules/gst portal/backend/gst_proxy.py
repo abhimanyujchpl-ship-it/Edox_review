@@ -41,7 +41,7 @@ from app.models.system_setting import SystemSetting
 from app.models.tenancy import EntityGstin
 from app.modules.compliance.api.tds_bridge import TdsRecord
 
-router = APIRouter(prefix="/api/compliance/gst", tags=["Compliance - GST"])
+router = APIRouter(tags=["GST Portal"])
 
 HOP_BY_HOP_HEADERS = {
     "connection",

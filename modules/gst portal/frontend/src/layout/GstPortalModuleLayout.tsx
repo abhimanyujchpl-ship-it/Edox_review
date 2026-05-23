@@ -20,7 +20,6 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     items: [
       { to: "/module/gst-portal/gstr3b", label: "Returns", icon: FileText },
       { to: "/module/gst-portal/ledgers", label: "Ledgers", icon: NotebookPen },
-      { to: "/module/gst-portal/reports", label: "Reports", icon: FileText },
       { to: "/module/gst-portal/notices", label: "Notices", icon: Bell },
       { to: "/module/gst-portal/challan-payments", label: "Challan Payments", icon: Wallet },
       { to: "/module/gst-portal/download-history", label: "Download History", icon: History },

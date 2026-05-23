@@ -287,7 +287,7 @@ export default function GstPortalNoticesPage() {
     setCaptchaError("");
     setCaptchaLogs(["Preparing GST login session", "Filling saved username and password"]);
     try {
-      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/start-captcha", {
+      const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/start-captcha", {
         clientId: companyId,
         workflow: "notices",
         subWorkflow: "notices-and-orders",
@@ -324,7 +324,7 @@ export default function GstPortalNoticesPage() {
     setCaptchaBusy(true);
     setCaptchaError("");
     try {
-      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/refresh-captcha", {
+      const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/refresh-captcha", {
         sessionId: captchaSessionId,
       });
       const nextImage = asText(response.data?.captchaImage, "");
@@ -344,7 +344,7 @@ export default function GstPortalNoticesPage() {
     if (!captchaSessionId) return;
     setCaptchaBusy(true);
     try {
-      await api.post("/compliance/gst/session/cancel", { sessionId: captchaSessionId });
+      await api.post("/gst-portal/session/cancel", { sessionId: captchaSessionId });
     } catch {
       // Best-effort cancel.
     } finally {
@@ -364,7 +364,7 @@ export default function GstPortalNoticesPage() {
     setLoading(true);
     setError("");
     try {
-      const response = await api.get<NoticesListResponse>("/compliance/gst/notices");
+      const response = await api.get<NoticesListResponse>("/gst-portal/notices");
       setRows(normalizeNoticeRows(response.data?.rows));
     } catch (loadError) {
       setError(resolveErrorMessage(loadError, "Failed to load saved notices."));
@@ -415,7 +415,7 @@ export default function GstPortalNoticesPage() {
 
     const timer = window.setInterval(async () => {
       try {
-        const response = await api.get<NoticesStatusResponse>("/compliance/gst/notices/table", {
+        const response = await api.get<NoticesStatusResponse>("/gst-portal/notices/table", {
           params: { sessionId },
         });
         const nextStatus = asText(response.data?.status, "unknown");
@@ -483,7 +483,7 @@ export default function GstPortalNoticesPage() {
       setMessages(["Submitting captcha", "Running selected workflow"]);
       setCaptchaBusy(true);
       try {
-        const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/submit-captcha-and-run", {
+        const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/submit-captcha-and-run", {
           sessionId: captchaSessionId,
           clientId: companyId,
           captcha: captchaValue,
@@ -529,7 +529,7 @@ export default function GstPortalNoticesPage() {
     setStatus("starting");
     setMessages(["Opening GST portal"]);
     try {
-      const response = await api.post<NoticesFetchResponse>("/compliance/gst/notices/fetch", {
+      const response = await api.post<NoticesFetchResponse>("/gst-portal/notices/fetch", {
         company_id: companyId,
       });
       const nextSessionId = asText(response.data?.sessionId, "");
@@ -576,7 +576,7 @@ export default function GstPortalNoticesPage() {
     }
     setViewingId(row.noticeOrderId);
     try {
-      const response = await api.post<NoticeViewResponse>("/compliance/gst/notices/view", {
+      const response = await api.post<NoticeViewResponse>("/gst-portal/notices/view", {
         company_id: companyId,
         sessionId: sessionId || undefined,
         noticeOrderId: row.noticeOrderId,
@@ -612,7 +612,7 @@ export default function GstPortalNoticesPage() {
     }
     setDownloadingId(row.noticeOrderId);
     try {
-      const response = await api.post<NoticeDownloadResponse>("/compliance/gst/notices/download", {
+      const response = await api.post<NoticeDownloadResponse>("/gst-portal/notices/download", {
         company_id: companyId,
         sessionId: sessionId || undefined,
         noticeOrderId: row.noticeOrderId,

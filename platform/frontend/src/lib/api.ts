@@ -79,6 +79,7 @@ function shouldAttachCompany(url: string): boolean {
     clean.startsWith("reports/") ||
     clean === "sync/history" ||
     clean === "sync/trigger" ||
+    clean.startsWith("gst-portal/") ||
     clean.startsWith("compliance/gst/") ||
     clean.startsWith("compliance/tds/")
   );
@@ -109,11 +110,11 @@ api.interceptors.request.use((config) => {
   const method = (config.method || "get").toLowerCase();
   const clean = url.replace(/^\//, "");
 
-  if (clean.startsWith("compliance/gst/automation/")) {
+  if (clean.startsWith("compliance/gst/automation/") || clean.startsWith("gst-portal/automation/")) {
     config.timeout = Math.max(Number(config.timeout || 0), GST_AUTOMATION_TIMEOUT_MS);
   }
 
-  if (method === "get" && clean.startsWith("compliance/gst/")) {
+  if (method === "get" && (clean.startsWith("compliance/gst/") || clean.startsWith("gst-portal/"))) {
     config.params = {
       ...(config.params || {}),
       _ts: (config.params as Record<string, unknown> | undefined)?._ts ?? Date.now()

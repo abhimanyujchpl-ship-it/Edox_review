@@ -402,7 +402,7 @@ export default function GstPortalPaymentsPage() {
     }
     setLoading((prev) => ({ ...prev, bootstrap: true }));
     try {
-      const response = await api.get<BootstrapResponse>("/compliance/gst/payments/module/bootstrap", { params: { company_id: companyId } });
+      const response = await api.get<BootstrapResponse>("/gst-portal/payments/module/bootstrap", { params: { company_id: companyId } });
       setBootstrap(response.data || null);
       setSettingsDraft(response.data?.settings || {});
       setForm((prev) => (prev.request_id ? { ...prev, entity_id: companyId } : { ...emptyForm(companyId), payment_mode: asText(response.data?.settings?.default_payment_mode, "NEFT") }));
@@ -444,7 +444,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, rows: true }));
     try {
-      const response = await api.get<RequestsResponse>("/compliance/gst/payments/module/requests", { params: { company_id: companyId } });
+      const response = await api.get<RequestsResponse>("/gst-portal/payments/module/requests", { params: { company_id: companyId } });
       setRows(Array.isArray(response.data?.rows) ? response.data!.rows! : []);
     } catch (error: any) {
       toast.error(asText(error?.response?.data?.detail, "Failed to load payment requests."));
@@ -457,7 +457,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, approvals: true }));
     try {
-      const response = await api.get<ApprovalListResponse>("/compliance/gst/payments/approvals", {
+      const response = await api.get<ApprovalListResponse>("/gst-portal/payments/approvals", {
         params: {
           company_id: companyId,
           entity: approvalFilters.entity || undefined,
@@ -492,7 +492,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, closing: true }));
     try {
-      const response = await api.get<ClosingListResponse>("/compliance/gst/payments/closing", {
+      const response = await api.get<ClosingListResponse>("/gst-portal/payments/closing", {
         params: {
           company_id: companyId,
           entity: closingFilters.entity || undefined,
@@ -611,7 +611,7 @@ export default function GstPortalPaymentsPage() {
     const account_number = window.prompt("Account Number", "") || "";
     const ifsc = window.prompt("IFSC", "") || "";
     try {
-      await api.post("/compliance/gst/payments/module/vendors/quick-create", { vendor_name, gstn_or_pan, bank_name, account_number, ifsc }, { params: { company_id: companyId } });
+      await api.post("/gst-portal/payments/module/vendors/quick-create", { vendor_name, gstn_or_pan, bank_name, account_number, ifsc }, { params: { company_id: companyId } });
       toast.success("Vendor created.");
       await loadBootstrap();
     } catch (error: any) {
@@ -627,7 +627,7 @@ export default function GstPortalPaymentsPage() {
       data.append("related_field", related);
       data.append("attachment_type", "General");
       data.append("request_id", form.request_id || "");
-      const response = await api.post("/compliance/gst/payments/module/attachments/upload", data, { params: { company_id: companyId }, headers: { "Content-Type": "multipart/form-data" } });
+      const response = await api.post("/gst-portal/payments/module/attachments/upload", data, { params: { company_id: companyId }, headers: { "Content-Type": "multipart/form-data" } });
       const attachment = response.data?.attachment;
       if (attachment) setForm((prev) => ({ ...prev, attachments: [...prev.attachments, attachment] }));
       toast.success("Attachment uploaded.");
@@ -652,7 +652,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, save: true }));
     try {
-      const response = await api.post<DetailResponse>("/compliance/gst/payments/module/requests", { request_id: form.request_id || undefined, payload: payload() }, { params: { company_id: companyId } });
+      const response = await api.post<DetailResponse>("/gst-portal/payments/module/requests", { request_id: form.request_id || undefined, payload: payload() }, { params: { company_id: companyId } });
       const row = response.data?.row;
       if (row) setForm(normalizeToForm(row, companyId));
       toast.success("Saved as draft.");
@@ -672,11 +672,11 @@ export default function GstPortalPaymentsPage() {
     try {
       let requestId = form.request_id;
       if (!requestId) {
-        const draft = await api.post<DetailResponse>("/compliance/gst/payments/module/requests", { payload: payload() }, { params: { company_id: companyId } });
+        const draft = await api.post<DetailResponse>("/gst-portal/payments/module/requests", { payload: payload() }, { params: { company_id: companyId } });
         requestId = asText(draft.data?.row?.request_id);
       }
       if (!requestId) throw new Error("Unable to create draft before submit.");
-      const response = await api.post<DetailResponse>(`/compliance/gst/payments/module/requests/${encodeURIComponent(requestId)}/submit`, { payload: payload() }, { params: { company_id: companyId } });
+      const response = await api.post<DetailResponse>(`/gst-portal/payments/module/requests/${encodeURIComponent(requestId)}/submit`, { payload: payload() }, { params: { company_id: companyId } });
       const row = response.data?.row;
       if (row) setForm(normalizeToForm(row, companyId));
       toast.success("Submitted for approval.");
@@ -695,7 +695,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, preview: true }));
     try {
-      const response = await api.post<PreviewResponse>("/compliance/gst/payments/module/approval-preview", { request_id: form.request_id || undefined, payload: payload() }, { params: { company_id: companyId } });
+      const response = await api.post<PreviewResponse>("/gst-portal/payments/module/approval-preview", { request_id: form.request_id || undefined, payload: payload() }, { params: { company_id: companyId } });
       setPreview(response.data || null);
     } catch (error: any) {
       toast.error(asText(error?.response?.data?.detail, "Failed to preview approval flow."));
@@ -707,7 +707,7 @@ export default function GstPortalPaymentsPage() {
   async function refreshRequest(id: string) {
     if (!companyId) return;
     try {
-      const response = await api.get<DetailResponse>(`/compliance/gst/payments/module/requests/${encodeURIComponent(id)}`, { params: { company_id: companyId } });
+      const response = await api.get<DetailResponse>(`/gst-portal/payments/module/requests/${encodeURIComponent(id)}`, { params: { company_id: companyId } });
       if (response.data?.row) setSelected(response.data.row);
       await loadRows();
       await loadApprovalRows();
@@ -722,8 +722,8 @@ export default function GstPortalPaymentsPage() {
     setLoading((prev) => ({ ...prev, detail: true }));
     try {
       const [detailRes, historyRes] = await Promise.all([
-        api.get<DetailResponse>(`/compliance/gst/payments/approvals/${encodeURIComponent(requestId)}`, { params: { company_id: companyId } }),
-        api.get<HistoryResponse>(`/compliance/gst/payments/approvals/${encodeURIComponent(requestId)}/history`, { params: { company_id: companyId } }),
+        api.get<DetailResponse>(`/gst-portal/payments/approvals/${encodeURIComponent(requestId)}`, { params: { company_id: companyId } }),
+        api.get<HistoryResponse>(`/gst-portal/payments/approvals/${encodeURIComponent(requestId)}/history`, { params: { company_id: companyId } }),
       ]);
       setApprovalDetail(detailRes.data?.row || null);
       setApprovalHistory(Array.isArray(historyRes.data?.rows) ? historyRes.data!.rows! : []);
@@ -738,7 +738,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, detail: true }));
     try {
-      const response = await api.get<DetailResponse>(`/compliance/gst/payments/closing/${encodeURIComponent(requestId)}`, { params: { company_id: companyId } });
+      const response = await api.get<DetailResponse>(`/gst-portal/payments/closing/${encodeURIComponent(requestId)}`, { params: { company_id: companyId } });
       setClosingDetail(response.data?.row || null);
     } catch (error: any) {
       toast.error(asText(error?.response?.data?.detail, "Failed to load closing details."));
@@ -754,7 +754,7 @@ export default function GstPortalPaymentsPage() {
     data.append("related_field", related);
     data.append("attachment_type", "Action Proof");
     data.append("request_id", requestId);
-    const response = await api.post("/compliance/gst/payments/module/attachments/upload", data, {
+    const response = await api.post("/gst-portal/payments/module/attachments/upload", data, {
       params: { company_id: companyId },
       headers: { "Content-Type": "multipart/form-data" },
     });
@@ -790,7 +790,7 @@ export default function GstPortalPaymentsPage() {
         send_back: "send-back",
       };
       await api.post(
-        `/compliance/gst/payments/approvals/${encodeURIComponent(requestId)}/${endpointMap[action]}`,
+        `/gst-portal/payments/approvals/${encodeURIComponent(requestId)}/${endpointMap[action]}`,
         { remarks, metadata: { attachment_id: attachmentId } },
         { params: { company_id: companyId } },
       );
@@ -869,7 +869,7 @@ export default function GstPortalPaymentsPage() {
     try {
       if (closingActionModal.file) payload.attachment_id = await uploadActionAttachmentForRequest(requestId, closingActionModal.file, `closing_${action}`);
       if (action === "send_utr_mail") {
-        await api.post(`/compliance/gst/payments/closing/${encodeURIComponent(requestId)}/send-utr-mail`, { payload: { to_email: asText(payload.to_email) } }, { params: { company_id: companyId } });
+        await api.post(`/gst-portal/payments/closing/${encodeURIComponent(requestId)}/send-utr-mail`, { payload: { to_email: asText(payload.to_email) } }, { params: { company_id: companyId } });
       } else {
         const endpointMap: Record<string, string> = {
           schedule: "schedule",
@@ -881,7 +881,7 @@ export default function GstPortalPaymentsPage() {
           push_next_date: "push-next-date",
           cancel: "cancel",
         };
-        await api.post(`/compliance/gst/payments/closing/${encodeURIComponent(requestId)}/${endpointMap[action]}`, { payload }, { params: { company_id: companyId } });
+        await api.post(`/gst-portal/payments/closing/${encodeURIComponent(requestId)}/${endpointMap[action]}`, { payload }, { params: { company_id: companyId } });
       }
       setClosingActionModal({ open: false, action: "", row: null, confirmed: false, file: null, form: {} });
       toast.success("Closing action completed.");
@@ -904,7 +904,7 @@ export default function GstPortalPaymentsPage() {
     }
     setLoading((prev) => ({ ...prev, bulkMail: true }));
     try {
-      await api.post("/compliance/gst/payments/closing/send-bulk-utr-mail", { request_ids: requestIds, mode: "bulk" }, { params: { company_id: companyId } });
+      await api.post("/gst-portal/payments/closing/send-bulk-utr-mail", { request_ids: requestIds, mode: "bulk" }, { params: { company_id: companyId } });
       toast.success("Bulk UTR mail queued.");
       await loadClosingRows();
     } catch (error: any) {
@@ -918,7 +918,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, settings: true }));
     try {
-      const response = await api.put("/compliance/gst/payments/module/settings", { settings: settingsDraft }, { params: { company_id: companyId } });
+      const response = await api.put("/gst-portal/payments/module/settings", { settings: settingsDraft }, { params: { company_id: companyId } });
       setBootstrap((prev) => ({ ...(prev || {}), settings: response.data?.settings || settingsDraft }));
       toast.success("Settings updated.");
     } catch (error: any) {
@@ -931,7 +931,7 @@ export default function GstPortalPaymentsPage() {
   async function downloadTemplate() {
     if (!companyId) return;
     try {
-      const response = await api.get("/compliance/gst/payments/module/excel/template", { params: { company_id: companyId }, responseType: "blob" });
+      const response = await api.get("/gst-portal/payments/module/excel/template", { params: { company_id: companyId }, responseType: "blob" });
       const blob = response.data as Blob;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -952,7 +952,7 @@ export default function GstPortalPaymentsPage() {
     const data = new FormData();
     data.append("file", file);
     try {
-      const response = await api.post<ExcelPreviewResponse>("/compliance/gst/payments/module/excel/preview", data, { params: { company_id: companyId }, headers: { "Content-Type": "multipart/form-data" } });
+      const response = await api.post<ExcelPreviewResponse>("/gst-portal/payments/module/excel/preview", data, { params: { company_id: companyId }, headers: { "Content-Type": "multipart/form-data" } });
       setExcelPreview(response.data || null);
       toast.success("Excel preview generated.");
     } catch (error: any) {
@@ -964,7 +964,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId || !excelPreview?.preview_id) return;
     setLoading((prev) => ({ ...prev, excelImport: true }));
     try {
-      const response = await api.post("/compliance/gst/payments/module/excel/import", { preview_id: excelPreview.preview_id }, { params: { company_id: companyId } });
+      const response = await api.post("/gst-portal/payments/module/excel/import", { preview_id: excelPreview.preview_id }, { params: { company_id: companyId } });
       toast.success(`Imported ${asNumber(response.data?.created_count, 0)} draft row(s).`);
       await loadRows();
       setExcelPreview(null);
@@ -979,7 +979,7 @@ export default function GstPortalPaymentsPage() {
     if (!companyId) return;
     setLoading((prev) => ({ ...prev, reports: true }));
     try {
-      const response = await api.get("/compliance/gst/payments/module/reports", { params: { company_id: companyId } });
+      const response = await api.get("/gst-portal/payments/module/reports", { params: { company_id: companyId } });
       setReports(response.data || null);
     } catch (error: any) {
       toast.error(asText(error?.response?.data?.detail, "Failed to load reports."));

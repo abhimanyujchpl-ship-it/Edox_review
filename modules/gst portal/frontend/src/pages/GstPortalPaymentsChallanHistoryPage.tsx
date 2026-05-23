@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
@@ -419,7 +419,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     setCaptchaError("");
     setCaptchaLogs(["Preparing GST login session", "Filling saved username and password"]);
     try {
-      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/start-captcha", {
+      const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/start-captcha", {
         clientId: companyId,
         workflow: "payments",
         subWorkflow: "challan-history",
@@ -456,7 +456,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     setCaptchaBusy(true);
     setCaptchaError("");
     try {
-      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/refresh-captcha", {
+      const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/refresh-captcha", {
         sessionId: captchaSessionId,
       });
       const nextImage = asText(response.data?.captchaImage, "");
@@ -476,7 +476,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     if (!captchaSessionId) return;
     setCaptchaBusy(true);
     try {
-      await api.post("/compliance/gst/session/cancel", { sessionId: captchaSessionId });
+      await api.post("/gst-portal/session/cancel", { sessionId: captchaSessionId });
     } catch {
       // Best-effort cancel.
     } finally {
@@ -500,7 +500,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     setLoading(true);
     setError("");
     try {
-      const response = await api.get<ChallanListResponse>(`/compliance/gst/payments/challan-history/${selectedCompanyId}`);
+      const response = await api.get<ChallanListResponse>(`/gst-portal/payments/challan-history/${selectedCompanyId}`);
       setRows(normalizeChallanRows(response.data?.rows));
     } catch (loadError) {
       setError(resolveErrorMessage(loadError, "Failed to load saved challan history."));
@@ -549,7 +549,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     if (!fetching || !sessionId) return;
     const timer = window.setInterval(async () => {
       try {
-        const response = await api.get<ChallanStatusResponse>("/compliance/gst/payments/challan-history/table", {
+        const response = await api.get<ChallanStatusResponse>("/gst-portal/payments/challan-history/table", {
           params: { sessionId },
         });
         const nextStatus = asText(response.data?.status, "unknown");
@@ -605,7 +605,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       setMessages(["Submitting captcha", "Running selected workflow"]);
       setCaptchaBusy(true);
       try {
-        const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/submit-captcha-and-run", {
+        const response = await api.post<GstCaptchaSessionResponse>("/gst-portal/session/submit-captcha-and-run", {
           sessionId: captchaSessionId,
           clientId: companyId,
           captcha: captchaValue,
@@ -654,7 +654,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       "Waiting for captcha/manual login",
     ]);
     try {
-      const response = await api.post<ChallanFetchResponse>("/compliance/gst/payments/challan-history/fetch", {
+      const response = await api.post<ChallanFetchResponse>("/gst-portal/payments/challan-history/fetch", {
         clientId: companyId,
       });
       const nextSessionId = asText(response.data?.sessionId, "");
@@ -700,7 +700,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     setDetailLoading(true);
     try {
       const response = await api.get<ChallanDetailResponse>(
-        `/compliance/gst/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}`,
+        `/gst-portal/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}`,
       );
       const fetchedRow = normalizeChallanRow(response.data?.row);
       setSelectedRow(fetchedRow.cpin ? fetchedRow : row);
@@ -719,7 +719,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     }
     setDownloadingCpin(row.cpin);
     try {
-      const response = await api.get(`/compliance/gst/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}/download`, {
+      const response = await api.get(`/gst-portal/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}/download`, {
         responseType: "blob",
       });
       const fromHeader = parseDownloadFileNameFromHeader(response.headers?.["content-disposition"]);
@@ -764,8 +764,8 @@ export default function GstPortalPaymentsChallanHistoryPage() {
 
   function renderSortIcon(field: SortField) {
     const active = sortField === field;
-    if (!active) return <span className="ml-1 text-[10px] text-slate-400">▲▼</span>;
-    return <span className="ml-1 text-[10px] text-slate-600">{sortDirection === "asc" ? "▲" : "▼"}</span>;
+    if (!active) return <span className="ml-1 text-[10px] text-slate-400">??</span>;
+    return <span className="ml-1 text-[10px] text-slate-600">{sortDirection === "asc" ? "?" : "?"}</span>;
   }
 
   if (activeTab === "challan-history" && selectedRow) {
