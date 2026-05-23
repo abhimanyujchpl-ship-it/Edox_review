@@ -1,34 +1,45 @@
 ﻿from __future__ import annotations
 
 import asyncio
+import base64
+import calendar
 import csv
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import gzip
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Dict, Literal
+from urllib.parse import urlencode, urljoin
 from uuid import uuid4
 import zlib
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.models.admin import AdminFinancialYear
 from app.models.company import Company
+from app.models.masters import LedgerMaster
+from app.models.system_setting import SystemSetting
 from app.models.tenancy import EntityGstin
+from app.modules.compliance.api.tds_bridge import TdsRecord
 
 router = APIRouter(prefix="/api/compliance/gst", tags=["Compliance - GST"])
 
@@ -59,16 +70,15 @@ RESPONSE_CACHE_TTL_SECONDS = 5.0
 RESPONSE_CACHE_MAX_ITEMS = 2048
 GST_PORTAL_URL = "https://services.gst.gov.in/"
 GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
-GST_PORTAL_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard"
+GST_PORTAL_WELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome"
 GST_PORTAL_WELCOME_URL_FRAGMENT = "services/auth/fowelcome"
-GST_PORTAL_RETURNS_DASHBOARD_URL = "https://return.gst.gov.in/returns/auth/dashboard"
-GST_PORTAL_VIEW_FILED_RETURNS_URL = "https://return.gst.gov.in/returns/auth/efiledreturns"
-GST_PORTAL_CASH_LEDGER_URL = "https://payment.gst.gov.in/payment/auth/ledger/cashledger"
-GST_PORTAL_CASH_LEDGER_DETAIL_URL = "https://payment.gst.gov.in/payment/auth/ledger/detailedledger"
-GST_PORTAL_CREDIT_LEDGER_URL = "https://return.gst.gov.in/returns/auth/ledger/itcledger"
-GST_PORTAL_CREDIT_LEDGER_DETAIL_URL = "https://return.gst.gov.in/returns/auth/ledger/detailedledger"
+GST_PORTAL_NOTICES_URL = "https://services.gst.gov.in/services/auth/notices"
+GST_PORTAL_CHALLAN_HISTORY_URL = "https://payment.gst.gov.in/payment/challanhistory"
+GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT = "payment/challan/updateutr"
+GST_PORTAL_LIABILITY_REGISTER_URL = "https://return.gst.gov.in/returns/auth/ledger/taxledger"
+GST_PORTAL_LIABILITY_PART1_URL = "https://return.gst.gov.in/returns/auth/ledger/taxdetailedledger"
 AUTOMATION_HISTORY_MAX_ITEMS = 50
-GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73"
+GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111"
 ALL_GSTR_RETURN_TYPES: tuple[str, ...] = ("GSTR1", "GSTR2A", "GSTR2B", "GSTR3B")
 DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
     "GSTR1": ("JSON", "Excel", "PDF"),
@@ -166,6 +176,38 @@ SELECT_PLACEHOLDER_TOKENS = {
     "-",
     "--",
 }
+LIABILITY_REGISTER_COLUMNS: tuple[str, ...] = (
+    "Sr. No.",
+    "Date",
+    "Reference No.",
+    "Ledger used for discharging liability",
+    "Description",
+    "Transaction Type (Debit/Credit)",
+    "Integrated tax (₹)",
+    "Central tax",
+    "State Tax",
+    "Cess",
+    "Total",
+    "Balance Integrated tax (₹)",
+    "Balance Central tax",
+    "Balance State Tax",
+    "Balance Cess",
+    "Balance Total",
+)
+LIABILITY_REGISTER_MONTH_SHORT: dict[str, str] = {
+    "January": "Jan",
+    "February": "Feb",
+    "March": "Mar",
+    "April": "Apr",
+    "May": "May",
+    "June": "Jun",
+    "July": "Jul",
+    "August": "Aug",
+    "September": "Sep",
+    "October": "Oct",
+    "November": "Nov",
+    "December": "Dec",
+}
 
 
 @dataclass(frozen=True)
@@ -192,6 +234,19 @@ _automation_runs: dict[str, dict] = {}
 _automation_history: list[str] = []
 _automation_store_loaded = False
 _credentials_lock = threading.Lock()
+_notice_sessions_lock = threading.Lock()
+_notice_sessions: dict[str, dict[str, Any]] = {}
+_challan_sessions_lock = threading.Lock()
+_challan_sessions: dict[str, dict[str, Any]] = {}
+_gst_captcha_sessions_lock = threading.Lock()
+_gst_captcha_sessions: dict[str, dict[str, Any]] = {}
+GST_CAPTCHA_SESSION_TIMEOUT_SECONDS = 600
+GST_CAPTCHA_MAX_INVALID_ATTEMPTS = 5
+RETURNS_SPEED_POLL_SECONDS = 0.2
+RETURNS_SPEED_SETTLE_SECONDS = 0.35
+RETURNS_SPEED_RETRY_SECONDS = 0.35
+RETURNS_SPEED_SHORT_PAUSE_SECONDS = 0.1
+RETURNS_SPEED_DOWNLOAD_POLL_SECONDS = 0.5
 
 
 class GstAutomationFetchRequest(BaseModel):
@@ -203,6 +258,8 @@ class GstAutomationFetchRequest(BaseModel):
     financial_year: str = Field(min_length=1)
     return_type: Literal["ALL", "GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"] = "GSTR3B"
     return_types: list[Literal["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"]] | None = None
+    selected_periods: list[str] | str | None = None
+    action: Literal["generate", "download"] | None = None
     automation_kind: str | None = None
     active_return_tab: str | None = None
     process_mode: Literal["single_period", "all_periods"] = "all_periods"
@@ -213,16 +270,59 @@ class GstAutomationFetchRequest(BaseModel):
     selected_months: list[str] | str | None = None
 
 
+class GstNoticesStartRequest(BaseModel):
+    company_id: int | None = None
+    gstin: str | None = None
+
+
+class GstNoticesCaptchaRequest(BaseModel):
+    sessionId: str = Field(min_length=1)
+    captcha: str = Field(min_length=1)
+
+
+class GstNoticeActionRequest(BaseModel):
+    company_id: int | None = None
+    sessionId: str | None = None
+    noticeOrderId: str = Field(min_length=1)
+
+
+class GstNoticeSessionRequest(BaseModel):
+    sessionId: str = Field(min_length=1)
+
+
+class GstNoticesFetchRequest(BaseModel):
+    company_id: int | None = None
+    gstin: str | None = None
+
+
+class GstPaymentsChallanHistoryFetchRequest(BaseModel):
+    clientId: str | int | None = None
+    gstin: str | None = None
+
+
 class GstLedgerAutomationRequest(BaseModel):
-    ledger_type: Literal["cash", "credit"] = "cash"
-    from_date: str = Field(min_length=10)
-    to_date: str = Field(min_length=10)
+    ledger_type: Literal["cash", "credit", "liability"] = "cash"
+    from_date: str = Field(default="")
+    to_date: str = Field(default="")
+    from_financial_year: str = Field(default="")
+    from_month: str = Field(default="")
+    to_financial_year: str = Field(default="")
+    to_month: str = Field(default="")
     username: str = Field(default="")
     password: str = Field(default="")
     gstin: str = Field(default="")
     company_name: str = Field(default="")
     financial_year_id: int | None = None
     financial_year: str = Field(default="")
+    direct_liability_navigation: bool = False
+
+
+class GstElectronicLiabilityRegisterFetchRequest(BaseModel):
+    clientId: str | int | None = None
+    fromFinancialYear: str = Field(min_length=1)
+    fromMonth: str = Field(min_length=1)
+    toFinancialYear: str = Field(min_length=1)
+    toMonth: str = Field(min_length=1)
 
 
 class GstEinvoiceAutomationRequest(BaseModel):
@@ -238,6 +338,31 @@ class GstEinvoiceAutomationRequest(BaseModel):
 class GstPortalCredentialsRequest(BaseModel):
     username: str = Field(default="")
     password: str = Field(default="")
+
+
+class GstCaptchaSessionStartRequest(BaseModel):
+    clientId: str | int | None = None
+    gstin: str | None = None
+    workflow: Literal["returns", "ledgers", "notices", "payments"] = "returns"
+    subWorkflow: str = Field(default="")
+
+
+class GstCaptchaSessionRefreshRequest(BaseModel):
+    sessionId: str = Field(min_length=1)
+
+
+class GstCaptchaSessionSubmitRequest(BaseModel):
+    sessionId: str = Field(min_length=1)
+    clientId: str | int | None = None
+    gstin: str | None = None
+    captcha: str = Field(min_length=1)
+    workflow: Literal["returns", "ledgers", "notices", "payments"] | None = None
+    subWorkflow: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class GstCaptchaSessionCancelRequest(BaseModel):
+    sessionId: str = Field(min_length=1)
 
 
 def _parse_positive_int(raw: str | None) -> int | None:
@@ -470,6 +595,8 @@ def _payload_to_dict(payload: GstAutomationFetchRequest) -> dict:
         "financial_year": payload.financial_year,
         "return_type": payload.return_type,
         "return_types": list(payload.return_types or []),
+        "selected_periods": _raw_month_values(payload.selected_periods),
+        "action": payload.action,
         "automation_kind": payload.automation_kind,
         "active_return_tab": payload.active_return_tab,
         "process_mode": payload.process_mode,
@@ -1176,12 +1303,148 @@ def _normalize_month_label(value: str | None) -> str | None:
     return None
 
 
+def _liability_month_index(month: str) -> int:
+    try:
+        return list(FINANCIAL_YEAR_MONTH_ORDER).index(month)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid month selected: {month}",
+        ) from exc
+
+
+def _normalize_liability_month_or_raise(value: str | None, field_name: str) -> str:
+    month = _normalize_month_label(value)
+    if not month:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {field_name}. Select a valid month from April to March.",
+        )
+    return month
+
+
+def _normalize_liability_financial_year_or_raise(value: str | None, field_name: str) -> str:
+    normalized = _portal_financial_year_label(value)
+    if not _financial_year_parts(normalized):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {field_name}. Use format like 2024-25.",
+        )
+    return normalized
+
+
+def _liability_period_sort_key(financial_year: str, month: str) -> int:
+    parts = _financial_year_parts(financial_year)
+    if not parts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid financial year selected: {financial_year}",
+        )
+    start_year = int(parts[0])
+    month_index = _liability_month_index(month)
+    return (start_year * 12) + month_index
+
+
+def _liability_month_calendar_year(financial_year: str, month: str) -> int:
+    parts = _financial_year_parts(financial_year)
+    if not parts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid financial year selected: {financial_year}",
+        )
+    start_year = int(parts[0])
+    end_year = int(parts[1])
+    month_index = _liability_month_index(month)
+    return start_year if month_index <= 8 else end_year
+
+
+def _liability_month_short_label(month: str) -> str:
+    return LIABILITY_REGISTER_MONTH_SHORT.get(month, month[:3].title())
+
+
+def _liability_period_compact_label(financial_year: str, month: str) -> str:
+    calendar_year = _liability_month_calendar_year(financial_year, month)
+    return f"{_liability_month_short_label(month)}-{str(calendar_year)[-2:]}"
+
+
+def _liability_period_banner_label(
+    from_financial_year: str,
+    from_month: str,
+    to_financial_year: str,
+    to_month: str,
+) -> str:
+    start_label = _liability_period_compact_label(from_financial_year, from_month)
+    end_label = _liability_period_compact_label(to_financial_year, to_month)
+    return start_label if start_label == end_label else f"{start_label} to {end_label}"
+
+
+def _liability_period_iso_date(financial_year: str, month: str, *, end_of_month: bool) -> str:
+    calendar_year = _liability_month_calendar_year(financial_year, month)
+    month_number = datetime.strptime(month, "%B").month
+    if end_of_month:
+        day = calendar.monthrange(calendar_year, month_number)[1]
+    else:
+        day = 1
+    return f"{calendar_year:04d}-{month_number:02d}-{day:02d}"
+
+
+def _validate_and_enrich_liability_period(
+    *,
+    from_financial_year: str | None,
+    from_month: str | None,
+    to_financial_year: str | None,
+    to_month: str | None,
+) -> dict[str, str]:
+    normalized_from_financial_year = _normalize_liability_financial_year_or_raise(
+        from_financial_year,
+        "From Financial Year",
+    )
+    normalized_to_financial_year = _normalize_liability_financial_year_or_raise(
+        to_financial_year,
+        "To Financial Year",
+    )
+    normalized_from_month = _normalize_liability_month_or_raise(from_month, "From Month")
+    normalized_to_month = _normalize_liability_month_or_raise(to_month, "To Month")
+
+    from_key = _liability_period_sort_key(normalized_from_financial_year, normalized_from_month)
+    to_key = _liability_period_sort_key(normalized_to_financial_year, normalized_to_month)
+    if from_key > to_key:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="From period cannot be after To period.",
+        )
+
+    period_label = _liability_period_banner_label(
+        normalized_from_financial_year,
+        normalized_from_month,
+        normalized_to_financial_year,
+        normalized_to_month,
+    )
+    effective_financial_year = (
+        normalized_from_financial_year
+        if normalized_from_financial_year == normalized_to_financial_year
+        else f"{normalized_from_financial_year} to {normalized_to_financial_year}"
+    )
+    return {
+        "from_financial_year": normalized_from_financial_year,
+        "from_month": normalized_from_month,
+        "to_financial_year": normalized_to_financial_year,
+        "to_month": normalized_to_month,
+        "from_date": _liability_period_iso_date(normalized_from_financial_year, normalized_from_month, end_of_month=False),
+        "to_date": _liability_period_iso_date(normalized_to_financial_year, normalized_to_month, end_of_month=True),
+        "period_label": period_label,
+        "period_text": f"Viewing details of electronic liability register for the tax period - {period_label}",
+        "effective_financial_year": effective_financial_year,
+    }
+
+
 def _resolve_months_for_fetch(payload: GstAutomationFetchRequest) -> list[str]:
     selected_months: list[str] = []
     raw_month_groups = (
         payload.months,
         payload.selectedMonths,
         payload.selected_months,
+        payload.selected_periods,
     )
     explicit_month_payload_received = any(group is not None for group in raw_month_groups)
     for raw_group in raw_month_groups:
@@ -1378,6 +1641,87 @@ def _filesystem_download_history_runs(
     return sorted(runs, key=lambda item: str(item.get("updated_at") or ""), reverse=True)
 
 
+GST_PORTAL_DB_SETTINGS_WORKSPACE_ID = 0
+
+
+def _json_safe_clone(payload: Any) -> Any:
+    try:
+        return json.loads(json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        return payload
+
+
+def _read_system_setting_json(setting_key: str) -> Any | None:
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(SystemSetting)
+            .filter(SystemSetting.workspace_id == GST_PORTAL_DB_SETTINGS_WORKSPACE_ID)
+            .filter(SystemSetting.key == setting_key)
+            .first()
+        )
+        if not row:
+            return None
+        return _json_safe_clone(row.value_json)
+    except Exception:
+        return None
+    finally:
+        db.close()
+
+
+def _write_system_setting_json(setting_key: str, payload: Any) -> None:
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(SystemSetting)
+            .filter(SystemSetting.workspace_id == GST_PORTAL_DB_SETTINGS_WORKSPACE_ID)
+            .filter(SystemSetting.key == setting_key)
+            .first()
+        )
+        value_json = _json_safe_clone(payload)
+        if row is None:
+            db.add(
+                SystemSetting(
+                    workspace_id=GST_PORTAL_DB_SETTINGS_WORKSPACE_ID,
+                    key=setting_key,
+                    value_json=value_json,
+                )
+            )
+        else:
+            row.value_json = value_json
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def _automation_store_setting_key() -> str:
+    return "gst_portal:automation_runs:v2"
+
+
+def _credentials_store_setting_key() -> str:
+    return "gst_portal:portal_credentials:v2"
+
+
+def _notices_store_setting_key() -> str:
+    return "gst_portal:notices_orders:v2"
+
+
+def _challan_store_setting_key(company_id: int) -> str:
+    return f"gst_portal:challan_history:{int(company_id)}:v2"
+
+
+def _ledger_parsed_setting_key(run_id: str) -> str:
+    return f"gst_portal:ledger_parsed:{_safe_path_segment(run_id)}:v1"
+
+
+def _ledger_liability_metadata_setting_key(run_id: str) -> str:
+    return f"gst_portal:ledger_liability_metadata:{_safe_path_segment(run_id)}:v1"
+
+
 def _automation_store_path() -> Path:
     return _repo_root() / "GSTDownloads" / "_automation_runs.json"
 
@@ -1401,13 +1745,17 @@ def _credentials_fallback_keys(scope: ScopeSnapshot) -> list[str]:
 
 
 def _read_credentials_store_locked() -> dict:
-    path = _credentials_store_path()
-    if not path.exists():
-        return {"credentials": {}, "items": {}}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {"credentials": {}, "items": {}}
+    from_legacy_file = False
+    payload = _read_system_setting_json(_credentials_store_setting_key())
+    if not isinstance(payload, dict):
+        from_legacy_file = True
+        path = _credentials_store_path()
+        if not path.exists():
+            return {"credentials": {}, "items": {}}
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"credentials": {}, "items": {}}
     if not isinstance(payload, dict):
         return {"credentials": {}, "items": {}}
     credentials = payload.get("credentials")
@@ -1419,17 +1767,20 @@ def _read_credentials_store_locked() -> dict:
     payload["credentials"] = credentials
     if not isinstance(legacy_items, dict):
         payload["items"] = credentials
+    if from_legacy_file and payload:
+        _write_system_setting_json(_credentials_store_setting_key(), payload)
     return payload
 
 
 def _write_credentials_store_locked(payload: dict) -> None:
-    path = _credentials_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     credentials = payload.get("credentials")
     if not isinstance(credentials, dict):
         credentials = {}
     payload["credentials"] = credentials
     payload["items"] = credentials
+    _write_system_setting_json(_credentials_store_setting_key(), payload)
+    path = _credentials_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -1539,13 +1890,17 @@ def _load_automation_store() -> None:
         if _automation_store_loaded:
             return
         _automation_store_loaded = True
-        path = _automation_store_path()
-        if not path.exists():
-            return
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return
+        loaded_from_legacy_file = False
+        payload = _read_system_setting_json(_automation_store_setting_key())
+        if not isinstance(payload, dict):
+            loaded_from_legacy_file = True
+            path = _automation_store_path()
+            if not path.exists():
+                return
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return
         runs = payload.get("runs") if isinstance(payload, dict) else None
         history = payload.get("history") if isinstance(payload, dict) else None
         if isinstance(runs, dict):
@@ -1568,15 +1923,18 @@ def _load_automation_store() -> None:
             _automation_history[:] = [str(item) for item in history if str(item) in _automation_runs][
                 :AUTOMATION_HISTORY_MAX_ITEMS
             ]
+        if loaded_from_legacy_file and isinstance(payload, dict):
+            _write_system_setting_json(_automation_store_setting_key(), payload)
 
 
 def _persist_automation_store_locked() -> None:
-    path = _automation_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "history": _automation_history[:AUTOMATION_HISTORY_MAX_ITEMS],
         "runs": {run_id: _automation_runs[run_id] for run_id in _automation_history if run_id in _automation_runs},
     }
+    _write_system_setting_json(_automation_store_setting_key(), payload)
+    path = _automation_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
@@ -1701,6 +2059,8 @@ def _create_automation_run(payload: GstAutomationFetchRequest, user: LocalAuthUs
         "financial_year": payload.financial_year,
         "return_type": payload.return_type,
         "return_types": list(payload.return_types or []),
+        "selected_periods": _raw_month_values(payload.selected_periods),
+        "action": payload.action or "",
         "automation_kind": payload.automation_kind or "returns",
         "active_return_tab": payload.active_return_tab or "",
         "process_mode": payload.process_mode,
@@ -1726,12 +2086,17 @@ def _create_ledger_automation_run(payload: GstLedgerAutomationRequest, user: Loc
     now = datetime.utcnow().isoformat()
     run_id = uuid4().hex
     ledger_token = payload.ledger_type.upper()
+    ledger_title = {
+        "cash": "Electronic Cash Ledger",
+        "credit": "Electronic Credit Ledger",
+        "liability": "Electronic Liability Register",
+    }.get(payload.ledger_type, f"Electronic {ledger_token.title()} Ledger")
     run = {
         "id": run_id,
         "status": "queued",
         "progress": 0,
-        "messages": [f"Opening GST Portal for Electronic {ledger_token.title()} Ledger..."],
-        "log_entries": [{"at": now, "message": f"Opening GST Portal for Electronic {ledger_token.title()} Ledger..."}],
+        "messages": [f"Opening GST Portal for {ledger_title}..."],
+        "log_entries": [{"at": now, "message": f"Opening GST Portal for {ledger_title}..."}],
         "downloaded_files": [],
         "download_records": [],
         "tracker": {
@@ -1754,12 +2119,21 @@ def _create_ledger_automation_run(payload: GstLedgerAutomationRequest, user: Loc
         "ledger_type": payload.ledger_type,
         "from_date": payload.from_date,
         "to_date": payload.to_date,
+        "from_financial_year": payload.from_financial_year,
+        "from_month": payload.from_month,
+        "to_financial_year": payload.to_financial_year,
+        "to_month": payload.to_month,
+        "ledger_period_label": "",
+        "ledger_period_text": "",
         "ledger_row_count": 0,
+        "ledger_pdf_file": "",
         "ledger_excel_file": "",
         "ledger_data_file": "",
+        "ledger_metadata_file": "",
         "created_by": user.username,
         "created_at": now,
         "updated_at": now,
+        "engine": GST_AUTOMATION_ENGINE_VERSION,
     }
     with _automation_lock:
         _automation_runs[run_id] = run
@@ -1911,6 +2285,24 @@ def _append_download_record(
         _persist_automation_store_locked()
 
 
+def _speed_start() -> float:
+    return time.perf_counter()
+
+
+def _log_speed_step(
+    run_id: str,
+    *,
+    module: str,
+    period: str = "",
+    step: str,
+    started_at: float,
+    status_text: str = "done",
+) -> None:
+    elapsed_ms = int(max(0, (time.perf_counter() - started_at) * 1000))
+    period_text = f"[{period}]" if period else ""
+    _update_automation_run(run_id, message=f"[{module}]{period_text} {step} {status_text} in {elapsed_ms}ms")
+
+
 def _ledger_payload_to_dict(payload: GstLedgerAutomationRequest) -> dict:
     dump = getattr(payload, "model_dump", None)
     if callable(dump):
@@ -1922,6 +2314,10 @@ def _ledger_payload_to_dict(payload: GstLedgerAutomationRequest) -> dict:
         "ledger_type": payload.ledger_type,
         "from_date": payload.from_date,
         "to_date": payload.to_date,
+        "from_financial_year": payload.from_financial_year,
+        "from_month": payload.from_month,
+        "to_financial_year": payload.to_financial_year,
+        "to_month": payload.to_month,
         "username": payload.username,
         "password": payload.password,
         "gstin": payload.gstin,
@@ -1972,6 +2368,33 @@ def _ledger_download_dir(payload: GstLedgerAutomationRequest, run_id: str) -> Pa
         / "_ledger_automation"
         / _safe_path_segment(payload.company_name or payload.gstin or "workspace")
         / _safe_path_segment(payload.ledger_type)
+        / f"{stamp}_{_safe_path_segment(run_id[:8])}"
+    )
+
+
+def _liability_download_dir(payload: GstLedgerAutomationRequest, run_id: str) -> Path:
+    stamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    with _automation_lock:
+        run = dict(_automation_runs.get(run_id) or {})
+    company_scope = str(run.get("company_id") or payload.gstin or payload.company_name or "workspace")
+    from_financial_year = _portal_financial_year_label(payload.from_financial_year)
+    to_financial_year = _portal_financial_year_label(payload.to_financial_year)
+    if from_financial_year and to_financial_year:
+        if from_financial_year == to_financial_year:
+            financial_year_scope = from_financial_year
+        else:
+            financial_year_scope = f"{from_financial_year}_to_{to_financial_year}"
+    else:
+        financial_year_scope = _portal_financial_year_label(payload.financial_year) or "financial-year"
+    return (
+        _repo_root()
+        / "GSTDownloads"
+        / "downloads"
+        / "gst"
+        / _safe_path_segment(company_scope)
+        / "ledgers"
+        / "electronic-liability-register"
+        / _safe_path_segment(financial_year_scope)
         / f"{stamp}_{_safe_path_segment(run_id[:8])}"
     )
 
@@ -2227,6 +2650,15 @@ def _parse_ledger_excel_file(target: Path) -> tuple[list[str], list[dict[str, An
 
 
 def _persist_ledger_data(run_id: str, columns: list[str], rows: list[dict[str, Any]]) -> str:
+    _write_system_setting_json(
+        _ledger_parsed_setting_key(run_id),
+        {
+            "run_id": run_id,
+            "columns": columns,
+            "rows": rows,
+            "updated_at": datetime.utcnow().isoformat(),
+        },
+    )
     path = _repo_root() / "GSTDownloads" / "_ledger_automation" / "_parsed"
     path.mkdir(parents=True, exist_ok=True)
     target = path / f"{_safe_path_segment(run_id)}.json"
@@ -2237,20 +2669,54 @@ def _persist_ledger_data(run_id: str, columns: list[str], rows: list[dict[str, A
     return str(target)
 
 
+def _persist_liability_metadata(run_id: str, metadata: dict[str, Any]) -> str:
+    _write_system_setting_json(
+        _ledger_liability_metadata_setting_key(run_id),
+        {
+            "run_id": run_id,
+            "metadata": metadata,
+            "updated_at": datetime.utcnow().isoformat(),
+        },
+    )
+    path = _repo_root() / "GSTDownloads" / "_ledger_automation" / "_metadata"
+    path.mkdir(parents=True, exist_ok=True)
+    target = path / f"{_safe_path_segment(run_id)}_liability.json"
+    target.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(target)
+
+
+def _load_ledger_data_payload(run_id: str) -> dict[str, Any] | None:
+    payload = _read_system_setting_json(_ledger_parsed_setting_key(run_id))
+    return payload if isinstance(payload, dict) else None
+
+
+def _load_liability_metadata_payload(run_id: str) -> dict[str, Any] | None:
+    payload = _read_system_setting_json(_ledger_liability_metadata_setting_key(run_id))
+    return payload if isinstance(payload, dict) else None
+
+
 def _set_ledger_run_result(
     run_id: str,
     *,
+    pdf_path: str = "",
     excel_path: str,
     data_path: str,
     row_count: int,
+    period_label: str = "",
+    period_text: str = "",
+    metadata_path: str = "",
 ) -> None:
     with _automation_lock:
         run = _automation_runs.get(run_id)
         if not run:
             return
+        run["ledger_pdf_file"] = pdf_path
         run["ledger_excel_file"] = excel_path
         run["ledger_data_file"] = data_path
         run["ledger_row_count"] = max(0, int(row_count))
+        run["ledger_period_label"] = period_label
+        run["ledger_period_text"] = period_text
+        run["ledger_metadata_file"] = metadata_path
         run["updated_at"] = datetime.utcnow().isoformat()
         _persist_automation_store_locked()
 
@@ -2831,7 +3297,7 @@ async def _wait_for_ledger_results(
     _update_automation_run(run_id, message="Ledger table wait timed out, trying export anyway.")
 
 
-async def _is_ledger_page_ready(page, ledger_type: Literal["cash", "credit"]) -> bool:
+async def _is_ledger_page_ready(page, ledger_type: Literal["cash", "credit", "liability"]) -> bool:
     if await _is_access_denied_page(page):
         return False
     current_url = (page.url or "").lower()
@@ -2845,6 +3311,19 @@ async def _is_ledger_page_ready(page, ledger_type: Literal["cash", "credit"]) ->
             ["electronic cash ledger", "save as excel", "date of deposit", "tax period"],
             timeout=600,
         )
+    if ledger_type == "liability":
+        if "returns/auth/ledger/taxledger" in current_url:
+            return True
+        return await _has_visible_text(
+            page,
+            [
+                "part -1 return related liabilities",
+                "part-1 return related liabilities",
+                "part-ii: other than return related liabilities",
+                "other than return related liabilities",
+            ],
+            timeout=600,
+        )
     if "returns/auth/ledger/itcledger" in current_url or "returns/auth/ledger/detailedledger" in current_url:
         return True
     return await _has_visible_text(
@@ -2854,14 +3333,472 @@ async def _is_ledger_page_ready(page, ledger_type: Literal["cash", "credit"]) ->
     )
 
 
-async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type: Literal["cash", "credit"]) -> Any | None:
-    ledger_label = "Electronic Cash Ledger" if ledger_type == "cash" else "Electronic Credit Ledger"
+async def _is_services_ledgers_quicklinks_page(page) -> bool:
+    current_url = (page.url or "").lower()
+    if "services/auth/quicklinks/ledgers" in current_url:
+        return True
+    try:
+        payload = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const nodes = Array.from(document.querySelectorAll('a, button, li, span, div')).filter(isVisible);
+                let hasCash = false;
+                let hasCredit = false;
+                let hasLiability = false;
+                for (const node of nodes) {
+                    const text = normalize(node.innerText || node.textContent || '');
+                    if (!text) continue;
+                    if (text.includes('electronic cash ledger')) hasCash = true;
+                    if (text.includes('electronic credit ledger')) hasCredit = true;
+                    if (text.includes('electronic liability register')) hasLiability = true;
+                    if (hasCash && hasCredit && hasLiability) break;
+                }
+                return { hasCash, hasCredit, hasLiability };
+            }"""
+        )
+        if isinstance(payload, dict):
+            has_liability = bool(payload.get("hasLiability"))
+            has_cash = bool(payload.get("hasCash"))
+            has_credit = bool(payload.get("hasCredit"))
+            return has_liability and (has_cash or has_credit)
+    except Exception:
+        return False
+    return False
+
+
+async def _wait_for_electronic_liability_register_page(page, timeout_ms: int = 20000) -> bool:
+    deadline = time.monotonic() + max(4, timeout_ms / 1000)
+    part1_tokens = [
+        "part -1 return related liabilities",
+        "part-1 return related liabilities",
+        "part - 1 return related liabilities",
+    ]
+    while time.monotonic() < deadline:
+        current_url = (page.url or "").lower()
+        # Success condition: GST liability register landing URLs.
+        if (
+            ("returns/auth/ledger/taxledger" in current_url or "returns/auth/ledger/taxdetailedledger" in current_url)
+            and "error/accessdenied" not in current_url
+        ):
+            return True
+        # Never treat Ledgers quicklinks as the liability-register page.
+        if "services/auth/quicklinks/ledgers" in current_url:
+            await asyncio.sleep(0.25)
+            continue
+        if "returns/auth/ledger/itcledger" in current_url or "returns/auth/ledger/detailedledger" in current_url:
+            await asyncio.sleep(0.25)
+            continue
+
+        has_heading = await _has_visible_text(
+            page,
+            ["electronic liability register"],
+            timeout=700,
+        )
+        has_part1 = await _has_visible_text(page, part1_tokens, timeout=700)
+        if has_heading and has_part1:
+            await asyncio.sleep(0.35)
+            recheck_url = (page.url or "").lower()
+            if "services/auth/quicklinks/ledgers" not in recheck_url:
+                recheck_part1 = await _has_visible_text(page, part1_tokens, timeout=500)
+                if recheck_part1:
+                    return True
+        await asyncio.sleep(0.25)
+    return False
+
+
+async def _click_electronic_liability_register_from_quicklinks(page) -> bool:
+    try:
+        strict_link = page.locator("a, button, div, span").filter(
+            has_text=re.compile(r"^\\s*Electronic Liability Register\\s*$", re.IGNORECASE)
+        ).first
+        await strict_link.wait_for(state="visible", timeout=7000)
+        try:
+            await strict_link.scroll_into_view_if_needed(timeout=1200)
+        except Exception:
+            pass
+        if await _click_locator_with_mouse_fallback(page, strict_link, timeout=3500):
+            return True
+    except Exception:
+        pass
+
+    clicked = await _click_first(
+        page,
+        [
+            "a:visible:has-text('Electronic Liability Register')",
+            "button:visible:has-text('Electronic Liability Register')",
+            "text=Electronic Liability Register",
+        ],
+        timeout=7000,
+    )
+    if clicked:
+        return True
+    clicked = await _click_visible_control_by_text_dom(
+        page,
+        ["Electronic Liability Register"],
+        exact=True,
+        exclude_patterns=["credit", "cash", "statement", "payment", "rcm", "negative liability"],
+    )
+    if clicked:
+        return True
+    clicked = await _click_link_by_href_dom(
+        page,
+        ["returns/auth/ledger/taxledger", "auth/ledger/taxledger"],
+        text_patterns=["electronic liability register", "liability register"],
+        exclude_href_patterns=["itcledger", "detailedledger", "cashledger"],
+    )
+    if clicked:
+        return True
+
+    try:
+        payload = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const validHref = (href) => {
+                    const h = (href || '').toString().trim();
+                    if (!h) return false;
+                    const lower = normalize(h);
+                    if (lower === '#' || lower.startsWith('javascript:')) return false;
+                    return true;
+                };
+                const anchors = Array.from(document.querySelectorAll('a, button, [role=button], li, span, div'))
+                    .map((node) => node.closest('a, button, [role=button], li') || node)
+                    .filter((node, idx, list) => !!node && list.indexOf(node) === idx && isVisible(node));
+                const candidates = anchors
+                    .map((node) => {
+                        const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                        if (text !== 'electronic liability register') return null;
+                        const href = (node.getAttribute('href') || node.href || '').toString().trim();
+                        const container = node.closest('ul, ol, div, section, article') || node.parentElement || document.body;
+                        const containerText = normalize(container?.innerText || container?.textContent || '');
+                        let score = 0;
+                        if (containerText.includes('ledgers quick links')) score += 300;
+                        if (containerText.includes('home services ledgers')) score += 120;
+                        if (validHref(href) && normalize(href).includes('taxledger')) score += 250;
+                        if (validHref(href) && normalize(href).includes('ledger')) score += 160;
+                        return { node, href, score };
+                    })
+                    .filter((item) => !!item)
+                    .sort((a, b) => b.score - a.score);
+                const target = candidates[0] || null;
+                if (!target) return { clicked: false, href: '' };
+                const clickable = target.node.closest('a, button, [role=button], li') || target.node;
+                try { clickable.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                try { clickable.focus(); } catch (e) {}
+                for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                    try { clickable.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                }
+                try { clickable.click(); } catch (e) {}
+                const href = (target.href || '').toString().trim();
+                return { clicked: true, href };
+            }""",
+        )
+        if isinstance(payload, dict):
+            return bool(payload.get("clicked"))
+    except Exception:
+        pass
+    return False
+
+
+async def _read_electronic_liability_register_href_from_quicklinks(page) -> str:
+    try:
+        value = await page.evaluate(
+            """() => {
+                const normalize = (input) => (input || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const anchors = Array.from(document.querySelectorAll('a')).filter(isVisible);
+                const scored = anchors
+                    .map((anchor) => {
+                        const text = normalize(anchor.innerText || anchor.textContent || '');
+                        if (text !== 'electronic liability register') return null;
+                        const href = (anchor.href || anchor.getAttribute('href') || '').toString().trim();
+                        const lowerHref = normalize(href);
+                        if (!href || lowerHref === '#' || lowerHref.startsWith('javascript:')) return null;
+                        const container = anchor.closest('ul, ol, div, section, article') || anchor.parentElement || document.body;
+                        const contextText = normalize(container?.innerText || container?.textContent || '');
+                        let score = 0;
+                        if (contextText.includes('ledgers quick links')) score += 300;
+                        if (contextText.includes('home services ledgers')) score += 120;
+                        if (lowerHref.includes('taxledger')) score += 250;
+                        if (lowerHref.includes('/ledger/')) score += 120;
+                        return { href, score };
+                    })
+                    .filter((item) => !!item)
+                    .sort((a, b) => b.score - a.score);
+                return scored[0]?.href || '';
+            }""",
+        )
+        return str(value or "").strip()
+    except Exception:
+        return ""
+
+
+async def _read_liability_part1_href(page) -> str:
+    try:
+        href = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const anchors = Array.from(document.querySelectorAll('a')).filter((anchor) => isVisible(anchor));
+                const scoreAnchor = (anchor) => {
+                    const text = normalize(anchor.innerText || anchor.textContent || anchor.getAttribute('aria-label') || anchor.getAttribute('title') || '');
+                    if (!text) return -1;
+                    if (text.includes('part-ii') || text.includes('part ii') || text.includes('other than return related liabilities')) return -1;
+                    const hrefRaw = (anchor.href || anchor.getAttribute('href') || '').toString().trim();
+                    if (!hrefRaw || hrefRaw === '#' || hrefRaw.toLowerCase().startsWith('javascript:')) return -1;
+                    let score = 0;
+                    if (text.includes('part -1 return related liabilities')) score += 500;
+                    if (text.includes('part-1 return related liabilities')) score += 500;
+                    if (text.includes('part 1 return related liabilities')) score += 420;
+                    if (text.includes('part-1')) score += 260;
+                    if (text.includes('return related liabilities')) score += 180;
+                    const hrefLower = normalize(hrefRaw);
+                    if (hrefLower.includes('taxdetailedledger')) score += 300;
+                    if (hrefLower.includes('taxledger')) score += 120;
+                    if (hrefLower.includes('part') || hrefLower.includes('liabil')) score += 80;
+                    return score;
+                };
+                const scored = anchors
+                    .map((anchor) => ({ anchor, score: scoreAnchor(anchor) }))
+                    .filter((item) => item.score > 0)
+                    .sort((a, b) => b.score - a.score);
+                const best = scored[0]?.anchor || null;
+                if (!best) return '';
+                return (best.href || best.getAttribute('href') || '').toString().trim();
+            }"""
+        )
+        return str(href or "").strip()
+    except Exception:
+        return ""
+
+
+def _read_ledger_login_credentials_from_run(run_id: str) -> tuple[str, str]:
+    with _automation_lock:
+        run = _automation_runs.get(run_id) or {}
+    username = str(run.get("username") or "").strip()
+    password = str(run.get("password") or "").strip()
+    return username, password
+
+
+async def _relogin_for_liability_recovery(run_id: str, page) -> bool:
+    username, password = _read_ledger_login_credentials_from_run(run_id)
+    if not username or not password:
+        _update_automation_run(run_id, message="Saved GST credentials unavailable for access-denied recovery.")
+        return False
+
+    _update_automation_run(run_id, message="Session expired on GST. Reopening login for recovery...")
+    try:
+        await page.goto(GST_PORTAL_LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+        await _wait_smart_after_click(page, timeout_ms=4000)
+    except Exception:
+        return False
+
+    if not await _login_form_visible(page, timeout=12000):
+        return False
+
+    username_ok, password_ok = await _fill_login_credentials_fast(page, username, password)
+    if not username_ok or not password_ok:
+        return False
+
+    _update_automation_run(run_id, message="Recovery login details auto-filled. Enter CAPTCHA and click LOGIN manually.")
+    await _wait_for_manual_captcha_and_submit(run_id, page, allow_auto_login_click=False)
+    await _wait_for_login_result(run_id, page)
+    await _wait_for_gst_dashboard_interactive(run_id, page, force_delay=True)
+    return True
+
+
+async def _recover_liability_navigation_after_access_denied(run_id: str, page) -> Any | None:
+    if not await _is_access_denied_page(page):
+        return page
+
+    _update_automation_run(run_id, message="GST Access Denied detected. Recovering session and reopening Ledgers quicklinks...")
+    try:
+        await _capture_page_debug(run_id, page, "liability_access_denied_recovery_start")
+    except Exception:
+        pass
+
+    try:
+        await page.go_back(wait_until="domcontentloaded", timeout=15000)
+        await _wait_smart_after_click(page, timeout_ms=4000)
+    except Exception:
+        pass
+
+    if await _is_services_ledgers_quicklinks_page(page):
+        return page
+    if await _wait_for_electronic_liability_register_page(page, timeout_ms=3500):
+        return page
+    if await _is_access_denied_page(page):
+        _update_automation_run(run_id, message="Access denied persists after browser back. Retrying via authenticated GST pages...")
+
+    if await _session_expired_on_page(page):
+        relogin_ok = await _relogin_for_liability_recovery(run_id, page)
+        if not relogin_ok:
+            return None
+        try:
+            await page.goto(
+                "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+                wait_until="domcontentloaded",
+                timeout=25000,
+            )
+            await _wait_smart_after_click(page, timeout_ms=4500)
+        except Exception:
+            pass
+        if await _is_services_ledgers_quicklinks_page(page):
+            return page
+        if await _wait_for_electronic_liability_register_page(page, timeout_ms=3500):
+            return page
+
+    recovery_urls = [
+        GST_PORTAL_WELCOME_URL,
+        "https://services.gst.gov.in/services/auth/dashboard",
+        "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+    ]
+    for recovery_url in recovery_urls:
+        _update_automation_run(run_id, message=f"Recovery navigation: {recovery_url}")
+        try:
+            await page.goto(recovery_url, wait_until="domcontentloaded", timeout=30000)
+            await _wait_smart_after_click(page, timeout_ms=5000)
+        except Exception:
+            continue
+
+        if await _session_expired_on_page(page):
+            return None
+        if await _is_access_denied_page(page):
+            continue
+
+        current_url = (page.url or "").lower()
+        if _is_gst_welcome_url(current_url) or "services/auth/dashboard" in current_url:
+            try:
+                await _wait_for_gst_dashboard_interactive(run_id, page, force_delay=True)
+            except Exception:
+                pass
+            if await _session_expired_on_page(page):
+                return None
+            if await _is_access_denied_page(page):
+                continue
+
+            try:
+                await page.goto(
+                    "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+                    wait_until="domcontentloaded",
+                    timeout=25000,
+                )
+                await _wait_smart_after_click(page, timeout_ms=4500)
+            except Exception:
+                pass
+
+        if await _is_services_ledgers_quicklinks_page(page):
+            _update_automation_run(run_id, message="Recovered: Services -> Ledgers quicklinks page is ready.")
+            return page
+        if await _wait_for_electronic_liability_register_page(page, timeout_ms=3500):
+            return page
+
+    if await _session_expired_on_page(page):
+        relogin_ok = await _relogin_for_liability_recovery(run_id, page)
+        if not relogin_ok:
+            return None
+        try:
+            await page.goto(
+                "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+                wait_until="domcontentloaded",
+                timeout=25000,
+            )
+            await _wait_smart_after_click(page, timeout_ms=4500)
+        except Exception:
+            pass
+        if await _is_services_ledgers_quicklinks_page(page):
+            return page
+        if await _wait_for_electronic_liability_register_page(page, timeout_ms=3500):
+            return page
+
+    return None
+
+
+async def _ensure_electronic_liability_register_page(run_id: str, page, *, max_attempts: int = 4) -> Any | None:
+    if await _is_access_denied_page(page):
+        recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+        if not recovered_page:
+            return None
+        page = recovered_page
+
+    if await _wait_for_electronic_liability_register_page(page, timeout_ms=4000):
+        return page
+
+    # IMPORTANT: do not jump directly to return.gst.gov.in taxledger URL.
+    # GST session propagation is more reliable through genuine quick-link clicks.
+
+    for attempt in range(1, max_attempts + 1):
+        _update_automation_run(run_id, message=f"Opening Electronic Liability Register (attempt {attempt}/{max_attempts})")
+        existing_pages = [item for item in page.context.pages if not item.is_closed()]
+        existing_page_ids = {id(item) for item in existing_pages}
+        clicked = await _click_electronic_liability_register_from_quicklinks(page)
+        if clicked:
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+            await _wait_smart_after_click(page, timeout_ms=5000)
+            try:
+                for _ in range(12):
+                    pages_now = [item for item in page.context.pages if not item.is_closed()]
+                    new_pages = [item for item in pages_now if id(item) not in existing_page_ids]
+                    if new_pages:
+                        candidate = new_pages[-1]
+                        try:
+                            await candidate.bring_to_front()
+                        except Exception:
+                            pass
+                        page = candidate
+                        break
+                    await asyncio.sleep(0.15)
+            except Exception:
+                pass
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=12000)
+            except Exception:
+                pass
+
+        try:
+            _update_automation_run(run_id, message=f"Electronic Liability Register attempt {attempt} URL: {(page.url or '').strip()}")
+        except Exception:
+            pass
+        if await _is_access_denied_page(page):
+            _update_automation_run(run_id, message="Access denied detected after clicking Electronic Liability Register. Starting recovery...")
+            recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+            if recovered_page:
+                page = recovered_page
+            else:
+                return None
+        if await _wait_for_electronic_liability_register_page(page, timeout_ms=12000):
+            return page
+
+    recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+    if recovered_page:
+        page = recovered_page
+        if await _wait_for_electronic_liability_register_page(page, timeout_ms=8000):
+            return page
+    return None
+
+
+async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type: Literal["cash", "credit", "liability"]) -> Any | None:
+    if ledger_type == "cash":
+        ledger_label = "Electronic Cash Ledger"
+    elif ledger_type == "credit":
+        ledger_label = "Electronic Credit Ledger"
+    else:
+        ledger_label = "Electronic Liability Register"
     ledgers_progress_message = f"Opening Services -> Ledgers -> {ledger_label}..."
     if ledger_type == "credit":
         preferred_href_patterns = ["returns/auth/ledger/itcledger", "returns/auth/ledger/detailedledger", "returns/auth/ledger"]
         fallback_href_patterns = ["payment/auth/ledger/cashledger", "payment/auth/ledger"]
         href_text_patterns = ["electronic credit ledger", "credit ledger", "ledgers", "ledger"]
         exclude_href_patterns = ["payment/auth/ledger/cashledger", "payment/auth/ledger/detailedledger"]
+    elif ledger_type == "liability":
+        preferred_href_patterns = ["services/auth/quicklinks/ledgers", "auth/quicklinks/ledgers", "quicklinks/ledgers"]
+        fallback_href_patterns: list[str] = []
+        href_text_patterns = ["ledgers", "ledger", "electronic liability register", "liability register", "liability"]
+        exclude_href_patterns = ["payment/auth/ledger/cashledger", "payment/auth/ledger/detailedledger", "returns/auth/ledger/itcledger"]
     else:
         preferred_href_patterns = ["payment/auth/ledger/detailedledger", "payment/auth/ledger/cashledger", "payment/auth/ledger"]
         fallback_href_patterns = ["returns/auth/ledger"]
@@ -2874,17 +3811,14 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
         if await _is_access_denied_page(page):
             _update_automation_run(
                 run_id,
-                message=f"Access denied detected while opening {ledger_label}. Returning to GST home and retrying ({attempt}/4)...",
+                message=f"Access denied detected while opening {ledger_label}. Going back and retrying GST menu ({attempt}/4)...",
             )
             try:
-                await page.goto(GST_PORTAL_URL, wait_until="domcontentloaded", timeout=120000)
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=12000)
-                except Exception:
-                    pass
+                await page.go_back(wait_until="domcontentloaded", timeout=15000)
+                await _wait_smart_after_click(page, timeout_ms=5000)
             except Exception:
                 pass
-            await asyncio.sleep(1.2)
+            await _dashboard_services_menu_visible(page, timeout_ms=1800)
 
         _update_automation_run(run_id, message=ledgers_progress_message)
         try:
@@ -2905,7 +3839,7 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
         )
         # GST top-nav behaves like a hover dropdown; avoid unnecessary click toggles first.
         clicked_services = hovered_services
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
         if not await _has_visible_text(page, ["registration", "ledgers", "returns", "payments"], timeout=400):
             clicked_services = await _click_first(
                 page,
@@ -2922,10 +3856,10 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
             clicked_services = await _click_visible_control_by_text_dom(page, ["Services", "SERVICES"], exact=True)
         if not clicked_services:
             _update_automation_run(run_id, message=f"Services menu not clickable. Retrying ({attempt}/4)...")
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.35)
             continue
 
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.2)
         await _hover_first(
             page,
             [
@@ -2988,11 +3922,11 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
             )
         if not clicked_ledgers:
             _update_automation_run(run_id, message=f"Services -> Ledgers link not clickable. Retrying ({attempt}/4)...")
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(0.35)
             continue
         if opened_via_dom:
             _update_automation_run(run_id, message="Clicked Services -> Ledgers link from GST menu.")
-        await asyncio.sleep(2.0)
+        await _wait_smart_after_click(page, timeout_ms=3500)
 
         active_page = page
         try:
@@ -3002,7 +3936,7 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
                 if new_pages:
                     active_page = new_pages[-1]
                     break
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.15)
         except Exception:
             active_page = page
         if active_page is not page:
@@ -3032,11 +3966,7 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
             await active_page.wait_for_load_state("domcontentloaded", timeout=20000)
         except Exception:
             pass
-        try:
-            await active_page.wait_for_load_state("networkidle", timeout=15000)
-        except Exception:
-            pass
-        await asyncio.sleep(5.0)
+        await _wait_smart_after_click(active_page, timeout_ms=5000)
         await _log_ledger_runtime_context(run_id, active_page, stage=f"{ledger_label} Open Attempt {attempt}")
 
         if await _is_access_denied_page(active_page):
@@ -3046,6 +3976,10 @@ async def _open_ledger_page_from_services_menu(run_id: str, page, *, ledger_type
             except Exception:
                 pass
             continue
+
+        if ledger_type == "liability" and await _is_services_ledgers_quicklinks_page(active_page):
+            _update_automation_run(run_id, message="Opened Services -> Ledgers quicklinks page.")
+            return active_page
 
         if await _is_ledger_page_ready(active_page, ledger_type):
             return active_page
@@ -3057,21 +3991,8 @@ async def _open_cash_ledger_page(run_id: str, page):
     _update_automation_run(run_id, status="navigating", progress=56, message="Opening Electronic Cash Ledger...")
     active_page = await _open_ledger_page_from_services_menu(run_id, page, ledger_type="cash")
     if not active_page:
-        _update_automation_run(run_id, message="Services menu did not open cash ledger. Trying direct cash ledger URL...")
-        opened_direct = await _open_authenticated_gst_url(
-            run_id,
-            page,
-            GST_PORTAL_CASH_LEDGER_DETAIL_URL,
-            label="Electronic Cash Ledger",
-        )
-        if opened_direct:
-            current_url = (page.url or "").lower()
-            date_scope = await _wait_for_ledger_date_scope(page, timeout_seconds=8)
-            if "payment/auth/ledger/detailedledger" in current_url or date_scope:
-                active_page = page
-        if not active_page:
-            debug_path = await _capture_page_debug(run_id, page, "cash_ledger_menu_navigation_failed")
-            raise RuntimeError(f"Unable to open Electronic Cash Ledger via Services -> Ledgers. Debug saved: {debug_path}")
+        debug_path = await _capture_page_debug(run_id, page, "cash_ledger_menu_navigation_failed")
+        raise RuntimeError(f"Unable to open Electronic Cash Ledger via Services -> Ledgers. Debug saved: {debug_path}")
 
     if "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
         clicked_cash = await _click_first(
@@ -3094,11 +4015,7 @@ async def _open_cash_ledger_page(run_id: str, page):
             await active_page.wait_for_load_state("domcontentloaded", timeout=15000)
         except Exception:
             pass
-        try:
-            await active_page.wait_for_load_state("networkidle", timeout=12000)
-        except Exception:
-            pass
-        await asyncio.sleep(2.5)
+        await _wait_smart_after_click(active_page, timeout_ms=5000)
         if "payment/auth/ledger/detailedledger" not in (active_page.url or "").lower():
             date_scope = await _wait_for_ledger_date_scope(active_page, timeout_seconds=10)
             if not date_scope:
@@ -3107,7 +4024,7 @@ async def _open_cash_ledger_page(run_id: str, page):
 
     if await _is_access_denied_page(active_page):
         raise RuntimeError("GST Access Denied while opening Electronic Cash Ledger")
-    await asyncio.sleep(5.0)
+    await _wait_for_ledger_date_scope(active_page, timeout_seconds=3)
     return active_page
 
 
@@ -3132,15 +4049,25 @@ async def _open_credit_ledger_page(run_id: str, page):
 
     if not on_credit_ledger_url:
         # Land on ITC credit-ledger page first, then drill down to detailed report page.
-        try:
-            await active_page.goto(GST_PORTAL_CREDIT_LEDGER_URL, wait_until="domcontentloaded", timeout=90000)
+        _update_automation_run(run_id, message="Opening Credit Ledger from GST ledger links...")
+        clicked_credit_summary = await _click_link_by_href_dom(
+            active_page,
+            ["returns/auth/ledger/itcledger", "returns/auth/ledger"],
+            text_patterns=["electronic credit ledger", "credit ledger", "ledgers", "ledger"],
+            exclude_href_patterns=["payment/auth/ledger/cashledger", "payment/auth/ledger/detailedledger"],
+        )
+        if not clicked_credit_summary:
+            clicked_credit_summary = await _click_visible_control_by_text_dom(
+                active_page,
+                ["Electronic Credit Ledger", "Credit Ledger"],
+                exclude_patterns=["cash", "liability", "blocked credit balance", "provisional credit balance"],
+            )
+        if clicked_credit_summary:
             try:
-                await active_page.wait_for_load_state("networkidle", timeout=12000)
+                await active_page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception:
                 pass
-            await asyncio.sleep(2.0)
-        except Exception:
-            pass
+            await _wait_smart_after_click(active_page, timeout_ms=5000)
         current_url = (active_page.url or "").lower()
         on_credit_ledger_url = _matches_any(current_url, credit_url_patterns)
         on_credit_detailed_url = _matches_any(current_url, credit_detailed_url_patterns)
@@ -3182,29 +4109,12 @@ async def _open_credit_ledger_page(run_id: str, page):
                 exclude_href_patterns=["payment/auth/ledger/cashledger", "payment/auth/ledger/detailedledger"],
             )
         if not clicked_credit and not clicked_detailed_href:
-            _update_automation_run(run_id, message="Detailed credit ledger link not clickable. Trying direct detailed URL...")
+            _update_automation_run(run_id, message="Detailed credit ledger link not clickable from GST page.")
         try:
             await active_page.wait_for_load_state("domcontentloaded", timeout=15000)
         except Exception:
             pass
-        try:
-            await active_page.wait_for_load_state("networkidle", timeout=12000)
-        except Exception:
-            pass
-        await asyncio.sleep(2.5)
-        current_url = (active_page.url or "").lower()
-        on_credit_detailed_url = _matches_any(current_url, credit_detailed_url_patterns)
-
-    if not on_credit_detailed_url:
-        try:
-            await active_page.goto(GST_PORTAL_CREDIT_LEDGER_DETAIL_URL, wait_until="domcontentloaded", timeout=90000)
-            try:
-                await active_page.wait_for_load_state("networkidle", timeout=12000)
-            except Exception:
-                pass
-            await asyncio.sleep(2.0)
-        except Exception:
-            pass
+        await _wait_smart_after_click(active_page, timeout_ms=5000)
         current_url = (active_page.url or "").lower()
         on_credit_detailed_url = _matches_any(current_url, credit_detailed_url_patterns)
 
@@ -3230,8 +4140,1052 @@ async def _open_credit_ledger_page(run_id: str, page):
         raise RuntimeError(
             f"Electronic Credit Ledger page not detected after navigation. Current URL: {current_url}. Debug saved: {debug_path}"
         )
-    await asyncio.sleep(5.0)
+    await _wait_for_ledger_date_scope(active_page, timeout_seconds=3)
     return active_page
+
+
+async def _open_liability_ledger_page(run_id: str, page):
+    _update_automation_run(run_id, status="navigating", progress=56, message="Navigating to Services -> Ledgers -> Electronic Liability Register...")
+    _update_automation_run(run_id, message="Opening Services")
+    _update_automation_run(run_id, message="Opening Ledgers")
+    active_page = await _open_ledger_page_from_services_menu(run_id, page, ledger_type="liability")
+    if not active_page:
+        debug_path = await _capture_page_debug(run_id, page, "liability_ledger_menu_navigation_failed")
+        raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+
+    current_url = (active_page.url or "").lower()
+    if "returns/auth/ledger/itcledger" in current_url or "returns/auth/ledger/detailedledger" in current_url:
+        _update_automation_run(run_id, message="Wrong ledger page opened. Returning to Services -> Ledgers quicklinks...")
+        try:
+            await active_page.goto(
+                "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+                wait_until="domcontentloaded",
+                timeout=25000,
+            )
+            await _wait_smart_after_click(active_page, timeout_ms=5000)
+        except Exception:
+            pass
+
+    if not await _is_services_ledgers_quicklinks_page(active_page):
+        _update_automation_run(run_id, message="Opening Services -> Ledgers quicklinks page...")
+        clicked_quicklinks = await _click_link_by_href_dom(
+            active_page,
+            ["services/auth/quicklinks/ledgers", "auth/quicklinks/ledgers", "quicklinks/ledgers"],
+            text_patterns=["ledgers", "ledger"],
+        )
+        if clicked_quicklinks:
+            try:
+                await active_page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+            await _wait_smart_after_click(active_page, timeout_ms=5000)
+        if not await _is_services_ledgers_quicklinks_page(active_page):
+            try:
+                await active_page.goto(
+                    "https://services.gst.gov.in/services/auth/quicklinks/ledgers",
+                    wait_until="domcontentloaded",
+                    timeout=25000,
+                )
+                await _wait_smart_after_click(active_page, timeout_ms=5000)
+            except Exception:
+                pass
+        if not await _is_services_ledgers_quicklinks_page(active_page):
+            debug_path = await _capture_page_debug(run_id, active_page, "liability_ledgers_quicklinks_page_not_found")
+            raise RuntimeError(f"Services -> Ledgers page not found. Debug saved: {debug_path}")
+
+    _update_automation_run(run_id, message="Clicking Electronic Liability Register from Services -> Ledgers page...")
+    liability_page = await _ensure_electronic_liability_register_page(run_id, active_page, max_attempts=4)
+    if not liability_page:
+        if await _is_access_denied_page(active_page):
+            raise RuntimeError("GST Access Denied while opening Electronic Liability Register")
+        debug_path = await _capture_page_debug(run_id, active_page, "liability_register_link_not_opened")
+        raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+    active_page = liability_page
+
+    if await _is_access_denied_page(active_page):
+        raise RuntimeError("Electronic Liability Register page not found")
+    if not await _wait_for_electronic_liability_register_page(active_page, timeout_ms=8000):
+        debug_path = await _capture_page_debug(run_id, active_page, "liability_ledger_page_not_detected")
+        raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+    return active_page
+
+
+async def _open_liability_part1_page(run_id: str, page):
+    _update_automation_run(run_id, status="navigating", progress=62, message="Opening Part-1 Return related liabilities...")
+    try:
+        if page.is_closed():
+            replacement = next((item for item in reversed(page.context.pages) if not item.is_closed()), None)
+            if replacement is None:
+                raise RuntimeError("No active GST browser page found for Electronic Liability Register workflow.")
+            page = replacement
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
+            _update_automation_run(run_id, message="Recovered closed GST tab by switching to latest active page.")
+    except Exception:
+        pass
+
+    lowered_url = (page.url or "").lower()
+    if "returns/auth/ledger/taxdetailedledger" in lowered_url:
+        _update_automation_run(run_id, message="Electronic Liability Register Part-1 page detected.")
+    elif "returns/auth/ledger/taxledger" in lowered_url:
+        _update_automation_run(run_id, message="Electronic Liability Register taxledger page detected. Opening Part-1 link...")
+    current_url = (page.url or "").lower()
+    if "returns/auth/ledger/itcledger" in current_url or "returns/auth/ledger/detailedledger" in current_url:
+        debug_path = await _capture_page_debug(run_id, page, "liability_flow_landed_on_credit_ledger")
+        raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+
+    if await _is_services_ledgers_quicklinks_page(page):
+        liability_page = await _ensure_electronic_liability_register_page(run_id, page, max_attempts=4)
+        if not liability_page:
+            if await _is_access_denied_page(page):
+                raise RuntimeError("GST Access Denied while opening Electronic Liability Register")
+            debug_path = await _capture_page_debug(run_id, page, "liability_register_link_not_opened_before_part1")
+            raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+        page = liability_page
+
+    async def _read_body_text(limit: int = 0) -> str:
+        try:
+            text = await page.locator("body").inner_text(timeout=12000)
+        except Exception:
+            text = ""
+        normalized = re.sub(r"\s+", " ", str(text or "")).strip()
+        if limit and len(normalized) > limit:
+            return normalized[:limit]
+        return normalized
+
+    async def _wait_for_liability_taxledger_context() -> bool:
+        _update_automation_run(run_id, message="Waiting for Electronic Liability Register page...")
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=60000)
+        except Exception:
+            pass
+        await asyncio.sleep(0.8)
+
+        title_text = ""
+        try:
+            title_text = await page.title()
+        except Exception:
+            title_text = ""
+        _update_automation_run(run_id, message=f"Current URL before Part-1 click: {(page.url or '').strip()}")
+        _update_automation_run(run_id, message=f"Current Title before Part-1 click: {title_text}")
+        body_preview = await _read_body_text(limit=1200)
+        if body_preview:
+            _update_automation_run(run_id, message=f"Body preview before Part-1 click: {body_preview}")
+
+        deadline = time.monotonic() + 60
+        opened_taxledger_direct = False
+        while time.monotonic() < deadline:
+            lowered = (page.url or "").lower()
+            if "returns/auth/ledger/taxdetailedledger" in lowered and "error/accessdenied" not in lowered:
+                return True
+            if "returns/auth/ledger/taxledger" in lowered and "error/accessdenied" not in lowered:
+                body_text = await _read_body_text()
+                body_lower = body_text.lower()
+                has_heading = "electronic liability register" in body_lower
+                has_part1 = bool(re.search(r"part\s*-?\s*1.*return\s*related\s*liabilities", body_text, re.IGNORECASE))
+                has_generic_return_related = "return related liabilities" in body_lower
+                if has_heading and (has_part1 or has_generic_return_related):
+                    return True
+            elif not opened_taxledger_direct:
+                _update_automation_run(run_id, message="Opening Electronic Liability Register URL to reach Part-1 source page...")
+                try:
+                    await page.goto(GST_PORTAL_LIABILITY_REGISTER_URL, wait_until="domcontentloaded", timeout=30000)
+                    await _wait_smart_after_click(page, timeout_ms=4000)
+                except Exception:
+                    pass
+                opened_taxledger_direct = True
+            await asyncio.sleep(0.5)
+
+        return False
+
+    async def _period_page_ready() -> bool:
+        return await _wait_for_any_visible(
+            page,
+            [
+                "select:visible",
+                "text=/select\\s*period/i",
+                "text=/from\\s*date/i",
+                "button:visible:has-text('GO')",
+                "input[type='button'][value*='GO' i]",
+            ],
+            timeout=10000,
+        )
+
+    async def _on_part1_detailed_url() -> bool:
+        lowered = (page.url or "").lower()
+        return "returns/auth/ledger/taxdetailedledger" in lowered and "error/accessdenied" not in lowered
+
+    async def _open_part1_detailed_page_direct(message: str) -> bool:
+        nonlocal page
+        _update_automation_run(run_id, message=message)
+        try:
+            await page.goto(GST_PORTAL_LIABILITY_PART1_URL, wait_until="domcontentloaded", timeout=30000)
+            await _wait_smart_after_click(page, timeout_ms=5000)
+        except Exception:
+            return False
+        if await _is_access_denied_page(page):
+            recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+            if not recovered_page:
+                return False
+            page = recovered_page
+            if await _is_services_ledgers_quicklinks_page(page):
+                liability_page = await _ensure_electronic_liability_register_page(run_id, page, max_attempts=4)
+                if not liability_page:
+                    return False
+                page = liability_page
+            try:
+                await page.goto(GST_PORTAL_LIABILITY_PART1_URL, wait_until="domcontentloaded", timeout=30000)
+                await _wait_smart_after_click(page, timeout_ms=5000)
+            except Exception:
+                return False
+        if await _period_page_ready():
+            return True
+        return await _on_part1_detailed_url()
+
+    async def _click_part1_return_related_liabilities() -> bool:
+        selectors = [
+            "a:visible:has-text('Part-1 Return related liabilities')",
+            "a:visible:has-text('Part -1 Return related liabilities')",
+            "a:visible:has-text('Part - 1 Return related liabilities')",
+            "a:visible:has-text('Return related liabilities')",
+            "button:visible:has-text('Part-1 Return related liabilities')",
+            "button:visible:has-text('Return related liabilities')",
+            "span:visible:has-text('Part-1 Return related liabilities')",
+            "span:visible:has-text('Return related liabilities')",
+            "div:visible:has-text('Part-1 Return related liabilities')",
+            "div:visible:has-text('Return related liabilities')",
+            "li:visible:has-text('Part-1 Return related liabilities')",
+            "li:visible:has-text('Return related liabilities')",
+            "text=/part\\s*-?\\s*1\\s*return\\s*related\\s*liabilities/i",
+            "text=/return\\s*related\\s*liabilities/i",
+        ]
+        for selector in selectors:
+            try:
+                locator = page.locator(selector).first
+                count = await locator.count()
+                if count <= 0:
+                    continue
+                _update_automation_run(run_id, message=f"Trying Part-1 selector: {selector}")
+                try:
+                    await locator.wait_for(state="visible", timeout=5000)
+                except Exception:
+                    pass
+                try:
+                    await locator.scroll_into_view_if_needed(timeout=1500)
+                except Exception:
+                    pass
+                clicked = await _click_locator_with_mouse_fallback(page, locator, timeout=10000)
+                if not clicked:
+                    try:
+                        await locator.click(timeout=10000)
+                        clicked = True
+                    except Exception:
+                        clicked = False
+                if not clicked:
+                    continue
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=60000)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.8)
+                if await _period_page_ready() or await _on_part1_detailed_url():
+                    _update_automation_run(run_id, message="Part-1 clicked successfully.")
+                    return True
+            except Exception as exc:
+                _update_automation_run(run_id, message=f"Part-1 selector failed: {selector} ({str(exc)[:120]})")
+                continue
+
+        try:
+            clicked_dom = bool(
+                await page.evaluate(
+                    """() => {
+                        const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                        const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                        const elements = Array.from(document.querySelectorAll('a, button, span, div, li'))
+                            .filter((el) => isVisible(el));
+                        const target = elements.find((el) => {
+                            const text = normalize(el.textContent || '');
+                            if (!text) return false;
+                            if (/part\\s*-?\\s*ii|other\\s+than\\s+return\\s+related\\s+liabilities/i.test(text)) return false;
+                            return /part\\s*-?\\s*1.*return related liabilities/i.test(text)
+                                || /^return related liabilities$/i.test(text)
+                                || /return related liabilities/i.test(text);
+                        });
+                        if (!target) return false;
+                        try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                        for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                            try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                        }
+                        try { target.click(); } catch (e) {}
+                        const href = (target.getAttribute('href') || target.href || '').toString().trim();
+                        if (href && href !== '#' && !href.toLowerCase().startsWith('javascript:')) {
+                            try { window.location.assign(href); } catch (e) {}
+                        }
+                        return true;
+                    }"""
+                )
+            )
+        except Exception:
+            clicked_dom = False
+
+        if clicked_dom:
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            await asyncio.sleep(0.8)
+            if await _period_page_ready() or await _on_part1_detailed_url():
+                _update_automation_run(run_id, message="Part-1 clicked successfully using DOM fallback.")
+                return True
+        return False
+
+    liability_context_ready = await _wait_for_liability_taxledger_context()
+    if not liability_context_ready:
+        if await _open_part1_detailed_page_direct("Liability page signals delayed. Opening Part-1 detailed page directly..."):
+            return page
+        debug_path = await _capture_page_debug(run_id, page, "liability_taxledger_context_not_ready")
+        raise RuntimeError(f"Electronic Liability Register page not loaded. Cannot click Part-1. Debug saved: {debug_path}")
+
+    if await _on_part1_detailed_url() and await _period_page_ready():
+        return page
+
+    if await _click_part1_return_related_liabilities():
+        return page
+
+    async def _force_open_part1_via_dom() -> bool:
+        try:
+            return bool(
+                await page.evaluate(
+                    """() => {
+                        const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                        const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                        const anchors = Array.from(document.querySelectorAll('a, button, [role=button], li, span, div'))
+                            .filter((node) => isVisible(node));
+                        const part1 = anchors.find((node) => {
+                            const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                            if (!text) return false;
+                            if (text.includes('part-ii') || text.includes('part ii') || text.includes('other than return related liabilities')) return false;
+                            return (
+                                text === 'part -1 return related liabilities'
+                                || text === 'part-1 return related liabilities'
+                                || text === 'part - 1 return related liabilities'
+                                || text.includes('part -1 return related liabilities')
+                                || text.includes('part-1 return related liabilities')
+                                || text.includes('part 1 return related liabilities')
+                            );
+                        });
+                        if (!part1) return false;
+                        const clickable = part1.closest('a, button, [role=button], li') || part1;
+                        try { clickable.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                        try { clickable.focus(); } catch (e) {}
+                        for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                            try { clickable.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                        }
+                        try { clickable.click(); } catch (e) {}
+                        const href = (clickable.getAttribute('href') || clickable.href || '').toString().trim();
+                        if (href && href !== '#' && !href.toLowerCase().startsWith('javascript:')) {
+                            try { window.location.assign(href); } catch (e) {}
+                        }
+                        return true;
+                    }"""
+                )
+            )
+        except Exception:
+            return False
+
+    part1_href = await _read_liability_part1_href(page)
+    if part1_href:
+        _update_automation_run(run_id, message=f"Opening Part-1 via link URL: {part1_href}")
+        try:
+            await page.goto(part1_href, wait_until="domcontentloaded", timeout=30000)
+            await _wait_smart_after_click(page, timeout_ms=5000)
+        except Exception:
+            pass
+        if await _is_access_denied_page(page):
+            recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+            if recovered_page:
+                page = recovered_page
+                part1_href = await _read_liability_part1_href(page)
+            else:
+                raise RuntimeError("Part-1 link not found")
+        if await _period_page_ready():
+            return page
+        if await _on_part1_detailed_url():
+            return page
+
+    for attempt in range(1, 4):
+        clicked = False
+        try:
+            strict_part1 = page.locator("a, button, div, span").filter(
+                has_text=re.compile(r"^\\s*Part\\s*-?\\s*1\\s*Return\\s*related\\s*liabilities\\s*$", re.IGNORECASE)
+            ).first
+            await strict_part1.wait_for(state="visible", timeout=3500)
+            try:
+                await strict_part1.scroll_into_view_if_needed(timeout=1200)
+            except Exception:
+                pass
+            clicked = await _click_locator_with_mouse_fallback(page, strict_part1, timeout=3000)
+        except Exception:
+            clicked = False
+
+        if not clicked:
+            clicked = await _click_first(
+                page,
+                [
+                    "a:visible:has-text('Part -1 Return related liabilities')",
+                    "a:visible:has-text('Part-1 Return related liabilities')",
+                    "a:visible:has-text('Part - 1 Return related liabilities')",
+                    "a:visible:has-text('Part-1')",
+                    "text=/part\\s*-?\\s*1\\s*return\\s*related\\s*liabilities/i",
+                ],
+                timeout=5000,
+            )
+        if not clicked:
+            clicked = await _click_visible_control_by_text_dom(
+                page,
+                [
+                    "part -1 return related liabilities",
+                    "part-1 return related liabilities",
+                    "part 1 return related liabilities",
+                ],
+                exclude_patterns=["part-ii", "other than return related liabilities"],
+            )
+        if not clicked:
+            clicked = await _force_open_part1_via_dom()
+        if not clicked:
+            if attempt >= 3:
+                debug_path = await _capture_page_debug(run_id, page, "liability_part1_link_not_found")
+                raise RuntimeError(f"Part-1 link not found. Debug saved: {debug_path}")
+            await asyncio.sleep(0.6)
+            continue
+
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+        await _wait_smart_after_click(page, timeout_ms=5000)
+        if await _is_access_denied_page(page):
+            recovered_page = await _recover_liability_navigation_after_access_denied(run_id, page)
+            if recovered_page:
+                page = recovered_page
+                continue
+            raise RuntimeError("Part-1 link not found")
+
+        ready = await _period_page_ready()
+        if not ready and "returns/auth/ledger/taxledger" in (page.url or "").lower():
+            if part1_href:
+                try:
+                    await page.goto(part1_href, wait_until="domcontentloaded", timeout=30000)
+                    await _wait_smart_after_click(page, timeout_ms=5000)
+                except Exception:
+                    pass
+                ready = await _period_page_ready()
+                if ready:
+                    return page
+                if await _on_part1_detailed_url():
+                    return page
+            opened = await _force_open_part1_via_dom()
+            if opened:
+                try:
+                    await page.wait_for_load_state("domcontentloaded", timeout=12000)
+                except Exception:
+                    pass
+                await _wait_smart_after_click(page, timeout_ms=4000)
+                ready = await _period_page_ready()
+                if not ready and await _on_part1_detailed_url():
+                    return page
+            if not ready:
+                opened_direct = await _open_part1_detailed_page_direct(
+                    f"Part-1 click did not open detailed page. Opening direct Part-1 URL ({attempt}/3)..."
+                )
+                if opened_direct:
+                    return page
+        if ready:
+            return page
+        if attempt < 3:
+            _update_automation_run(run_id, message=f"Part-1 page still loading. Retrying click ({attempt}/3)...")
+            await asyncio.sleep(0.8)
+
+    if await _open_part1_detailed_page_direct("Opening Part-1 detailed page directly as final fallback..."):
+        return page
+
+    debug_path = await _capture_page_debug(run_id, page, "liability_period_page_not_found")
+    raise RuntimeError(f"Electronic Liability Register page not found. Debug saved: {debug_path}")
+
+
+async def _fill_liability_period_filters(
+    run_id: str,
+    page,
+    *,
+    from_financial_year: str,
+    from_month: str,
+    to_financial_year: str,
+    to_month: str,
+    interaction_scope: Any | None = None,
+) -> Any:
+    target_scope = interaction_scope or page
+    _update_automation_run(run_id, status="selecting", progress=68, message="Selecting period...")
+    _update_automation_run(run_id, message=f"From Period: {from_month} {from_financial_year}")
+    _update_automation_run(run_id, message=f"To Period: {to_month} {to_financial_year}")
+    result: dict[str, Any] = {"ok": False}
+    for attempt in range(1, 3):
+        try:
+            result = await target_scope.evaluate(
+                """([fromFy, fromMonth, toFy, toMonth]) => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const normKey = (value) => normalize(value).toLowerCase();
+                const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                const allSelects = Array.from(document.querySelectorAll('select')).filter((el) => isVisible(el) && !el.disabled);
+                if (!allSelects.length) return { ok: false, reason: 'no_selects' };
+
+                const pickRoot = () => {
+                    const blocks = Array.from(document.querySelectorAll('form, section, div')).filter((block) => {
+                        if (!isVisible(block)) return false;
+                        const text = normKey(block.innerText || block.textContent || '');
+                        return text.includes('from date') && text.includes('to date') && text.includes('financial year');
+                    });
+                    blocks.sort((a, b) => {
+                        const aLen = normalize(a.innerText || a.textContent || '').length;
+                        const bLen = normalize(b.innerText || b.textContent || '').length;
+                        return aLen - bLen;
+                    });
+                    return blocks[0] || document;
+                };
+
+                const root = pickRoot();
+                const scopedSelects = Array.from(root.querySelectorAll('select')).filter((el) => isVisible(el) && !el.disabled);
+                const selects = scopedSelects.length ? scopedSelects : allSelects;
+                selects.sort((a, b) => {
+                    const ra = a.getBoundingClientRect();
+                    const rb = b.getBoundingClientRect();
+                    if (Math.abs(ra.top - rb.top) > 8) return ra.top - rb.top;
+                    return ra.left - rb.left;
+                });
+
+                const monthNames = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+                const getOptions = (select) => Array.from(select.options || []).map((option) => ({
+                    value: normalize(option.value || ''),
+                    label: normalize(option.textContent || option.label || ''),
+                    key: normKey(option.textContent || option.label || ''),
+                }));
+                const isFySelect = (select) => getOptions(select).some((option) => /\\b\\d{4}\\s*-\\s*\\d{2,4}\\b/.test(option.label));
+                const isMonthSelect = (select) => getOptions(select).some((option) => monthNames.some((month) => option.key.includes(month)));
+
+                const fySelects = selects.filter((select) => isFySelect(select));
+                const monthSelects = selects.filter((select) => isMonthSelect(select));
+
+                const fallback = selects.slice(0, 4);
+                const fromFySelect = fySelects[0] || fallback[0] || null;
+                const fromMonthSelect = monthSelects[0] || fallback[1] || null;
+                const toFySelect = fySelects[1] || fallback[2] || null;
+                const toMonthSelect = monthSelects[1] || fallback[3] || null;
+                if (!fromFySelect || !fromMonthSelect || !toFySelect || !toMonthSelect) {
+                    return { ok: false, reason: 'insufficient_selects' };
+                }
+
+                const findOption = (select, expected) => {
+                    const expectedKey = normKey(expected).replace(/\\s+/g, '');
+                    const options = getOptions(select);
+                    return (
+                        options.find((item) => item.key.replace(/\\s+/g, '') === expectedKey)
+                        || options.find((item) => item.key.includes(normKey(expected)))
+                        || options.find((item) => normKey(item.value).replace(/\\s+/g, '') === expectedKey)
+                        || null
+                    );
+                };
+
+                const selectValue = (select, expected) => {
+                    const target = findOption(select, expected);
+                    if (!target) return { ok: false, selected: '', expected };
+                    select.value = target.value;
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    select.dispatchEvent(new Event('input', { bubbles: true }));
+                    const activeLabel = normalize(select.options[select.selectedIndex]?.textContent || select.options[select.selectedIndex]?.label || '');
+                    return { ok: true, selected: activeLabel || normalize(select.value || '') };
+                };
+
+                const outFromFy = selectValue(fromFySelect, fromFy);
+                const outFromMonth = selectValue(fromMonthSelect, fromMonth);
+                const outToFy = selectValue(toFySelect, toFy);
+                const outToMonth = selectValue(toMonthSelect, toMonth);
+                return {
+                    ok: outFromFy.ok && outFromMonth.ok && outToFy.ok && outToMonth.ok,
+                    fromFy: outFromFy.selected,
+                    fromMonth: outFromMonth.selected,
+                    toFy: outToFy.selected,
+                    toMonth: outToMonth.selected,
+                    details: { outFromFy, outFromMonth, outToFy, outToMonth },
+                };
+            }""",
+                [from_financial_year, from_month, to_financial_year, to_month],
+            )
+        except Exception:
+            result = {"ok": False}
+        if isinstance(result, dict) and result.get("ok"):
+            break
+        if attempt == 1:
+            await asyncio.sleep(0.8)
+            await _wait_for_any_visible(target_scope, ["select:visible"], timeout=2500)
+
+    if not isinstance(result, dict) or not result.get("ok"):
+        try:
+            # Fallback: use strict visual order of four visible selects (From FY, From Month, To FY, To Month).
+            result = await target_scope.evaluate(
+                """([fromFy, fromMonth, toFy, toMonth]) => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                    const normKey = (value) => normalize(value).toLowerCase();
+                    const compact = (value) => normKey(value).replace(/[^a-z0-9]/g, '');
+                    const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                    const selects = Array.from(document.querySelectorAll('select'))
+                        .filter((el) => isVisible(el) && !el.disabled)
+                        .sort((a, b) => {
+                            const ra = a.getBoundingClientRect();
+                            const rb = b.getBoundingClientRect();
+                            if (Math.abs(ra.top - rb.top) > 8) return ra.top - rb.top;
+                            return ra.left - rb.left;
+                        });
+                    if (selects.length < 4) return { ok: false, reason: 'insufficient_selects_fallback' };
+
+                    const pick = (select, expected) => {
+                        const expectedNorm = normKey(expected);
+                        const expectedCompact = compact(expected);
+                        const options = Array.from(select.options || []).map((opt) => ({
+                            value: normalize(opt.value || ''),
+                            label: normalize(opt.textContent || opt.label || ''),
+                            key: normKey(opt.textContent || opt.label || ''),
+                            compact: compact(opt.textContent || opt.label || ''),
+                        }));
+                        const exact = options.find((opt) => opt.compact === expectedCompact || compact(opt.value) === expectedCompact);
+                        const includes = options.find((opt) => opt.key.includes(expectedNorm) || expectedNorm.includes(opt.key));
+                        const chosen = exact || includes || null;
+                        if (!chosen) return { ok: false, selected: '', expected };
+                        select.value = chosen.value;
+                        select.dispatchEvent(new Event('change', { bubbles: true }));
+                        select.dispatchEvent(new Event('input', { bubbles: true }));
+                        const selected = normalize(select.options[select.selectedIndex]?.textContent || select.options[select.selectedIndex]?.label || '');
+                        return { ok: true, selected };
+                    };
+
+                    const outFromFy = pick(selects[0], fromFy);
+                    const outFromMonth = pick(selects[1], fromMonth);
+                    const outToFy = pick(selects[2], toFy);
+                    const outToMonth = pick(selects[3], toMonth);
+                    return {
+                        ok: outFromFy.ok && outFromMonth.ok && outToFy.ok && outToMonth.ok,
+                        fromFy: outFromFy.selected,
+                        fromMonth: outFromMonth.selected,
+                        toFy: outToFy.selected,
+                        toMonth: outToMonth.selected,
+                        details: { outFromFy, outFromMonth, outToFy, outToMonth, fallbackMode: true },
+                    };
+                }""",
+                [from_financial_year, from_month, to_financial_year, to_month],
+            )
+        except Exception:
+            result = {"ok": False}
+
+    if not isinstance(result, dict) or not result.get("ok"):
+        debug_path = await _capture_page_debug(run_id, page, "liability_period_selection_failed")
+        raise RuntimeError(f"Invalid period selected. Debug saved: {debug_path}")
+
+    _update_automation_run(
+        run_id,
+        message=(
+            "Selected period on GST portal: "
+            f"From {result.get('fromMonth', from_month)} {result.get('fromFy', from_financial_year)} "
+            f"to {result.get('toMonth', to_month)} {result.get('toFy', to_financial_year)}"
+        ),
+    )
+
+    _update_automation_run(run_id, message="Clicking GO on Electronic Liability Register period form...")
+    go_selectors = [
+        "button:visible:has-text('GO')",
+        "a:visible:has-text('GO')",
+        "input[type='button'][value='GO']",
+        "input[type='submit'][value='GO']",
+        "input[type='button'][value*='GO' i]",
+        "input[type='submit'][value*='GO' i]",
+        "text=/^\\s*GO\\s*$/i",
+    ]
+
+    clicked_go = await _click_first(target_scope, go_selectors, timeout=5000)
+    if not clicked_go:
+        clicked_go = await _click_visible_control_by_text_dom(
+            target_scope,
+            ["GO"],
+            exact=True,
+            exclude_patterns=["dashboard", "logout", "search", "download", "save as"],
+        )
+    if not clicked_go and target_scope is not page:
+        clicked_go = await _click_first(page, go_selectors, timeout=4000)
+    if not clicked_go and target_scope is not page:
+        clicked_go = await _click_visible_control_by_text_dom(
+            page,
+            ["GO"],
+            exact=True,
+            exclude_patterns=["dashboard", "logout", "search", "download", "save as"],
+        )
+    if not clicked_go:
+        debug_path = await _capture_page_debug(run_id, page, "liability_go_button_not_found")
+        raise RuntimeError(f"Table did not load. GO button not found. Debug saved: {debug_path}")
+
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=15000)
+    except Exception:
+        pass
+    await _wait_smart_after_click(page, timeout_ms=3000)
+
+    return target_scope
+
+
+async def _wait_for_liability_results(run_id: str, page, *, interaction_scope: Any | None = None) -> None:
+    target_scope = interaction_scope or page
+    _update_automation_run(run_id, status="fetching", progress=80, message="Fetching table...")
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if await _is_access_denied_page(page):
+            raise RuntimeError("Electronic Liability Register page not found")
+        try:
+            row_count = await target_scope.locator("table tbody tr").count()
+            if row_count > 0:
+                return
+        except Exception:
+            pass
+        if await _has_visible_text(page, ["no records", "no data", "no transaction"], timeout=250):
+            return
+        await asyncio.sleep(1)
+    debug_path = await _capture_page_debug(run_id, page, "liability_table_not_loaded")
+    raise RuntimeError(f"Table did not load. Debug saved: {debug_path}")
+
+
+async def _extract_liability_page_payload(scope, expected_columns: list[str]) -> dict[str, Any]:
+    payload = await scope.evaluate(
+        """(expectedColumns) => {
+            const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+            const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+            const visibleTables = Array.from(document.querySelectorAll('table')).filter(isVisible);
+            const targetTable = visibleTables
+                .map((table) => {
+                    const rowCount = table.querySelectorAll('tbody tr').length;
+                    const headText = normalize(table.querySelector('thead')?.innerText || table.innerText || '').toLowerCase();
+                    const score = rowCount + (headText.includes('reference no') ? 8 : 0) + (headText.includes('transaction type') ? 8 : 0);
+                    return { table, score };
+                })
+                .sort((a, b) => b.score - a.score)[0]?.table || null;
+
+            const rows = [];
+            let firstSignature = '';
+            if (targetTable) {
+                const bodyRows = Array.from(targetTable.querySelectorAll('tbody tr'));
+                for (const rowEl of bodyRows) {
+                    const cells = Array.from(rowEl.querySelectorAll('td, th')).map((cell) => normalize(cell.innerText || cell.textContent || ''));
+                    if (cells.length < 6) continue;
+                    const srText = normalize(cells[0] || '');
+                    if (!/^[0-9]+$/.test(srText)) continue;
+                    const rowObj = {};
+                    expectedColumns.forEach((column, idx) => {
+                        rowObj[column] = cells[idx] ?? '';
+                    });
+                    if (!firstSignature) {
+                        firstSignature = `${rowObj[expectedColumns[0]] || ''}|${rowObj[expectedColumns[2]] || ''}|${rowObj[expectedColumns[1]] || ''}`;
+                    }
+                    rows.push(rowObj);
+                }
+            }
+
+            let periodText = '';
+            const extractPeriodText = (sourceText) => {
+                const normalizedText = normalize(sourceText || '');
+                if (!normalizedText) return '';
+                const strictMatch = normalizedText.match(/Viewing details of electronic liability register for the tax period\\s*-\\s*[A-Za-z]{3}-\\d{2}(?:\\s*to\\s*[A-Za-z]{3}-\\d{2})?/i);
+                if (strictMatch && strictMatch[0]) return normalize(strictMatch[0]);
+                const anchor = 'viewing details of electronic liability register for the tax period';
+                const lower = normalizedText.toLowerCase();
+                const start = lower.indexOf(anchor);
+                if (start < 0) return '';
+                let sliced = normalizedText.slice(start);
+                const cutTokens = [' Sr. No.', ' Sr.No.', ' Sr No.', ' Note :', ' BACK ', ' SAVE AS PDF', ' SAVE AS EXCEL'];
+                let end = sliced.length;
+                for (const token of cutTokens) {
+                    const idx = sliced.indexOf(token);
+                    if (idx >= 0) end = Math.min(end, idx);
+                }
+                sliced = normalize(sliced.slice(0, end));
+                if (!sliced) return '';
+                if (sliced.length > 220) return '';
+                return sliced;
+            };
+
+            const periodCandidates = Array.from(document.querySelectorAll('p, div, span, h4, h5'))
+                .filter((node) => isVisible(node))
+                .map((node) => normalize(node.innerText || node.textContent || ''))
+                .filter((text) => text.toLowerCase().includes('viewing details of electronic liability register for the tax period'))
+                .sort((a, b) => a.length - b.length);
+            for (const candidate of periodCandidates) {
+                const extracted = extractPeriodText(candidate);
+                if (extracted) {
+                    periodText = extracted;
+                    break;
+                }
+            }
+            if (!periodText) {
+                const bodyExtracted = extractPeriodText(document.body ? (document.body.innerText || document.body.textContent || '') : '');
+                if (bodyExtracted) periodText = bodyExtracted;
+            }
+
+            let pagerRoot = null;
+            if (targetTable) {
+                let cursor = targetTable.parentElement;
+                for (let hop = 0; hop < 8 && cursor; hop += 1) {
+                    const candidate = cursor.querySelector('ul.pagination, .pagination');
+                    if (candidate && isVisible(candidate)) {
+                        pagerRoot = candidate;
+                        break;
+                    }
+                    cursor = cursor.parentElement;
+                }
+            }
+            if (!pagerRoot) {
+                pagerRoot = Array.from(document.querySelectorAll('ul.pagination, .pagination')).find((node) => isVisible(node)) || null;
+            }
+
+            const activeToken = pagerRoot
+                ? normalize(
+                    pagerRoot.querySelector('li.active, li.active a, li.active span, a.active, span.active')?.textContent
+                    || ''
+                )
+                : '';
+
+            const isDisabled = (element) => {
+                if (!element) return true;
+                const classes = `${element.className || ''}`.toLowerCase();
+                if (classes.includes('disabled')) return true;
+                if (element.getAttribute && element.getAttribute('aria-disabled') === 'true') return true;
+                if ('disabled' in element && element.disabled) return true;
+                return false;
+            };
+
+            let hasNext = false;
+            if (pagerRoot) {
+                const nextCandidate = Array.from(pagerRoot.querySelectorAll('a, button, li')).find((node) => {
+                    const text = normalize(node.innerText || node.textContent || '').toLowerCase();
+                    if (!(text === '»' || text === '>' || text.includes('next'))) return false;
+                    const clickable = node.matches('li') ? node.querySelector('a, button') : node;
+                    if (!clickable || !isVisible(clickable)) return false;
+                    if (isDisabled(node) || isDisabled(clickable)) return false;
+                    return true;
+                });
+                hasNext = Boolean(nextCandidate);
+            }
+
+            return { rows, periodText, hasNext, activeToken, firstSignature };
+        }""",
+        expected_columns,
+    )
+    if isinstance(payload, dict):
+        return payload
+    return {"rows": [], "periodText": "", "hasNext": False, "activeToken": "", "firstSignature": ""}
+
+
+async def _click_liability_next_page(scope) -> bool:
+    try:
+        clicked = await scope.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                const isDisabled = (element) => {
+                    if (!element) return true;
+                    const classes = `${element.className || ''}`.toLowerCase();
+                    if (classes.includes('disabled')) return true;
+                    if (element.getAttribute && element.getAttribute('aria-disabled') === 'true') return true;
+                    if ('disabled' in element && element.disabled) return true;
+                    return false;
+                };
+                const paginationRoots = Array.from(document.querySelectorAll('ul.pagination, .pagination')).filter((node) => isVisible(node));
+                const pagerRoot = paginationRoots[0] || null;
+                if (!pagerRoot) return false;
+                const nextCandidate = Array.from(pagerRoot.querySelectorAll('a, button, li')).find((node) => {
+                    const text = normalize(node.innerText || node.textContent || '').toLowerCase();
+                    if (!(text === '»' || text === '>' || text.includes('next'))) return false;
+                    const clickable = node.matches('li') ? node.querySelector('a, button') : node;
+                    if (!clickable || !isVisible(clickable)) return false;
+                    if (isDisabled(node) || isDisabled(clickable)) return false;
+                    return true;
+                });
+                if (!nextCandidate) return false;
+                const clickable = nextCandidate.matches('li') ? nextCandidate.querySelector('a, button') : nextCandidate;
+                if (!clickable) return false;
+                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                return true;
+            }"""
+        )
+        return bool(clicked)
+    except Exception:
+        return False
+
+
+async def _extract_liability_table_all_pages(
+    run_id: str,
+    page,
+    *,
+    interaction_scope: Any | None = None,
+) -> tuple[str, list[str], list[dict[str, Any]]]:
+    target_scope = interaction_scope or page
+    expected_columns = list(LIABILITY_REGISTER_COLUMNS)
+    all_rows: list[dict[str, Any]] = []
+    period_text = ""
+    seen_tokens: set[str] = set()
+    for page_index in range(1, 301):
+        payload = await _extract_liability_page_payload(target_scope, expected_columns)
+        rows_raw = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+        page_rows: list[dict[str, Any]] = []
+        for row in rows_raw:
+            if isinstance(row, dict):
+                page_rows.append({column: _normalize_ledger_cell(row.get(column)) for column in expected_columns})
+        if page_rows:
+            all_rows.extend(page_rows)
+
+        page_period_text = str(payload.get("periodText") or "").strip()
+        if page_period_text and not period_text:
+            period_text = page_period_text
+
+        active_token = str(payload.get("activeToken") or "").strip()
+        first_signature = str(payload.get("firstSignature") or "").strip()
+        guard_token = f"{active_token}|{first_signature}|{len(page_rows)}"
+        if guard_token in seen_tokens:
+            break
+        seen_tokens.add(guard_token)
+
+        _update_automation_run(run_id, message=f"Fetched table page {page_index}: {len(page_rows)} rows")
+
+        has_next = bool(payload.get("hasNext"))
+        if not has_next:
+            break
+
+        clicked_next = await _click_liability_next_page(target_scope)
+        if not clicked_next and target_scope is not page:
+            clicked_next = await _click_liability_next_page(page)
+        if not clicked_next:
+            break
+
+        transition_deadline = time.monotonic() + 20
+        changed = False
+        while time.monotonic() < transition_deadline:
+            await asyncio.sleep(0.7)
+            next_payload = await _extract_liability_page_payload(target_scope, expected_columns)
+            next_active = str(next_payload.get("activeToken") or "").strip()
+            next_first = str(next_payload.get("firstSignature") or "").strip()
+            if (next_active and next_active != active_token) or (next_first and next_first != first_signature):
+                changed = True
+                break
+        if not changed:
+            break
+
+    return period_text, expected_columns, all_rows
+
+
+async def _download_liability_file(
+    run_id: str,
+    page,
+    payload: GstLedgerAutomationRequest,
+    *,
+    file_format: Literal["PDF", "EXCEL"],
+    interaction_scope: Any | None = None,
+) -> Path:
+    target_scope = interaction_scope or page
+    upper_format = file_format.upper()
+    if upper_format == "PDF":
+        selectors = [
+            "button:visible:has-text('SAVE AS PDF')",
+            "button:visible:has-text('Save As PDF')",
+            "a:visible:has-text('SAVE AS PDF')",
+            "a:visible:has-text('Save As PDF')",
+            "input[type='button'][value*='PDF' i]",
+            "input[type='submit'][value*='PDF' i]",
+            "text=SAVE AS PDF",
+            "text=Save As PDF",
+        ]
+        progress = 88
+        action_message = "Clicking SAVE AS PDF..."
+        missing_error = "PDF download failed. SAVE AS PDF button not found."
+        fallback_name = "electronic_liability_register.pdf"
+    else:
+        selectors = [
+            "button:visible:has-text('SAVE AS EXCEL')",
+            "button:visible:has-text('Save As Excel')",
+            "a:visible:has-text('SAVE AS EXCEL')",
+            "a:visible:has-text('Save As Excel')",
+            "input[type='button'][value*='EXCEL' i]",
+            "input[type='submit'][value*='EXCEL' i]",
+            "text=SAVE AS EXCEL",
+            "text=Save As Excel",
+        ]
+        progress = 92
+        action_message = "Clicking SAVE AS EXCEL..."
+        missing_error = "Excel download failed. SAVE AS EXCEL button not found."
+        fallback_name = "electronic_liability_register.xlsx"
+
+    _update_automation_run(run_id, status="downloading", progress=progress, message=action_message)
+    try:
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2200)
+    except Exception:
+        pass
+    await _wait_for_any_visible(target_scope, selectors, timeout=4000)
+    if target_scope is not page:
+        await _wait_for_any_visible(page, selectors, timeout=2000)
+
+    async with page.expect_download(timeout=25000) as download_info:
+        clicked = await _click_first(target_scope, selectors, timeout=6000)
+        if not clicked:
+            clicked = await _click_visible_control_by_text_dom(
+                target_scope,
+                [f"save as {upper_format.lower()}", f"download {upper_format.lower()}", upper_format.lower()],
+                exclude_patterns=["json"] if upper_format == "EXCEL" else ["json", "excel"],
+            )
+        if not clicked and target_scope is not page:
+            clicked = await _click_first(page, selectors, timeout=6000)
+        if not clicked and target_scope is not page:
+            clicked = await _click_visible_control_by_text_dom(
+                page,
+                [f"save as {upper_format.lower()}", f"download {upper_format.lower()}", upper_format.lower()],
+                exclude_patterns=["json"] if upper_format == "EXCEL" else ["json", "excel"],
+            )
+        if not clicked:
+            debug_path = await _capture_page_debug(run_id, page, f"liability_save_as_{upper_format.lower()}_not_found")
+            raise RuntimeError(f"{missing_error} Debug saved: {debug_path}")
+    download = await download_info.value
+
+    download_dir = _liability_download_dir(payload, run_id)
+    download_dir.mkdir(parents=True, exist_ok=True)
+    suggested = (download.suggested_filename or "").strip() or fallback_name
+    suffix = Path(suggested).suffix or (".pdf" if upper_format == "PDF" else ".xlsx")
+    base_name = Path(suggested).stem or Path(fallback_name).stem
+    target = download_dir / f"{_safe_path_segment(base_name)}{suffix}"
+    counter = 1
+    while target.exists():
+        counter += 1
+        target = download_dir / f"{_safe_path_segment(base_name)}_{counter}{suffix}"
+    await download.save_as(str(target))
+
+    _append_download_record(
+        run_id,
+        quarter="-",
+        month="-",
+        return_type="LEDGER_LIABILITY",
+        file_format=upper_format,
+        status="downloaded",
+        file_path=str(target),
+        file_name=target.name,
+        message=f"Liability register {upper_format} downloaded.",
+    )
+    if upper_format == "PDF":
+        _update_automation_run(run_id, message="PDF download completed.")
+    else:
+        _update_automation_run(run_id, message="Excel download completed.")
+    _update_automation_run(run_id, message=f"{upper_format} saved: {target.name}")
+    return target
 
 
 async def _download_ledger_excel(
@@ -3254,14 +5208,15 @@ async def _download_ledger_excel(
         "text=SAVE AS EXCEL",
         "text=Save As Excel",
     ]
-    await _wait_for_any_visible(target_scope, save_selectors, timeout=5000)
+    await _wait_for_any_visible(target_scope, save_selectors, timeout=3000)
     if target_scope is not page:
-        await _wait_for_any_visible(page, save_selectors, timeout=2500)
-    async with page.expect_download(timeout=120000) as download_info:
+        await _wait_for_any_visible(page, save_selectors, timeout=1500)
+    step_started = _speed_start()
+    async with page.expect_download(timeout=20000) as download_info:
         clicked = await _click_first(
             target_scope,
             save_selectors,
-            timeout=10000,
+            timeout=5000,
         )
         if not clicked:
             clicked = await _click_visible_control_by_text_dom(
@@ -3275,7 +5230,7 @@ async def _download_ledger_excel(
             clicked = await _click_first(
                 page,
                 save_selectors,
-                timeout=8000,
+                timeout=4000,
             )
         if not clicked and target_scope is not page:
             clicked = await _click_visible_control_by_text_dom(
@@ -3290,6 +5245,7 @@ async def _download_ledger_excel(
             debug_path = await _capture_page_debug(run_id, page, "ledger_save_as_excel_not_found")
             raise RuntimeError(f"SAVE AS EXCEL button not found. Debug saved: {debug_path}")
     download = await download_info.value
+    _log_speed_step(run_id, module="LEDGER", step="SAVE AS EXCEL download event", started_at=step_started)
 
     download_dir = _ledger_download_dir(payload, run_id)
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -3347,6 +5303,7 @@ async def _run_gst_ledger_automation_async(run_id: str, payload: GstLedgerAutoma
                 debug_path = await _capture_page_debug(run_id, page, "ledger_login_form_not_found")
                 raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
 
+            _update_automation_run(run_id, message="Filling login credentials...")
             _update_automation_run(run_id, status="login", progress=25, message="Filling Username...")
             _update_automation_run(run_id, message="Filling Password...")
             username_ok, password_ok = await _fill_login_credentials_fast(page, payload.username, payload.password)
@@ -3356,71 +5313,16 @@ async def _run_gst_ledger_automation_async(run_id: str, payload: GstLedgerAutoma
             if not password_ok:
                 raise RuntimeError("GST Portal password field not found.")
 
+            _update_automation_run(run_id, message="Waiting for captcha/manual login...")
             _update_automation_run(run_id, message="Login details auto-filled. Enter CAPTCHA and click LOGIN manually.")
             await _wait_for_manual_captcha_and_submit(run_id, page, allow_auto_login_click=False)
             await _wait_for_login_result(run_id, page)
-
-            _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
-            _update_automation_run(run_id, message="Dashboard detected. Stabilizing session before opening Ledgers...")
-            await asyncio.sleep(5.0)
-            if payload.ledger_type == "cash":
-                _update_automation_run(run_id, message="Applying ledger workflow: Electronic Cash Ledger")
-                page = await _open_cash_ledger_page(run_id, page)
-            else:
-                _update_automation_run(run_id, message="Applying ledger workflow: Electronic Credit Ledger")
-                page = await _open_credit_ledger_page(run_id, page)
-
-            await _log_ledger_runtime_context(run_id, page, stage="Before Date Field Detection")
-            interaction_scope = await _fill_ledger_date_filters(
-                run_id,
-                page,
-                from_date=payload.from_date,
-                to_date=payload.to_date,
-            )
-            _update_automation_run(run_id, message="Waiting for GST ledger filters to settle...")
-            await asyncio.sleep(3.0)
-            await _click_ledger_go(run_id, page, interaction_scope=interaction_scope)
-            await _wait_for_ledger_results(run_id, page, interaction_scope=interaction_scope)
-
-            _update_automation_run(run_id, message="Waiting before SAVE AS EXCEL click...")
-            await asyncio.sleep(3.0)
-            excel_path = await _download_ledger_excel(run_id, page, payload, interaction_scope=interaction_scope)
-            columns, rows = _parse_ledger_excel_file(excel_path)
-            if not rows:
-                dom_columns, dom_rows = await _extract_ledger_table_from_dom(page, interaction_scope=interaction_scope)
-                if dom_rows:
-                    columns, rows = dom_columns, dom_rows
-            if not columns and rows:
-                columns = list(rows[0].keys())
-
-            data_path = _persist_ledger_data(run_id, columns, rows)
-            _set_ledger_run_result(
-                run_id,
-                excel_path=str(excel_path),
-                data_path=data_path,
-                row_count=len(rows),
-            )
-
-            _update_automation_run(run_id, status="completed", progress=100, message="Ledger automation completed.")
+            await _run_ledgers_workflow_after_login(run_id, page, payload, context=context)
             await context.close()
             await browser.close()
     except Exception as exc:
         message = (str(exc) or exc.__class__.__name__).strip() or "Ledger automation failed."
-        lowered = message.lower()
-        if "invalid gst credentials" in lowered or ("invalid" in lowered and ("username" in lowered or "password" in lowered)):
-            normalized = "Invalid Username/Password"
-        elif "captcha" in lowered and ("failed" in lowered or "invalid" in lowered):
-            normalized = "CAPTCHA Failed"
-        elif "session" in lowered and "expired" in lowered:
-            normalized = "GST Session Expired"
-        elif "access denied" in lowered:
-            normalized = "GST Access Denied"
-        elif "save as excel button not found" in lowered:
-            normalized = "SAVE AS EXCEL button not found."
-        elif "go button not found" in lowered:
-            normalized = "GO button not found."
-        else:
-            normalized = message
+        normalized = _normalize_ledger_automation_error(message)
         _update_automation_run(run_id, status="failed", progress=100, message=normalized, error=normalized)
         try:
             if browser:
@@ -3530,11 +5432,13 @@ async def _session_expired_on_page(page) -> bool:
         page,
         [
             "session expired",
+            "session is expired",
             "login again",
             "user id",
             "password",
             "enter captcha",
             "invalid session",
+            "click here to login",
         ],
         timeout=300,
     )
@@ -3559,39 +5463,10 @@ def _is_gst_welcome_url(url: str | None) -> bool:
     return GST_PORTAL_WELCOME_URL_FRAGMENT in (url or "").lower()
 
 
-async def _open_authenticated_gst_url(
-    run_id: str,
-    page,
-    url: str,
-    *,
-    label: str,
-    networkidle_timeout: int = 15000,
-) -> bool:
-    _update_automation_run(run_id, message=f"Opening {label} directly...")
-    try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=120000)
-    except Exception as exc:
-        _update_automation_run(run_id, message=f"Direct {label} navigation failed: {exc.__class__.__name__}")
-        return False
-    try:
-        await page.wait_for_load_state("networkidle", timeout=networkidle_timeout)
-    except Exception:
-        pass
-    await asyncio.sleep(1.5)
-    if await _session_expired_on_page(page):
-        _update_automation_run(run_id, message=f"Session expired after opening {label}.")
-        return False
-    if await _is_access_denied_page(page):
-        _update_automation_run(run_id, message=f"Access denied after direct {label} navigation.")
-        return False
-    return True
-
-
 async def _advance_from_gst_welcome_page(
     run_id: str,
     page,
     *,
-    preferred_url: str | None = None,
     label: str = "GST dashboard",
 ) -> bool:
     if not _is_gst_welcome_url(page.url):
@@ -3601,7 +5476,7 @@ async def _advance_from_gst_welcome_page(
     clicked_dashboard = await _click_link_by_text_or_href_dom(
         page,
         ["Dashboard", "Continue to Dashboard", "Return Dashboard", "Returns Dashboard", "Services"],
-        ["services/auth/dashboard", "returns/auth/dashboard", "returns/auth/efiledreturns"],
+        ["services/auth/dashboard", "returns/auth/dashboard"],
     )
     if not clicked_dashboard:
         clicked_dashboard = await _click_visible_text_with_mouse(
@@ -3615,23 +5490,12 @@ async def _advance_from_gst_welcome_page(
             await page.wait_for_load_state("domcontentloaded", timeout=15000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=12000)
-        except Exception:
-            pass
-        await asyncio.sleep(1.5)
+        await _wait_smart_after_click(page, timeout_ms=5000)
         if not _is_gst_welcome_url(page.url) and not await _is_access_denied_page(page):
             return True
 
-    if preferred_url and await _open_authenticated_gst_url(run_id, page, preferred_url, label=label):
-        return True
-
-    return await _open_authenticated_gst_url(
-        run_id,
-        page,
-        GST_PORTAL_SERVICES_DASHBOARD_URL,
-        label="GST services dashboard",
-    )
+    _update_automation_run(run_id, message=f"{label} was not opened from the GST welcome page yet.")
+    return False
 
 
 async def _is_authenticated_gst_home(page) -> bool:
@@ -3740,10 +5604,10 @@ async def _wait_for_returns_cards(run_id: str, page, timeout_ms: int = 25000) ->
         if last_detected:
             return last_detected
         try:
-            await page.wait_for_load_state("networkidle", timeout=2000)
+            await page.wait_for_load_state("networkidle", timeout=1200)
         except Exception:
             pass
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
 
     debug_path = await _capture_page_debug(run_id, page, "returns_cards_not_loaded")
     _update_automation_run(run_id, message=f"Returns card debug saved: {debug_path}")
@@ -3770,7 +5634,12 @@ async def _click_selector_open_popup(page, selector: str, timeout: int = 5000):
         return False, None
 
 
-async def _wait_for_saved_file(target: Path, timeout_ms: int = 30000) -> bool:
+async def _wait_for_saved_file(
+    target: Path,
+    timeout_ms: int = 30000,
+    *,
+    poll_interval_seconds: float = RETURNS_SPEED_POLL_SECONDS,
+) -> bool:
     deadline = time.monotonic() + (timeout_ms / 1000.0)
     while time.monotonic() < deadline:
         try:
@@ -3778,7 +5647,7 @@ async def _wait_for_saved_file(target: Path, timeout_ms: int = 30000) -> bool:
                 return True
         except Exception:
             pass
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(max(0.05, poll_interval_seconds))
     return False
 
 
@@ -4006,11 +5875,148 @@ async def _click_first(page, selectors: list[str], timeout: int = 3000) -> bool:
         try:
             locator = page.locator(selector).first
             await locator.wait_for(state="visible", timeout=timeout)
-            await locator.click(timeout=timeout)
-            return True
+            if await _click_locator_with_mouse_fallback(page, locator, timeout=timeout):
+                return True
         except Exception:
             continue
     return False
+
+
+async def _wait_smart_after_click(page, timeout_ms: int = 5000) -> None:
+    async def _ignore_load_state(state: str, timeout: int):
+        try:
+            await page.wait_for_load_state(state, timeout=timeout)
+        except Exception:
+            return None
+
+    tasks = [
+        asyncio.create_task(_ignore_load_state("domcontentloaded", timeout_ms)),
+        asyncio.create_task(_ignore_load_state("networkidle", min(timeout_ms, 3000))),
+        asyncio.create_task(asyncio.sleep(0.35)),
+    ]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=max(0.5, timeout_ms / 1000.0))
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+
+
+async def _wait_for_any_fast(page, selectors: list[str], timeout_ms: int = 5000) -> str | None:
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        for selector in selectors:
+            try:
+                locator = page.locator(selector).first
+                if await locator.count() > 0 and await locator.is_visible(timeout=250):
+                    return selector
+            except Exception:
+                continue
+        await asyncio.sleep(0.15)
+    return None
+
+
+async def safe_fast_click(page, selector_or_locator, *, timeout_ms: int = 3000, force: bool = False) -> bool:
+    try:
+        locator = page.locator(selector_or_locator).first if isinstance(selector_or_locator, str) else selector_or_locator
+        await locator.wait_for(state="visible", timeout=timeout_ms)
+        try:
+            await locator.scroll_into_view_if_needed(timeout=min(timeout_ms, 1000))
+        except Exception:
+            pass
+        try:
+            await locator.click(timeout=timeout_ms, delay=0, force=force)
+            return True
+        except Exception:
+            return await _click_locator_with_mouse_fallback(page, locator, timeout=timeout_ms)
+    except Exception:
+        return False
+
+
+async def click_by_text_fast(page, texts: str | list[str], *, timeout_ms: int = 3000, exact: bool = False) -> bool:
+    text_list = [texts] if isinstance(texts, str) else list(texts)
+    selectors: list[str] = []
+    for text in text_list:
+        escaped = str(text).replace("'", "\\'")
+        selectors.extend(
+            [
+                f"button:visible:has-text('{escaped}')",
+                f"a:visible:has-text('{escaped}')",
+                f"[role=button]:visible:has-text('{escaped}')",
+                f"input[type='button'][value*='{escaped}' i]:visible",
+                f"input[type='submit'][value*='{escaped}' i]:visible",
+            ]
+        )
+    if await _click_first(page, selectors, timeout=timeout_ms):
+        return True
+    return await _click_visible_control_by_text_dom(page, text_list, exact=exact)
+
+
+async def wait_for_visible(page, selector: str, timeout: int = 5) -> bool:
+    try:
+        await page.locator(selector).first.wait_for(state="visible", timeout=max(1, timeout) * 1000)
+        return True
+    except Exception:
+        return False
+
+
+async def safe_click(page, selector: str) -> bool:
+    try:
+        locator = page.locator(selector).first
+        return await _click_locator_with_mouse_fallback(page, locator, timeout=3000)
+    except Exception:
+        return False
+
+
+async def click_if_visible(page, selector: str, timeout: int = 5) -> bool:
+    if not await wait_for_visible(page, selector, timeout=timeout):
+        return False
+    return await safe_click(page, selector)
+
+
+async def click_if_visible_fast(page, selector: str, timeout_ms: int = 2000) -> bool:
+    if not await _wait_for_any_fast(page, [selector], timeout_ms=timeout_ms):
+        return False
+    return await safe_click(page, selector)
+
+
+async def _configure_post_login_speed(run_id: str, context, page) -> None:
+    try:
+        page.set_default_timeout(7000)
+        page.set_default_navigation_timeout(10000)
+    except Exception:
+        pass
+    try:
+        context.set_default_timeout(7000)
+        context.set_default_navigation_timeout(10000)
+    except Exception:
+        pass
+
+    if getattr(context, "_gst_speed_route_installed", False):
+        _update_automation_run(run_id, message="Post-login speed settings active.")
+        return
+
+    async def _route_handler(route):
+        try:
+            request = route.request
+            resource_type = request.resource_type
+            url = (request.url or "").lower()
+            if resource_type in {"image", "font", "media"} and "captcha" not in url:
+                await route.abort()
+                return
+        except Exception:
+            pass
+        try:
+            await route.continue_()
+        except Exception:
+            pass
+
+    try:
+        await context.route("**/*", _route_handler)
+        setattr(context, "_gst_speed_route_installed", True)
+    except Exception:
+        pass
+    _update_automation_run(run_id, message="Post-login speed settings active: fast timeouts and image/font/media blocking.")
 
 
 async def _hover_first(page, selectors: list[str], timeout: int = 3000) -> bool:
@@ -4839,77 +6845,83 @@ async def _open_gst_login_page(run_id: str, page) -> None:
 
 
 async def _capture_page_debug(run_id: str, page, label: str) -> str:
-    debug_dir = _repo_root() / "GSTDownloads" / "_debug"
-    debug_dir.mkdir(parents=True, exist_ok=True)
-    safe_label = _safe_path_segment(label)
-    screenshot_path = debug_dir / f"{run_id}_{safe_label}.png"
-    details_path = debug_dir / f"{run_id}_{safe_label}.json"
     try:
-        await page.screenshot(path=str(screenshot_path), full_page=True)
+        debug_dir = _repo_root() / "GSTDownloads" / "_debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        safe_label = _safe_path_segment(label)
+        screenshot_path = debug_dir / f"{run_id}_{safe_label}.png"
+        details_path = debug_dir / f"{run_id}_{safe_label}.json"
+        try:
+            await page.screenshot(path=str(screenshot_path), full_page=True)
+        except Exception:
+            pass
+        details: dict[str, object] = {"label": label}
+        try:
+            details["url"] = page.url
+            details["title"] = await page.title()
+            details["body_text"] = (await page.locator("body").inner_text(timeout=5000))[:3000]
+            details["inputs"] = await page.locator("input").evaluate_all(
+                """els => els.map((item) => ({
+                    type: item.getAttribute('type') || item.type || '',
+                    name: item.getAttribute('name') || '',
+                    id: item.getAttribute('id') || '',
+                    placeholder: item.getAttribute('placeholder') || '',
+                    visible: !!(item.offsetWidth || item.offsetHeight || item.getClientRects().length)
+                }))"""
+            )
+            details["selects"] = await page.locator("select").evaluate_all(
+                """els => els.map((item) => ({
+                    name: item.getAttribute('name') || '',
+                    id: item.getAttribute('id') || '',
+                    ariaLabel: item.getAttribute('aria-label') || '',
+                    formcontrolname: item.getAttribute('formcontrolname') || '',
+                    ngModel: item.getAttribute('ng-model') || item.getAttribute('data-ng-model') || '',
+                    ngOptions: item.getAttribute('ng-options') || item.getAttribute('data-ng-options') || '',
+                    className: item.className || '',
+                    value: item.value || '',
+                    selectedText: (item.options && item.selectedIndex >= 0 && item.options[item.selectedIndex])
+                        ? ((item.options[item.selectedIndex].textContent || '').replace(/\\s+/g, ' ').trim())
+                        : '',
+                    optionCount: item.options ? item.options.length : 0,
+                    optionsPreview: Array.from(item.options || []).slice(0, 40).map((opt) => ({
+                        value: (opt.value || '').trim(),
+                        label: ((opt.textContent || opt.label || '').replace(/\\s+/g, ' ').trim())
+                    })),
+                    visible: !!(item.offsetWidth || item.offsetHeight || item.getClientRects().length)
+                }))"""
+            )
+            details["search_controls"] = await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                    const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                    return Array.from(document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button]'))
+                        .filter((el) => {
+                            if (!isVisible(el)) return false;
+                            const text = normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title'));
+                            return text.toLowerCase().includes('search');
+                        })
+                        .slice(0, 20)
+                        .map((el) => ({
+                            tag: el.tagName || '',
+                            text: normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title')),
+                            id: el.id || '',
+                            className: el.className || '',
+                            name: el.getAttribute('name') || '',
+                            href: el.getAttribute('href') || '',
+                            ngClick: el.getAttribute('ng-click') || el.getAttribute('data-ng-click') || '',
+                            disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')),
+                        }));
+                }"""
+            )
+        except Exception as exc:
+            details["debug_error"] = str(exc) or exc.__class__.__name__
+        try:
+            details_path.write_text(json.dumps(details, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        return str(screenshot_path)
     except Exception:
-        pass
-    details: dict[str, object] = {"label": label}
-    try:
-        details["url"] = page.url
-        details["title"] = await page.title()
-        details["body_text"] = (await page.locator("body").inner_text(timeout=5000))[:2000]
-        details["inputs"] = await page.locator("input").evaluate_all(
-            """els => els.map((item) => ({
-                type: item.getAttribute('type') || item.type || '',
-                name: item.getAttribute('name') || '',
-                id: item.getAttribute('id') || '',
-                placeholder: item.getAttribute('placeholder') || '',
-                visible: !!(item.offsetWidth || item.offsetHeight || item.getClientRects().length)
-            }))"""
-        )
-        details["selects"] = await page.locator("select").evaluate_all(
-            """els => els.map((item) => ({
-                name: item.getAttribute('name') || '',
-                id: item.getAttribute('id') || '',
-                ariaLabel: item.getAttribute('aria-label') || '',
-                formcontrolname: item.getAttribute('formcontrolname') || '',
-                ngModel: item.getAttribute('ng-model') || item.getAttribute('data-ng-model') || '',
-                ngOptions: item.getAttribute('ng-options') || item.getAttribute('data-ng-options') || '',
-                className: item.className || '',
-                value: item.value || '',
-                selectedText: (item.options && item.selectedIndex >= 0 && item.options[item.selectedIndex])
-                    ? ((item.options[item.selectedIndex].textContent || '').replace(/\\s+/g, ' ').trim())
-                    : '',
-                optionCount: item.options ? item.options.length : 0,
-                optionsPreview: Array.from(item.options || []).slice(0, 40).map((opt) => ({
-                    value: (opt.value || '').trim(),
-                    label: ((opt.textContent || opt.label || '').replace(/\\s+/g, ' ').trim())
-                })),
-                visible: !!(item.offsetWidth || item.offsetHeight || item.getClientRects().length)
-            }))"""
-        )
-        details["search_controls"] = await page.evaluate(
-            """() => {
-                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
-                const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
-                return Array.from(document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button]'))
-                    .filter((el) => {
-                        if (!isVisible(el)) return false;
-                        const text = normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title'));
-                        return text.toLowerCase().includes('search');
-                    })
-                    .slice(0, 20)
-                    .map((el) => ({
-                        tag: el.tagName || '',
-                        text: normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title')),
-                        id: el.id || '',
-                        className: el.className || '',
-                        name: el.getAttribute('name') || '',
-                        href: el.getAttribute('href') || '',
-                        ngClick: el.getAttribute('ng-click') || el.getAttribute('data-ng-click') || '',
-                        disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.classList.contains('disabled')),
-                    }));
-            }"""
-        )
-    except Exception as exc:
-        details["debug_error"] = str(exc)
-    details_path.write_text(json.dumps(details, indent=2), encoding="utf-8")
-    return str(screenshot_path)
+        return ""
 
 
 async def _has_visible_text(page, patterns: list[str], timeout: int = 1500) -> bool:
@@ -6756,10 +8768,10 @@ async def _wait_for_search_results_ready(page, timeout_ms: int = 15000) -> bool:
         ):
             return True
         try:
-            await page.wait_for_load_state("networkidle", timeout=1500)
+            await page.wait_for_load_state("networkidle", timeout=900)
         except Exception:
             pass
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
     return False
 
 
@@ -6788,7 +8800,7 @@ async def _ensure_returns_dashboard_filters_before_search(
                     ),
                 )
                 await _select_financial_year_from_dashboard(page, fy_labels, timeout=6000)
-                await asyncio.sleep(0.9)
+                await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
 
         actual_quarter = await _read_selected_quarter_text(page)
         if quarter_candidates and not (
@@ -6812,7 +8824,7 @@ async def _ensure_returns_dashboard_filters_before_search(
                     quarter_candidates,
                     timeout=7000,
                 )
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
             await _wait_for_period_options_ready(page, expected_tokens=month_candidates, timeout_ms=7000)
 
         selected_period = await _select_period_with_fallback(
@@ -6823,7 +8835,7 @@ async def _ensure_returns_dashboard_filters_before_search(
             timeout=8000,
         )
         await _stabilize_returns_filter_controls(page, timeout_ms=3000)
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
 
         actual_fy = await _read_selected_dashboard_financial_year_text(page)
         actual_quarter = await _read_selected_quarter_text(page)
@@ -6859,7 +8871,7 @@ async def _ensure_returns_dashboard_filters_before_search(
                 f"(FY={fy_ok}, Quarter={quarter_ok}, Period={period_ok}). Retrying..."
             ),
         )
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
 
     debug_path = await _capture_page_debug(
         run_id,
@@ -6899,7 +8911,7 @@ async def _click_search_and_wait(
             pass
         await _force_set_returns_filters(page, quarter_candidates, month_candidates)
         await _stabilize_returns_filter_controls(page, timeout_ms=2500)
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(RETURNS_SPEED_SHORT_PAUSE_SECONDS)
         filters_ready = await _ensure_returns_dashboard_filters_before_search(
             run_id,
             page,
@@ -6912,7 +8924,7 @@ async def _click_search_and_wait(
                 run_id,
                 message=f"Search retry {attempt}/{max_retries} for {quarter}/{month}: GST filters not ready.",
             )
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
             continue
 
         _update_automation_run(run_id, message="Auto-clicking Search button...")
@@ -6929,7 +8941,7 @@ async def _click_search_and_wait(
             _update_automation_run(run_id, message="Generic Search click failed. Trying Enter key fallback...")
             try:
                 await page.keyboard.press("Enter")
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(RETURNS_SPEED_SHORT_PAUSE_SECONDS)
                 clicked = await _click_search_button_dom(page)
             except Exception:
                 clicked = False
@@ -6967,7 +8979,7 @@ async def _click_search_and_wait(
             run_id,
             message=f"Search retry {attempt}/{max_retries} for {quarter}/{month}...",
         )
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
     try:
         debug_path = await _capture_page_debug(run_id, page, f"search_click_failed_{quarter}_{month}")
         _update_automation_run(run_id, message=f"Search click debug saved: {debug_path}")
@@ -7685,20 +9697,23 @@ async def _wait_for_gst_dashboard_interactive(run_id: str, page, *, force_delay:
 
     _update_automation_run(run_id, message="GST Dashboard Detected...")
     _update_automation_run(run_id, message="Waiting Dashboard Initialization...")
+    step_started = _speed_start()
     try:
-        await page.wait_for_load_state("domcontentloaded", timeout=20000)
+        await page.wait_for_load_state("domcontentloaded", timeout=8000)
     except Exception:
         pass
     try:
-        await page.wait_for_load_state("networkidle", timeout=20000)
+        await page.wait_for_load_state("networkidle", timeout=2500)
     except Exception:
         pass
 
-    await _wait_for_gst_loaders_hidden(run_id, page)
-    # GSTN's Angular dashboard often renders the navbar late even after networkidle.
-    await asyncio.sleep(10.0 if force_delay else 8.0)
+    await _wait_for_gst_loaders_hidden(run_id, page, timeout_ms=5000 if force_delay else 3000)
+    if await _dashboard_services_menu_visible(page, timeout_ms=4000 if force_delay else 2500):
+        _update_automation_run(run_id, message="Dashboard Fully Loaded...")
+        _log_speed_step(run_id, module="GST", step="Dashboard interactive", started_at=step_started)
+        return True
 
-    for _ in range(20):
+    for _ in range(8 if force_delay else 5):
         if await _session_expired_on_page(page):
             raise RuntimeError("Session Expired")
         try:
@@ -7707,9 +9722,10 @@ async def _wait_for_gst_dashboard_interactive(run_id: str, page, *, force_delay:
             pass
         if await _dashboard_services_menu_visible(page, timeout_ms=1200):
             _update_automation_run(run_id, message="Dashboard Fully Loaded...")
+            _log_speed_step(run_id, module="GST", step="Dashboard interactive", started_at=step_started)
             return True
-        await _wait_for_gst_loaders_hidden(run_id, page, timeout_ms=3000)
-        await asyncio.sleep(1.0)
+        await _wait_for_gst_loaders_hidden(run_id, page, timeout_ms=1200)
+        await asyncio.sleep(0.25)
 
     debug_path = await _capture_page_debug(run_id, page, "dashboard_not_interactive")
     _update_automation_run(run_id, message=f"Dashboard not fully interactive. Debug saved: {debug_path}")
@@ -7800,7 +9816,7 @@ async def _open_services_menu_from_dashboard(run_id: str, page, *, attempt: int)
     ) or services_opened
     if services_opened:
         _update_automation_run(run_id, message="Hovering Services Menu...")
-    await asyncio.sleep(0.6)
+    await asyncio.sleep(0.15)
 
     clicked_services = await _click_visible_text_with_mouse(
         page,
@@ -7855,7 +9871,7 @@ async def _open_services_menu_from_dashboard(run_id: str, page, *, attempt: int)
         except Exception:
             clicked_services = False
 
-    await asyncio.sleep(1.2 if clicked_services or services_opened else 0.8)
+    await asyncio.sleep(0.25 if clicked_services or services_opened else 0.15)
     if await _has_visible_text(page, ["Returns", "RETURNS", "Returns Dashboard", "Return Dashboard"], timeout=1000):
         return True
     if clicked_services or services_opened:
@@ -7878,11 +9894,11 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
             pass
 
         _update_automation_run(run_id, message="Waiting For Services Menu...")
-        await asyncio.sleep(1.5 if attempt == 1 else 2.5)
+        await _dashboard_services_menu_visible(page, timeout_ms=1800 if attempt == 1 else 2500)
         if not await _open_services_menu_from_dashboard(run_id, page, attempt=attempt):
             continue
 
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(0.25)
         _update_automation_run(run_id, message="Clicking Returns...")
         returns_menu_opened = await _hover_visible_text_with_mouse(
             page,
@@ -7908,7 +9924,7 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
             exact=True,
             exclude_patterns=["View Filed", "Dashboard", "Help"],
         ) or returns_menu_opened
-        await asyncio.sleep(1.2 if returns_menu_opened else 0.8)
+        await asyncio.sleep(0.25 if returns_menu_opened else 0.15)
 
         _update_automation_run(run_id, message="Opening View Filed Returns...")
         clicked_view_filed = await _click_view_filed_returns_from_current_page(page)
@@ -7947,11 +9963,7 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
                 await page.wait_for_load_state("domcontentloaded", timeout=20000)
             except Exception:
                 pass
-            try:
-                await page.wait_for_load_state("networkidle", timeout=25000)
-            except Exception:
-                pass
-            await asyncio.sleep(2.5)
+            await _wait_smart_after_click(page, timeout_ms=8000)
 
             if await _is_access_denied_page(page):
                 _update_automation_run(run_id, message="Access denied after Returns click. Retrying Services menu...")
@@ -7976,11 +9988,7 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
             await page.wait_for_load_state("domcontentloaded", timeout=20000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=25000)
-        except Exception:
-            pass
-        await asyncio.sleep(2.0)
+        await _wait_smart_after_click(page, timeout_ms=8000)
 
         current_url = (page.url or "").lower()
         if "help/returns" in current_url:
@@ -7998,31 +10006,21 @@ async def _open_view_filed_forms_from_dashboard_menu(run_id: str, page) -> bool:
     return False
 
 
-async def _open_view_filed_returns_direct(run_id: str, page) -> bool:
-    opened = await _open_authenticated_gst_url(
-        run_id,
-        page,
-        GST_PORTAL_VIEW_FILED_RETURNS_URL,
-        label="View Filed Returns",
-    )
-    if not opened:
-        return False
-    current_url = (page.url or "").lower()
-    if "returns/auth/efiledreturns" in current_url:
-        return True
-    if await _has_visible_text(page, ["view filed forms", "view filed returns"], timeout=2000):
-        return True
-    return False
-
-
 async def _open_view_filed_forms(run_id: str, page, *, force_menu: bool = False) -> None:
     _update_automation_run(run_id, status="navigating", progress=55, message="Opening View Filed Returns...")
     try:
-        await page.wait_for_load_state("networkidle", timeout=10000)
+        await page.wait_for_load_state("domcontentloaded", timeout=5000)
     except Exception:
         pass
 
-    if not force_menu and await _open_view_filed_returns_direct(run_id, page):
+    if not force_menu and "returns/auth/efiledreturns" in (page.url or "").lower():
+        _update_automation_run(run_id, message="View Filed Returns opened.")
+        return
+    if not force_menu and await _has_visible_text(
+        page,
+        ["view filed forms", "view filed returns"],
+        timeout=1000,
+    ):
         _update_automation_run(run_id, message="View Filed Returns opened.")
         return
 
@@ -8030,8 +10028,7 @@ async def _open_view_filed_forms(run_id: str, page, *, force_menu: bool = False)
         await _advance_from_gst_welcome_page(
             run_id,
             page,
-            preferred_url=GST_PORTAL_VIEW_FILED_RETURNS_URL,
-            label="View Filed Returns",
+            label="GST services dashboard",
         )
         if "returns/auth/efiledreturns" in (page.url or "").lower() or await _has_visible_text(
             page,
@@ -8086,33 +10083,15 @@ async def _is_returns_dashboard_filter_page(page, timeout: int = 1200) -> bool:
     )
 
 
-async def _open_returns_dashboard_direct(run_id: str, page) -> bool:
-    opened = await _open_authenticated_gst_url(
-        run_id,
-        page,
-        GST_PORTAL_RETURNS_DASHBOARD_URL,
-        label="Returns Dashboard",
-    )
-    if not opened:
-        return False
-    if await _is_returns_dashboard_filter_page(page, timeout=3500):
-        _update_automation_run(run_id, message="Returns Dashboard opened.")
-        return True
-    return False
-
-
 async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool:
     if await _is_returns_dashboard_filter_page(page, timeout=800):
         _update_automation_run(run_id, message="Returns Dashboard opened.")
-        return True
-    if await _open_returns_dashboard_direct(run_id, page):
         return True
     if _is_gst_welcome_url(page.url):
         await _advance_from_gst_welcome_page(
             run_id,
             page,
-            preferred_url=GST_PORTAL_RETURNS_DASHBOARD_URL,
-            label="Returns Dashboard",
+            label="GST services dashboard",
         )
         if await _is_returns_dashboard_filter_page(page, timeout=1200):
             _update_automation_run(run_id, message="Returns Dashboard opened.")
@@ -8129,7 +10108,7 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
             pass
 
         _update_automation_run(run_id, message="Waiting For Services Menu...")
-        await asyncio.sleep(1.2 if attempt == 1 else 2.2)
+        await _dashboard_services_menu_visible(page, timeout_ms=1600 if attempt == 1 else 2400)
         if not await _open_services_menu_from_dashboard(run_id, page, attempt=attempt):
             continue
 
@@ -8158,7 +10137,7 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
             exact=True,
             exclude_patterns=["View Filed", "Dashboard", "Help"],
         ) or returns_opened
-        await asyncio.sleep(1.0 if returns_opened else 0.7)
+        await asyncio.sleep(0.25 if returns_opened else 0.15)
 
         _update_automation_run(run_id, message="Opening Returns Dashboard...")
         clicked_returns_dashboard = await _click_visible_text_with_mouse(
@@ -8178,11 +10157,7 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
                 await page.wait_for_load_state("domcontentloaded", timeout=16000)
             except Exception:
                 pass
-            try:
-                await page.wait_for_load_state("networkidle", timeout=22000)
-            except Exception:
-                pass
-            await asyncio.sleep(1.2)
+            await _wait_smart_after_click(page, timeout_ms=8000)
             if await _is_returns_dashboard_filter_page(page):
                 _update_automation_run(run_id, message="Returns Dashboard opened.")
                 return True
@@ -8228,11 +10203,7 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
             await page.wait_for_load_state("domcontentloaded", timeout=20000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=25000)
-        except Exception:
-            pass
-        await asyncio.sleep(2.0)
+        await _wait_smart_after_click(page, timeout_ms=8000)
 
         current_url = (page.url or "").lower()
         if "help/returns" in current_url:
@@ -8261,11 +10232,7 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
                 ["returns/auth/dashboard", "returnsdashboard", "returns-dashboard", "filedreturn", "returns/auth/gstr"],
             )
         if clicked_returns_dashboard:
-            try:
-                await page.wait_for_load_state("networkidle", timeout=18000)
-            except Exception:
-                pass
-            await asyncio.sleep(1.2)
+            await _wait_smart_after_click(page, timeout_ms=8000)
             if await _is_returns_dashboard_filter_page(page):
                 _update_automation_run(run_id, message="Returns Dashboard opened.")
                 return True
@@ -8570,7 +10537,7 @@ async def _select_view_filed_option_verified(
     expected_tokens: list[str],
     attempts: int = 3,
     timeout: int = 7000,
-    settle_seconds: float = 1.0,
+    settle_seconds: float = RETURNS_SPEED_SETTLE_SECONDS,
 ) -> str | None:
     for _ in range(max(1, attempts)):
         selected_text = await _selected_view_filed_option_text(page, select_kind)
@@ -8720,7 +10687,7 @@ async def _select_and_verify_view_filed_financial_year(
             expected_tokens=fy_labels,
             timeout=9000,
         )
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
         verified_fy = await _selected_view_filed_option_text(page, "financial_year")
         if verified_fy and _financial_year_labels_match(verified_fy, portal_fy):
             _update_automation_run(run_id, message=f"Financial Year verified: {verified_fy} ({stage})")
@@ -8745,7 +10712,7 @@ async def _reset_view_filed_forms_dropdowns(page) -> None:
         await page.wait_for_selector("select#finYr, select#optValue, select#retTyp, select", timeout=9000)
     except Exception:
         pass
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
 
 
 async def _set_view_filed_forms_filters_for_month(
@@ -8822,9 +10789,9 @@ async def _set_view_filed_forms_filters_for_month(
                 expected_tokens=return_type_tokens,
                 attempts=2,
                 timeout=9000,
-                settle_seconds=1.0,
+                settle_seconds=RETURNS_SPEED_SETTLE_SECONDS,
             )
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
             _update_automation_run(run_id, status="selecting", progress=71, message="Selecting Return Filing Period: Monthly...")
             selected_filing_text = await _select_view_filed_option_verified(
                 page,
@@ -8833,9 +10800,9 @@ async def _set_view_filed_forms_filters_for_month(
                 expected_tokens=filing_period_tokens,
                 attempts=2,
                 timeout=9000,
-                settle_seconds=1.0,
+                settle_seconds=RETURNS_SPEED_SETTLE_SECONDS,
             )
-            await asyncio.sleep(1.2)
+            await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
             _update_automation_run(run_id, status="selecting", progress=72, message=f"Waiting for Month dropdown for {month_label}...")
             await _wait_for_view_filed_month_dropdown(page, month_tokens, timeout_ms=9000)
             _update_automation_run(run_id, status="selecting", progress=73, message=f"Selecting Month {month_label}...")
@@ -8846,9 +10813,9 @@ async def _set_view_filed_forms_filters_for_month(
                 expected_tokens=month_tokens,
                 attempts=2,
                 timeout=9000,
-                settle_seconds=1.0,
+                settle_seconds=RETURNS_SPEED_SETTLE_SECONDS,
             )
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
             current_return = await _selected_view_filed_option_text(page, "return_type")
             current_filing = await _selected_view_filed_option_text(page, "filing_period")
             current_month = await _selected_view_filed_option_text(page, "month")
@@ -9056,13 +11023,13 @@ async def _click_locator_with_mouse_fallback(page, locator, timeout: int = 3000)
         pass
     try:
         await locator.click(timeout=timeout)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.05)
         return True
     except Exception:
         pass
     try:
         await locator.click(timeout=timeout, force=True)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.05)
         return True
     except Exception:
         pass
@@ -9070,7 +11037,7 @@ async def _click_locator_with_mouse_fallback(page, locator, timeout: int = 3000)
         box = await locator.bounding_box()
         if box:
             await page.mouse.click(box["x"] + (box["width"] / 2), box["y"] + (box["height"] / 2))
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.05)
             return True
     except Exception:
         pass
@@ -9410,7 +11377,7 @@ async def _open_return_form_from_results(run_id: str, page, *, month: str, retur
     if not clicked:
         raise RuntimeError("View Button Missing")
 
-    await asyncio.sleep(0.5)
+    await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
     current_pages = list(page.context.pages)
     target_page = page
     if len(current_pages) > len(before_pages):
@@ -9551,7 +11518,7 @@ async def _close_gstr3b_system_summary_modal(page) -> bool:
             closed = clicked or closed
         except Exception:
             pass
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
         try:
             await page.wait_for_function(
                 """() => !(document.body?.innerText || '').toLowerCase().includes('system generated summary for gstr-3b')""",
@@ -9579,7 +11546,7 @@ async def _download_gstr3b_pdf_for_month(
         async with page.expect_download(timeout=60000) as download_info:
             if await _close_gstr3b_system_summary_modal(page):
                 _update_automation_run(run_id, message="Closed GSTR3B system generated summary popup.")
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
             clicked = await _click_download_filed_gstr3b(page)
             if not clicked:
                 raise RuntimeError("Download Button Missing")
@@ -9879,7 +11846,7 @@ async def _click_gstr2_generate_file_control(page, file_format: str) -> bool:
                 exact_text,
             )
             if clicked:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
                 return True
         except Exception:
             pass
@@ -9984,7 +11951,7 @@ async def _wait_for_gstr2_generate_file_control_ready(page, file_format: str, ti
                 return True
         except Exception:
             pass
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
     return False
 
 
@@ -10149,7 +12116,7 @@ async def _close_return_page_overlays(page) -> bool:
             if not clicked:
                 break
             closed = True
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
         except Exception:
             break
     return closed
@@ -10239,7 +12206,7 @@ async def _wait_for_page_blockers_hidden(page, timeout_ms: int = 30000) -> bool:
             last_blockers = []
         if not last_blockers:
             return True
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
     return not last_blockers
 
 
@@ -10290,7 +12257,8 @@ async def _download_return_format_file(
     download = None
     for attempt in range(1, 5):
         try:
-            async with page.expect_download(timeout=70000) as download_info:
+            step_started = _speed_start()
+            async with page.expect_download(timeout=20000) as download_info:
                 clicked = await _click_download_return_format(page, return_type, file_format)
                 if not clicked:
                     debug_path = await _capture_page_debug(
@@ -10300,6 +12268,7 @@ async def _download_return_format_file(
                     )
                     raise RuntimeError(f"Download Button Missing. Debug saved: {debug_path}")
             download = await download_info.value
+            _log_speed_step(run_id, module=return_type, period=month, step=f"{file_format} download event", started_at=step_started)
             break
         except RuntimeError:
             raise
@@ -10310,7 +12279,7 @@ async def _download_return_format_file(
                 run_id,
                 message=f"Waiting for {return_type} {file_format} download link... Attempt {attempt}/4",
             )
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
 
     if not download:
         raise RuntimeError("File Download Failed")
@@ -10361,11 +12330,7 @@ async def _download_gstr1_files_for_month(
         await page.wait_for_load_state("domcontentloaded", timeout=15000)
     except Exception:
         pass
-    try:
-        await page.wait_for_load_state("networkidle", timeout=15000)
-    except Exception:
-        pass
-    await asyncio.sleep(1.0)
+    await _wait_smart_after_click(page, timeout_ms=3500)
     _update_automation_run(run_id, message=f"Waiting for {return_type} download page to become ready...")
     await _wait_for_page_blockers_hidden(page, timeout_ms=30000)
     if await _session_expired_on_page(page):
@@ -10396,13 +12361,13 @@ async def _download_gstr1_files_for_month(
             )
             downloaded_formats.append(file_format)
             _update_automation_run(run_id, message=f"Download Successful: GSTR1 {file_format}")
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
         except Exception as exc:
             message = (str(exc) or exc.__class__.__name__).strip() or "Download Failed"
             failures.append(f"{file_format}: {message}")
             _update_automation_run(run_id, message=f"GSTR1 {file_format} not available or not downloaded: {message}")
             await _close_return_page_overlays(page)
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
 
     if downloaded_formats:
         _update_automation_run(run_id, message=f"GSTR1 downloaded formats: {', '.join(downloaded_formats)}")
@@ -10432,7 +12397,7 @@ async def _download_gstr2_files_for_month(
         await page.wait_for_load_state("networkidle", timeout=15000)
     except Exception:
         pass
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
     if await _session_expired_on_page(page):
         raise RuntimeError("GST Session Expired")
 
@@ -10443,13 +12408,13 @@ async def _download_gstr2_files_for_month(
             if file_format == "JSON":
                 _update_automation_run(run_id, message=f"Clicking GENERATE JSON FILE TO DOWNLOAD for {month} {return_type}...")
             else:
-                _update_automation_run(run_id, message="JSON download completed. Waiting 5 seconds before Excel generation...")
-                await asyncio.sleep(5.0)
+                _update_automation_run(run_id, message="JSON download completed. Preparing Excel generation...")
+                await _wait_for_page_blockers_hidden(page, timeout_ms=1800)
                 try:
                     await page.bring_to_front()
                 except Exception:
                     pass
-                await _wait_for_page_blockers_hidden(page, timeout_ms=12000)
+                await _wait_for_page_blockers_hidden(page, timeout_ms=3000)
                 _update_automation_run(run_id, message=f"Re-locating GENERATE EXCEL FILE TO DOWNLOAD for {month} {return_type}...")
                 await _wait_for_gstr2_generate_file_control_ready(page, file_format, timeout_ms=12000)
                 _update_automation_run(run_id, message=f"Clicking GENERATE EXCEL FILE TO DOWNLOAD for {month} {return_type}...")
@@ -10473,7 +12438,7 @@ async def _download_gstr2_files_for_month(
             await _close_return_page_overlays(page)
             if index == 0:
                 # Still try Excel even if JSON generation fails, matching the month-wise continuation rule.
-                await asyncio.sleep(5.0)
+                await _wait_for_page_blockers_hidden(page, timeout_ms=1800)
 
     if downloaded_formats:
         _update_automation_run(run_id, message=f"{return_type} downloaded formats: {', '.join(downloaded_formats)}")
@@ -10569,10 +12534,12 @@ async def _gstr2_generated_download_link_visible(page, file_format: str) -> bool
                         .filter((control) => isVisible(control) && !control.disabled && !control.closest('.navbar, nav, header, .top-menu, .menu'));
                     return controls.some((control) => {
                         const text = normalize(control.innerText || control.textContent || control.value || control.getAttribute('aria-label') || control.getAttribute('title') || control.getAttribute('href') || '');
+                        const context = normalize(control.closest('tr, li, .row, .panel, .card, .table-row, div')?.innerText || '');
+                        const combined = `${text} ${context}`;
                         if (text.includes('generate')) return false;
                         if (!text.includes('click here') && !text.includes('download')) return false;
-                        if (wanted === 'json') return text.includes('json');
-                        if (wanted === 'excel') return text.includes('excel') || text.includes('xls');
+                        if (wanted === 'json') return combined.includes('json');
+                        if (wanted === 'excel') return combined.includes('excel') || combined.includes('xls');
                         return false;
                     });
                 }""",
@@ -10695,7 +12662,7 @@ async def _wait_for_gstr2_generated_download(
                     download = await _wait_for_download_event(download_events, reclick_start_index, timeout_ms=12000)
                     if download:
                         return download
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
                 generation_visible = await _gstr2_generation_in_progress_visible(page)
             if attempt == 1 or attempt % 3 == 0:
                 _update_automation_run(
@@ -10789,6 +12756,487 @@ async def _save_gstr2_download_event(
     return target
 
 
+def _normalize_returns_automation_error(message: str) -> str:
+    normalized = message
+    lowered = message.lower()
+    if "access denied" in lowered:
+        normalized = message
+    elif "invalid gst credentials" in lowered or ("invalid" in lowered and ("username" in lowered or "password" in lowered)):
+        normalized = "Invalid Username/Password"
+    elif "captcha" in lowered and ("failed" in lowered or "invalid" in lowered):
+        normalized = "CAPTCHA Failed"
+    elif "search failed" in lowered or ("search" in lowered and "failed" in lowered):
+        normalized = "SEARCH Failed"
+    elif "return not found" in lowered or "return not available" in lowered:
+        normalized = "Return Not Available"
+    elif "view button missing" in lowered or "view button not found" in lowered:
+        normalized = "VIEW Button Not Found"
+    elif "download button missing" in lowered or "download button not found" in lowered:
+        normalized = "Download Button Not Found"
+    elif "file download failed" in lowered:
+        normalized = "File Download Failed"
+    elif "session expired" in lowered or "gst session expired" in lowered:
+        normalized = "GST Session Expired"
+    elif "notimplementederror" in lowered:
+        normalized = "GST automation runtime issue. Please start fetch again."
+    elif "timeout" in lowered:
+        normalized = "GST Portal Temporarily Unavailable"
+    elif "session" in lowered:
+        normalized = "GST Session Expired"
+    elif "download" in lowered and "debug saved" not in lowered:
+        normalized = "File Download Failed"
+    return normalized
+
+
+def _normalize_ledger_automation_error(message: str) -> str:
+    lowered = message.lower()
+    if "invalid gst credentials" in lowered or ("invalid" in lowered and ("username" in lowered or "password" in lowered)):
+        return "Invalid Username/Password"
+    if "captcha" in lowered and ("failed" in lowered or "invalid" in lowered):
+        return "CAPTCHA Failed"
+    if "session" in lowered and "expired" in lowered:
+        return "GST Session Expired"
+    if "access denied" in lowered:
+        return "GST Access Denied"
+    if "electronic liability register page not found" in lowered:
+        return "Electronic Liability Register page not found"
+    if "part-1 link not found" in lowered:
+        return "Part-1 link not found"
+    if "table did not load" in lowered:
+        return "Table did not load"
+    if "invalid period selected" in lowered:
+        return "Invalid period selected"
+    if "pdf download failed" in lowered:
+        return "PDF download failed"
+    if "excel download failed" in lowered:
+        return "Excel download failed"
+    if "save as excel button not found" in lowered:
+        return "SAVE AS EXCEL button not found."
+    if "go button not found" in lowered:
+        return "GO button not found."
+    return message
+
+
+async def _run_returns_workflow_after_login(run_id: str, context, page, payload: GstAutomationFetchRequest) -> None:
+    _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
+    await _configure_post_login_speed(run_id, context, page)
+    _update_automation_run(run_id, message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
+    selected_return_types = _resolve_fetch_return_types(payload)
+    gstr2_dashboard_type = _gstr2_dashboard_fetch_type(payload, selected_return_types)
+    if _is_einvoice_fetch(payload):
+        _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> View Filed Returns...")
+        await _process_view_filed_einvoice_month_downloads(run_id, page, payload)
+    elif _is_gstr1_dashboard_fetch(payload, selected_return_types):
+        _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> Returns Dashboard...")
+        await _process_gstr1_dashboard_json_downloads(run_id, page, payload)
+    elif gstr2_dashboard_type:
+        _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> Returns Dashboard...")
+        await _process_gstr2_dashboard_downloads(run_id, page, payload, return_type=gstr2_dashboard_type)
+    else:
+        _update_automation_run(run_id, status="navigating", progress=52, message="Opening Dashboard...")
+        await _open_view_filed_forms(run_id, page)
+        _update_automation_run(run_id, status="fetching", progress=65, message="Fetching GST Return Data...")
+        await _process_view_filed_gstr3b_monthly_fresh(run_id, page, payload)
+    action_label = "Generation" if payload.action == "generate" else "Download"
+    _update_automation_run(run_id, status="fetching", progress=98, message=f"All {action_label}s Completed...")
+    _update_automation_run(run_id, status="completed", progress=100, message=f"{action_label} Completed...")
+
+
+async def _run_ledgers_workflow_after_login(run_id: str, page, payload: GstLedgerAutomationRequest, *, context=None) -> None:
+    _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
+    if context is not None:
+        await _configure_post_login_speed(run_id, context, page)
+    _update_automation_run(run_id, message="Dashboard detected. Stabilizing session before opening Ledgers...")
+    await _wait_for_gst_dashboard_interactive(run_id, page)
+    _update_automation_run(run_id, message="Dashboard loaded")
+    if payload.ledger_type == "liability":
+        _update_automation_run(run_id, message="Applying workflow: Electronic Liability Register")
+        if payload.direct_liability_navigation:
+            direct_navigation_ready = False
+            _update_automation_run(run_id, message="Opening Electronic Liability Register direct URL")
+            try:
+                await page.goto(GST_PORTAL_LIABILITY_REGISTER_URL, wait_until="domcontentloaded", timeout=60000)
+                await _wait_smart_after_click(page, timeout_ms=2200)
+                await waitForPortalIdle(page)
+                direct_navigation_ready = await _wait_for_electronic_liability_register_page(page, timeout_ms=6000)
+            except Exception:
+                direct_navigation_ready = False
+            if direct_navigation_ready:
+                _update_automation_run(run_id, message="Electronic Liability Register opened via direct URL.")
+            else:
+                _update_automation_run(
+                    run_id,
+                    message="Direct URL did not load Electronic Liability Register. Falling back to Services -> Ledgers navigation.",
+                )
+                page = await _open_liability_ledger_page(run_id, page)
+        else:
+            page = await _open_liability_ledger_page(run_id, page)
+        _update_automation_run(run_id, message="Opening Electronic Liability Register")
+        _update_automation_run(run_id, message="Clicking Part-1 Return related liabilities")
+        page = await _open_liability_part1_page(run_id, page)
+        _update_automation_run(run_id, message="Part-1 Return related liabilities page opened.")
+        interaction_scope = await _fill_liability_period_filters(
+            run_id,
+            page,
+            from_financial_year=payload.from_financial_year,
+            from_month=payload.from_month,
+            to_financial_year=payload.to_financial_year,
+            to_month=payload.to_month,
+        )
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2500)
+        await _click_ledger_go(run_id, page, interaction_scope=interaction_scope)
+        _update_automation_run(run_id, message="Fetching Electronic Liability Register")
+        await _wait_for_liability_results(run_id, page, interaction_scope=interaction_scope)
+        period_text, columns, rows = await _extract_liability_table_all_pages(
+            run_id,
+            page,
+            interaction_scope=interaction_scope,
+        )
+        if not columns:
+            columns = list(LIABILITY_REGISTER_COLUMNS)
+        if period_text:
+            _update_automation_run(run_id, message=period_text)
+
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2200)
+        pdf_path = await _download_liability_file(
+            run_id,
+            page,
+            payload,
+            file_format="PDF",
+            interaction_scope=interaction_scope,
+        )
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2200)
+        excel_path = await _download_liability_file(
+            run_id,
+            page,
+            payload,
+            file_format="EXCEL",
+            interaction_scope=interaction_scope,
+        )
+
+        if not rows:
+            parsed_columns, parsed_rows = _parse_ledger_excel_file(excel_path)
+            if parsed_rows:
+                columns = parsed_columns or list(parsed_rows[0].keys())
+                rows = parsed_rows
+
+        _update_automation_run(run_id, status="saving", progress=96, message="Saving data...")
+        data_path = _persist_ledger_data(run_id, columns, rows)
+        metadata = {
+            "gstin": payload.gstin,
+            "business_name": payload.company_name,
+            "from_financial_year": payload.from_financial_year,
+            "from_month": payload.from_month,
+            "to_financial_year": payload.to_financial_year,
+            "to_month": payload.to_month,
+            "downloaded_at": datetime.utcnow().isoformat(),
+            "period": payload.financial_year,
+            "period_text": period_text,
+            "pdf_path": str(pdf_path),
+            "excel_path": str(excel_path),
+            "row_count": len(rows),
+        }
+        metadata_path = _persist_liability_metadata(run_id, metadata)
+        _set_ledger_run_result(
+            run_id,
+            pdf_path=str(pdf_path),
+            excel_path=str(excel_path),
+            data_path=data_path,
+            row_count=len(rows),
+            period_label=payload.financial_year,
+            period_text=period_text,
+            metadata_path=metadata_path,
+        )
+    else:
+        if payload.ledger_type == "cash":
+            _update_automation_run(run_id, message="Applying ledger workflow: Electronic Cash Ledger")
+            page = await _open_cash_ledger_page(run_id, page)
+        else:
+            _update_automation_run(run_id, message="Applying ledger workflow: Electronic Credit Ledger")
+            page = await _open_credit_ledger_page(run_id, page)
+
+        await _log_ledger_runtime_context(run_id, page, stage="Before Date Field Detection")
+        interaction_scope = await _fill_ledger_date_filters(
+            run_id,
+            page,
+            from_date=payload.from_date,
+            to_date=payload.to_date,
+        )
+        _update_automation_run(run_id, message="Waiting for GST ledger filters to settle...")
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2500)
+        await _click_ledger_go(run_id, page, interaction_scope=interaction_scope)
+        await _wait_for_ledger_results(run_id, page, interaction_scope=interaction_scope)
+
+        _update_automation_run(run_id, message="Waiting before SAVE AS EXCEL click...")
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2500)
+        excel_path = await _download_ledger_excel(run_id, page, payload, interaction_scope=interaction_scope)
+        columns, rows = _parse_ledger_excel_file(excel_path)
+        if not rows:
+            dom_columns, dom_rows = await _extract_ledger_table_from_dom(page, interaction_scope=interaction_scope)
+            if dom_rows:
+                columns, rows = dom_columns, dom_rows
+        if not columns and rows:
+            columns = list(rows[0].keys())
+
+        _update_automation_run(run_id, status="saving", progress=96, message="Saving data...")
+        data_path = _persist_ledger_data(run_id, columns, rows)
+        _set_ledger_run_result(
+            run_id,
+            excel_path=str(excel_path),
+            data_path=data_path,
+            row_count=len(rows),
+        )
+
+    _update_automation_run(run_id, status="completed", progress=100, message="Ledger automation completed.")
+
+
+async def _wait_for_gstr2_download_link_visible_short(page, file_format: str, timeout_seconds: int = 5) -> bool:
+    deadline = time.monotonic() + max(1, timeout_seconds)
+    while time.monotonic() < deadline:
+        if await _gstr2_generated_download_link_visible(page, file_format):
+            return True
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
+    return False
+
+
+async def _wait_for_gstr2_download_link_with_refresh(
+    page,
+    file_format: str,
+    *,
+    timeout_seconds: int = 24,
+    refresh_interval_seconds: float = 3.0,
+) -> bool:
+    deadline = time.monotonic() + max(1, timeout_seconds)
+    next_refresh = 0.0
+    while time.monotonic() < deadline:
+        if await _gstr2_generated_download_link_visible(page, file_format):
+            return True
+        now = time.monotonic()
+        if now >= next_refresh:
+            await _refresh_gstr_offline_download_status(page)
+            await _wait_for_page_blockers_hidden(page, timeout_ms=1200)
+            next_refresh = now + max(0.75, refresh_interval_seconds)
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
+    return await _gstr2_generated_download_link_visible(page, file_format)
+
+
+async def process_gstr2a_generate(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+) -> str:
+    if await _session_expired_on_page(page):
+        raise RuntimeError("GST Session Expired")
+    await _close_return_page_overlays(page)
+    await _wait_for_page_blockers_hidden(page, timeout_ms=8000)
+
+    clicked_formats: list[str] = []
+    failures: list[str] = []
+    for file_format in ("JSON", "Excel"):
+        display_format = "Excel" if file_format.upper() == "EXCEL" else "JSON"
+        _update_automation_run(run_id, message=f"Clicking GSTR2A Generate {display_format} for {month}...")
+        step_started = _speed_start()
+        clicked = await _click_gstr2_generate_file_control(page, file_format)
+        if clicked:
+            _log_speed_step(run_id, module="GSTR2A", period=month, step=f"Clicked Generate {display_format}", started_at=step_started)
+            clicked_formats.append(display_format)
+            _append_download_record(
+                run_id,
+                quarter=quarter,
+                month=month,
+                return_type="GSTR2A",
+                file_format=display_format,
+                status="generated",
+                message="Generated",
+            )
+            _update_automation_run(run_id, message=f"{month} GSTR2A {display_format} Generated.")
+            await _wait_for_page_blockers_hidden(page, timeout_ms=1200)
+        else:
+            failures.append(display_format)
+            _append_download_record(
+                run_id,
+                quarter=quarter,
+                month=month,
+                return_type="GSTR2A",
+                file_format=display_format,
+                status="failed",
+                message="Generate Button Not Found",
+            )
+
+    if not clicked_formats:
+        raise RuntimeError("Generate JSON/Excel Button Not Found")
+    if failures:
+        _update_automation_run(run_id, message=f"GSTR2A generate partially completed for {month}; failed: {', '.join(failures)}")
+    return "generated"
+
+
+async def _download_or_generate_gstr2a_format(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+    file_format: str,
+    download_events: list,
+    processed_download_ids: set[int],
+) -> str:
+    format_token = (file_format or "").strip().upper()
+    display_format = "Excel" if format_token == "EXCEL" else "JSON"
+    _update_automation_run(run_id, message=f"Checking GSTR2A Download {display_format} link for {month}...")
+    step_started = _speed_start()
+
+    async def _try_download_from_generated_link(*, status_step: str) -> bool:
+        start_index = len(download_events)
+        if not await _click_gstr2_generated_download_link(page, format_token):
+            return False
+        download = await _wait_for_download_event(download_events, start_index, timeout_ms=15000)
+        if not download:
+            return False
+        download_id = id(download)
+        if download_id not in processed_download_ids:
+            await _save_gstr2_download_event(
+                run_id,
+                payload,
+                month=month,
+                return_type="GSTR2A",
+                file_format=display_format,
+                download=download,
+            )
+            processed_download_ids.add(download_id)
+        _update_automation_run(run_id, message=f"{month} GSTR2A {display_format} Downloaded.")
+        _log_speed_step(run_id, module="GSTR2A", period=month, step=status_step, started_at=step_started)
+        return True
+
+    if not await _wait_for_gstr2_download_link_visible_short(page, format_token, timeout_seconds=3):
+        _update_automation_run(
+            run_id,
+            message=f"GSTR2A {display_format} link not visible yet for {month}. Refreshing GST generated-file status...",
+        )
+    if await _wait_for_gstr2_download_link_with_refresh(page, format_token, timeout_seconds=24):
+        if await _try_download_from_generated_link(status_step=f"Downloaded {display_format}"):
+            return "downloaded"
+        raise RuntimeError(f"Download {display_format} Link Click Failed")
+
+    if await _gstr2_generation_in_progress_visible(page):
+        _update_automation_run(
+            run_id,
+            message=f"{month} GSTR2A {display_format} generation is in progress. Waiting for generated link...",
+        )
+        if await _wait_for_gstr2_download_link_with_refresh(
+            page,
+            format_token,
+            timeout_seconds=180 if format_token == "EXCEL" else 120,
+        ):
+            if await _try_download_from_generated_link(status_step=f"Downloaded {display_format} after generation-in-progress wait"):
+                return "downloaded"
+
+    _update_automation_run(run_id, message=f"GSTR2A Download {display_format} not visible for {month}. Triggering Generate...")
+    _log_speed_step(run_id, module="GSTR2A", period=month, step=f"Download {display_format} link not visible", started_at=step_started, status_text="continuing")
+    step_started = _speed_start()
+    clicked = await _click_gstr2_generate_file_control(page, format_token)
+    if not clicked:
+        raise RuntimeError(f"Download {display_format} Not Visible And Generate Button Not Found")
+
+    # GST sometimes reveals the link only after GENERATE is clicked.
+    await _wait_smart_after_click(page, timeout_ms=2500)
+    await _wait_for_page_blockers_hidden(page, timeout_ms=1500)
+    _update_automation_run(
+        run_id,
+        message=f"GENERATE {display_format} clicked. Waiting for generated link on GST portal...",
+    )
+    if await _wait_for_gstr2_download_link_with_refresh(
+        page,
+        format_token,
+        timeout_seconds=180 if format_token == "EXCEL" else 120,
+    ):
+        if await _try_download_from_generated_link(status_step=f"Downloaded {display_format} after Generate click"):
+            return "downloaded"
+
+    _append_download_record(
+        run_id,
+        quarter=quarter,
+        month=month,
+        return_type="GSTR2A",
+        file_format=display_format,
+        status="generation_triggered",
+        message="Download link not visible yet after generation wait",
+    )
+    _update_automation_run(
+        run_id,
+        message=f"{month} GSTR2A {display_format} link is still not ready. Generation is triggered and can be downloaded when GST makes it available.",
+    )
+    _log_speed_step(run_id, module="GSTR2A", period=month, step=f"Clicked Generate {display_format}", started_at=step_started)
+    return "generation_triggered"
+
+
+async def process_gstr2a_download(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+) -> str:
+    if await _session_expired_on_page(page):
+        raise RuntimeError("GST Session Expired")
+    await _close_return_page_overlays(page)
+    await _wait_for_page_blockers_hidden(page, timeout_ms=8000)
+
+    download_events: list = []
+    processed_download_ids: set[int] = set()
+
+    def _remember_download(download) -> None:
+        download_events.append(download)
+
+    try:
+        page.on("download", _remember_download)
+    except Exception:
+        pass
+
+    try:
+        results: list[str] = []
+        for file_format in ("JSON", "Excel"):
+            try:
+                result = await _download_or_generate_gstr2a_format(
+                    run_id,
+                    page,
+                    payload,
+                    quarter=quarter,
+                    month=month,
+                    file_format=file_format,
+                    download_events=download_events,
+                    processed_download_ids=processed_download_ids,
+                )
+            except Exception as exc:
+                display_format = "Excel" if file_format.upper() == "EXCEL" else "JSON"
+                message = (str(exc) or exc.__class__.__name__).strip() or "Failed"
+                _append_download_record(
+                    run_id,
+                    quarter=quarter,
+                    month=month,
+                    return_type="GSTR2A",
+                    file_format=display_format,
+                    status="failed",
+                    message=message,
+                )
+                _update_automation_run(run_id, message=f"{month} GSTR2A {display_format} Failed: {message}")
+                result = "failed"
+            results.append(result)
+            await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
+        if all(item == "failed" for item in results):
+            return "failed"
+        return "downloaded" if all(item == "downloaded" for item in results) else "generation_triggered"
+    finally:
+        try:
+            page.remove_listener("download", _remember_download)
+        except Exception:
+            pass
+
+
 async def _download_gstr2a_files_for_month(
     run_id: str,
     page,
@@ -10807,7 +13255,7 @@ async def _download_gstr2a_files_for_month(
         await page.wait_for_load_state("networkidle", timeout=15000)
     except Exception:
         pass
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
     await _wait_for_page_blockers_hidden(page, timeout_ms=30000)
     if await _session_expired_on_page(page):
         raise RuntimeError("GST Session Expired")
@@ -10878,7 +13326,7 @@ async def _download_gstr2a_files_for_month(
                     await _save_new_downloads(fallback_format=format_token, force_format=True)
                     if format_token in {item.upper() for item in downloaded_formats}:
                         return True
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
         return False
 
     async def _click_generate_once(file_format: str) -> bool:
@@ -10949,7 +13397,7 @@ async def _download_gstr2a_files_for_month(
             attempt = 0
             while time.monotonic() < deadline:
                 attempt += 1
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
                 if await _session_expired_on_page(page):
                     raise RuntimeError("GST Session Expired")
                 try:
@@ -10980,13 +13428,13 @@ async def _download_gstr2a_files_for_month(
 
         json_completed = await _generate_and_download_format("JSON")
         if json_completed:
-            _update_automation_run(run_id, message="GSTR2A JSON download completed. Waiting 5 seconds before Excel generation...")
-            await asyncio.sleep(5.0)
+            _update_automation_run(run_id, message="GSTR2A JSON download completed. Preparing Excel generation...")
+            await _wait_for_page_blockers_hidden(page, timeout_ms=1800)
             try:
                 await page.bring_to_front()
             except Exception:
                 pass
-            await _wait_for_page_blockers_hidden(page, timeout_ms=12000)
+            await _wait_for_page_blockers_hidden(page, timeout_ms=3000)
             await _generate_and_download_format("Excel")
         else:
             _update_automation_run(run_id, message="GSTR2A JSON download not completed. Excel generation skipped.")
@@ -11481,7 +13929,7 @@ async def _process_einvoice_quarterly_downloads(run_id: str, page, payload: GstE
                     pass
                 if attempt < max_attempts:
                     _update_automation_run(run_id, message=f"Retrying {month_label} E-Invoice download...")
-                    await asyncio.sleep(2.5)
+                    await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
                     continue
                 break
 
@@ -11562,7 +14010,7 @@ async def _process_view_filed_einvoice_month_downloads(run_id: str, page, payloa
                     pass
                 if attempt < max_attempts:
                     _update_automation_run(run_id, message=f"Retrying {month_label} E-Invoice download...")
-                    await asyncio.sleep(2.5)
+                    await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
                     continue
                 break
 
@@ -11927,7 +14375,7 @@ async def _download_gstr1_json_zip_for_month(
         await page.wait_for_load_state("networkidle", timeout=15000)
     except Exception:
         pass
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
 
     if await _session_expired_on_page(page):
         raise RuntimeError("GST Session Expired")
@@ -12002,7 +14450,7 @@ async def _download_gstr1_json_zip_for_month(
                         run_id,
                         message=f"Waiting for DOWNLOAD button... Poll {poll_attempt}/36",
                     )
-                    await asyncio.sleep(5.0)
+                    await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
 
                 if download:
                     break
@@ -12019,7 +14467,7 @@ async def _download_gstr1_json_zip_for_month(
                 )
                 if download:
                     break
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
 
         if not download:
             _update_automation_run(run_id, message="Waiting for generated JSON download link...")
@@ -12037,7 +14485,7 @@ async def _download_gstr1_json_zip_for_month(
                     )
                     if download:
                         break
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
 
         if not download:
             debug_path = await _capture_page_debug(run_id, page, f"gstr1_json_download_link_not_found_{quarter}_{month}")
@@ -12072,6 +14520,121 @@ async def _download_gstr1_json_zip_for_month(
         )
         _update_automation_run(run_id, message=f"File Saved: {target.name}")
         return "downloaded"
+    finally:
+        try:
+            page.remove_listener("download", _remember_download)
+        except Exception:
+            pass
+
+
+async def process_gstr1_generate(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+) -> str:
+    _update_automation_run(run_id, message=f"Clicking GSTR1 Generate for {month}...")
+    if await _session_expired_on_page(page):
+        raise RuntimeError("GST Session Expired")
+    step_started = _speed_start()
+    clicked = await _click_gstr1_json_action(page, "generate")
+    if not clicked:
+        raise RuntimeError("Generate Button Not Found")
+    _log_speed_step(run_id, module="GSTR1", period=month, step="Clicked Generate", started_at=step_started)
+    _append_download_record(
+        run_id,
+        quarter=quarter,
+        month=month,
+        return_type="GSTR1",
+        file_format="JSON",
+        status="generated",
+        message="Generated",
+    )
+    _update_automation_run(run_id, message=f"{month} GSTR1 Generated.")
+    return "generated"
+
+
+async def process_gstr1_download(
+    run_id: str,
+    page,
+    payload: GstAutomationFetchRequest,
+    *,
+    quarter: str,
+    month: str,
+) -> str:
+    if await _session_expired_on_page(page):
+        raise RuntimeError("GST Session Expired")
+
+    download_dir = _return_download_dir(payload, month, "GSTR1")
+    download_dir.mkdir(parents=True, exist_ok=True)
+    download_events: list = []
+
+    def _remember_download(download) -> None:
+        download_events.append(download)
+
+    try:
+        page.on("download", _remember_download)
+    except Exception:
+        pass
+
+    try:
+        _update_automation_run(run_id, message=f"Checking GSTR1 Download link for {month}...")
+        step_started = _speed_start()
+        if await _gstr1_download_control_visible(page):
+            download = await _click_gstr1_download_control_and_wait(
+                run_id,
+                page,
+                download_events,
+                month=month,
+                timeout_ms=15000,
+            )
+            if not download:
+                raise RuntimeError("Download Button Visible But File Download Failed")
+
+            suggested = (download.suggested_filename or "").strip()
+            suffix, file_format = _format_from_download_suffix(Path(suggested).suffix)
+            target = download_dir / f"{_safe_path_segment(_portal_financial_year_label(payload.financial_year))}_{_safe_path_segment(month)}{suffix}"
+            counter = 1
+            while target.exists():
+                counter += 1
+                target = download_dir / f"{_safe_path_segment(_portal_financial_year_label(payload.financial_year))}_{_safe_path_segment(month)}_{counter}{suffix}"
+            await download.save_as(str(target))
+            if not await _wait_for_saved_file(target, timeout_ms=20000):
+                raise RuntimeError("File Download Failed")
+            _append_download_record(
+                run_id,
+                quarter=quarter,
+                month=month,
+                return_type="GSTR1",
+                file_format=file_format,
+                status="downloaded",
+                file_path=str(target),
+                file_name=target.name,
+                message="Downloaded",
+            )
+            _update_automation_run(run_id, message=f"{month} GSTR1 Downloaded: {target.name}")
+            _log_speed_step(run_id, module="GSTR1", period=month, step="Downloaded file", started_at=step_started)
+            return "downloaded"
+
+        _update_automation_run(run_id, message=f"GSTR1 Download not visible for {month}. Triggering Generate...")
+        _log_speed_step(run_id, module="GSTR1", period=month, step="Download link not visible", started_at=step_started, status_text="continuing")
+        step_started = _speed_start()
+        if not await _click_gstr1_json_action(page, "generate"):
+            raise RuntimeError("Download Not Visible And Generate Button Not Found")
+        _log_speed_step(run_id, module="GSTR1", period=month, step="Clicked Generate fallback", started_at=step_started)
+        _append_download_record(
+            run_id,
+            quarter=quarter,
+            month=month,
+            return_type="GSTR1",
+            file_format="JSON",
+            status="generation_triggered",
+            message="Download not visible, generation triggered",
+        )
+        _update_automation_run(run_id, message=f"{month} GSTR1 Download not visible, generation triggered.")
+        return "generation_triggered"
     finally:
         try:
             page.remove_listener("download", _remember_download)
@@ -12182,15 +14745,31 @@ async def _process_one_gstr1_dashboard_month_attempt(
         _update_automation_run(run_id, message="GSTR1 Download page opened in new tab.")
 
     try:
+        action = payload.action or "download"
+        if action == "generate":
+            _update_automation_run(run_id, status="generating", progress=progress, message=f"Generating GSTR1 JSON for {month_label}...")
+            result = await process_gstr1_generate(
+                run_id,
+                view_page,
+                payload,
+                quarter=quarter_key,
+                month=month_label,
+            )
+            _update_automation_run(run_id, message=f"{month_label} GSTR1 Generate Completed.")
+            return result
+
         _update_automation_run(run_id, status="downloading", progress=progress, message=f"Downloading GSTR1 JSON ZIP for {month_label}...")
-        result = await _download_gstr1_json_zip_for_month(
+        result = await process_gstr1_download(
             run_id,
             view_page,
             payload,
             quarter=quarter_key,
             month=month_label,
         )
-        _update_automation_run(run_id, message=f"{month_label} GSTR1 Download Completed.")
+        if result == "generation_triggered":
+            _update_automation_run(run_id, message=f"{month_label} GSTR1 generation triggered because download was not visible.")
+        else:
+            _update_automation_run(run_id, message=f"{month_label} GSTR1 Download Completed.")
         return result
     finally:
         if popup_page is not None:
@@ -12208,7 +14787,8 @@ async def _process_one_gstr1_dashboard_month_attempt(
 async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: GstAutomationFetchRequest) -> None:
     months = _resolve_months_for_fetch(payload)
     total_months = max(len(months), 1)
-    max_attempts = 3
+    max_attempts = 1 if payload.action in {"generate", "download"} else 3
+    action_label = (payload.action or "download").title()
 
     _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="GSTR1")
     _update_automation_run(run_id, message="Reading Financial Year from GSTPORTAL...")
@@ -12217,6 +14797,7 @@ async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: Gs
     _update_automation_run(run_id, message=f"Selected Months: {', '.join(months)}")
     _update_automation_run(run_id, message=f"Selected Months Count: {len(months)}")
     _update_automation_run(run_id, message="Selected GST Return Types: GSTR1")
+    _update_automation_run(run_id, message=f"Selected Action: {action_label}")
 
     last_announced_quarter = ""
     for index, month_label in enumerate(months, start=1):
@@ -12232,8 +14813,8 @@ async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: Gs
         _set_automation_tracker(run_id, current_quarter=quarter_key, current_month=month_label, current_return_type="GSTR1")
         _update_automation_run(run_id, status="selecting", progress=progress, message=f"Processing Month: {month_label}...")
 
-        downloaded = False
-        last_message = "Download Failed"
+        completed = False
+        last_message = f"{action_label} Failed"
         last_status = "failed"
         for attempt in range(1, max_attempts + 1):
             try:
@@ -12248,9 +14829,9 @@ async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: Gs
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                downloaded = True
-                last_status = "downloaded"
-                last_message = "Download Completed"
+                completed = True
+                last_status = "generated" if payload.action == "generate" else "downloaded"
+                last_message = f"{action_label} Completed"
                 break
             except Exception as exc:
                 message = (str(exc) or exc.__class__.__name__).strip() or "Download Failed"
@@ -12265,12 +14846,12 @@ async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: Gs
                 except Exception:
                     pass
                 if attempt < max_attempts:
-                    _update_automation_run(run_id, message=f"Retrying {month_label} GSTR1 download...")
-                    await asyncio.sleep(2.5)
+                    _update_automation_run(run_id, message=f"Retrying {month_label} GSTR1 {action_label.lower()}...")
+                    await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
                     continue
                 break
 
-        if not downloaded:
+        if not completed:
             _append_download_record(
                 run_id,
                 quarter=quarter_key,
@@ -12397,6 +14978,35 @@ async def _process_one_gstr2_dashboard_month_attempt(
         _update_automation_run(run_id, message=f"{return_type} Download page opened in new tab.")
 
     try:
+        action = payload.action or "download"
+        if return_type == "GSTR2A" and action == "generate":
+            _update_automation_run(run_id, status="generating", progress=progress, message=f"Generating {return_type} JSON and Excel for {month_label}...")
+            result = await process_gstr2a_generate(
+                run_id,
+                view_page,
+                payload,
+                quarter=quarter_key,
+                month=month_label,
+            )
+            _update_automation_run(run_id, message=f"{month_label} {return_type} Generate Completed.")
+            return result
+        if return_type == "GSTR2A" and action == "download":
+            _update_automation_run(run_id, status="downloading", progress=progress, message=f"Downloading {return_type} JSON and Excel for {month_label}...")
+            result = await process_gstr2a_download(
+                run_id,
+                view_page,
+                payload,
+                quarter=quarter_key,
+                month=month_label,
+            )
+            if result == "generation_triggered":
+                _update_automation_run(run_id, message=f"{month_label} {return_type} generation triggered for missing download links.")
+            elif result == "failed":
+                _update_automation_run(run_id, message=f"{month_label} {return_type} completed with failed actions.")
+            else:
+                _update_automation_run(run_id, message=f"{month_label} {return_type} Download Completed.")
+            return result
+
         _update_automation_run(run_id, status="downloading", progress=progress, message=f"Downloading {return_type} JSON and Excel for {month_label}...")
         await _download_gstr2_files_for_month(
             run_id,
@@ -12431,7 +15041,8 @@ async def _process_gstr2_dashboard_downloads(
 ) -> None:
     months = _resolve_months_for_fetch(payload)
     total_months = max(len(months), 1)
-    max_attempts = 3
+    max_attempts = 1 if return_type == "GSTR2A" and payload.action in {"generate", "download"} else 3
+    action_label = (payload.action or "download").title()
 
     _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type=return_type)
     _update_automation_run(run_id, message="Reading Financial Year from GSTPORTAL...")
@@ -12440,6 +15051,8 @@ async def _process_gstr2_dashboard_downloads(
     _update_automation_run(run_id, message=f"Selected Months: {', '.join(months)}")
     _update_automation_run(run_id, message=f"Selected Months Count: {len(months)}")
     _update_automation_run(run_id, message=f"Selected GST Return Types: {return_type}")
+    if return_type == "GSTR2A":
+        _update_automation_run(run_id, message=f"Selected Action: {action_label}")
 
     last_announced_quarter = ""
     for index, month_label in enumerate(months, start=1):
@@ -12455,8 +15068,8 @@ async def _process_gstr2_dashboard_downloads(
         _set_automation_tracker(run_id, current_quarter=quarter_key, current_month=month_label, current_return_type=return_type)
         _update_automation_run(run_id, status="selecting", progress=progress, message=f"Processing Month: {month_label}...")
 
-        downloaded = False
-        last_message = "Download Failed"
+        completed = False
+        last_message = f"{action_label} Failed"
         last_status = "failed"
         for attempt in range(1, max_attempts + 1):
             try:
@@ -12472,9 +15085,9 @@ async def _process_gstr2_dashboard_downloads(
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                downloaded = True
-                last_status = "downloaded"
-                last_message = "Download Completed"
+                completed = True
+                last_status = "generated" if return_type == "GSTR2A" and payload.action == "generate" else "downloaded"
+                last_message = f"{action_label} Completed"
                 break
             except Exception as exc:
                 message = (str(exc) or exc.__class__.__name__).strip() or "Download Failed"
@@ -12489,12 +15102,12 @@ async def _process_gstr2_dashboard_downloads(
                 except Exception:
                     pass
                 if attempt < max_attempts:
-                    _update_automation_run(run_id, message=f"Retrying {month_label} {return_type} download...")
-                    await asyncio.sleep(2.5)
+                    _update_automation_run(run_id, message=f"Retrying {month_label} {return_type} {action_label.lower()}...")
+                    await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
                     continue
                 break
 
-        if not downloaded:
+        if not completed:
             for file_format in ("JSON", "Excel"):
                 _append_download_record(
                     run_id,
@@ -12543,11 +15156,7 @@ async def _return_from_gstr_download_page_to_returns_dashboard(run_id: str, page
             await page.wait_for_load_state("domcontentloaded", timeout=8000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=8000)
-        except Exception:
-            pass
-        await asyncio.sleep(1.0)
+        await _wait_smart_after_click(page, timeout_ms=4000)
         try:
             if "returns/auth/dashboard" in (page.url or "").lower():
                 _update_automation_run(run_id, message="Returns Dashboard restored.")
@@ -12580,11 +15189,7 @@ async def _return_to_gst_home_for_next_month(run_id: str, page):
         await active_page.wait_for_load_state("domcontentloaded", timeout=8000)
     except Exception:
         pass
-    try:
-        await active_page.wait_for_load_state("networkidle", timeout=8000)
-    except Exception:
-        pass
-    await asyncio.sleep(1.5)
+    await _wait_smart_after_click(active_page, timeout_ms=3000)
     if await _login_form_visible(active_page, timeout=800):
         raise RuntimeError("GST Session Expired")
     try:
@@ -12646,11 +15251,8 @@ async def _activate_dashboard_parent_tab(run_id: str, page):
             await page.wait_for_load_state("domcontentloaded", timeout=12000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=12000)
-        except Exception:
-            pass
-    await asyncio.sleep(3.0)
+        await _wait_smart_after_click(page, timeout_ms=5000)
+    await _dashboard_services_menu_visible(page, timeout_ms=2500)
     if await _session_expired_on_page(page):
         raise RuntimeError("GST Session Expired")
     _update_automation_run(run_id, message="Dashboard Session Active...")
@@ -12820,7 +15422,7 @@ async def _process_view_filed_gstr3b_monthly_fresh(run_id: str, page, payload: G
                         pass
                     if attempt < max_attempts:
                         _update_automation_run(run_id, message=f"Retrying fresh View Filed Returns session for {month_label}...")
-                        await asyncio.sleep(3.0)
+                        await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
                         continue
                     break
 
@@ -13520,7 +16122,7 @@ async def _prepare_month_cycle_filters(
     actual_fy = None
     for fy_attempt in range(1, 4):
         selected_fy = await _select_financial_year_from_dashboard(page, fy_labels, timeout=5000)
-        await asyncio.sleep(0.9)
+        await asyncio.sleep(RETURNS_SPEED_SETTLE_SECONDS)
         actual_fy = await _read_selected_dashboard_financial_year_text(page)
         if actual_fy and _financial_year_labels_match(actual_fy, portal_fy):
             _update_automation_run(run_id, message=f"Financial Year selected: {actual_fy}")
@@ -13699,59 +16301,12 @@ async def _run_gst_portal_automation_async(run_id: str, payload: GstAutomationFe
 
             await _wait_for_manual_captcha_and_submit(run_id, page)
             await _wait_for_login_result(run_id, page)
-
-            _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
-            _update_automation_run(run_id, message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
-            selected_return_types = _resolve_fetch_return_types(payload)
-            gstr2_dashboard_type = _gstr2_dashboard_fetch_type(payload, selected_return_types)
-            if _is_einvoice_fetch(payload):
-                _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> View Filed Returns...")
-                await _process_view_filed_einvoice_month_downloads(run_id, page, payload)
-            elif _is_gstr1_dashboard_fetch(payload, selected_return_types):
-                _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> Returns Dashboard...")
-                await _process_gstr1_dashboard_json_downloads(run_id, page, payload)
-            elif gstr2_dashboard_type:
-                _update_automation_run(run_id, status="navigating", progress=52, message="Opening Services -> Returns -> Returns Dashboard...")
-                await _process_gstr2_dashboard_downloads(run_id, page, payload, return_type=gstr2_dashboard_type)
-            else:
-                _update_automation_run(run_id, status="navigating", progress=52, message="Opening Dashboard...")
-                await _open_view_filed_forms(run_id, page)
-                _update_automation_run(run_id, status="fetching", progress=65, message="Fetching GST Return Data...")
-                await _process_view_filed_gstr3b_monthly_fresh(run_id, page, payload)
-            _update_automation_run(run_id, status="fetching", progress=98, message="All Downloads Completed...")
-            _update_automation_run(run_id, status="completed", progress=100, message="Download Completed...")
+            await _run_returns_workflow_after_login(run_id, context, page, payload)
             await context.close()
             await browser.close()
     except Exception as exc:
         message = (str(exc) or exc.__class__.__name__).strip() or "Download Failed"
-        normalized = message
-        lowered = message.lower()
-        if "access denied" in lowered:
-            normalized = message
-        elif "invalid gst credentials" in lowered or ("invalid" in lowered and ("username" in lowered or "password" in lowered)):
-            normalized = "Invalid Username/Password"
-        elif "captcha" in lowered and ("failed" in lowered or "invalid" in lowered):
-            normalized = "CAPTCHA Failed"
-        elif "search failed" in lowered or ("search" in lowered and "failed" in lowered):
-            normalized = "SEARCH Failed"
-        elif "return not found" in lowered or "return not available" in lowered:
-            normalized = "Return Not Available"
-        elif "view button missing" in lowered or "view button not found" in lowered:
-            normalized = "VIEW Button Not Found"
-        elif "download button missing" in lowered or "download button not found" in lowered:
-            normalized = "Download Button Not Found"
-        elif "file download failed" in lowered:
-            normalized = "File Download Failed"
-        elif "session expired" in lowered or "gst session expired" in lowered:
-            normalized = "GST Session Expired"
-        elif "notimplementederror" in lowered:
-            normalized = "GST automation runtime issue. Please start fetch again."
-        elif "timeout" in lowered:
-            normalized = "GST Portal Temporarily Unavailable"
-        elif "session" in lowered:
-            normalized = "GST Session Expired"
-        elif "download" in lowered and "debug saved" not in lowered:
-            normalized = "File Download Failed"
+        normalized = _normalize_returns_automation_error(message)
         _update_automation_run(run_id, status="failed", progress=100, message=normalized, error=normalized)
         try:
             if browser:
@@ -13837,6 +16392,7 @@ async def _run_gst_einvoice_automation_async(run_id: str, payload: GstEinvoiceAu
             await _wait_for_login_result(run_id, page)
 
             _update_automation_run(run_id, status="logged_in", progress=50, message="Login Successful...")
+            await _configure_post_login_speed(run_id, context, page)
             _update_automation_run(run_id, status="navigating", progress=54, message="Opening Services -> Returns -> View Filed Returns...")
             _update_automation_run(run_id, status="fetching", progress=64, message="Starting View Filed Returns E-Invoice downloads...")
             await _process_einvoice_quarterly_downloads(run_id, page, payload)
@@ -13968,15 +16524,4434 @@ async def _forward_request(
     return response
 
 
+def _notices_store_path() -> Path:
+    return _repo_root() / "GSTDownloads" / "_gst_notices_orders.json"
+
+
+def _load_notices_store() -> dict[str, Any]:
+    payload = _read_system_setting_json(_notices_store_setting_key())
+    if isinstance(payload, dict):
+        return payload
+    path = _notices_store_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _write_system_setting_json(_notices_store_setting_key(), data)
+            return data
+        return {}
+    except Exception:
+        return {}
+
+
+def _save_notices_store(store: dict[str, Any]) -> None:
+    _write_system_setting_json(_notices_store_setting_key(), store)
+    path = _notices_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(store, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _normalize_notice_status(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "").strip())
+    return text or "Fetched"
+
+
+def _company_notice_bucket(store: dict[str, Any], company_id: int) -> dict[str, dict[str, Any]]:
+    companies = store.get("companies")
+    if not isinstance(companies, dict):
+        companies = {}
+        store["companies"] = companies
+    key = str(int(company_id))
+    bucket = companies.get(key)
+    if not isinstance(bucket, dict):
+        bucket = {}
+        companies[key] = bucket
+    return bucket
+
+
+def _normalize_notice_row(raw: dict[str, Any], *, company_id: int, gstin: str, now: str) -> dict[str, Any]:
+    notice_id = str(raw.get("noticeOrderId") or "").strip()
+    return {
+        "company_id": int(company_id),
+        "gstin": _normalize_gstin(raw.get("gstin") or gstin) or gstin,
+        "noticeOrderId": notice_id,
+        "type": str(raw.get("type") or "").strip(),
+        "description": str(raw.get("description") or "").strip(),
+        "dateOfIssuance": str(raw.get("dateOfIssuance") or "").strip(),
+        "dueDate": str(raw.get("dueDate") or "NA").strip() or "NA",
+        "actionHref": str(raw.get("actionHref") or "").strip(),
+        "actionText": str(raw.get("actionText") or "").strip(),
+        "actionNgClick": str(raw.get("actionNgClick") or "").strip(),
+        "actionOnClick": str(raw.get("actionOnClick") or "").strip(),
+        "documentHtmlPath": str(raw.get("documentHtmlPath") or "").strip(),
+        "documentPdfPath": str(raw.get("documentPdfPath") or "").strip(),
+        "documentFilePath": str(raw.get("documentFilePath") or "").strip(),
+        "documentUrl": str(raw.get("documentUrl") or "").strip(),
+        "documentCachedAt": str(raw.get("documentCachedAt") or "").strip(),
+        "documentStatus": str(raw.get("documentStatus") or "").strip(),
+        "documentError": str(raw.get("documentError") or "").strip(),
+        "lastFetchedAt": str(raw.get("lastFetchedAt") or now),
+        "status": _normalize_notice_status(raw.get("status")),
+    }
+
+
+def _sorted_notice_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        rows,
+        key=lambda item: (
+            _notice_date_sort_key(str(item.get("dateOfIssuance") or "")),
+            str(item.get("noticeOrderId") or ""),
+        ),
+        reverse=True,
+    )
+
+
+def _sync_notice_rows(company_id: int, gstin: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    key = _normalize_gstin(gstin) or "default"
+    store = _load_notices_store()
+    bucket = _company_notice_bucket(store, company_id)
+    now = datetime.utcnow().isoformat() + "Z"
+
+    legacy_bucket = store.get(key)
+    if isinstance(legacy_bucket, dict):
+        for legacy_notice_id, legacy_row in legacy_bucket.items():
+            notice_id = str(legacy_notice_id or "").strip()
+            if not notice_id or notice_id in bucket:
+                continue
+            source = legacy_row if isinstance(legacy_row, dict) else {}
+            bucket[notice_id] = _normalize_notice_row(
+                {"noticeOrderId": notice_id, **source},
+                company_id=company_id,
+                gstin=key,
+                now=now,
+            )
+
+    for row in rows:
+        notice_id = str(row.get("noticeOrderId") or "").strip()
+        if not notice_id:
+            continue
+        existing = bucket.get(notice_id) if isinstance(bucket.get(notice_id), dict) else {}
+        merged_source = {
+            **existing,
+            **row,
+            "noticeOrderId": notice_id,
+            "company_id": int(company_id),
+            "gstin": key,
+            "lastFetchedAt": now,
+        }
+        bucket[notice_id] = _normalize_notice_row(
+            merged_source,
+            company_id=company_id,
+            gstin=key,
+            now=now,
+        )
+    _save_notices_store(store)
+    return _sorted_notice_rows([dict(item) for item in bucket.values() if isinstance(item, dict)])
+
+
+def _list_notice_rows(company_id: int, gstin: str = "") -> list[dict[str, Any]]:
+    if company_id <= 0:
+        return []
+    rows = _sync_notice_rows(company_id, gstin, [])
+    return _sorted_notice_rows(rows)
+
+
+def _notice_file_url(path: Path) -> str:
+    return f"/api/compliance/gst/automation/files?{urlencode({'file_path': str(path)})}"
+
+
+def _notice_document_dir(gstin: str) -> Path:
+    return _repo_root() / "GSTDownloads" / "notices" / (_normalize_gstin(gstin) or "default")
+
+
+def _notice_document_cache_row(company_id: int, gstin: str, notice_order_id: str) -> dict[str, Any] | None:
+    notice_id = str(notice_order_id or "").strip()
+    if not notice_id:
+        return None
+    for row in _list_notice_rows(company_id, gstin):
+        if str(row.get("noticeOrderId") or "").strip().upper() == notice_id.upper():
+            return row
+    return None
+
+
+def _notice_cached_document_response(row: dict[str, Any]) -> dict[str, Any] | None:
+    html_path = Path(str(row.get("documentHtmlPath") or "")) if row.get("documentHtmlPath") else None
+    if html_path and html_path.exists() and html_path.is_file():
+        try:
+            return {
+                "documentType": "html",
+                "htmlContent": html_path.read_text(encoding="utf-8", errors="ignore"),
+                "documentUrl": _notice_file_url(html_path),
+            }
+        except Exception:
+            pass
+    for key in ("documentPdfPath", "documentFilePath"):
+        raw_path = str(row.get(key) or "").strip()
+        if not raw_path:
+            continue
+        path = Path(raw_path)
+        if path.exists() and path.is_file():
+            return {"documentType": "file", "documentUrl": _notice_file_url(path)}
+    return None
+
+
+def _challan_store_dir(company_id: int) -> Path:
+    return _repo_root() / "data" / "gst" / str(int(company_id)) / "payments"
+
+
+def _challan_store_path(company_id: int) -> Path:
+    return _challan_store_dir(company_id) / "challan-history.json"
+
+
+def _load_challan_store(company_id: int) -> dict[str, Any]:
+    payload = _read_system_setting_json(_challan_store_setting_key(company_id))
+    if isinstance(payload, dict):
+        return payload
+    path = _challan_store_path(company_id)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _write_system_setting_json(_challan_store_setting_key(company_id), data)
+            return data
+        return {}
+    except Exception:
+        return {}
+
+
+def _save_challan_store(company_id: int, payload: dict[str, Any]) -> None:
+    _write_system_setting_json(_challan_store_setting_key(company_id), payload)
+    path = _challan_store_path(company_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _normalize_challan_text(value: Any, fallback: str = "") -> str:
+    text = re.sub(r"\s+", " ", str(value or "").strip())
+    return text or fallback
+
+
+def _extract_challan_cpin_token(value: Any) -> str:
+    text = str(value or "")
+    match = re.search(r"(?<!\d)(\d{14})(?!\d)", text)
+    return match.group(1) if match else ""
+
+
+def _normalize_challan_cpin(value: Any) -> str:
+    compact = re.sub(r"\s+", "", str(value or "").strip())
+    if re.fullmatch(r"\d{14}", compact):
+        return compact
+    token = _extract_challan_cpin_token(compact)
+    return token if re.fullmatch(r"\d{14}", token or "") else ""
+
+
+def _normalize_challan_download_status(value: Any) -> str:
+    token = _normalize_challan_text(value).lower()
+    if token == "downloaded":
+        return "Downloaded"
+    if token == "failed":
+        return "Failed"
+    return "Pending"
+
+
+def _is_challan_date_only(value: str) -> bool:
+    return bool(re.fullmatch(r"\d{2}/\d{2}/\d{4}", _normalize_challan_text(value)))
+
+
+def _is_challan_deposit_date_value(value: str) -> bool:
+    token = _normalize_challan_text(value)
+    return token == "-" or _is_challan_date_only(token)
+
+
+def _is_challan_status_text(value: str) -> bool:
+    token = _normalize_challan_text(value).lower()
+    return bool(
+        re.fullmatch(
+            r"(?:paid|not paid|failed|expired|awaiting(?:\s+bank\s+confirmation)?|awaiting\s+confirmation|processed|pending)(?:\b.*)?",
+            token,
+        )
+    )
+
+
+def _normalize_challan_row_dates_and_status(raw: dict[str, Any]) -> tuple[str, str, str, str]:
+    challan_reason = _normalize_challan_text(raw.get("challanReason"))
+    expiry_date = _normalize_challan_text(raw.get("expiryDate"))
+    deposit_date = _normalize_challan_text(raw.get("depositDate"))
+    deposit_status = _normalize_challan_text(raw.get("depositStatus"))
+
+    # Heal legacy shifted mapping:
+    # challanReason <- expiryDate, expiryDate <- depositDate, depositDate <- status
+    if _is_challan_date_only(challan_reason) and _is_challan_deposit_date_value(expiry_date) and _is_challan_status_text(deposit_date):
+        corrected_status = deposit_status if _is_challan_status_text(deposit_status) else deposit_date
+        if _normalize_challan_text(corrected_status) in {"", "-"}:
+            corrected_status = deposit_date
+        return "", challan_reason, expiry_date, corrected_status
+
+    return challan_reason, expiry_date, deposit_date, deposit_status
+
+
+def _normalize_challan_rows_view(rows: Any) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        cpin = _normalize_challan_cpin(row.get("cpin"))
+        if not cpin:
+            continue
+        challan_reason, expiry_date, deposit_date, deposit_status = _normalize_challan_row_dates_and_status(row)
+        row["cpin"] = cpin
+        row["challanReason"] = challan_reason
+        row["expiryDate"] = expiry_date
+        row["depositDate"] = deposit_date
+        row["depositStatus"] = deposit_status
+        normalized.append(row)
+    return normalized
+
+
+def _normalize_challan_detail(raw: Any, *, fallback_cpin: str = "", fallback_gstin: str = "") -> dict[str, Any]:
+    source = raw if isinstance(raw, dict) else {}
+    taxpayer = source.get("taxpayer") if isinstance(source.get("taxpayer"), dict) else {}
+    details = source.get("depositDetails") if isinstance(source.get("depositDetails"), list) else []
+    normalized_details: list[dict[str, str]] = []
+    for entry in details:
+        row = entry if isinstance(entry, dict) else {}
+        normalized_details.append(
+            {
+                "head": _normalize_challan_text(row.get("head")),
+                "tax": _normalize_challan_text(row.get("tax")),
+                "interest": _normalize_challan_text(row.get("interest")),
+                "penalty": _normalize_challan_text(row.get("penalty")),
+                "fees": _normalize_challan_text(row.get("fees")),
+                "other": _normalize_challan_text(row.get("other")),
+                "total": _normalize_challan_text(row.get("total")),
+            }
+        )
+    return {
+        "cpin": _normalize_challan_cpin(source.get("cpin")) or _normalize_challan_cpin(fallback_cpin),
+        "challanGenerationDate": _normalize_challan_text(source.get("challanGenerationDate")),
+        "challanExpiryDate": _normalize_challan_text(source.get("challanExpiryDate")),
+        "modeOfPayment": _normalize_challan_text(source.get("modeOfPayment")),
+        "taxpayer": {
+            "gstin": _normalize_challan_text(taxpayer.get("gstin"), fallback_gstin),
+            "email": _normalize_challan_text(taxpayer.get("email")),
+            "mobile": _normalize_challan_text(taxpayer.get("mobile")),
+            "name": _normalize_challan_text(taxpayer.get("name")),
+            "address": _normalize_challan_text(taxpayer.get("address")),
+        },
+        "reason": _normalize_challan_text(source.get("reason")),
+        "depositDetails": normalized_details,
+        "cgst": _normalize_challan_text(source.get("cgst")),
+        "igst": _normalize_challan_text(source.get("igst")),
+        "cess": _normalize_challan_text(source.get("cess")),
+        "sgst": _normalize_challan_text(source.get("sgst")),
+        "totalChallanAmount": _normalize_challan_text(source.get("totalChallanAmount")),
+        "totalChallanAmountInWords": _normalize_challan_text(source.get("totalChallanAmountInWords")),
+    }
+
+
+def _normalize_challan_row(
+    raw: dict[str, Any],
+    *,
+    company_id: int,
+    gstin: str,
+    business_name: str,
+    fetched_at: str,
+) -> dict[str, Any]:
+    cpin = _normalize_challan_cpin(raw.get("cpin"))
+    detail = _normalize_challan_detail(raw.get("details"), fallback_cpin=cpin, fallback_gstin=gstin)
+    challan_reason, expiry_date, deposit_date, deposit_status = _normalize_challan_row_dates_and_status(raw)
+    return {
+        "clientId": int(company_id),
+        "gstin": _normalize_gstin(raw.get("gstin") or gstin) or gstin,
+        "businessName": _normalize_challan_text(raw.get("businessName"), business_name),
+        "cpin": cpin,
+        "createdOn": _normalize_challan_text(raw.get("createdOn")),
+        "amount": _normalize_challan_text(raw.get("amount")),
+        "mode": _normalize_challan_text(raw.get("mode")),
+        "challanReason": challan_reason,
+        "expiryDate": expiry_date,
+        "depositDate": deposit_date,
+        "depositStatus": deposit_status,
+        "downloadStatus": _normalize_challan_download_status(raw.get("downloadStatus")),
+        "filePath": _normalize_challan_text(raw.get("filePath")),
+        "downloadDateTime": _normalize_challan_text(raw.get("downloadDateTime")),
+        "errorMessage": _normalize_challan_text(raw.get("errorMessage")),
+        "details": detail,
+        "lastFetchedAt": _normalize_challan_text(raw.get("lastFetchedAt"), fetched_at),
+    }
+
+
+def _challan_created_sort_key(value: str) -> float:
+    raw = _normalize_challan_text(value)
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y", "%d-%m-%Y %H:%M:%S", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).timestamp()
+        except Exception:
+            continue
+    return 0.0
+
+
+def _sorted_challan_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        rows,
+        key=lambda item: (
+            _challan_created_sort_key(str(item.get("createdOn") or "")),
+            _normalize_challan_text(item.get("cpin")),
+        ),
+        reverse=True,
+    )
+
+
+def _sync_challan_rows(company_id: int, gstin: str, business_name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if company_id <= 0:
+        return []
+    store = _load_challan_store(company_id)
+    existing_rows_raw = store.get("rows")
+    existing_rows: list[dict[str, Any]] = []
+    if isinstance(existing_rows_raw, list):
+        for item in existing_rows_raw:
+            if isinstance(item, dict):
+                existing_rows.append(dict(item))
+    fetched_at = datetime.utcnow().isoformat() + "Z"
+    merged: dict[str, dict[str, Any]] = {}
+    for item in existing_rows:
+        cpin_key = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin_key:
+            continue
+        merged[cpin_key] = _normalize_challan_row(
+            item,
+            company_id=company_id,
+            gstin=gstin,
+            business_name=business_name,
+            fetched_at=fetched_at,
+        )
+
+    for item in rows:
+        cpin_key = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin_key:
+            continue
+        previous = merged.get(cpin_key) or {}
+        merged_source = {**previous, **item}
+        merged[cpin_key] = _normalize_challan_row(
+            merged_source,
+            company_id=company_id,
+            gstin=gstin,
+            business_name=business_name,
+            fetched_at=fetched_at,
+        )
+
+    payload = {
+        "clientId": int(company_id),
+        "gstin": _normalize_gstin(gstin),
+        "businessName": business_name,
+        "updatedAt": fetched_at,
+        "rows": _sorted_challan_rows(list(merged.values())),
+    }
+    _save_challan_store(company_id, payload)
+    return list(payload["rows"])
+
+
+def _list_challan_rows(company_id: int) -> list[dict[str, Any]]:
+    if company_id <= 0:
+        return []
+    payload = _load_challan_store(company_id)
+    rows_raw = payload.get("rows")
+    if not isinstance(rows_raw, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in rows_raw:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        cpin = _normalize_challan_cpin(row.get("cpin"))
+        if not cpin:
+            continue
+        challan_reason, expiry_date, deposit_date, deposit_status = _normalize_challan_row_dates_and_status(row)
+        row["cpin"] = cpin
+        row["challanReason"] = challan_reason
+        row["expiryDate"] = expiry_date
+        row["depositDate"] = deposit_date
+        row["depositStatus"] = deposit_status
+        rows.append(row)
+    return _sorted_challan_rows(rows)
+
+
+def _find_challan_row(company_id: int, cpin: str) -> dict[str, Any] | None:
+    target = _normalize_challan_cpin(cpin)
+    if company_id <= 0 or not target:
+        return None
+    for row in _list_challan_rows(company_id):
+        if _normalize_challan_cpin(row.get("cpin")) == target:
+            return row
+    return None
+
+
+def _challan_download_dir(company_id: int) -> Path:
+    stamp = datetime.utcnow().strftime("%Y-%m-%d")
+    return _repo_root() / "downloads" / "gst" / str(int(company_id)) / "payments" / "challan-history" / stamp
+
+
+def _challan_download_file_name(gstin: str, cpin: str) -> str:
+    gst = _normalize_gstin(gstin) or "GSTIN"
+    challan = _normalize_challan_cpin(cpin) or _safe_path_segment(cpin)
+    return f"{gst}_{challan}_challan.pdf"
+
+
+def _resolve_challan_download_file(path_value: str) -> Path:
+    if not path_value:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan report not found.")
+    downloads_root = (_repo_root() / "downloads" / "gst").resolve()
+    target = Path(path_value).resolve()
+    try:
+        target.relative_to(downloads_root)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid challan report path.") from exc
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan report not found.")
+    return target
+
+
+def _notice_date_sort_key(value: str) -> str:
+    raw = (value or "").strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt).strftime("%Y%m%d")
+        except Exception:
+            continue
+    return raw
+
+
+def _gst_captcha_session(session_id: str) -> dict[str, Any]:
+    with _gst_captcha_sessions_lock:
+        session = _gst_captcha_sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="GST captcha session not found.")
+    return session
+
+
+def _gst_captcha_update(session_id: str, **updates: Any) -> None:
+    with _gst_captcha_sessions_lock:
+        session = _gst_captcha_sessions.get(session_id)
+        if not session:
+            return
+        session.update(updates)
+        session["updated_at"] = datetime.utcnow().isoformat() + "Z"
+        message = updates.get("message")
+        if message:
+            session.setdefault("messages", []).append(str(message))
+        event = session.get("event")
+    if event:
+        try:
+            event.set()
+        except Exception:
+            pass
+
+
+def _gst_captcha_schedule(session_id: str, coro):
+    loop = _gst_captcha_session(session_id).get("loop")
+    if not loop:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GST captcha session is not active.")
+    return asyncio.run_coroutine_threadsafe(coro, loop)
+
+
+def _cancel_gst_captcha_timeout_timer_locked(session: dict[str, Any]) -> None:
+    timer = session.get("timeout_timer")
+    session["timeout_timer"] = None
+    if timer:
+        try:
+            timer.cancel()
+        except Exception:
+            pass
+
+
+def _drop_gst_captcha_session(session_id: str) -> None:
+    with _gst_captcha_sessions_lock:
+        session = _gst_captcha_sessions.pop(session_id, None)
+    if not session:
+        return
+    _cancel_gst_captcha_timeout_timer_locked(session)
+    event = session.get("event")
+    if event:
+        try:
+            event.set()
+        except Exception:
+            pass
+
+
+def _stop_gst_captcha_loop(session_id: str) -> None:
+    loop = _gst_captcha_session(session_id).get("loop")
+    if loop:
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except Exception:
+            pass
+
+
+async def _close_gst_captcha_resources(session_id: str) -> None:
+    with _gst_captcha_sessions_lock:
+        session = _gst_captcha_sessions.get(session_id)
+        if not session:
+            return
+        page = session.get("page")
+        context = session.get("context")
+        browser = session.get("browser")
+        playwright = session.get("playwright")
+        session["page"] = None
+        session["context"] = None
+        session["browser"] = None
+        session["playwright"] = None
+        _cancel_gst_captcha_timeout_timer_locked(session)
+
+    if page:
+        try:
+            await page.close()
+        except Exception:
+            pass
+    if context:
+        try:
+            await context.close()
+        except Exception:
+            pass
+    if browser:
+        try:
+            await browser.close()
+        except Exception:
+            pass
+    if playwright:
+        try:
+            await playwright.stop()
+        except Exception:
+            pass
+
+
+def _expire_gst_captcha_session(session_id: str) -> None:
+    try:
+        session = _gst_captcha_session(session_id)
+    except HTTPException:
+        return
+    status_value = str(session.get("status") or "").lower()
+    if status_value in {"completed", "failed", "cancelled"}:
+        _drop_gst_captcha_session(session_id)
+        return
+    _gst_captcha_update(
+        session_id,
+        status="expired",
+        error="GST portal session expired. Please refresh captcha and try again.",
+        message="GST portal session expired.",
+    )
+    try:
+        future = _gst_captcha_schedule(session_id, _close_gst_captcha_resources(session_id))
+        try:
+            future.result(timeout=10)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    try:
+        _stop_gst_captcha_loop(session_id)
+    except Exception:
+        pass
+    _drop_gst_captcha_session(session_id)
+
+
+def _schedule_gst_captcha_session_timeout(session_id: str) -> None:
+    timer = threading.Timer(GST_CAPTCHA_SESSION_TIMEOUT_SECONDS, _expire_gst_captcha_session, args=(session_id,))
+    timer.daemon = True
+    with _gst_captcha_sessions_lock:
+        session = _gst_captcha_sessions.get(session_id)
+        if not session:
+            return
+        _cancel_gst_captcha_timeout_timer_locked(session)
+        session["timeout_timer"] = timer
+        session["expires_at"] = datetime.utcnow().isoformat() + "Z"
+        session["expires_at_ts"] = time.time() + GST_CAPTCHA_SESSION_TIMEOUT_SECONDS
+    timer.start()
+
+
+def _gst_captcha_session_response(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
+    status_value = str(session.get("status") or "starting").strip().lower()
+    return {
+        "success": status_value not in {"failed", "expired", "cancelled"},
+        "sessionId": session_id,
+        "status": session.get("status") or "starting",
+        "workflow": session.get("workflow") or "",
+        "subWorkflow": session.get("subWorkflow") or "",
+        "message": session.get("message") or "",
+        "messages": session.get("messages") or [],
+        "error": session.get("error") or "",
+        "warning": session.get("warning") or "",
+        "captchaImage": session.get("captchaImage") or "",
+        "captchaInvalid": bool(session.get("captchaInvalid")),
+        "runId": session.get("runId") or "",
+        "usernameStatus": "Configured" if session.get("username_ok") else "Missing",
+        "passwordStatus": "Configured" if session.get("password_ok") else "Missing",
+        "gstin": session.get("gstin") or "",
+    }
+
+
+async def _refresh_login_captcha_on_page(page) -> str:
+    clicked = await _click_first(
+        page,
+        [
+            "[id*='refresh' i][id*='captcha' i]",
+            "[name*='refresh' i][name*='captcha' i]",
+            "button:has-text('Refresh Captcha')",
+            "button:has-text('Refresh')",
+            "a:has-text('Refresh Captcha')",
+            "a:has-text('Refresh')",
+            "[title*='refresh' i][title*='captcha' i]",
+            "[aria-label*='refresh' i][aria-label*='captcha' i]",
+        ],
+        timeout=2500,
+    )
+    if not clicked:
+        try:
+            clicked = bool(
+                await page.evaluate(
+                    """() => {
+                        const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                        const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                        const captchaInput = Array.from(document.querySelectorAll('input')).find((input) => {
+                            if (!isVisible(input)) return false;
+                            const attrs = normalize([input.id, input.name, input.placeholder, input.getAttribute('aria-label')].join(' '));
+                            const type = normalize(input.getAttribute('type') || input.type);
+                            return type !== 'password' && (attrs.includes('captcha') || input.maxLength === 6 || input.maxLength === 7);
+                        });
+                        const scopes = [];
+                        if (captchaInput) {
+                            const card = captchaInput.closest('form, .login, .card, .panel, .row, div');
+                            if (card) scopes.push(card);
+                        }
+                        scopes.push(document);
+                        for (const scope of scopes) {
+                            const controls = Array.from(scope.querySelectorAll('a, button, span, i, [role=button], [ng-click], [data-ng-click], [onclick]'))
+                                .map((node) => node.closest('a, button, [role=button], [ng-click], [data-ng-click], [onclick]') || node)
+                                .filter((node, index, list) => !!node && list.indexOf(node) === index && isVisible(node));
+                            const target = controls.find((node) => {
+                                const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title'));
+                                const attrs = normalize([node.id, node.className, node.getAttribute('name'), node.getAttribute('ng-click'), node.getAttribute('data-ng-click'), node.getAttribute('onclick')].join(' '));
+                                return text.includes('refresh') || attrs.includes('refreshcaptcha') || attrs.includes('captcharefresh');
+                            });
+                            if (target) {
+                                try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                                try { target.focus(); } catch (e) {}
+                                for (const eventName of ['mouseover', 'mouseenter', 'mousedown', 'mouseup', 'click']) {
+                                    try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                                }
+                                try { target.click(); } catch (e) {}
+                                return true;
+                            }
+                        }
+                        return false;
+                    }"""
+                )
+            )
+        except Exception:
+            clicked = False
+    if clicked:
+        await _wait_smart_after_click(page, timeout_ms=1800)
+    await asyncio.sleep(0.35)
+    image = await captureCaptchaImage(page)
+    return image
+
+
+def _captcha_session_worker_loop(session_id: str, username: str, password: str) -> None:
+    loop = _new_playwright_worker_event_loop()
+    with _gst_captcha_sessions_lock:
+        if session_id in _gst_captcha_sessions:
+            _gst_captcha_sessions[session_id]["loop"] = loop
+    asyncio.set_event_loop(loop)
+    loop.create_task(_open_gst_captcha_session_login_page(session_id, username, password))
+    try:
+        loop.run_forever()
+    finally:
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except Exception:
+            pass
+        asyncio.set_event_loop(None)
+        loop.close()
+
+
+async def _open_gst_captcha_session_login_page(session_id: str, username: str, password: str) -> None:
+    event = None
+    try:
+        from playwright.async_api import async_playwright
+
+        _gst_captcha_update(session_id, status="opening", message="Preparing GST login session")
+        playwright = await async_playwright().start()
+        browser = await playwright.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+        context = await browser.new_context(
+            accept_downloads=True,
+            viewport={"width": 1366, "height": 768},
+            locale="en-IN",
+            timezone_id="Asia/Kolkata",
+        )
+        page = await context.new_page()
+        _gst_captcha_update(
+            session_id,
+            playwright=playwright,
+            browser=browser,
+            context=context,
+            page=page,
+            status="opening",
+            message="Opening GST login page",
+        )
+        await _open_gst_login_page(session_id, page)
+        login_form_visible = await _login_form_visible(page, timeout=15000)
+        if not login_form_visible:
+            debug_path = await _capture_page_debug(session_id, page, "captcha_session_login_form_not_found")
+            raise RuntimeError(f"GST login page not ready. Debug saved: {debug_path}")
+
+        _gst_captcha_update(session_id, status="credentials", message="Filling saved username and password")
+        username_ok, password_ok = await _fill_login_credentials_fast(page, username, password)
+        _gst_captcha_update(session_id, username_ok=username_ok, password_ok=password_ok)
+        if not username_ok or not password_ok:
+            raise RuntimeError("Username/password fields not found on GST login page.")
+
+        image = await captureCaptchaImage(page)
+        if not image:
+            raise RuntimeError("Captcha image not found.")
+        _gst_captcha_update(
+            session_id,
+            status="captcha_ready",
+            captchaImage=image,
+            captchaInvalid=False,
+            message="Captcha loaded. Enter captcha and click Search / Fetch / GO.",
+        )
+    except Exception as exc:
+        error_message = str(exc) or exc.__class__.__name__
+        _gst_captcha_update(session_id, status="failed", error=error_message, message=error_message)
+        try:
+            await _close_gst_captcha_resources(session_id)
+        except Exception:
+            pass
+    finally:
+        try:
+            event = _gst_captcha_session(session_id).get("event")
+        except HTTPException:
+            event = None
+        if event:
+            try:
+                event.set()
+            except Exception:
+                pass
+
+
+def _notice_session(session_id: str) -> dict[str, Any]:
+    with _notice_sessions_lock:
+        session = _notice_sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notice automation session not found.")
+    return session
+
+
+def _resolve_notice_session_for_company(company_id: int, session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    if company_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing company_id for notices action.")
+
+    if session_id:
+        session = _notice_session(session_id)
+        session_company_id = _parse_positive_int(str(session.get("company_id") or "")) or 0
+        if session_company_id and session_company_id != company_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Notice session does not belong to selected company.",
+            )
+        return session_id, session
+
+    candidates: list[tuple[str, str, dict[str, Any]]] = []
+    with _notice_sessions_lock:
+        for sid, row in _notice_sessions.items():
+            row_company_id = _parse_positive_int(str(row.get("company_id") or "")) or 0
+            if row_company_id != company_id:
+                continue
+            if not row.get("page"):
+                continue
+            if str(row.get("status") or "").strip().lower() == "failed":
+                continue
+            stamp = str(row.get("updated_at") or row.get("created_at") or "")
+            candidates.append((sid, stamp, row))
+
+    if not candidates:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No active GST notices browser session found. Click Fetch first.",
+        )
+
+    candidates.sort(key=lambda item: item[1], reverse=True)
+    selected_session_id, _, selected_session = candidates[0]
+    return selected_session_id, selected_session
+
+
+def _notice_update(session_id: str, **updates: Any) -> None:
+    with _notice_sessions_lock:
+        session = _notice_sessions.get(session_id)
+        if not session:
+            return
+        session.update(updates)
+        session["updated_at"] = datetime.utcnow().isoformat() + "Z"
+        if updates.get("message"):
+            session.setdefault("messages", []).append(str(updates["message"]))
+        event = session.get("event")
+    if event:
+        try:
+            event.set()
+        except Exception:
+            pass
+
+
+def _notice_schedule(session_id: str, coro):
+    loop = _notice_session(session_id).get("loop")
+    if not loop:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Notice automation session is not active.")
+    return asyncio.run_coroutine_threadsafe(coro, loop)
+
+
+def _notice_user_error_message(raw_message: str) -> str:
+    message = str(raw_message or "").strip()
+    lowered = message.lower()
+    if "gst login failed" in lowered or "invalid gst credentials" in lowered:
+        return "GST login failed. Please check captcha or credentials."
+    if "login did not complete" in lowered or "captcha" in lowered and "failed" in lowered:
+        return "GST login failed. Please check captcha or credentials."
+    if "dashboard not detected" in lowered or "authenticated page" in lowered:
+        return "GST dashboard not detected after login."
+    if "unable to open services menu" in lowered or "unable to open user services menu" in lowered:
+        return "Unable to open View Notices and Orders page."
+    if "unable to open view notices and orders page" in lowered:
+        return "Unable to open View Notices and Orders page."
+    if "no notices or orders found" in lowered:
+        return "No notices or orders found."
+    return message or "Notices fetch failed."
+
+
+def _challan_session(session_id: str) -> dict[str, Any]:
+    with _challan_sessions_lock:
+        session = _challan_sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan history automation session not found.")
+    return session
+
+
+def _challan_update(session_id: str, **updates: Any) -> None:
+    with _challan_sessions_lock:
+        session = _challan_sessions.get(session_id)
+        if not session:
+            return
+        if "rows" in updates:
+            updates["rows"] = _normalize_challan_rows_view(updates.get("rows"))
+        session.update(updates)
+        session["updated_at"] = datetime.utcnow().isoformat() + "Z"
+        message = updates.get("message")
+        if message:
+            session.setdefault("messages", []).append(str(message))
+        event = session.get("event")
+    if event:
+        try:
+            event.set()
+        except Exception:
+            pass
+
+
+def _challan_schedule(session_id: str, coro):
+    loop = _challan_session(session_id).get("loop")
+    if not loop:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Challan history session is not active.")
+    return asyncio.run_coroutine_threadsafe(coro, loop)
+
+
+def _new_playwright_worker_event_loop() -> asyncio.AbstractEventLoop:
+    # On Windows, Playwright requires subprocess support from Proactor loop.
+    # Some server runtimes switch global policy to Selector, which causes
+    # NotImplementedError in background threads.
+    if sys.platform.startswith("win"):
+        try:
+            policy_cls = getattr(asyncio, "WindowsProactorEventLoopPolicy", None)
+            if policy_cls is not None:
+                asyncio.set_event_loop_policy(policy_cls())
+        except Exception:
+            pass
+    return asyncio.new_event_loop()
+
+
+def _challan_user_error_message(raw_message: str) -> str:
+    message = str(raw_message or "").strip()
+    lowered = message.lower()
+    if "notimplementederror" in lowered:
+        return "Challan History direct URL open failed due browser runtime issue. Please retry fetch."
+    if "gst login failed" in lowered or "invalid gst credentials" in lowered:
+        return "Login failed. Please verify username, password, and captcha."
+    if "captcha" in lowered and ("failed" in lowered or "not complete" in lowered):
+        return "Captcha was not completed. Enter captcha in GST portal and login again."
+    if "dashboard" in lowered and ("not detected" in lowered or "not loaded" in lowered):
+        return "GST dashboard not loaded after login."
+    if "services menu" in lowered:
+        return "Services menu not found on GST portal."
+    if "payments menu" in lowered:
+        return "Payments menu not found on GST portal."
+    if "challan history" in lowered and ("not found" in lowered or "not open" in lowered or "not loaded" in lowered):
+        return "Challan History page not found on GST portal."
+    if "cpin" in lowered and "not clickable" in lowered:
+        return "One CPIN link was not clickable."
+    if "download button" in lowered and "not found" in lowered:
+        return "Download button not found on challan detail page."
+    if "download failed" in lowered:
+        return "Challan report download failed."
+    return message or "Challan history fetch failed."
+
+
+def _challan_session_response(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
+    status_value = _normalize_challan_text(session.get("status"), "starting").lower()
+    return {
+        "success": status_value != "failed",
+        "sessionId": session_id,
+        "status": session.get("status") or "starting",
+        "message": "Challan history fetched successfully" if status_value == "completed" else "Challan history fetch started",
+        "rows": _normalize_challan_rows_view(session.get("rows")),
+        "messages": session.get("messages") or [],
+        "warning": session.get("warning") or "",
+        "error": session.get("error") or "",
+    }
+
+
+def _resolve_challan_action_company_id(payload_company_id: str | int | None, scope_company_id: int) -> int:
+    if payload_company_id is None or str(payload_company_id).strip() == "":
+        return scope_company_id
+    resolved = _parse_positive_int(str(payload_company_id))
+    if not resolved:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId must be a positive integer.")
+    if resolved != scope_company_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="clientId does not match selected company scope.",
+        )
+    return resolved
+
+
+async def captureCaptchaImage(page) -> str:
+    try:
+        await page.wait_for_timeout(350)
+    except Exception:
+        pass
+    try:
+        target_index = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                const captchaInput = Array.from(document.querySelectorAll('input')).find((input) => {
+                    if (!isVisible(input)) return false;
+                    const attrs = normalize([
+                        input.id,
+                        input.name,
+                        input.placeholder,
+                        input.getAttribute('aria-label'),
+                        input.getAttribute('ng-model'),
+                        input.getAttribute('data-ng-model'),
+                        input.getAttribute('formcontrolname')
+                    ].join(' '));
+                    const type = normalize(input.getAttribute('type') || input.type);
+                    return type !== 'password' && (attrs.includes('captcha') || input.maxLength === 6 || input.maxLength === 7);
+                });
+                const inputRect = captchaInput?.getBoundingClientRect?.() || null;
+                const candidates = Array.from(document.querySelectorAll('img, canvas, svg, [style*="background"]'))
+                    .filter((el) => {
+                        if (!isVisible(el)) return false;
+                        const rect = el.getBoundingClientRect();
+                        if (!rect || rect.width < 35 || rect.height < 18 || rect.width > 340 || rect.height > 130) return false;
+                        if (el.closest('nav, header, footer, .navbar, .menu, .dropdown-menu')) return false;
+                        if (el.querySelector && el.querySelector('input, textarea, select, button')) return false;
+                        const ownText = normalize(el.innerText || el.textContent || '');
+                        if (ownText.includes('enter characters') || ownText.includes('type the characters') || ownText.includes('captcha')) {
+                            const tagName = normalize(el.tagName);
+                            if (tagName !== 'img' && tagName !== 'canvas' && tagName !== 'svg') return false;
+                        }
+                        const style = window.getComputedStyle(el);
+                        const attrs = normalize([
+                            el.id,
+                            el.className,
+                            el.getAttribute('name'),
+                            el.getAttribute('src'),
+                            el.getAttribute('alt'),
+                            el.getAttribute('title'),
+                            el.getAttribute('aria-label'),
+                            style.backgroundImage
+                        ].join(' '));
+                        const tag = normalize(el.tagName);
+                        if (attrs.includes('logo') || attrs.includes('loader') || attrs.includes('refresh')) return false;
+                        if (tag !== 'img' && tag !== 'canvas' && tag !== 'svg' && (!style.backgroundImage || style.backgroundImage === 'none')) return false;
+                        if (!inputRect) return attrs.includes('captcha') || attrs.includes('captch') || tag === 'canvas';
+                        const horizontalGap = Math.abs((rect.left + rect.width / 2) - (inputRect.left + inputRect.width / 2));
+                        const verticalGap = Math.abs((rect.top + rect.height / 2) - (inputRect.top + inputRect.height / 2));
+                        const leftSide = rect.right <= inputRect.left + 45 && rect.right >= inputRect.left - 420;
+                        const above = rect.bottom <= inputRect.top + 35 && horizontalGap < 320;
+                        const below = rect.top >= inputRect.bottom - 15 && horizontalGap < 320;
+                        return attrs.includes('captcha') || attrs.includes('captch') || leftSide || above || below || verticalGap < 120;
+                    })
+                    .map((el) => {
+                        const rect = el.getBoundingClientRect();
+                        const style = window.getComputedStyle(el);
+                        const attrs = normalize([
+                            el.id,
+                            el.className,
+                            el.getAttribute('name'),
+                            el.getAttribute('src'),
+                            el.getAttribute('alt'),
+                            el.getAttribute('title'),
+                            el.getAttribute('aria-label'),
+                            style.backgroundImage
+                        ].join(' '));
+                        const tag = normalize(el.tagName);
+                        let score = 0;
+                        if (attrs.includes('captcha') || attrs.includes('captch')) score += 180;
+                        if (tag === 'img') score += 90;
+                        if (tag === 'canvas' || tag === 'svg') score += 80;
+                        if (style.backgroundImage && style.backgroundImage !== 'none') score += 70;
+                        if (rect.width >= 80 && rect.width <= 260 && rect.height >= 28 && rect.height <= 90) score += 60;
+                        if (inputRect) {
+                            const horizontalGap = Math.abs((rect.left + rect.width / 2) - (inputRect.left + inputRect.width / 2));
+                            const verticalGap = Math.abs((rect.top + rect.height / 2) - (inputRect.top + inputRect.height / 2));
+                            if (rect.right <= inputRect.left + 45 && verticalGap < 130) score += 90;
+                            if (rect.bottom <= inputRect.top + 35 && horizontalGap < 320) score += 75;
+                            if (rect.top >= inputRect.bottom - 15 && horizontalGap < 320) score += 45;
+                            score -= Math.min(80, Math.floor((horizontalGap + verticalGap) / 8));
+                        }
+                        if (attrs.includes('audio') || attrs.includes('speaker') || attrs.includes('volume') || attrs.includes('icon')) score -= 140;
+                        return { el, score };
+                    });
+                const target = candidates.sort((left, right) => right.score - left.score)[0]?.el || null;
+                if (!target) return -1;
+                document.querySelectorAll('[data-edox-captcha-target]').forEach((el) => el.removeAttribute('data-edox-captcha-target'));
+                target.setAttribute('data-edox-captcha-target', 'true');
+                return 1;
+            }"""
+        )
+        if target_index and int(target_index) > 0:
+            locator = page.locator("[data-edox-captcha-target='true']").first
+            await locator.wait_for(state="visible", timeout=2500)
+            data = await locator.screenshot(type="png", timeout=5000)
+            if len(data) > 500:
+                return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    except Exception:
+        pass
+    try:
+        target_index = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                const captchaInput = Array.from(document.querySelectorAll('input')).find((input) => {
+                    if (!isVisible(input)) return false;
+                    const attrs = normalize([
+                        input.id,
+                        input.name,
+                        input.placeholder,
+                        input.getAttribute('aria-label'),
+                        input.getAttribute('ng-model'),
+                        input.getAttribute('data-ng-model'),
+                        input.getAttribute('formcontrolname')
+                    ].join(' '));
+                    const type = normalize(input.getAttribute('type') || input.type);
+                    return type !== 'password' && (attrs.includes('captcha') || input.maxLength === 6 || input.maxLength === 7);
+                });
+                const inputRect = captchaInput?.getBoundingClientRect?.() || null;
+                const candidates = Array.from(document.querySelectorAll('img, canvas, svg, [style*="background"]'))
+                    .filter((el) => {
+                        if (!isVisible(el)) return false;
+                        const rect = el.getBoundingClientRect();
+                        if (!rect || rect.width < 35 || rect.height < 18 || rect.width > 340 || rect.height > 130) return false;
+                        if (el.closest('nav, header, footer, .navbar, .menu, .dropdown-menu')) return false;
+                        if (el.querySelector && el.querySelector('input, textarea, select, button')) return false;
+                        const style = window.getComputedStyle(el);
+                        const attrs = normalize([
+                            el.id,
+                            el.className,
+                            el.getAttribute('name'),
+                            el.getAttribute('src'),
+                            el.getAttribute('alt'),
+                            el.getAttribute('title'),
+                            el.getAttribute('aria-label'),
+                            style.backgroundImage
+                        ].join(' '));
+                        const tag = normalize(el.tagName);
+                        if (attrs.includes('logo') || attrs.includes('loader') || attrs.includes('refresh')) return false;
+                        return tag === 'img' || tag === 'canvas' || tag === 'svg' || attrs.includes('captcha') || (style.backgroundImage && style.backgroundImage !== 'none');
+                    })
+                    .map((el, index) => {
+                        const rect = el.getBoundingClientRect();
+                        const style = window.getComputedStyle(el);
+                        const attrs = normalize([
+                            el.id,
+                            el.className,
+                            el.getAttribute('name'),
+                            el.getAttribute('src'),
+                            el.getAttribute('alt'),
+                            el.getAttribute('title'),
+                            el.getAttribute('aria-label'),
+                            style.backgroundImage
+                        ].join(' '));
+                        const tag = normalize(el.tagName);
+                        let score = 0;
+                        if (attrs.includes('captcha')) score += 120;
+                        if (tag === 'img') score += 35;
+                        if (tag === 'canvas' || tag === 'svg') score += 25;
+                        if (style.backgroundImage && style.backgroundImage !== 'none') score += 20;
+                        if (inputRect) {
+                            const horizontalGap = Math.abs((rect.left + rect.width / 2) - (inputRect.left + inputRect.width / 2));
+                            const verticalGap = Math.abs((rect.top + rect.height / 2) - (inputRect.top + inputRect.height / 2));
+                            if (verticalGap < 90) score += 55;
+                            if (rect.right <= inputRect.left + 10 && verticalGap < 90) score += 80;
+                            if (rect.bottom <= inputRect.top + 20 && horizontalGap < 180) score += 45;
+                        }
+                        if (attrs.includes('logo') || attrs.includes('icon') || attrs.includes('loader') || attrs.includes('refresh')) score -= 160;
+                        if (rect.width < 45 || rect.height < 24) score -= 30;
+                        return { el, index, score };
+                    })
+                    .filter((item) => item.score > 0)
+                    .sort((left, right) => right.score - left.score);
+                const target = candidates[0]?.el || null;
+                if (!target) return -1;
+                document.querySelectorAll('[data-edox-captcha-target]').forEach((el) => el.removeAttribute('data-edox-captcha-target'));
+                target.setAttribute('data-edox-captcha-target', 'true');
+                return 1;
+            }"""
+        )
+        if target_index and int(target_index) > 0:
+            locator = page.locator("[data-edox-captcha-target='true']").first
+            await locator.wait_for(state="visible", timeout=2500)
+            data = await locator.screenshot(type="png", timeout=5000)
+            if len(data) > 500:
+                return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    except Exception:
+        pass
+    data = await page.screenshot(full_page=False, type="png")
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+async def submitCaptchaToPortal(page, captcha: str) -> None:
+    for selector in ["input[id*='captcha' i]", "input[name*='captcha' i]", "input[placeholder*='captcha' i]", "input[maxlength='6']", "input[maxlength='7']"]:
+        try:
+            locator = page.locator(selector).first
+            await locator.wait_for(state="visible", timeout=1200)
+            await locator.fill(captcha, timeout=2000)
+            clicked_login = bool(
+                await page.evaluate(
+                    """() => {
+                        const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                        const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+                        const captchaInput = Array.from(document.querySelectorAll('input')).find((input) => {
+                            if (!isVisible(input)) return false;
+                            const attrs = normalize([input.id, input.name, input.placeholder, input.getAttribute('aria-label')].join(' '));
+                            const type = normalize(input.getAttribute('type') || input.type);
+                            return type !== 'password' && (attrs.includes('captcha') || input.maxLength === 6 || input.maxLength === 7);
+                        });
+                        const form = captchaInput?.closest('form') || captchaInput?.closest('.login, .panel, .card, .row, div') || document;
+                        const controls = Array.from(form.querySelectorAll('button, input[type=button], input[type=submit], a')).filter(isVisible);
+                        const target = controls.find((el) => {
+                            const text = normalize(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title'));
+                            return text === 'login' || text === 'log in';
+                        }) || controls.find((el) => normalize(el.innerText || el.textContent || el.value).includes('login'));
+                        if (!target) return false;
+                        target.scrollIntoView({ block: 'center', inline: 'center' });
+                        for (const eventName of ['mouseover', 'mouseenter', 'mousedown', 'mouseup', 'click']) {
+                            try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                        }
+                        try { target.click(); } catch (e) {}
+                        return true;
+                    }"""
+                )
+            )
+            if not clicked_login:
+                clicked_login = await _click_login_button_dom(page)
+            if not clicked_login:
+                await page.keyboard.press("Enter")
+            else:
+                await _wait_smart_after_click(page, timeout_ms=2500)
+                if await _login_form_visible(page, timeout=700):
+                    try:
+                        await locator.press("Enter", timeout=1000)
+                    except Exception:
+                        await page.keyboard.press("Enter")
+            return
+        except Exception:
+            continue
+    raise RuntimeError("Captcha input not found.")
+
+
+async def waitForPortalIdle(page) -> None:
+    await _wait_for_page_blockers_hidden(page, timeout_ms=5000)
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=3000)
+    except Exception:
+        pass
+
+
+async def _hover_locator_fast(locator, timeout: int = 3000) -> bool:
+    try:
+        first = locator.first
+        await first.wait_for(state="visible", timeout=timeout)
+        await first.scroll_into_view_if_needed(timeout=1000)
+        await first.hover(timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+async def clickVisibleByText(page, texts: list[str], timeout: int = 5000) -> bool:
+    for raw_text in texts:
+        text = (raw_text or "").strip()
+        if not text:
+            continue
+        escaped_text = text.replace("\\", "\\\\").replace("'", "\\'")
+        exact_name = re.compile(rf"^\s*{re.escape(text)}\s*$", re.I)
+        locators = [
+            page.get_by_role("link", name=exact_name),
+            page.get_by_role("menuitem", name=exact_name),
+            page.get_by_role("button", name=exact_name),
+            page.get_by_text(text, exact=True),
+            page.locator("a, button, [role=menuitem], [role=button]").filter(has_text=exact_name),
+            page.locator(f"a:visible:has-text('{escaped_text}')"),
+            page.locator(f"button:visible:has-text('{escaped_text}')"),
+            page.locator(f"[role=menuitem]:visible:has-text('{escaped_text}')"),
+            page.locator(f"[role=button]:visible:has-text('{escaped_text}')"),
+            page.locator(f"li > a:visible:has-text('{escaped_text}')"),
+            page.locator(f"li > button:visible:has-text('{escaped_text}')"),
+        ]
+        for locator in locators:
+            try:
+                first = locator.first
+                await first.wait_for(state="visible", timeout=timeout)
+                await first.scroll_into_view_if_needed(timeout=1000)
+                if await _click_locator_with_mouse_fallback(page, first, timeout=3000):
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+async def _user_services_menu_visible(page, timeout_ms: int = 1500) -> bool:
+    try:
+        return bool(
+            await page.wait_for_function(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const nodes = Array.from(document.querySelectorAll('a, button, [role=menuitem], li, span'));
+                    return nodes.some((node) => {
+                        if (!isVisible(node)) return false;
+                        const rect = node.getBoundingClientRect();
+                        if (!rect || rect.top < 35 || rect.top > 460) return false;
+                        const text = normalize(
+                            node.innerText ||
+                            node.textContent ||
+                            node.getAttribute('aria-label') ||
+                            node.getAttribute('title') ||
+                            ''
+                        );
+                        return (
+                            text === 'view notices and orders' ||
+                            text === 'view notices & orders' ||
+                            text.includes('view notices and orders') ||
+                            text.includes('view notices & orders')
+                        );
+                    });
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _notices_page_ready(page, timeout_ms: int = 15000) -> bool:
+    try:
+        return bool(
+            await page.wait_for_function(
+                """() => {
+                    const href = (window.location && window.location.href ? window.location.href : '').toLowerCase();
+                    const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').toLowerCase();
+                    if (href.includes('searchhsnsac') || href.includes('/searchhsn')) return false;
+                    if (
+                        text.includes('search hsn code') &&
+                        !text.includes('notice/demand order id') &&
+                        !text.includes('notice / order description') &&
+                        !text.includes('date of issuance')
+                    ) {
+                        return false;
+                    }
+                    return (
+                        text.includes('issuance period') ||
+                        text.includes('list of notices & orders issued by authorities') ||
+                        text.includes('list of notices and orders issued by authorities') ||
+                        text.includes('notice/demand order id') ||
+                        text.includes('notice / order description')
+                    );
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _is_search_hsn_page(page, timeout_ms: int = 1200) -> bool:
+    try:
+        return bool(
+            await page.wait_for_function(
+                """() => {
+                    const href = (window.location && window.location.href ? window.location.href : '').toLowerCase();
+                    const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').toLowerCase();
+                    return (
+                        href.includes('searchhsnsac') ||
+                        href.includes('/searchhsn') ||
+                        text.includes('search hsn code') ||
+                        text.includes('search hsn chapter by code')
+                    );
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _block_search_hsn_route_for_notices(context, session_id: str) -> None:
+    if getattr(context, "_gst_notices_search_hsn_block_installed", False):
+        return
+
+    async def _route_handler(route):
+        try:
+            await route.abort()
+            _notice_update(session_id, message="Blocked Search HSN page during notices workflow.")
+        except Exception:
+            pass
+
+    try:
+        await context.route("**/*searchhsnsac*", _route_handler)
+        await context.route("**/*searchhsn*", _route_handler)
+        setattr(context, "_gst_notices_search_hsn_block_installed", True)
+    except Exception:
+        pass
+
+
+async def _click_user_services_view_notices_entry(page) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const textOf = (node) => normalize(
+                        node?.innerText ||
+                        node?.textContent ||
+                        node?.getAttribute?.('aria-label') ||
+                        node?.getAttribute?.('title') ||
+                        ''
+                    );
+                    const hrefOf = (node) => normalize(node?.getAttribute?.('href') || node?.href || '');
+                    const clickableOf = (node) => node?.closest?.('a, button, [role=menuitem], [role=button], li') || node;
+                    const visibleControls = Array.from(document.querySelectorAll('a, button, [role=menuitem], [role=button], li, span'))
+                        .map((node) => clickableOf(node))
+                        .filter((node, index, list) => !!node && list.indexOf(node) === index && isVisible(node));
+
+                    const userServicesCandidates = visibleControls
+                        .map((node) => {
+                            const text = textOf(node);
+                            if (!(text === 'user services' || text.startsWith('user services '))) return null;
+                            const rect = node.getBoundingClientRect();
+                            if (!rect || rect.width < 6 || rect.height < 6) return null;
+                            let score = 0;
+                            if (text === 'user services') score += 220;
+                            if (rect.top >= 45 && rect.top <= 320) score += 80;
+                            if (rect.left >= 0 && rect.left <= 900) score += 30;
+                            return { node, score, rect };
+                        })
+                        .filter(Boolean)
+                        .sort((a, b) => b.score - a.score || a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+
+                    const userServices = userServicesCandidates[0]?.node || null;
+                    if (userServices) {
+                        const hoverTarget = clickableOf(userServices);
+                        try { hoverTarget.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                        try { hoverTarget.focus(); } catch (e) {}
+                        for (const eventName of ['mouseover', 'mouseenter', 'mousemove']) {
+                            try { hoverTarget.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                        }
+                    }
+
+                    const candidates = visibleControls
+                        .map((node) => {
+                            const text = textOf(node);
+                            const href = hrefOf(node);
+                            if (!(text === 'view notices and orders' || text === 'view notices & orders' || (text.includes('view notices') && text.includes('orders')))) {
+                                return null;
+                            }
+                            if (text.includes('additional notices')) return null;
+                            if (href.includes('searchhsn') || href.includes('/searchhsn')) return null;
+                            const rect = node.getBoundingClientRect();
+                            if (!rect || rect.width < 6 || rect.height < 6) return null;
+
+                            const container = node.closest('li, ul, div, nav, section');
+                            const containerText = normalize(container?.innerText || container?.textContent || '');
+                            const fullText = normalize((node.innerText || node.textContent || '') + ' ' + (containerText || ''));
+                            let score = 0;
+                            if (text === 'view notices and orders' || text === 'view notices & orders') score += 420;
+                            if (text.includes('view notices') && text.includes('orders')) score += 250;
+                            if (containerText.includes('my applications')) score += 120;
+                            if (containerText.includes('drc-03 register')) score += 120;
+                            if (containerText.includes('view/download certificates')) score += 110;
+                            if (containerText.includes('view my submissions')) score += 90;
+                            if (containerText.includes('search hsn code')) score -= 200;
+                            if (fullText.includes('return dashboard') || fullText.includes('create challan') || fullText.includes('annual return')) score -= 320;
+                            if (node.tagName && node.tagName.toLowerCase() === 'a') score += 40;
+                            if (rect.top >= 70 && rect.top <= 520) score += 20;
+                            return { node, score, rect };
+                        })
+                        .filter((item) => !!item && item.score > 0)
+                        .sort((a, b) => b.score - a.score || a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+
+                    const target = candidates[0]?.node || null;
+                    if (!target) return false;
+
+                    const clickable = clickableOf(target);
+                    try { clickable.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                    try { clickable.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { clickable.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { clickable.click(); } catch (e) {}
+                    return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _click_welcome_notices_button_strict(page) -> bool:
+    try:
+        target = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const textOf = (node) => normalize(
+                    node?.innerText ||
+                    node?.textContent ||
+                    node?.getAttribute?.('aria-label') ||
+                    node?.getAttribute?.('title') ||
+                    ''
+                );
+                const hrefOf = (node) => normalize(node?.getAttribute?.('href') || node?.href || '');
+                const clickableOf = (node) => node?.closest?.('a, button, [role=button], [role=menuitem], li') || node;
+
+                const controls = [];
+                for (const node of Array.from(document.querySelectorAll('a, button, [role=button], [role=menuitem], li, span'))) {
+                    const clickable = clickableOf(node);
+                    if (!clickable || controls.includes(clickable) || !isVisible(clickable)) continue;
+                    controls.push(clickable);
+                }
+
+                const candidates = controls
+                    .map((node) => {
+                        const text = textOf(node);
+                        const href = hrefOf(node);
+                        if (!(text.includes('view notice') && text.includes('order'))) return null;
+                        if (text.includes('additional notices') || href.includes('searchhsn')) return null;
+
+                        const rect = node.getBoundingClientRect();
+                        if (!rect || rect.width < 6 || rect.height < 6) return null;
+
+                        const navAncestor = node.closest('header, nav, .navbar, .top-menu, .menu, .main-menu, .dropdown-menu, .nav');
+                        const contextNode = node.closest('section, main, article, form, div, ul, table') || node.parentElement || node;
+                        const contextText = normalize(contextNode?.innerText || contextNode?.textContent || '');
+                        const ownAndContext = normalize(`${text} ${contextText}`);
+
+                        let score = 0;
+                        if (text === 'view notice(s) and order(s)' || text === 'view notice(s) and order(s) >') score += 520;
+                        if (text.includes('view notice(s) and order(s)')) score += 420;
+                        if (text.includes('view notices and orders') || text.includes('view notices & orders')) score += 260;
+                        if (text.includes('view notice') && text.includes('order')) score += 220;
+                        if (contextText.includes('return dashboard')) score += 220;
+                        if (contextText.includes('create challan')) score += 220;
+                        if (contextText.includes('annual return')) score += 120;
+                        if (contextText.includes('user services')) score -= 160;
+                        if (contextText.includes('search hsn code')) score -= 220;
+                        if (ownAndContext.includes('services') && ownAndContext.includes('search taxpayer')) score -= 260;
+                        if (navAncestor) score -= 420;
+                        if (rect.top > 250) score += 35;
+                        if (rect.top < 220) score -= 120;
+                        if ((node.tagName || '').toLowerCase() === 'a' || (node.tagName || '').toLowerCase() === 'button') score += 30;
+
+                        return { node, score, rect };
+                    })
+                    .filter((item) => !!item && item.score > 0)
+                    .sort((a, b) => b.score - a.score || a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+
+                const target = candidates[0]?.node || null;
+                if (!target) return null;
+                try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                const rect = target.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2,
+                    text: textOf(target)
+                };
+            }"""
+        )
+        if not target:
+            return False
+        await page.mouse.move(float(target["x"]), float(target["y"]))
+        await asyncio.sleep(0.15)
+        await page.mouse.down()
+        await asyncio.sleep(0.08)
+        await page.mouse.up()
+        return True
+    except Exception:
+        return False
+
+
+async def _notice_navigation_debug(session_id: str, page, label: str) -> str:
+    debug_path = await _capture_page_debug(session_id, page, label)
+    debug_dir = _repo_root() / "GSTDownloads" / "_debug"
+    exact_screenshot_path = debug_dir / f"{_safe_path_segment(label)}.png"
+    exact_details_path = debug_dir / f"{_safe_path_segment(label)}.json"
+    try:
+        await page.screenshot(path=str(exact_screenshot_path), full_page=True)
+    except Exception:
+        pass
+    try:
+        body_text = (await page.locator("body").inner_text(timeout=3000))[:1200]
+    except Exception:
+        body_text = ""
+    try:
+        exact_details_path.write_text(
+            json.dumps({"label": label, "sessionId": session_id, "url": page.url, "body_text": body_text}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    print(f"Notices navigation debug: {label}")
+    print("Current URL:", page.url)
+    print("Visible text sample:", body_text)
+    _notice_update(session_id, message=f"Debug {label}: url={page.url}; text={body_text[:500]}")
+    return debug_path
+
+
+async def openServicesMenu(page) -> bool:
+    await waitForPortalIdle(page)
+    strategies = [
+        lambda: _hover_locator_fast(page.get_by_text("Services", exact=True), timeout=3000),
+        lambda: _hover_locator_fast(page.get_by_role("link", name=re.compile(r"^Services$", re.I)), timeout=3000),
+        lambda: _hover_locator_fast(page.locator("a:has-text('Services'), button:has-text('Services'), li:has-text('Services')"), timeout=3000),
+    ]
+    for strategy in strategies:
+        if await strategy():
+            await asyncio.sleep(0.2)
+            return True
+    opened = await _hover_visible_text_with_mouse(page, ["Services", "SERVICES"], exact=True, top_band_only=True)
+    if not opened:
+        opened = await clickVisibleByText(page, ["Services", "SERVICES"], timeout=2500)
+    if not opened:
+        opened = await _click_visible_control_by_text_dom(page, ["Services", "SERVICES"], exact=True)
+    if opened:
+        await asyncio.sleep(0.2)
+    return opened
+
+
+async def openUserServices(page) -> bool:
+    if await _user_services_menu_visible(page, timeout_ms=800):
+        return True
+
+    await waitForPortalIdle(page)
+    await asyncio.sleep(0.2)
+    text_patterns = ["User Services", "USER SERVICES", "User Service", "USER SERVICE"]
+    hover_strategies = [
+        lambda: _hover_locator_fast(page.get_by_text("User Services", exact=True), timeout=3000),
+        lambda: _hover_locator_fast(page.get_by_role("link", name=re.compile(r"User\s+Services", re.I)), timeout=3000),
+        lambda: _hover_locator_fast(page.locator("a:has-text('User Services'), button:has-text('User Services'), li:has-text('User Services')"), timeout=3000),
+    ]
+    opened = False
+    for strategy in hover_strategies:
+        if await strategy():
+            opened = True
+            await asyncio.sleep(0.2)
+            if await _user_services_menu_visible(page, timeout_ms=1500):
+                return True
+    if not opened:
+        opened = await _hover_visible_text_with_mouse(page, text_patterns, exact=False, top_band_only=False)
+        if opened:
+            await asyncio.sleep(0.2)
+            if await _user_services_menu_visible(page, timeout_ms=1500):
+                return True
+    if not opened:
+        opened = await _hover_visible_control_by_text_dom(
+            page,
+            text_patterns,
+            exact=False,
+            exclude_patterns=["manual", "help"],
+        )
+        if opened:
+            await asyncio.sleep(0.2)
+            if await _user_services_menu_visible(page, timeout_ms=1500):
+                return True
+    if await _user_services_menu_visible(page, timeout_ms=1500):
+        await asyncio.sleep(0.2)
+        return True
+    return False
+
+
+async def openWelcomeViewNoticesShortcut(page) -> bool:
+    await waitForPortalIdle(page)
+    clicked = await _click_welcome_notices_button_strict(page)
+    if not clicked:
+        return False
+    await _wait_smart_after_click(page, timeout_ms=8000)
+    await waitForPortalIdle(page)
+    if await _is_search_hsn_page(page, timeout_ms=900):
+        return False
+    return await _notices_page_ready(page, timeout_ms=12000)
+
+async def openNoticesUrlDirect(page, attempts: int = 3) -> bool:
+    tries = max(1, int(attempts or 1))
+    for _ in range(tries):
+        try:
+            await page.goto(GST_PORTAL_NOTICES_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            try:
+                await page.goto(GST_PORTAL_NOTICES_URL, wait_until="commit", timeout=25000)
+            except Exception:
+                pass
+        await waitForPortalIdle(page)
+        if await _is_search_hsn_page(page, timeout_ms=800):
+            continue
+        current_url = (page.url or "").lower()
+        if "services/login" in current_url or current_url.rstrip("/").endswith("/login"):
+            return False
+        if await _login_form_visible(page, timeout=350):
+            return False
+        if await _notices_page_ready(page, timeout_ms=12000):
+            return True
+        await _wait_smart_after_click(page, timeout_ms=4000)
+        if await _notices_page_ready(page, timeout_ms=8000):
+            return True
+    return False
+
+
+async def openViewNoticesAndOrders(page) -> bool:
+    if await _notices_page_ready(page, timeout_ms=1500):
+        return True
+
+    await waitForPortalIdle(page)
+    current_url = (page.url or "").lower()
+    if not _is_gst_welcome_url(current_url):
+        try:
+            await page.goto(GST_PORTAL_WELCOME_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            pass
+        await waitForPortalIdle(page)
+
+    # Preferred path: click the dashboard card button on fowelcome page.
+    if await openWelcomeViewNoticesShortcut(page):
+        return True
+
+    # Fallback for intermittent UI/render issues.
+    return await openNoticesUrlDirect(page, attempts=2)
+
+
+async def fetchNoticeRowsFromCurrentPage(page) -> list[dict[str, str]]:
+    return await page.evaluate(
+        """() => {
+            const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+            const lower = (value) => normalize(value).toLowerCase();
+            const tables = Array.from(document.querySelectorAll('table'));
+            const table = tables.find((item) => {
+                const text = lower(item.innerText);
+                return text.includes('notice/demand') || text.includes('notice / order description') || text.includes('date of issuance');
+            }) || tables.find((item) => lower(item.innerText).includes('view')) || document.querySelector('table');
+            if (!table) return [];
+            const rows = [];
+            for (const tr of Array.from(table.querySelectorAll('tr'))) {
+                const cells = Array.from(tr.querySelectorAll('td')).map((td) => normalize(td.innerText));
+                if (cells.length < 4) continue;
+                const joined = lower(cells.join(' '));
+                if (!cells[0] || joined.includes('notice/demand order id') || joined.includes('notice / order description')) continue;
+                if (tr.querySelector('input, select') && cells.filter(Boolean).length <= 1) continue;
+                const noticeOrderId = cells[0] || '';
+                if (!/^[A-Z0-9/-]{6,}$/i.test(noticeOrderId)) continue;
+                const action = tr.querySelector('a, button, [role="button"], [ng-click], [onclick]');
+                rows.push({
+                    noticeOrderId,
+                    type: cells[1] || '',
+                    description: cells[2] || '',
+                    dateOfIssuance: cells[3] || '',
+                    dueDate: cells[4] || 'NA',
+                    actionHref: action ? (action.getAttribute('href') || action.href || '') : '',
+                    actionText: action ? normalize(action.innerText || action.textContent || action.getAttribute('aria-label') || action.getAttribute('title')) : '',
+                    actionNgClick: action ? (action.getAttribute('ng-click') || action.getAttribute('data-ng-click') || '') : '',
+                    actionOnClick: action ? (action.getAttribute('onclick') || '') : ''
+                });
+            }
+            return rows;
+        }"""
+    )
+
+
+async def waitForNoticeOrdersTable(page, timeout_ms: int = 20000) -> bool:
+    try:
+        ready = bool(
+            await page.wait_for_function(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const tables = Array.from(document.querySelectorAll('table'));
+                    return tables.some((table) => {
+                        const text = normalize(table.innerText || table.textContent || '');
+                        return (
+                            text.includes('notice/demand') ||
+                            text.includes('notice / order description') ||
+                            text.includes('date of issuance')
+                        );
+                    });
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+        if ready:
+            try:
+                await page.wait_for_function(
+                    """() => {
+                        const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                        const lower = (value) => normalize(value).toLowerCase();
+                        const bodyText = lower(document.body && document.body.innerText ? document.body.innerText : '');
+                        if (bodyText.includes('no records') || bodyText.includes('no notices') || bodyText.includes('no data')) return true;
+                        for (const tr of Array.from(document.querySelectorAll('table tr'))) {
+                            const cells = Array.from(tr.querySelectorAll('td')).map((td) => normalize(td.innerText));
+                            if (cells.length >= 4 && /^[A-Z0-9/-]{6,}$/i.test(cells[0] || '')) return true;
+                        }
+                        return false;
+                    }""",
+                    timeout=10000,
+                )
+            except Exception:
+                pass
+        return ready
+    except Exception:
+        return False
+
+
+async def goToNextNoticePageIfAvailable(page) -> bool:
+    clicked = await page.evaluate(
+        """() => {
+            const norm = (v) => (v || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+            const isVisible = (el) => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+            const isDisabled = (el) => {
+                const holder = el.closest('li,button,a') || el;
+                const cls = norm(holder.className || '');
+                return cls.includes('disabled') || cls.includes('inactive') || holder.getAttribute('aria-disabled') === 'true' || holder.hasAttribute('disabled');
+            };
+            const target = Array.from(document.querySelectorAll('a,button,li,span')).find((el) => {
+                const text = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title'));
+                return ['next','>','Â»','â€º'].includes(text) && !isDisabled(el) && isVisible(el);
+            });
+            if (!target) return false;
+            const clickable = target.closest('a,button') || target;
+            clickable.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            try { clickable.click(); } catch (e) {}
+            return true;
+        }"""
+    )
+    if clicked:
+        await _wait_smart_after_click(page, timeout_ms=5000)
+        await _wait_for_page_blockers_hidden(page, timeout_ms=2000)
+    return bool(clicked)
+
+
+async def fetchAllNoticeOrderRows(page, session_id: str = "") -> tuple[list[dict[str, str]], bool]:
+    await _notices_page_ready(page, timeout_ms=10000)
+    pagination_warning = False
+    if session_id:
+        _notice_update(session_id, message="Reading existing notices table without date filters")
+    await waitForNoticeOrdersTable(page, timeout_ms=20000)
+    try:
+        const_result = await page.evaluate(
+            """() => {
+                const norm = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const select = Array.from(document.querySelectorAll('select')).find((item) => Array.from(item.options || []).some((opt) => (opt.textContent || opt.value || '').trim() === '100'));
+                if (select) {
+                    select.value = Array.from(select.options).find((opt) => norm(opt.textContent || opt.value) === '100')?.value || '100';
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
+                }
+                const pageSizeButton = Array.from(document.querySelectorAll('a,button,li,span')).find((el) => {
+                    const text = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title'));
+                    const visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    return text === '100' && visible;
+                });
+                if (!pageSizeButton) return false;
+                const clickable = pageSizeButton.closest('a,button') || pageSizeButton;
+                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                try { clickable.click(); } catch (e) {}
+                return true;
+            }"""
+        )
+        if const_result:
+            await _wait_smart_after_click(page, timeout_ms=4000)
+    except Exception:
+        pass
+    all_rows: dict[str, dict[str, str]] = {}
+    seen_page_signatures: set[str] = set()
+    for page_index in range(50):
+        await _notices_page_ready(page, timeout_ms=8000)
+        current_rows = await fetchNoticeRowsFromCurrentPage(page)
+        signature = "|".join(row.get("noticeOrderId", "") for row in current_rows)
+        if signature and signature in seen_page_signatures:
+            break
+        if signature:
+            seen_page_signatures.add(signature)
+        for row in current_rows:
+            all_rows[row["noticeOrderId"]] = row
+        if session_id:
+            _notice_update(session_id, message=f"Fetched notices table page {page_index + 1}: {len(current_rows)} rows")
+        try:
+            has_next = await goToNextNoticePageIfAvailable(page)
+        except Exception:
+            pagination_warning = True
+            break
+        if not has_next:
+            break
+    return list(all_rows.values()), pagination_warning
+
+
+async def findNoticeRowById(page, noticeOrderId: str):
+    try:
+        target_id = str(noticeOrderId or "").strip().upper()
+        if not target_id:
+            return None
+        rows = page.locator("table tr")
+        count = await rows.count()
+        for index in range(count):
+            candidate = rows.nth(index)
+            cells = candidate.locator("td")
+            if await cells.count() == 0:
+                continue
+            raw_id = (await cells.nth(0).inner_text(timeout=1200)).strip().upper()
+            if raw_id == target_id:
+                return candidate
+        return None
+    except Exception:
+        return None
+
+
+async def findNoticeRowByIdAcrossPages(page, noticeOrderId: str):
+    seen_page_signatures: set[str] = set()
+    for _ in range(50):
+        await waitForNoticeOrdersTable(page, timeout_ms=12000)
+        row = await findNoticeRowById(page, noticeOrderId)
+        if row is not None:
+            return row
+        try:
+            current_rows = await fetchNoticeRowsFromCurrentPage(page)
+            signature = "|".join(item.get("noticeOrderId", "") for item in current_rows)
+            if signature and signature in seen_page_signatures:
+                break
+            if signature:
+                seen_page_signatures.add(signature)
+        except Exception:
+            pass
+        if not await goToNextNoticePageIfAvailable(page):
+            break
+    return None
+
+
+async def _set_notice_table_page_size_100(page) -> None:
+    try:
+        changed = await page.evaluate(
+            """() => {
+                const norm = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const select = Array.from(document.querySelectorAll('select')).find((item) => Array.from(item.options || []).some((opt) => norm(opt.textContent || opt.value) === '100'));
+                if (select) {
+                    select.value = Array.from(select.options).find((opt) => norm(opt.textContent || opt.value) === '100')?.value || '100';
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    return true;
+                }
+                const pageSizeButton = Array.from(document.querySelectorAll('a,button,li,span')).find((el) => {
+                    const text = norm(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title'));
+                    const visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                    return text === '100' && visible;
+                });
+                if (!pageSizeButton) return false;
+                const clickable = pageSizeButton.closest('a,button') || pageSizeButton;
+                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                try { clickable.click(); } catch (e) {}
+                return true;
+            }"""
+        )
+        if changed:
+            await _wait_smart_after_click(page, timeout_ms=4000)
+    except Exception:
+        pass
+
+
+async def _open_notices_table_direct_for_action(session_id: str) -> None:
+    session = _notice_session(session_id)
+    page = session["page"]
+    await waitForPortalIdle(page)
+    if await _login_form_visible(page, timeout=500):
+        raise RuntimeError("GST login failed. Please click Fetch and complete login/captcha again.")
+    if not await _notices_authenticated_page_detected(page):
+        raise RuntimeError("GST portal session is not active. Please click Fetch and complete login/captcha again.")
+
+    async def _notices_table_available() -> bool:
+        if await _is_search_hsn_page(page, timeout_ms=500):
+            return False
+        if not await _notices_page_ready(page, timeout_ms=2500):
+            return False
+        return await waitForNoticeOrdersTable(page, timeout_ms=5000)
+
+    if not await _notices_table_available():
+        try:
+            await page.goto(GST_PORTAL_NOTICES_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            try:
+                await page.goto(GST_PORTAL_NOTICES_URL, wait_until="commit", timeout=25000)
+            except Exception:
+                pass
+        await waitForPortalIdle(page)
+        if not await _notices_table_available():
+            try:
+                await page.reload(wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
+
+    await waitForPortalIdle(page)
+    if not await _notices_table_available():
+        try:
+            await page.goto(GST_PORTAL_WELCOME_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            pass
+        await waitForPortalIdle(page)
+        if not await openWelcomeViewNoticesShortcut(page):
+            await openNoticesUrlDirect(page, attempts=1)
+        await waitForPortalIdle(page)
+
+    if await _is_search_hsn_page(page, timeout_ms=800):
+        raise RuntimeError("GST opened Search HSN instead of View Notices and Orders.")
+    if not await _notices_table_available():
+        debug_path = await _notice_navigation_debug(session_id, page, "notices-action-table-not-ready")
+        raise RuntimeError(
+            "Unable to open View Notices and Orders page. "
+            "GST returned a blank or incomplete notices page. "
+            f"Debug saved: {debug_path}"
+        )
+    await _set_notice_table_page_size_100(page)
+
+
+async def _click_notice_view_and_capture_document(page, row) -> dict[str, Any]:
+    context = page.context
+    before_pages = set(context.pages)
+    download_task = asyncio.create_task(page.wait_for_event("download", timeout=12000))
+    popup_task = asyncio.create_task(context.wait_for_event("page", timeout=12000))
+    clicked = await _click_notice_row_view_action_locator(row)
+    if not clicked:
+        clicked = await _click_notice_row_view_action_mouse(page, row)
+    if not clicked:
+        clicked = await _click_notice_row_view_action_dom(row)
+    if not clicked:
+        clicked = await _click_first(row, ["a:has-text('View')", "button:has-text('View')", "text=/^\\s*View\\s*$/i"], timeout=3000)
+    if not clicked:
+        download_task.cancel()
+        popup_task.cancel()
+        raise RuntimeError("Notice View action not found.")
+    await _wait_smart_after_click(page, timeout_ms=6000)
+
+    download = None
+    try:
+        download = await download_task
+    except Exception:
+        pass
+
+    popup_page = None
+    try:
+        popup_page = await popup_task
+    except Exception:
+        pass
+
+    document_page = popup_page
+    if document_page is None:
+        new_pages = [item for item in context.pages if item not in before_pages]
+        document_page = new_pages[-1] if new_pages else page
+    try:
+        await document_page.wait_for_load_state("domcontentloaded", timeout=10000)
+    except Exception:
+        pass
+    await waitForPortalIdle(document_page)
+    return {"download": download, "page": document_page}
+
+
+async def _click_notice_row_view_action_locator(row) -> bool:
+    try:
+        cells = row.locator("td")
+        cell_count = await cells.count()
+        target_scopes = []
+        if cell_count:
+            target_scopes.append(cells.nth(cell_count - 1))
+            if cell_count > 1:
+                target_scopes.append(cells.nth(cell_count - 2))
+        target_scopes.append(row)
+
+        selectors = [
+            "a:has-text('View')",
+            "button:has-text('View')",
+            "[role=button]:has-text('View')",
+            "[ng-click]:has-text('View')",
+            "[data-ng-click]:has-text('View')",
+            "text=/^\\s*View\\s*$/i",
+        ]
+        for scope in target_scopes:
+            for selector in selectors:
+                locator = scope.locator(selector).first()
+                try:
+                    if await locator.count() == 0:
+                        continue
+                    await locator.scroll_into_view_if_needed(timeout=2500)
+                    await locator.click(timeout=5000, force=True)
+                    await asyncio.sleep(0.5)
+                    return True
+                except Exception:
+                    continue
+        return False
+    except Exception:
+        return False
+
+
+async def _click_notice_row_view_action_mouse(page, row) -> bool:
+    try:
+        target = await row.evaluate(
+            """(tr) => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const clickableOf = (node) => node?.closest?.('a, button, [role="button"], [ng-click], [data-ng-click], [onclick]') || node;
+                const cells = Array.from(tr.querySelectorAll('td'));
+                const actionCells = cells.length ? [cells[cells.length - 1], cells[cells.length - 2], tr].filter(Boolean) : [tr];
+                const controls = [];
+                for (const cell of actionCells) {
+                    for (const node of Array.from(cell.querySelectorAll('a, button, [role="button"], [ng-click], [data-ng-click], [onclick], span'))) {
+                        const clickable = clickableOf(node);
+                        if (!clickable || controls.includes(clickable) || !isVisible(clickable)) continue;
+                        controls.push(clickable);
+                    }
+                }
+                const candidates = controls
+                    .map((node) => {
+                        const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title'));
+                        const href = normalize(node.getAttribute('href') || node.href || '');
+                        const ngClick = normalize(node.getAttribute('ng-click') || node.getAttribute('data-ng-click') || node.getAttribute('onclick'));
+                        let score = 0;
+                        if (text === 'view') score += 500;
+                        if (text.includes('view')) score += 260;
+                        if (ngClick.includes('view') || ngClick.includes('notice') || ngClick.includes('order')) score += 140;
+                        if (href && !href.includes('javascript:void')) score += 30;
+                        if (text.includes('download') || text.includes('reply')) score -= 120;
+                        const rect = node.getBoundingClientRect();
+                        if (!rect || rect.width < 4 || rect.height < 4) return null;
+                        return { node, score, rect };
+                    })
+                    .filter((item) => !!item && item.score > 0)
+                    .sort((a, b) => b.score - a.score);
+                const target = candidates[0]?.node || null;
+                if (!target) return null;
+                try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                const rect = target.getBoundingClientRect();
+                return {
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2,
+                    text: normalize(target.innerText || target.textContent || target.getAttribute('aria-label') || target.getAttribute('title'))
+                };
+            }"""
+        )
+        if not target:
+            return False
+        await page.mouse.move(float(target["x"]), float(target["y"]))
+        await asyncio.sleep(0.12)
+        await page.mouse.down()
+        await asyncio.sleep(0.08)
+        await page.mouse.up()
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
+        return True
+    except Exception:
+        return False
+
+
+async def cacheNoticeDocumentById(session_id: str, notice_order_id: str) -> dict[str, Any]:
+    session = _notice_session(session_id)
+    page = session["page"]
+    gstin = str(session.get("gstin") or "")
+    notice_id = str(notice_order_id or "").strip()
+    if not notice_id:
+        raise RuntimeError("Notice id missing.")
+
+    await _open_notices_table_direct_for_action(session_id)
+    row = await findNoticeRowByIdAcrossPages(page, notice_id)
+    if row is None:
+        raise RuntimeError(f"Notice row not found: {notice_id}")
+
+    document_dir = _notice_document_dir(gstin)
+    document_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = _safe_path_segment(notice_id)
+    try:
+        result = await _click_notice_view_and_capture_document(page, row)
+    except Exception as exc:
+        debug_path = await _notice_navigation_debug(session_id, page, f"notice-view-click-failed-{safe_id}")
+        raise RuntimeError(f"Notice View button click failed for {notice_id}. Debug saved: {debug_path}. {str(exc) or exc.__class__.__name__}") from exc
+    download = result.get("download")
+    document_page = result["page"]
+    now = datetime.utcnow().isoformat() + "Z"
+    cached: dict[str, Any] = {
+        "noticeOrderId": notice_id,
+        "documentCachedAt": now,
+        "documentStatus": "cached",
+        "documentError": "",
+    }
+
+    if download:
+        suggested = (download.suggested_filename or "").strip() or f"{safe_id}.pdf"
+        target = document_dir / f"{safe_id}_{_safe_path_segment(Path(suggested).stem)}{Path(suggested).suffix or '.pdf'}"
+        await download.save_as(str(target))
+        cached.update(
+            {
+                "documentFilePath": str(target),
+                "documentPdfPath": str(target) if target.suffix.lower() == ".pdf" else "",
+                "documentUrl": _notice_file_url(target),
+            }
+        )
+    else:
+        html_target = document_dir / f"{safe_id}.html"
+        pdf_target = document_dir / f"{safe_id}.pdf"
+        html = await document_page.locator("body").inner_html(timeout=10000)
+        html_target.write_text(
+            "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" + html + "</body></html>",
+            encoding="utf-8",
+        )
+        try:
+            await document_page.pdf(path=str(pdf_target), format="A4", print_background=True)
+            cached["documentPdfPath"] = str(pdf_target)
+        except Exception:
+            cached["documentPdfPath"] = ""
+        cached.update(
+            {
+                "documentHtmlPath": str(html_target),
+                "documentFilePath": str(pdf_target) if pdf_target.exists() else str(html_target),
+                "documentUrl": _notice_file_url(pdf_target if pdf_target.exists() else html_target),
+            }
+        )
+
+    if document_page is not page:
+        try:
+            await document_page.close()
+        except Exception:
+            pass
+    return cached
+
+
+async def cacheAllNoticeDocumentsForSession(session_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cached_rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, row in enumerate(rows):
+        notice_id = str(row.get("noticeOrderId") or "").strip()
+        if not notice_id or notice_id in seen:
+            continue
+        seen.add(notice_id)
+        try:
+            _notice_update(session_id, message=f"Clicking View for notice {index + 1}/{len(rows)}: {notice_id}")
+            cached = await cacheNoticeDocumentById(session_id, notice_id)
+            cached_rows.append({**row, **cached})
+        except Exception as exc:
+            cached_rows.append(
+                {
+                    **row,
+                    "documentStatus": "failed",
+                    "documentError": str(exc) or exc.__class__.__name__,
+                }
+            )
+            _notice_update(session_id, message=f"Notice report download failed for {notice_id}: {str(exc) or exc.__class__.__name__}")
+    return cached_rows
+
+
+async def _click_notice_row_view_action_dom(row) -> bool:
+    try:
+        return bool(
+            await row.evaluate(
+                """(tr) => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const cells = Array.from(tr.querySelectorAll('td'));
+                    const actionCell = cells.length ? cells[cells.length - 1] : tr;
+                    const controls = Array.from(actionCell.querySelectorAll('a, button, [role="button"], [ng-click], [data-ng-click], [onclick], span'))
+                        .map((node) => node.closest('a, button, [role="button"], [ng-click], [data-ng-click], [onclick]') || node)
+                        .filter((node, index, list) => !!node && list.indexOf(node) === index && isVisible(node));
+                    const candidates = controls
+                        .map((node) => {
+                            const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title'));
+                            const href = normalize(node.getAttribute('href') || node.href || '');
+                            const ngClick = normalize(node.getAttribute('ng-click') || node.getAttribute('data-ng-click') || node.getAttribute('onclick'));
+                            let score = 0;
+                            if (text === 'view') score += 300;
+                            if (text.includes('view')) score += 180;
+                            if (href && !href.includes('javascript:void')) score += 40;
+                            if (ngClick.includes('view') || ngClick.includes('notice') || ngClick.includes('order')) score += 90;
+                            return { node, score };
+                        })
+                        .filter((item) => item.score > 0)
+                        .sort((a, b) => b.score - a.score);
+                    const target = candidates[0]?.node || controls[0] || null;
+                    if (!target) return false;
+                    try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                    try { target.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { target.click(); } catch (e) {}
+                    return true;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+async def viewNoticeById(page, noticeOrderId: str) -> dict[str, Any]:
+    row = await findNoticeRowByIdAcrossPages(page, noticeOrderId)
+    if row is None:
+        raise RuntimeError("Notice row not found.")
+    result = await _click_notice_view_and_capture_document(page, row)
+    document_page = result["page"]
+    html = await document_page.locator("body").inner_html(timeout=8000)
+    return {"documentType": "html", "htmlContent": html}
+
+
+async def downloadNoticeById(page, noticeOrderId: str, gstin: str) -> dict[str, str]:
+    row = await findNoticeRowByIdAcrossPages(page, noticeOrderId)
+    if row is None:
+        raise RuntimeError("Notice row not found.")
+    download_dir = _repo_root() / "GSTDownloads" / "notices" / (_normalize_gstin(gstin) or "default")
+    download_dir.mkdir(parents=True, exist_ok=True)
+    result = await _click_notice_view_and_capture_document(page, row)
+    download = result.get("download")
+    if download:
+        suggested = (download.suggested_filename or "").strip() or f"{_safe_path_segment(noticeOrderId)}.pdf"
+        target = download_dir / f"{_safe_path_segment(Path(suggested).stem)}{Path(suggested).suffix or '.pdf'}"
+        await download.save_as(str(target))
+    else:
+        document_page = result["page"]
+        target = download_dir / f"{_safe_path_segment(noticeOrderId)}.pdf"
+        await document_page.pdf(path=str(target), format="A4", print_background=True)
+    return {"fileName": target.name, "downloadUrl": _notice_file_url(target)}
+
+
+async def _notices_authenticated_page_detected(page) -> bool:
+    current_url = (page.url or "").lower()
+    if "services/login" in current_url or current_url.rstrip("/").endswith("/login"):
+        return False
+    if _is_gst_welcome_url(current_url) or "services/auth/dashboard" in current_url:
+        return True
+    if "/auth/" in current_url and "login" not in current_url:
+        return True
+    if await _login_form_visible(page, timeout=350):
+        return False
+    return await _has_visible_text(
+        page,
+        [
+            "logout",
+            "my profile",
+            "dashboard",
+            "return dashboard",
+            "file returns",
+            "services dashboard",
+            "taxpayer profile",
+        ],
+        timeout=500,
+    )
+
+
+async def _focus_notice_portal_page(page) -> None:
+    try:
+        await page.bring_to_front()
+    except Exception:
+        pass
+    try:
+        await page.evaluate(
+            """() => {
+                try { window.focus(); } catch (e) {}
+                try { window.moveTo(40, 40); } catch (e) {}
+                try { window.resizeTo(Math.min(screen.availWidth || 1366, 1366), Math.min(screen.availHeight || 900, 900)); } catch (e) {}
+            }"""
+        )
+    except Exception:
+        pass
+
+
+async def _open_notices_page(session_id: str) -> None:
+    page = _notice_session(session_id)["page"]
+    await waitForPortalIdle(page)
+    current_url = (page.url or "").lower()
+    if "services/login" in current_url or current_url.rstrip("/").endswith("/login") or await _login_form_visible(page, timeout=500):
+        debug_path = await _notice_navigation_debug(session_id, page, "notices-login-not-complete")
+        raise RuntimeError(f"GST login failed. Please check captcha or credentials. Debug saved: {debug_path}")
+    if not await _notices_authenticated_page_detected(page):
+        debug_path = await _notice_navigation_debug(session_id, page, "notices-login-not-complete")
+        raise RuntimeError(f"GST dashboard not detected after login. Debug saved: {debug_path}")
+    await _notice_navigation_debug(session_id, page, "after-dashboard")
+    _notice_update(session_id, status="navigating", message="Opening GST dashboard page")
+    if not _is_gst_welcome_url(page.url or ""):
+        try:
+            await page.goto(GST_PORTAL_WELCOME_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            pass
+        await waitForPortalIdle(page)
+    await _notice_navigation_debug(session_id, page, "after-welcome-page")
+    _notice_update(session_id, status="navigating", message="Clicking View Notices and Orders button")
+    if not await openViewNoticesAndOrders(page):
+        debug_path = await _notice_navigation_debug(session_id, page, "notices-open-failed")
+        try:
+            body_text = (await page.locator("body").inner_text(timeout=3000))[:1200]
+        except Exception:
+            body_text = ""
+        raise RuntimeError(
+            json.dumps(
+                {
+                    "success": False,
+                    "message": "Unable to open View Notices and Orders page from dashboard.",
+                    "debug": {
+                        "currentUrl": page.url,
+                        "lastVisibleText": body_text,
+                        "screenshot": debug_path,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+    await waitForPortalIdle(page)
+    if not await _notices_page_ready(page, timeout_ms=15000):
+        debug_path = await _notice_navigation_debug(session_id, page, "notices-navigation-failed")
+        try:
+            body_text = (await page.locator("body").inner_text(timeout=3000))[:1200]
+        except Exception:
+            body_text = ""
+        raise RuntimeError(
+            json.dumps(
+                {
+                    "success": False,
+                    "message": "Unable to open View Notices and Orders page",
+                    "debug": {
+                        "currentUrl": page.url,
+                        "lastVisibleText": body_text,
+                        "screenshot": debug_path,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+    _notice_update(session_id, message="View Notices and Orders page opened")
+
+
+async def _fetch_notices_for_session(session_id: str) -> None:
+    session = _notice_session(session_id)
+    await _open_notices_page(session_id)
+    _notice_update(session_id, status="fetching", message="Fetching notices table")
+    rows, pagination_warning = await fetchAllNoticeOrderRows(session["page"], session_id=session_id)
+    _notice_update(session_id, status="syncing", message="Syncing notices")
+    merged = _sync_notice_rows(
+        int(session.get("company_id") or 0),
+        str(session.get("gstin") or ""),
+        rows,
+    )
+    if rows:
+        _notice_update(session_id, status="downloading", message="Clicking all notice View buttons one by one")
+        cached_rows = await cacheAllNoticeDocumentsForSession(session_id, rows)
+        merged = _sync_notice_rows(
+            int(session.get("company_id") or 0),
+            str(session.get("gstin") or ""),
+            cached_rows,
+        )
+    completion_message = "Completed"
+    warning_message = ""
+    if not rows:
+        completion_message = "No notices or orders found."
+    if pagination_warning:
+        warning_message = "Some pages could not be fetched."
+        _notice_update(session_id, warning=warning_message, message=warning_message)
+    _notice_update(session_id, status="completed", rows=merged, message=completion_message)
+
+
+async def _notices_open_login_session(session_id: str, username: str, password: str) -> None:
+    try:
+        from playwright.async_api import async_playwright
+        _notice_update(session_id, status="opening", message="Opening GST portal")
+        playwright = await async_playwright().start()
+        browser = await playwright.chromium.launch(
+            headless=False,
+            slow_mo=150,
+            args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+        )
+        context = await browser.new_context(
+            accept_downloads=True,
+            viewport=None,
+            locale="en-IN",
+            timezone_id="Asia/Kolkata",
+        )
+        page = await context.new_page()
+        await page.bring_to_front()
+        _notice_update(session_id, playwright=playwright, browser=browser, context=context, page=page)
+        _notice_update(session_id, message="Opening GST portal browser window")
+        await _open_gst_login_page(session_id, page)
+        login_form_visible = await _login_form_visible(page, timeout=15000)
+        if not login_form_visible:
+            debug_path = await _capture_page_debug(session_id, page, "notices_login_form_not_found")
+            raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
+        _notice_update(session_id, message="Filling username and password")
+        await _fill_login_credentials_fast(page, username, password)
+        await page.bring_to_front()
+        _notice_update(
+            session_id,
+            status="waiting_portal_captcha",
+            captchaImage="",
+            message="Waiting for manual captcha/login",
+        )
+        await _wait_for_notices_login_result(session_id, page)
+        await _focus_notice_portal_page(page)
+        await _configure_post_login_speed(session_id, context, page)
+        await _block_search_hsn_route_for_notices(context, session_id)
+        _notice_update(session_id, status="logged_in", message="GST dashboard detected")
+        await _fetch_notices_for_session(session_id)
+    except Exception as exc:
+        raw_message = str(exc) or exc.__class__.__name__
+        normalized = _notice_user_error_message(raw_message)
+        if "debug saved:" in raw_message.lower() and "debug saved:" not in normalized.lower():
+            debug_suffix = raw_message[raw_message.lower().find("debug saved:") :].strip()
+            normalized = f"{normalized} {debug_suffix}".strip()
+        _notice_update(session_id, status="failed", error=normalized, message=normalized)
+
+
+async def _wait_for_notices_login_result(session_id: str, page) -> None:
+    deadline = time.monotonic() + 300.0
+    while time.monotonic() < deadline:
+        if await _notices_authenticated_page_detected(page):
+            _notice_update(session_id, status="logged_in", message="GST dashboard detected")
+            return
+        if await _has_visible_text(page, ["invalid username", "invalid password", "incorrect username", "incorrect password"], timeout=250):
+            raise RuntimeError("GST login failed. Please check captcha or credentials.")
+        if await _has_visible_text(page, ["invalid captcha", "captcha.*incorrect", "captcha.*invalid"], timeout=250):
+            _notice_update(
+                session_id,
+                status="waiting_portal_captcha",
+                message="Waiting for manual captcha/login",
+            )
+            await asyncio.sleep(2.0)
+            continue
+        await asyncio.sleep(0.5)
+    debug_path = await _capture_page_debug(session_id, page, "notices_login_result_timeout")
+    if await _login_form_visible(page, timeout=800):
+        raise RuntimeError(f"GST login failed. Please check captcha or credentials. Debug saved: {debug_path}")
+    raise RuntimeError(f"GST dashboard not detected after login. Debug saved: {debug_path}")
+
+
+async def _notices_submit_captcha_and_fetch(session_id: str, captcha: str) -> None:
+    try:
+        session = _notice_session(session_id)
+        page = session["page"]
+        _notice_update(session_id, status="captcha_submitted", message="Submitting captcha to GST portal...")
+        await submitCaptchaToPortal(page, captcha)
+        _notice_update(session_id, status="login_check", message="Waiting for GST login to complete...")
+        await _wait_for_notices_login_result(session_id, page)
+        await _configure_post_login_speed(session_id, session["context"], page)
+        await _block_search_hsn_route_for_notices(session["context"], session_id)
+        _notice_update(session_id, status="logged_in", message="Logged in")
+        await _fetch_notices_for_session(session_id)
+    except Exception as exc:
+        message = str(exc) or exc.__class__.__name__
+        lowered = message.lower()
+        if "captcha" in lowered or "login not completed" in lowered or "still on login" in lowered:
+            try:
+                image = await captureCaptchaImage(_notice_session(session_id)["page"])
+            except Exception:
+                image = ""
+            _notice_update(
+                session_id,
+                status="captcha_required",
+                captchaImage=image,
+                error="GST login did not complete. Please enter the latest captcha and try again.",
+                message="GST login did not complete. Please enter the latest captcha and try again.",
+            )
+            return
+        _notice_update(session_id, status="failed", error=message, message=message)
+
+
+def _start_notice_loop(session_id: str, username: str, password: str) -> None:
+    loop = asyncio.new_event_loop()
+    with _notice_sessions_lock:
+        if session_id in _notice_sessions:
+            _notice_sessions[session_id]["loop"] = loop
+    asyncio.set_event_loop(loop)
+    loop.create_task(_notices_open_login_session(session_id, username, password))
+    loop.run_forever()
+
+
+async def _challan_history_page_ready(page, timeout_ms: int = 20000) -> bool:
+    try:
+        return bool(
+            await page.wait_for_function(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const body = normalize(document.body && document.body.innerText ? document.body.innerText : '');
+                    if (body.includes('challan history') && (body.includes('cpin') || body.includes('deposit status') || body.includes('no records'))) {
+                        return true;
+                    }
+                    const tables = Array.from(document.querySelectorAll('table'));
+                    return tables.some((table) => {
+                        const text = normalize(table.innerText || table.textContent || '');
+                        return text.includes('cpin') && text.includes('created on') && text.includes('deposit status');
+                    });
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _open_challan_history_link_from_dom(page) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const controls = Array.from(document.querySelectorAll('a, button, [role=menuitem], [role=button], li, span'))
+                        .map((node) => node.closest('a, button, [role=menuitem], [role=button], li') || node)
+                        .filter((node, index, list) => !!node && list.indexOf(node) === index && isVisible(node));
+                    const candidates = controls
+                        .map((node) => {
+                            const text = normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '');
+                            const href = normalize(node.getAttribute('href') || node.href || '');
+                            if (!(text.includes('challan') && text.includes('history')) && !href.includes('challan')) return null;
+                            if (text.includes('create challan') || text.includes('new challan')) return null;
+                            let score = 0;
+                            if (text === 'challan history') score += 350;
+                            if (text.includes('challan history')) score += 220;
+                            if (href.includes('challanhistory') || href.includes('challan-history') || href.includes('/history')) score += 180;
+                            if (href.includes('createchallan') || href.includes('newchallan')) score -= 180;
+                            return { node, score, href };
+                        })
+                        .filter((item) => !!item && item.score > 0)
+                        .sort((a, b) => b.score - a.score);
+                    const target = candidates[0]?.node || null;
+                    if (!target) return false;
+                    try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                    try { target.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { target.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { target.click(); } catch (e) {}
+                    return true;
+                }""",
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _open_challan_history_page(session_id: str) -> None:
+    session = _challan_session(session_id)
+    page = session["page"]
+    await waitForPortalIdle(page)
+    current_url = (page.url or "").lower()
+    if "services/login" in current_url or current_url.rstrip("/").endswith("/login") or await _login_form_visible(page, timeout=500):
+        debug_path = await _capture_page_debug(session_id, page, "challan-login-not-complete")
+        raise RuntimeError(f"Captcha not completed or login failed. Debug saved: {debug_path}")
+    if "payment.gst.gov.in/payment/challanhistory" in current_url and await _challan_history_page_ready(page, timeout_ms=7000):
+        return
+
+    expected_text_re = re.compile(r"(cpin|created\s*on|deposit\s*status|challan)", flags=re.IGNORECASE)
+    login_text_re = re.compile(r"(login|username|password|captcha)", flags=re.IGNORECASE)
+
+    for attempt in range(1, 7):
+        if attempt == 1:
+            _challan_update(session_id, status="navigating", message="Opening Challan History direct URL")
+        else:
+            _challan_update(session_id, status="navigating", message=f"Retrying Challan History direct URL (attempt {attempt}/6)")
+        try:
+            await page.goto(GST_PORTAL_CHALLAN_HISTORY_URL, wait_until="domcontentloaded", timeout=60000)
+        except Exception:
+            if attempt < 6:
+                await asyncio.sleep(0.8)
+                continue
+            break
+
+        await waitForPortalIdle(page)
+        await asyncio.sleep(3.0)
+
+        current_url = page.url or ""
+        body_text = ""
+        try:
+            body_text = await page.locator("body").inner_text(timeout=10000)
+        except Exception:
+            body_text = ""
+
+        _challan_update(session_id, message=f"Challan History URL: {current_url}")
+        if body_text:
+            _challan_update(session_id, message=f"Challan History body preview: {body_text[:300]}")
+
+        if login_text_re.search(body_text or ""):
+            debug_path = await _capture_page_debug(
+                session_id,
+                page,
+                f"debug-payments-challan-history-{int(time.time() * 1000)}-redirected-login",
+            )
+            raise RuntimeError(f"GST session not active after login. Challan History redirected to login page. Debug saved: {debug_path}")
+
+        if not expected_text_re.search(body_text or ""):
+            if attempt < 6:
+                await asyncio.sleep(0.8)
+                continue
+            debug_path = await _capture_page_debug(
+                session_id,
+                page,
+                f"debug-payments-challan-history-{int(time.time() * 1000)}-expected-table-missing",
+            )
+            raise RuntimeError(f"Challan History page did not load correctly. Expected CPIN table not found. Debug saved: {debug_path}")
+
+        try:
+            await page.wait_for_selector("table", timeout=60000)
+        except Exception:
+            if attempt < 6:
+                await asyncio.sleep(0.8)
+                continue
+            debug_path = await _capture_page_debug(
+                session_id,
+                page,
+                f"debug-payments-challan-history-{int(time.time() * 1000)}-table-not-found",
+            )
+            raise RuntimeError(f"Challan History table not found. Debug saved: {debug_path}")
+
+        if await _challan_history_page_ready(page, timeout_ms=18000):
+            _challan_update(session_id, message="Challan History table loaded successfully.")
+            return
+
+    debug_path = await _capture_page_debug(session_id, page, f"debug-payments-challan-history-{int(time.time() * 1000)}-page-not-loaded")
+    raise RuntimeError(f"Challan History page not loaded. Debug saved: {debug_path}")
+
+
+async def _set_challan_table_page_size_100(page) -> None:
+    for scope in _challan_scopes(page):
+        try:
+            changed = await scope.evaluate(
+                """() => {
+                    const norm = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                    const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const isPageSizeNode = (node) => {
+                        if (!node || !visible(node)) return false;
+                        const text = norm(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title'));
+                        if (text !== '100') return false;
+                        const holder = node.closest('li, button, a, [role=button], div') || node;
+                        const holderText = norm(holder.innerText || holder.textContent || '');
+                        return holderText.includes('100');
+                    };
+
+                    const select = Array.from(document.querySelectorAll('select')).find((item) =>
+                        Array.from(item.options || []).some((opt) => norm(opt.textContent || opt.value) === '100')
+                    );
+                    if (select) {
+                        const chosen = Array.from(select.options).find((opt) => norm(opt.textContent || opt.value) === '100');
+                        if (chosen) {
+                            select.value = chosen.value;
+                            select.dispatchEvent(new Event('change', { bubbles: true }));
+                            return true;
+                        }
+                    }
+
+                    const candidates = Array.from(document.querySelectorAll('a,button,li,span,div,[role=button]')).filter((node) => isPageSizeNode(node));
+                    if (!candidates.length) return false;
+                    const target = candidates[0];
+                    const clickable = target.closest('a,button,[role=button]') || target;
+                    clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                    try { clickable.click(); } catch (e) {}
+                    return true;
+                }""",
+            )
+            if changed:
+                await _wait_smart_after_click(page, timeout_ms=3500)
+                await waitForPortalIdle(page)
+                return
+        except Exception:
+            continue
+
+
+async def _extract_challan_rows_from_current_page(page) -> list[dict[str, Any]]:
+    try:
+        raw_rows = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const lower = (value) => normalize(value).toLowerCase();
+                const compact = (value) => normalize(value).replace(/\\s+/g, '').toUpperCase();
+                const isStrictCpin = (value) => /^\\d{14}$/.test(compact(value));
+                const findToken = (value) => {
+                    const text = compact(value);
+                    const strict = text.match(/\\d{14}/);
+                    if (strict) return strict[0];
+                    return '';
+                };
+                const tokenFromHref = (hrefValue) => {
+                    const raw = (hrefValue || '').toString();
+                    if (!raw) return '';
+                    let decoded = raw;
+                    try { decoded = decodeURIComponent(raw); } catch (e) {}
+                    const named = decoded.match(/(?:cpin|challan(?:no|number)?|cin)[\\s:=/\\-]*(\\d{14})/i);
+                    if (named && named[1]) return compact(named[1]);
+                    return '';
+                };
+                const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const scoreTable = (table) => {
+                    if (!table || !visible(table)) return -1;
+                    const text = lower(table.innerText || table.textContent || '');
+                    const rows = table.querySelectorAll('tbody tr').length || table.querySelectorAll('tr').length;
+                    let score = rows * 4;
+                    if (text.includes('cpin')) score += 500;
+                    if (text.includes('created on')) score += 180;
+                    if (text.includes('deposit status')) score += 180;
+                    if (text.includes('challan')) score += 120;
+                    if (table.querySelector('a[href*="cpin"], a[href*="challan"], td a')) score += 100;
+                    return score;
+                };
+                const tables = Array.from(document.querySelectorAll('table'));
+                const target = tables
+                    .map((table) => ({ table, score: scoreTable(table) }))
+                    .sort((a, b) => b.score - a.score)[0]?.table || null;
+                if (!target) return [];
+
+                const getHeaderCells = () => {
+                    const theadRows = Array.from(target.querySelectorAll('thead tr'));
+                    if (theadRows.length) {
+                        const lastHead = theadRows[theadRows.length - 1];
+                        return Array.from(lastHead.querySelectorAll('th,td')).map((cell) => lower(cell.innerText || cell.textContent || ''));
+                    }
+                    for (const tr of Array.from(target.querySelectorAll('tr')).slice(0, 3)) {
+                        const headCells = Array.from(tr.querySelectorAll('th,td'));
+                        const isHeaderLike = headCells.some((cell) => lower(cell.innerText || cell.textContent || '').includes('cpin'));
+                        if (isHeaderLike) {
+                            return headCells.map((cell) => lower(cell.innerText || cell.textContent || ''));
+                        }
+                    }
+                    return [];
+                };
+
+                const headerCells = getHeaderCells();
+                const byHeader = (tokens) => {
+                    for (let i = 0; i < headerCells.length; i += 1) {
+                        const header = headerCells[i];
+                        if (tokens.some((token) => header.includes(token))) return i;
+                    }
+                    return -1;
+                };
+
+                const columnIndex = {
+                    cpin: byHeader(['cpin']),
+                    createdOn: byHeader(['created on', 'generation date']),
+                    amount: byHeader(['amount']),
+                    mode: byHeader(['mode']),
+                    challanReason: byHeader(['reason']),
+                    expiryDate: byHeader(['expiry']),
+                    depositDate: byHeader(['deposit date']),
+                    depositStatus: byHeader(['deposit status', 'status']),
+                };
+                const hasReasonHeader = headerCells.some((header) => header.includes('reason'));
+                const fallbackOffsetsWithReason = {
+                    createdOn: 1,
+                    amount: 2,
+                    mode: 3,
+                    challanReason: 4,
+                    expiryDate: 5,
+                    depositDate: 6,
+                    depositStatus: 7,
+                };
+                const fallbackOffsetsWithoutReason = {
+                    createdOn: 1,
+                    amount: 2,
+                    mode: 3,
+                    challanReason: -1,
+                    expiryDate: 4,
+                    depositDate: 5,
+                    depositStatus: 6,
+                };
+                const inferRowHasReason = (cells) => {
+                    if (columnIndex.challanReason >= 0 || hasReasonHeader) return true;
+                    return cells.length >= 8;
+                };
+                const fallbackOffsetFor = (cells, key) => {
+                    const map = inferRowHasReason(cells) ? fallbackOffsetsWithReason : fallbackOffsetsWithoutReason;
+                    const offset = map[key];
+                    return typeof offset === 'number' ? offset : -1;
+                };
+
+                const tableRows = Array.from(target.querySelectorAll('tbody tr')).length
+                    ? Array.from(target.querySelectorAll('tbody tr'))
+                    : Array.from(target.querySelectorAll('tr')).filter((tr) => tr.querySelectorAll('td').length > 0);
+
+                if (columnIndex.cpin < 0) {
+                    for (const tr of tableRows.slice(0, 12)) {
+                        const cells = Array.from(tr.querySelectorAll('td'));
+                        const firstCell = cells[0] || null;
+                        if (firstCell) {
+                            const firstAnchor = firstCell.querySelector('a');
+                            const firstToken = firstAnchor
+                                ? (findToken(firstAnchor.innerText || firstAnchor.textContent || '') || tokenFromHref(firstAnchor.getAttribute('href') || firstAnchor.href || ''))
+                                : findToken(firstCell.innerText || firstCell.textContent || '');
+                            if (firstToken && isStrictCpin(firstToken)) {
+                                columnIndex.cpin = 0;
+                                break;
+                            }
+                        }
+                        for (let i = 0; i < cells.length; i += 1) {
+                            const cell = cells[i];
+                            const anchor = cell.querySelector('a');
+                            const token = findToken(cell.innerText || cell.textContent || '');
+                            const fromAnchor = anchor ? (findToken(anchor.innerText || anchor.textContent || '') || tokenFromHref(anchor.getAttribute('href') || anchor.href || '')) : '';
+                            const candidate = fromAnchor || token;
+                            if (candidate && isStrictCpin(candidate)) {
+                                columnIndex.cpin = i;
+                                break;
+                            }
+                        }
+                        if (columnIndex.cpin >= 0) break;
+                    }
+                }
+
+                const valueAt = (cells, key) => {
+                    if (columnIndex[key] >= 0) {
+                        const cell = cells[columnIndex[key]];
+                        return normalize(cell ? (cell.innerText || cell.textContent || '') : '');
+                    }
+                    const fallbackOffset = fallbackOffsetFor(cells, key);
+                    if (fallbackOffset < 0) return '';
+                    const index = columnIndex.cpin >= 0 ? columnIndex.cpin + fallbackOffset : fallbackOffset;
+                    const cell = cells[index];
+                    return normalize(cell ? (cell.innerText || cell.textContent || '') : '');
+                };
+
+                const rows = [];
+                for (const tr of tableRows) {
+                    const cells = Array.from(tr.querySelectorAll('td'));
+                    if (cells.length < 3) continue;
+                    const values = cells.map((cell) => normalize(cell.innerText || cell.textContent || ''));
+                    const joined = lower(values.join(' '));
+                    if (joined.includes('cpin') && joined.includes('created on')) continue;
+                    let cpinCell = columnIndex.cpin >= 0 ? cells[columnIndex.cpin] : null;
+                    if (!cpinCell) {
+                        cpinCell = cells.find((cell) => {
+                            const anchor = cell.querySelector('a');
+                            const token = findToken(cell.innerText || cell.textContent || '');
+                            const fromAnchor = anchor ? (findToken(anchor.innerText || anchor.textContent || '') || tokenFromHref(anchor.getAttribute('href') || anchor.href || '')) : '';
+                            return Boolean(fromAnchor || token);
+                        }) || null;
+                    }
+                    if (!cpinCell) continue;
+                    const cpinAnchor = cpinCell.querySelector('a');
+                    let cpin = findToken(cpinCell.innerText || cpinCell.textContent || '');
+                    if (!cpin && cpinAnchor) {
+                        cpin = findToken(cpinAnchor.innerText || cpinAnchor.textContent || '') || tokenFromHref(cpinAnchor.getAttribute('href') || cpinAnchor.href || '');
+                    }
+                    if (!cpin || !isStrictCpin(cpin)) continue;
+                    rows.push({
+                        cpin,
+                        createdOn: valueAt(cells, 'createdOn'),
+                        amount: valueAt(cells, 'amount'),
+                        mode: valueAt(cells, 'mode'),
+                        challanReason: valueAt(cells, 'challanReason'),
+                        expiryDate: valueAt(cells, 'expiryDate'),
+                        depositDate: valueAt(cells, 'depositDate'),
+                        depositStatus: valueAt(cells, 'depositStatus'),
+                        cpinHref: cpinAnchor ? (cpinAnchor.getAttribute('href') || cpinAnchor.href || '') : '',
+                    });
+                }
+                return rows;
+            }""",
+        )
+    except Exception:
+        return []
+
+    if not isinstance(raw_rows, list):
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for item in raw_rows:
+        if not isinstance(item, dict):
+            continue
+        row = {
+            "cpin": _normalize_challan_cpin(item.get("cpin")),
+            "createdOn": _normalize_challan_text(item.get("createdOn")),
+            "amount": _normalize_challan_text(item.get("amount")),
+            "mode": _normalize_challan_text(item.get("mode")),
+            "challanReason": _normalize_challan_text(item.get("challanReason")),
+            "expiryDate": _normalize_challan_text(item.get("expiryDate")),
+            "depositDate": _normalize_challan_text(item.get("depositDate")),
+            "depositStatus": _normalize_challan_text(item.get("depositStatus")),
+            "cpinHref": _normalize_challan_text(item.get("cpinHref")),
+        }
+        if row["cpin"]:
+            rows.append(row)
+    return rows
+
+
+async def _extract_challan_rows_from_first_column_links(page) -> list[dict[str, Any]]:
+    try:
+        raw_rows = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const compact = (value) => normalize(value).replace(/\\s+/g, '').toUpperCase();
+                const isCpin = (value) => /^\\d{14}$/.test(compact(value));
+                const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+
+                let best = [];
+                for (const table of Array.from(document.querySelectorAll('table')).filter((item) => visible(item))) {
+                    const headers = Array.from(table.querySelectorAll('thead th, thead td'))
+                        .map((cell) => normalize(cell.innerText || cell.textContent || '').toLowerCase());
+                    const hasReasonHeader = headers.some((header) => header.includes('reason'));
+                    const rows = [];
+                    const bodyRows = Array.from(table.querySelectorAll('tbody tr')).length
+                        ? Array.from(table.querySelectorAll('tbody tr'))
+                        : Array.from(table.querySelectorAll('tr')).filter((tr) => tr.querySelectorAll('td').length > 0);
+                    for (const tr of bodyRows) {
+                        const cells = Array.from(tr.querySelectorAll('td'));
+                        if (cells.length < 2) continue;
+                        const link = cells[0]?.querySelector('a');
+                        const cpinText = compact(link ? (link.innerText || link.textContent || '') : (cells[0].innerText || cells[0].textContent || ''));
+                        if (!cpinText || !isCpin(cpinText)) continue;
+                        const values = cells.map((cell) => normalize(cell.innerText || cell.textContent || ''));
+                        const hasReason = hasReasonHeader || values.length >= 8;
+                        const reasonIndex = hasReason ? 4 : -1;
+                        const expiryIndex = hasReason ? 5 : 4;
+                        const depositIndex = hasReason ? 6 : 5;
+                        const statusIndex = hasReason ? 7 : 6;
+                        rows.push({
+                            cpin: cpinText,
+                            createdOn: values[1] || '',
+                            amount: values[2] || '',
+                            mode: values[3] || '',
+                            challanReason: reasonIndex >= 0 ? (values[reasonIndex] || '') : '',
+                            expiryDate: values[expiryIndex] || '',
+                            depositDate: values[depositIndex] || '',
+                            depositStatus: values[statusIndex] || '',
+                            cpinHref: link ? (link.getAttribute('href') || link.href || '') : '',
+                        });
+                    }
+                    if (rows.length > best.length) best = rows;
+                }
+                return best;
+            }""",
+        )
+    except Exception:
+        return []
+    if not isinstance(raw_rows, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in raw_rows:
+        if not isinstance(item, dict):
+            continue
+        cpin = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin:
+            continue
+        rows.append(
+            {
+                "cpin": cpin,
+                "createdOn": _normalize_challan_text(item.get("createdOn")),
+                "amount": _normalize_challan_text(item.get("amount")),
+                "mode": _normalize_challan_text(item.get("mode")),
+                "challanReason": _normalize_challan_text(item.get("challanReason")),
+                "expiryDate": _normalize_challan_text(item.get("expiryDate")),
+                "depositDate": _normalize_challan_text(item.get("depositDate")),
+                "depositStatus": _normalize_challan_text(item.get("depositStatus")),
+                "cpinHref": _normalize_challan_text(item.get("cpinHref")),
+            }
+        )
+    return rows
+
+
+async def _extract_challan_rows_from_global_cpin_links(page) -> list[dict[str, Any]]:
+    try:
+        raw_rows = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const compact = (value) => normalize(value).replace(/\\s+/g, '').toUpperCase();
+                const isCpin = (value) => /^\\d{14}$/.test(compact(value));
+                const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const nodes = Array.from(document.querySelectorAll('a')).filter((a) => visible(a));
+                const seen = new Set();
+                const rows = [];
+
+                for (const anchor of nodes) {
+                    const cpin = compact(anchor.innerText || anchor.textContent || '');
+                    if (!cpin || !isCpin(cpin) || seen.has(cpin)) continue;
+                    const tr = anchor.closest('tr');
+                    if (!tr) continue;
+                    const cells = Array.from(tr.querySelectorAll('td'));
+                    if (!cells.length) continue;
+                    const cpinCellIdx = Math.max(
+                        0,
+                        cells.findIndex((cell) => cell.contains(anchor)),
+                    );
+                    const values = cells.map((cell) => normalize(cell.innerText || cell.textContent || ''));
+                    const ownerTable = tr.closest('table');
+                    const headers = ownerTable
+                        ? Array.from(ownerTable.querySelectorAll('thead th, thead td'))
+                            .map((cell) => normalize(cell.innerText || cell.textContent || '').toLowerCase())
+                        : [];
+                    const hasReasonHeader = headers.some((header) => header.includes('reason'));
+                    const hasReason = hasReasonHeader || (values.length - cpinCellIdx >= 8);
+                    const offsets = hasReason
+                        ? { createdOn: 1, amount: 2, mode: 3, challanReason: 4, expiryDate: 5, depositDate: 6, depositStatus: 7 }
+                        : { createdOn: 1, amount: 2, mode: 3, challanReason: -1, expiryDate: 4, depositDate: 5, depositStatus: 6 };
+                    const byOffset = (offset) => (offset < 0 ? '' : (values[cpinCellIdx + offset] || ''));
+                    rows.push({
+                        cpin,
+                        createdOn: byOffset(offsets.createdOn),
+                        amount: byOffset(offsets.amount),
+                        mode: byOffset(offsets.mode),
+                        challanReason: byOffset(offsets.challanReason),
+                        expiryDate: byOffset(offsets.expiryDate),
+                        depositDate: byOffset(offsets.depositDate),
+                        depositStatus: byOffset(offsets.depositStatus),
+                        cpinHref: normalize(anchor.getAttribute('href') || anchor.href || ''),
+                    });
+                    seen.add(cpin);
+                }
+                return rows;
+            }""",
+        )
+    except Exception:
+        return []
+    if not isinstance(raw_rows, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in raw_rows:
+        if not isinstance(item, dict):
+            continue
+        cpin = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin:
+            continue
+        rows.append(
+            {
+                "cpin": cpin,
+                "createdOn": _normalize_challan_text(item.get("createdOn")),
+                "amount": _normalize_challan_text(item.get("amount")),
+                "mode": _normalize_challan_text(item.get("mode")),
+                "challanReason": _normalize_challan_text(item.get("challanReason")),
+                "expiryDate": _normalize_challan_text(item.get("expiryDate")),
+                "depositDate": _normalize_challan_text(item.get("depositDate")),
+                "depositStatus": _normalize_challan_text(item.get("depositStatus")),
+                "cpinHref": _normalize_challan_text(item.get("cpinHref")),
+            }
+        )
+    return rows
+
+
+async def _extract_challan_rows_from_generic_cpin_nodes(page) -> list[dict[str, Any]]:
+    try:
+        raw_rows = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const compact = (value) => normalize(value).replace(/\\s+/g, '').toUpperCase();
+                const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const isStrictCpin = (value) => /^\\d{14}$/.test(compact(value));
+                const isCpin = (value) => isStrictCpin(value);
+                const pickFrom = (arr, regex) => {
+                    for (const item of arr) {
+                        const text = normalize(item);
+                        if (regex.test(text)) return text;
+                    }
+                    return '';
+                };
+                const parseAmount = (arr) => pickFrom(arr, /^(?:₹|Rs\\.?\\s*)?[0-9,]+(?:\\.[0-9]+)?$/i).replace(/^(₹|Rs\\.?\\s*)/i, '').trim();
+                const parseMode = (arr) => pickFrom(arr, /^(?:e[- ]?payment|neft\\/rtgs|otc|net\\s*banking|upi|card)(?:\\b.*)?$/i);
+                const parseStatus = (arr) => {
+                    const hit = pickFrom(arr, /^(?:paid|not paid|failed|expired|awaiting(?:\\s+bank\\s+confirmation)?|awaiting\\s+confirmation|processed|pending)(?:\\b.*)?$/i);
+                    return hit ? hit.toUpperCase() : '';
+                };
+                const parseDates = (arr) => {
+                    const values = [];
+                    for (const item of arr) {
+                        const text = normalize(item);
+                        if (!text) continue;
+                        const matches = text.match(/\\d{2}\\/\\d{2}\\/\\d{4}(?:\\s+\\d{2}:\\d{2}:\\d{2})?/g);
+                        if (matches && matches.length) values.push(...matches.map((m) => normalize(m)));
+                        if (text === '-') values.push('-');
+                    }
+                    return values;
+                };
+
+                const nodes = Array.from(document.querySelectorAll('a,button,span,td,div,[role=button]')).filter((node) => visible(node));
+                const seen = new Set();
+                const rows = [];
+
+                for (const node of nodes) {
+                    const cpin = compact(node.innerText || node.textContent || '');
+                    if (!cpin || !isCpin(cpin) || seen.has(cpin)) continue;
+                    seen.add(cpin);
+
+                    const rowRoot =
+                        node.closest('tr,[role=row],li,.ui-grid-row,.ag-row,[class*=row],div') ||
+                        node.parentElement ||
+                        node;
+                    if (!rowRoot) continue;
+
+                    let segments = [];
+                    const tdLike = Array.from(rowRoot.querySelectorAll('td,th')).filter((cell) => visible(cell));
+                    if (tdLike.length) {
+                        segments = tdLike.map((cell) => normalize(cell.innerText || cell.textContent || '')).filter(Boolean);
+                    } else {
+                        segments = Array.from(rowRoot.children || [])
+                            .filter((child) => visible(child))
+                            .map((child) => normalize(child.innerText || child.textContent || ''))
+                            .filter(Boolean);
+                    }
+                    if (!segments.length) {
+                        const fallbackText = normalize(rowRoot.innerText || rowRoot.textContent || '');
+                        segments = fallbackText.split(/\\n+/).map((part) => normalize(part)).filter(Boolean);
+                    }
+                    if (!segments.length) continue;
+
+                    const normalizedSegments = segments.map((item) => normalize(item));
+                    const dates = parseDates(normalizedSegments);
+                    const createdOn = pickFrom(normalizedSegments, /^\\d{2}\\/\\d{2}\\/\\d{4}\\s+\\d{2}:\\d{2}:\\d{2}$/);
+                    const dateOnly = normalizedSegments.filter((item) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(item) || item === '-');
+                    const amount = parseAmount(normalizedSegments);
+                    const mode = parseMode(normalizedSegments);
+                    const status = parseStatus(normalizedSegments);
+
+                    const withoutCpin = normalizedSegments.filter((item) => compact(item) !== cpin);
+                    const expiryDate = pickFrom(withoutCpin, /^\\d{2}\\/\\d{2}\\/\\d{4}$/) || (dates[1] || '');
+                    const depositDate = (() => {
+                        const candidates = withoutCpin.filter((item) => /^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(item) || item === '-');
+                        if (candidates.length >= 2) return candidates[1];
+                        if (candidates.length === 1) return candidates[0];
+                        return dates[2] || '-';
+                    })();
+
+                    rows.push({
+                        cpin,
+                        createdOn: createdOn || dates[0] || '',
+                        amount,
+                        mode,
+                        challanReason: '',
+                        expiryDate: expiryDate || dateOnly[0] || '',
+                        depositDate: depositDate || dateOnly[1] || '-',
+                        depositStatus: status,
+                        cpinHref: normalize(node.getAttribute('href') || node.href || ''),
+                    });
+                }
+                return rows;
+            }""",
+        )
+    except Exception:
+        return []
+    if not isinstance(raw_rows, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in raw_rows:
+        if not isinstance(item, dict):
+            continue
+        cpin = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin:
+            continue
+        rows.append(
+            {
+                "cpin": cpin,
+                "createdOn": _normalize_challan_text(item.get("createdOn")),
+                "amount": _normalize_challan_text(item.get("amount")),
+                "mode": _normalize_challan_text(item.get("mode")),
+                "challanReason": _normalize_challan_text(item.get("challanReason")),
+                "expiryDate": _normalize_challan_text(item.get("expiryDate")),
+                "depositDate": _normalize_challan_text(item.get("depositDate"), "-"),
+                "depositStatus": _normalize_challan_text(item.get("depositStatus")),
+                "cpinHref": _normalize_challan_text(item.get("cpinHref")),
+            }
+        )
+    return rows
+
+
+async def _extract_challan_rows_from_body_text(page) -> list[dict[str, Any]]:
+    body_text = ""
+    try:
+        body_text = await page.locator("body").inner_text(timeout=8000)
+    except Exception:
+        body_text = ""
+    if not body_text:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    pattern = re.compile(
+        r"(?P<cpin>\d{14})\s+"
+        r"(?P<created>\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2})\s+"
+        r"(?P<amount>[0-9,]+(?:\.\d+)?)\s+"
+        r"(?P<mode>[A-Za-z][A-Za-z/\- ]{1,24})\s+"
+        r"(?P<expiry>\d{2}/\d{2}/\d{4})\s+"
+        r"(?P<deposit>(?:\d{2}/\d{2}/\d{4}|-))\s+"
+        r"(?P<status>[A-Z][A-Z ]{1,64})",
+        flags=re.IGNORECASE,
+    )
+    for match in pattern.finditer(body_text):
+        cpin = _normalize_challan_cpin(match.group("cpin"))
+        if not cpin or cpin in seen:
+            continue
+        seen.add(cpin)
+        rows.append(
+            {
+                "cpin": cpin,
+                "createdOn": _normalize_challan_text(match.group("created")),
+                "amount": _normalize_challan_text(match.group("amount")),
+                "mode": _normalize_challan_text(match.group("mode")),
+                "challanReason": "",
+                "expiryDate": _normalize_challan_text(match.group("expiry")),
+                "depositDate": _normalize_challan_text(match.group("deposit")),
+                "depositStatus": _normalize_challan_text(match.group("status")).upper(),
+                "cpinHref": "",
+            }
+        )
+    return rows
+
+
+async def _challan_scope_diagnostics(scope) -> dict[str, Any]:
+    try:
+        diag = await scope.evaluate(
+            """() => {
+                const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, '').trim();
+                const anchors = Array.from(document.querySelectorAll('a')).filter((a) => visible(a));
+                const cpinAnchors = anchors.filter((a) => /^\\d{14}$/.test(normalize(a.innerText || a.textContent || '')));
+                const tables = Array.from(document.querySelectorAll('table')).filter((t) => visible(t));
+                const rows = tables.reduce((sum, t) => sum + t.querySelectorAll('tbody tr, tr').length, 0);
+                return { tables: tables.length, tableRows: rows, anchors: anchors.length, cpinAnchors: cpinAnchors.length };
+            }""",
+        )
+        return diag if isinstance(diag, dict) else {}
+    except Exception:
+        return {}
+
+
+def _challan_scopes(page) -> list[Any]:
+    scopes: list[Any] = [page]
+    try:
+        main_frame = getattr(page, "main_frame", None)
+        for frame in getattr(page, "frames", []):
+            if frame is main_frame:
+                continue
+            scopes.append(frame)
+    except Exception:
+        pass
+    return scopes
+
+
+async def _extract_challan_rows_any_scope(page) -> list[dict[str, Any]]:
+    best_rows: list[dict[str, Any]] = []
+    for scope in _challan_scopes(page):
+        for extractor in (
+            _extract_challan_rows_from_current_page,
+            _extract_challan_rows_from_first_column_links,
+            _extract_challan_rows_from_global_cpin_links,
+            _extract_challan_rows_from_generic_cpin_nodes,
+            _extract_challan_rows_from_body_text,
+        ):
+            try:
+                rows = await extractor(scope)
+            except Exception:
+                rows = []
+            if len(rows) > len(best_rows):
+                best_rows = rows
+    deduped: dict[str, dict[str, Any]] = {}
+    for item in best_rows:
+        if not isinstance(item, dict):
+            continue
+        cpin = _normalize_challan_cpin(item.get("cpin"))
+        if not cpin:
+            continue
+        previous = deduped.get(cpin) or {}
+        # Keep the richer row when duplicate CPIN appears across scopes.
+        previous_score = sum(1 for key in ("createdOn", "amount", "mode", "expiryDate", "depositDate", "depositStatus") if _normalize_challan_text(previous.get(key)))
+        current_score = sum(1 for key in ("createdOn", "amount", "mode", "expiryDate", "depositDate", "depositStatus") if _normalize_challan_text(item.get(key)))
+        if cpin not in deduped or current_score >= previous_score:
+            deduped[cpin] = {**previous, **item, "cpin": cpin}
+    return list(deduped.values())
+
+
+async def _click_challan_history_search_if_present(page) -> bool:
+    for scope in _challan_scopes(page):
+        clicked = await _click_first(
+            scope,
+            [
+                "button:visible:has-text('Search')",
+                "button:visible:has-text('SEARCH')",
+                "input[type='button'][value*='Search' i]",
+                "input[type='submit'][value*='Search' i]",
+                "a:visible:has-text('Search')",
+                "button:visible:has-text('Go')",
+                "button:visible:has-text('GO')",
+                "input[type='button'][value*='Go' i]",
+                "input[type='submit'][value*='Go' i]",
+            ],
+            timeout=3000,
+        )
+        if clicked:
+            await _wait_smart_after_click(page, timeout_ms=5000)
+            await waitForPortalIdle(page)
+            return True
+    return False
+
+
+async def _extract_challan_rows_with_retry(session_id: str, page, page_index: int) -> list[dict[str, Any]]:
+    await _challan_history_page_ready(page, timeout_ms=20000)
+    for attempt in range(1, 6):
+        rows = await _extract_challan_rows_any_scope(page)
+        if rows:
+            return rows
+        if attempt == 1:
+            diag_parts: list[str] = []
+            for idx, scope in enumerate(_challan_scopes(page), start=1):
+                diag = await _challan_scope_diagnostics(scope)
+                if not diag:
+                    continue
+                diag_parts.append(
+                    f"scope{idx}: tables={diag.get('tables', 0)}, rows={diag.get('tableRows', 0)}, anchors={diag.get('anchors', 0)}, cpinAnchors={diag.get('cpinAnchors', 0)}"
+                )
+            if diag_parts:
+                _challan_update(session_id, message=f"Challan page diagnostics p{page_index}: {' | '.join(diag_parts)}")
+            _challan_update(session_id, message=f"No CPIN rows detected on page {page_index}. Retrying after wait...")
+        if attempt == 2:
+            searched = await _click_challan_history_search_if_present(page)
+            if searched:
+                _challan_update(session_id, message=f"Triggered Challan History search refresh on page {page_index}")
+        await asyncio.sleep(1.4 + (attempt * 0.3))
+    return []
+
+
+async def _extract_challan_cpins_table_and_body(page) -> list[str]:
+    try:
+        values = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const unique = (items) => Array.from(new Set(items.filter(Boolean)));
+                const cpinRegex = /^\\d{14}$/;
+                const fromTable = unique(
+                    Array.from(document.querySelectorAll('table a'))
+                        .map((a) => normalize(a.innerText || a.textContent || ''))
+                        .filter((text) => cpinRegex.test(text))
+                );
+                if (fromTable.length) return fromTable;
+                const bodyText = normalize(document.body && document.body.innerText ? document.body.innerText : '');
+                const matches = bodyText.match(/\\b\\d{14}\\b/g) || [];
+                return unique(matches.map((item) => normalize(item)));
+            }"""
+        )
+    except Exception:
+        return []
+    if not isinstance(values, list):
+        return []
+    cpins: list[str] = []
+    for item in values:
+        text = _normalize_challan_text(item)
+        if re.fullmatch(r"\d{14}", text):
+            cpins.append(text)
+    return list(dict.fromkeys(cpins))
+
+
+async def _go_to_next_challan_page_if_available(page) -> bool:
+    for scope in _challan_scopes(page):
+        try:
+            clicked = await scope.evaluate(
+                """() => {
+                    const norm = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const isDisabled = (node) => {
+                        const holder = node.closest('li, button, a, [role=button]') || node;
+                        const cls = norm(holder.className || '');
+                        return cls.includes('disabled') || cls.includes('inactive') || holder.getAttribute('aria-disabled') === 'true' || holder.hasAttribute('disabled');
+                    };
+                    const nodes = Array.from(document.querySelectorAll('a,button,li,span,[role=button]'));
+                    const target = nodes.find((node) => {
+                        if (!isVisible(node) || isDisabled(node)) return false;
+                        const text = norm(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title'));
+                        if (text === 'next' || text === '>' || text === '›' || text === '»') return true;
+                        if (text.includes('next page')) return true;
+                        const href = norm(node.getAttribute('href') || node.href || '');
+                        return href.includes('next');
+                    });
+                    if (!target) return false;
+                    const clickable = target.closest('a,button,[role=button]') || target;
+                    clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                    try { clickable.click(); } catch (e) {}
+                    return true;
+                }""",
+            )
+            if clicked:
+                await _wait_smart_after_click(page, timeout_ms=5000)
+                await waitForPortalIdle(page)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _mark_challan_row_by_cpin(page, cpin: str) -> bool:
+    try:
+        return bool(
+            await page.evaluate(
+                """(cpin) => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, '').trim().toUpperCase();
+                    const strictCpin = (value) => /^\\d{14}$/.test(normalize(value));
+                    const tokenFromText = (value) => {
+                        const base = normalize(value);
+                        const strict = base.match(/\\d{14}/);
+                        if (strict) return strict[0];
+                        return '';
+                    };
+                    const tokenFromHref = (hrefValue) => {
+                        const raw = (hrefValue || '').toString();
+                        if (!raw) return '';
+                        let decoded = raw;
+                        try { decoded = decodeURIComponent(raw); } catch (e) {}
+                        const named = decoded.match(/(?:cpin|challan(?:no|number)?|cin)[\\s:=/\\-]*(\\d{14})/i);
+                        if (named && named[1]) return normalize(named[1]);
+                        return '';
+                    };
+                    const scoreTable = (table) => {
+                        const text = (table.innerText || table.textContent || '').toString().toLowerCase();
+                        const rows = table.querySelectorAll('tbody tr').length || table.querySelectorAll('tr').length;
+                        let score = rows * 4;
+                        if (text.includes('cpin')) score += 500;
+                        if (text.includes('challan')) score += 120;
+                        if (text.includes('deposit status')) score += 120;
+                        return score;
+                    };
+                    const target = normalize(cpin);
+                    document.querySelectorAll('tr[data-edox-challan-target]').forEach((row) => row.removeAttribute('data-edox-challan-target'));
+                    document.querySelectorAll('[data-edox-challan-link-target]').forEach((node) => node.removeAttribute('data-edox-challan-link-target'));
+                    const table = Array.from(document.querySelectorAll('table'))
+                        .map((item) => ({ item, score: scoreTable(item) }))
+                        .sort((a, b) => b.score - a.score)[0]?.item || null;
+                    if (!table) return false;
+                    for (const tr of Array.from(table.querySelectorAll('tr'))) {
+                        const cells = Array.from(tr.querySelectorAll('td'));
+                        if (!cells.length) continue;
+                        let matched = false;
+                        let matchedAnchor = null;
+                        for (const cell of cells) {
+                            const rawText = normalize(cell.innerText || cell.textContent || '');
+                            if (rawText === target && strictCpin(rawText)) {
+                                matched = true;
+                            }
+                            const cellToken = tokenFromText(cell.innerText || cell.textContent || '');
+                            if (cellToken && cellToken === target && strictCpin(cellToken)) {
+                                matched = true;
+                            }
+                            const anchor = cell.querySelector('a');
+                            if (!anchor) continue;
+                            const anchorText = normalize(anchor.innerText || anchor.textContent || '');
+                            const fromAnchor = tokenFromText(anchorText) || tokenFromHref(anchor.getAttribute('href') || anchor.href || '');
+                            if ((anchorText === target || fromAnchor === target) && strictCpin(anchorText || fromAnchor)) {
+                                matched = true;
+                                matchedAnchor = anchor;
+                            }
+                        }
+                        if (!matched) continue;
+                        tr.setAttribute('data-edox-challan-target', 'true');
+                        if (!matchedAnchor) {
+                            matchedAnchor = tr.querySelector('a[href*="cpin"], a[href*="challan"], a') || null;
+                        }
+                        if (matchedAnchor) {
+                            matchedAnchor.setAttribute('data-edox-challan-link-target', 'true');
+                        }
+                        return true;
+                    }
+                    return false;
+                }""",
+                cpin,
+            )
+        )
+    except Exception:
+        return False
+
+
+async def _click_challan_cpin_link_by_text(page, cpin: str) -> bool:
+    target = _normalize_challan_cpin(cpin)
+    if not target:
+        return False
+
+    for scope in _challan_scopes(page):
+        try:
+            clicked = await scope.evaluate(
+                """(cpin) => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, '').trim().toUpperCase();
+                    const target = normalize(cpin);
+                    const visible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const matches = (text) => normalize(text) === target;
+                    const canClick = (node) => {
+                        if (!node) return false;
+                        const tag = (node.tagName || '').toLowerCase();
+                        if (tag === 'a' || tag === 'button') return true;
+                        if (node.getAttribute('role') === 'button') return true;
+                        if (node.getAttribute('onclick')) return true;
+                        if (node.getAttribute('ng-click') || node.getAttribute('data-ng-click')) return true;
+                        return false;
+                    };
+
+                    const firstColumnAnchors = Array.from(document.querySelectorAll('table tbody tr td:first-child a, table tr td:first-child a'))
+                        .filter((a) => visible(a));
+                    let link = firstColumnAnchors.find((a) => matches(a.innerText || a.textContent || '')) || null;
+
+                    if (!link) {
+                        const allTableAnchors = Array.from(document.querySelectorAll('table a')).filter((a) => visible(a));
+                        link = allTableAnchors.find((a) => matches(a.innerText || a.textContent || '')) || null;
+                    }
+
+                    if (!link) {
+                        const clickableNodes = Array.from(document.querySelectorAll('a,button,span,div,td,[role=button]'))
+                            .filter((node) => visible(node))
+                            .filter((node) => matches(node.innerText || node.textContent || ''));
+                        link = clickableNodes.find((node) => canClick(node)) || clickableNodes[0] || null;
+                    }
+
+                    if (!link) return false;
+                    try { link.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) {}
+                    try { link.focus(); } catch (e) {}
+                    for (const eventName of ['mouseover', 'mouseenter', 'mousemove', 'mousedown', 'mouseup', 'click']) {
+                        try { link.dispatchEvent(new MouseEvent(eventName, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+                    }
+                    try { link.click(); } catch (e) {}
+                    return true;
+                }""",
+                target,
+            )
+            if clicked:
+                return True
+        except Exception:
+            pass
+
+        # Playwright locator fallback with fresh lookup from current scope.
+        selector_groups = [
+            "table tbody tr td:first-child a",
+            "table tr td:first-child a",
+            "table a",
+            "button",
+            "[role='button']",
+            "td",
+            "a",
+        ]
+        for selector in selector_groups:
+            try:
+                links = scope.locator(selector)
+                count = await links.count()
+                if selector in {"td"} and count > 400:
+                    continue
+                for idx in range(count):
+                    link = links.nth(idx)
+                    try:
+                        text = re.sub(r"\s+", "", _normalize_challan_text(await link.inner_text())).upper()
+                    except Exception:
+                        continue
+                    if text != target:
+                        continue
+                    # For page scope use existing mouse fallback, for frame scope use direct click.
+                    if scope is page:
+                        if await _click_locator_with_mouse_fallback(page, link, timeout=5000):
+                            return True
+                    else:
+                        try:
+                            await link.scroll_into_view_if_needed(timeout=1500)
+                        except Exception:
+                            pass
+                        try:
+                            await link.click(timeout=5000)
+                            await asyncio.sleep(0.05)
+                            return True
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+    return False
+
+
+async def _wait_for_challan_detail_page(page, timeout_ms: int = 20000) -> bool:
+    try:
+        return bool(
+            await page.wait_for_function(
+                """() => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                    const text = normalize(document.body && document.body.innerText ? document.body.innerText : '');
+                    const url = normalize(window.location && window.location.href ? window.location.href : '');
+                    if (url.includes('payment/challan/updateutr')) return false;
+                    const hasChallanContext = text.includes('challan') || url.includes('challan');
+                    const hasDetailSignal = text.includes('cpin') || text.includes('challan details') || text.includes('taxpayer details');
+                    return hasChallanContext && hasDetailSignal;
+                }""",
+                timeout=timeout_ms,
+            )
+        )
+    except Exception:
+        return False
+
+
+def _is_challan_update_utr_page(url_value: str) -> bool:
+    return GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT in (url_value or "").strip().lower()
+
+
+def _resolve_challan_detail_href(base_url: str, href_value: Any) -> str:
+    raw = str(href_value or "").strip()
+    if not raw:
+        return ""
+    lowered = raw.lower()
+    if lowered.startswith("javascript:") or lowered.startswith("about:blank"):
+        return ""
+    if raw in {"#", "/#"}:
+        return ""
+    try:
+        return urljoin(base_url or GST_PORTAL_CHALLAN_HISTORY_URL, raw)
+    except Exception:
+        return ""
+
+
+async def _resolve_challan_cpin_href_from_current_page(page, cpin: str) -> str:
+    target = _normalize_challan_cpin(cpin)
+    if not target:
+        return ""
+    for scope in _challan_scopes(page):
+        try:
+            href_value = await scope.evaluate(
+                """(cpin) => {
+                    const normalize = (value) => (value || '').toString().replace(/\\s+/g, '').trim().toUpperCase();
+                    const tokenFromText = (value) => {
+                        const text = normalize(value);
+                        const strict = text.match(/\\d{14}/);
+                        if (strict) return strict[0];
+                        return '';
+                    };
+                    const isVisible = (node) => !!(node && (node.offsetWidth || node.offsetHeight || node.getClientRects().length));
+                    const safeHref = (node) => {
+                        if (!node) return '';
+                        const hrefRaw = (node.getAttribute('href') || node.href || '').toString().trim();
+                        const lowered = hrefRaw.toLowerCase();
+                        if (!hrefRaw || hrefRaw === '#' || lowered.startsWith('javascript:') || lowered.startsWith('about:blank')) return '';
+                        try { return new URL(hrefRaw, window.location.href).href; } catch (e) { return hrefRaw; }
+                    };
+                    const target = normalize(cpin);
+                    const selectors = [
+                        'table tbody tr td:first-child a',
+                        'table tr td:first-child a',
+                        'table a[href]',
+                        'a[href*=\"cpin\" i]',
+                        'a[href*=\"challan\" i]',
+                    ];
+                    const links = [];
+                    for (const selector of selectors) {
+                        for (const node of Array.from(document.querySelectorAll(selector))) {
+                            if (!isVisible(node)) continue;
+                            if (!links.includes(node)) links.push(node);
+                        }
+                    }
+                    for (const link of links) {
+                        const text = normalize(link.innerText || link.textContent || '');
+                        const token = tokenFromText(text);
+                        const href = safeHref(link);
+                        if (!href) continue;
+                        const hrefUpper = href.toUpperCase();
+                        if (text === target || token === target || hrefUpper.includes(target)) {
+                            return href;
+                        }
+                    }
+                    return '';
+                }""",
+                target,
+            )
+        except Exception:
+            continue
+        resolved = _resolve_challan_detail_href(page.url or GST_PORTAL_CHALLAN_HISTORY_URL, href_value)
+        if resolved:
+            return resolved
+    return ""
+
+
+async def _open_challan_detail_via_direct_href(session_id: str, page, cpin: str, href_value: str) -> bool:
+    target_url = _resolve_challan_detail_href(page.url or GST_PORTAL_CHALLAN_HISTORY_URL, href_value)
+    if not target_url:
+        return False
+    try:
+        _challan_update(session_id, message=f"Opening CPIN {cpin} via direct link")
+        await page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
+        await waitForPortalIdle(page)
+        return True
+    except Exception:
+        return False
+
+
+async def _open_challan_detail_from_current_table(session_id: str, page, cpin: str, seed_href: str = ""):
+    await _challan_history_page_ready(page, timeout_ms=60000)
+    fallback_href = _resolve_challan_detail_href(page.url or GST_PORTAL_CHALLAN_HISTORY_URL, seed_href)
+    if not fallback_href:
+        fallback_href = await _resolve_challan_cpin_href_from_current_page(page, cpin)
+
+    async def _close_non_primary_detail_tab(candidate_page, opened_new_tab_flag: bool) -> None:
+        if opened_new_tab_flag and candidate_page is not page:
+            try:
+                await candidate_page.close()
+            except Exception:
+                pass
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
+
+    existing_pages = [item for item in page.context.pages if not item.is_closed()]
+    existing_ids = {id(item) for item in existing_pages}
+    clicked = await _click_challan_cpin_link_by_text(page, cpin)
+    if not clicked and await _mark_challan_row_by_cpin(page, cpin):
+        row = page.locator("tr[data-edox-challan-target='true']").first
+        try:
+            clicked = await _click_locator_with_mouse_fallback(page, row.locator("[data-edox-challan-link-target='true']").first, timeout=5000)
+        except Exception:
+            clicked = False
+        if not clicked:
+            try:
+                clicked = await _click_locator_with_mouse_fallback(page, row.locator("td").first.locator("a").first, timeout=5000)
+            except Exception:
+                clicked = False
+    if not clicked and fallback_href:
+        opened_direct = await _open_challan_detail_via_direct_href(session_id, page, cpin, fallback_href)
+        if opened_direct:
+            if _is_challan_update_utr_page(page.url or ""):
+                raise RuntimeError(f"CPIN {cpin} opened Update UTR page. Skipping this CPIN.")
+            if not await _wait_for_challan_detail_page(page, timeout_ms=18000):
+                debug_path = await _capture_page_debug(session_id, page, f"challan-detail-page-not-loaded-{_safe_path_segment(cpin)}")
+                raise RuntimeError(f"Challan detail page not loaded for CPIN {cpin}. Debug saved: {debug_path}")
+            return page, False
+    if not clicked:
+        raise RuntimeError(f"CPIN link not clickable: {cpin}")
+
+    await _wait_smart_after_click(page, timeout_ms=5000)
+    detail_page = page
+    opened_new_tab = False
+    for _ in range(10):
+        pages_now = [item for item in page.context.pages if not item.is_closed()]
+        fresh = [item for item in pages_now if id(item) not in existing_ids]
+        if fresh:
+            detail_page = fresh[-1]
+            opened_new_tab = True
+            break
+        await asyncio.sleep(0.2)
+    if opened_new_tab:
+        try:
+            await detail_page.bring_to_front()
+        except Exception:
+            pass
+    if _is_challan_update_utr_page(detail_page.url or ""):
+        await _close_non_primary_detail_tab(detail_page, opened_new_tab)
+        if fallback_href and await _open_challan_detail_via_direct_href(session_id, page, cpin, fallback_href):
+            detail_page = page
+            opened_new_tab = False
+        else:
+            raise RuntimeError(f"CPIN {cpin} opened Update UTR page. Skipping this CPIN.")
+    if not await _wait_for_challan_detail_page(detail_page, timeout_ms=18000):
+        await _close_non_primary_detail_tab(detail_page, opened_new_tab)
+        if fallback_href and await _open_challan_detail_via_direct_href(session_id, page, cpin, fallback_href):
+            detail_page = page
+            opened_new_tab = False
+        if not await _wait_for_challan_detail_page(detail_page, timeout_ms=18000):
+            debug_path = await _capture_page_debug(session_id, detail_page, f"challan-detail-page-not-loaded-{_safe_path_segment(cpin)}")
+            raise RuntimeError(f"Challan detail page not loaded for CPIN {cpin}. Debug saved: {debug_path}")
+    return detail_page, opened_new_tab
+
+
+def _extract_first_regex_value(text: str, patterns: list[str]) -> str:
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE | re.DOTALL)
+        if match and match.group(1):
+            return _normalize_challan_text(match.group(1))
+    return ""
+
+
+async def _extract_challan_detail_from_page(page, fallback_cpin: str, fallback_gstin: str) -> dict[str, Any]:
+    body_text = ""
+    try:
+        body_text = await page.locator("body").inner_text(timeout=12000)
+    except Exception:
+        body_text = ""
+
+    deposit_rows: list[dict[str, str]] = []
+    try:
+        deposit_raw = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim();
+                const rows = [];
+                for (const tr of Array.from(document.querySelectorAll('table tr'))) {
+                    const cells = Array.from(tr.querySelectorAll('th, td')).map((cell) => normalize(cell.innerText || cell.textContent || ''));
+                    if (cells.length < 2) continue;
+                    const head = (cells[0] || '').toLowerCase();
+                    if (!(head.includes('cgst') || head.includes('igst') || head.includes('cess') || head.includes('sgst'))) continue;
+                    rows.push({
+                        head: cells[0] || '',
+                        tax: cells[1] || '',
+                        interest: cells[2] || '',
+                        penalty: cells[3] || '',
+                        fees: cells[4] || '',
+                        other: cells[5] || '',
+                        total: cells[6] || '',
+                    });
+                }
+                return rows;
+            }""",
+        )
+        if isinstance(deposit_raw, list):
+            for item in deposit_raw:
+                if isinstance(item, dict):
+                    deposit_rows.append(
+                        {
+                            "head": _normalize_challan_text(item.get("head")),
+                            "tax": _normalize_challan_text(item.get("tax")),
+                            "interest": _normalize_challan_text(item.get("interest")),
+                            "penalty": _normalize_challan_text(item.get("penalty")),
+                            "fees": _normalize_challan_text(item.get("fees")),
+                            "other": _normalize_challan_text(item.get("other")),
+                            "total": _normalize_challan_text(item.get("total")),
+                        }
+                    )
+    except Exception:
+        deposit_rows = []
+
+    def _tax_value(token: str) -> str:
+        needle = token.lower()
+        for row in deposit_rows:
+            if needle in _normalize_challan_text(row.get("head")).lower():
+                return _normalize_challan_text(row.get("total")) or _normalize_challan_text(row.get("tax"))
+        return ""
+
+    detail = {
+        "cpin": _extract_first_regex_value(
+            body_text,
+            [
+                r"\bCPIN\b\s*[:\-]?\s*(\d{14})",
+            ],
+        )
+        or _normalize_challan_cpin(fallback_cpin),
+        "challanGenerationDate": _extract_first_regex_value(
+            body_text,
+            [r"Challan\s+Generation\s+Date\s*[:\-]?\s*([0-9/:\-\s]+)"],
+        ),
+        "challanExpiryDate": _extract_first_regex_value(
+            body_text,
+            [r"Challan\s+Expiry\s+Date\s*[:\-]?\s*([0-9/:\-\s]+)"],
+        ),
+        "modeOfPayment": _extract_first_regex_value(
+            body_text,
+            [r"Mode\s+of\s+Payment\s*[:\-]?\s*([A-Za-z0-9/\-\s]+)"],
+        ),
+        "taxpayer": {
+            "gstin": _extract_first_regex_value(
+                body_text,
+                [r"GSTIN/Other\s+Id\s*[:\-]?\s*([0-9A-Z]{8,20})"],
+            )
+            or _normalize_gstin(fallback_gstin),
+            "email": _extract_first_regex_value(body_text, [r"Email\s+Address\s*[:\-]?\s*([A-Za-z0-9@._\-\+Xx]+)"]),
+            "mobile": _extract_first_regex_value(body_text, [r"Mobile\s+Number\s*[:\-]?\s*([0-9Xx\-\+\s]{6,20})"]),
+            "name": _extract_first_regex_value(
+                body_text,
+                [r"Name\s*[:\-]?\s*(.*?)\s*(?:Address|Reason\s+For\s+Challan|Details\s+of\s+Deposit)"],
+            ),
+            "address": _extract_first_regex_value(
+                body_text,
+                [r"Address\s*[:\-]?\s*(.*?)\s*(?:Reason\s+For\s+Challan|Details\s+of\s+Deposit|Reason)"],
+            ),
+        },
+        "reason": _extract_first_regex_value(
+            body_text,
+            [r"(?:Reason\s+For\s+Challan|Reason)\s*[:\-]?\s*(.*?)\s*(?:Details\s+of\s+Deposit|CGST|IGST|CESS|SGST|Total\s+Challan\s+Amount)"],
+        ),
+        "depositDetails": deposit_rows,
+        "cgst": _tax_value("cgst"),
+        "igst": _tax_value("igst"),
+        "cess": _tax_value("cess"),
+        "sgst": _tax_value("sgst"),
+        "totalChallanAmount": _extract_first_regex_value(
+            body_text,
+            [r"Total\s+Challan\s+Amount\s*[:\-]?\s*(?:₹|Rs\.?\s*)?([0-9,]+(?:\.[0-9]+)?)"],
+        ),
+        "totalChallanAmountInWords": _extract_first_regex_value(
+            body_text,
+            [r"Total\s+Challan\s+Amount\s*\(In\s+Words\)\s*[:\-]?\s*(.*?)\s*(?:DOWNLOAD|$)"],
+        ),
+    }
+    return _normalize_challan_detail(detail, fallback_cpin=fallback_cpin, fallback_gstin=fallback_gstin)
+
+
+async def _click_challan_download_button(page) -> bool:
+    clicked = await _click_first(
+        page,
+        [
+            "button:visible:has-text('DOWNLOAD')",
+            "button:visible:has-text('Download')",
+            "input[type='button'][value*='DOWNLOAD' i]",
+            "input[type='submit'][value*='DOWNLOAD' i]",
+            "a:visible:has-text('DOWNLOAD')",
+            "a:visible:has-text('Download')",
+            "text=/^\\s*DOWNLOAD\\s*$/i",
+        ],
+        timeout=5000,
+    )
+    if clicked:
+        return True
+    return await _click_visible_control_by_text_dom(
+        page,
+        ["DOWNLOAD", "Download"],
+        exact=False,
+        exclude_patterns=["download history", "download all"],
+    )
+
+
+async def _download_challan_report_for_cpin(session_id: str, detail_page, cpin: str) -> str:
+    session = _challan_session(session_id)
+    company_id = int(session.get("company_id") or 0)
+    gstin = _normalize_gstin(session.get("gstin") or "")
+    if company_id <= 0:
+        raise RuntimeError("Invalid client ID for challan report save.")
+
+    download_dir = _challan_download_dir(company_id)
+    download_dir.mkdir(parents=True, exist_ok=True)
+    base_name = _challan_download_file_name(gstin, cpin)
+    target = download_dir / base_name
+    counter = 1
+    while target.exists():
+        target = download_dir / f"{Path(base_name).stem}_{counter}{Path(base_name).suffix}"
+        counter += 1
+
+    try:
+        async with detail_page.expect_download(timeout=60000) as download_info:
+            clicked = await _click_challan_download_button(detail_page)
+            if not clicked:
+                raise RuntimeError("Download button not found on challan detail page.")
+        download = await download_info.value
+        await download.save_as(str(target))
+        return str(target)
+    except Exception as download_exc:
+        message = str(download_exc) or download_exc.__class__.__name__
+        if "download button not found" in message.lower():
+            raise RuntimeError("Download button not found on challan detail page.")
+        clicked = await _click_challan_download_button(detail_page)
+        if not clicked:
+            raise RuntimeError("Download button not found on challan detail page.")
+        try:
+            await detail_page.pdf(path=str(target), format="A4", print_background=True)
+        except Exception as pdf_exc:
+            raise RuntimeError(f"Download failed for CPIN {cpin}: {str(pdf_exc) or pdf_exc.__class__.__name__}") from pdf_exc
+        return str(target)
+
+
+async def _return_to_challan_history_after_detail(session_id: str, page, detail_page, opened_new_tab: bool) -> None:
+    if opened_new_tab and detail_page is not page:
+        try:
+            await detail_page.close()
+        except Exception:
+            pass
+        try:
+            await page.bring_to_front()
+        except Exception:
+            pass
+    _challan_update(session_id, message="Returning to Challan History")
+    for _ in range(3):
+        try:
+            await page.goto(GST_PORTAL_CHALLAN_HISTORY_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            await asyncio.sleep(0.25)
+            continue
+        await waitForPortalIdle(page)
+        if _is_challan_update_utr_page(page.url or ""):
+            _challan_update(session_id, message="Update UTR page detected. Re-opening Challan History...")
+            await asyncio.sleep(0.4)
+            continue
+        if await _challan_history_page_ready(page, timeout_ms=15000):
+            return
+        await asyncio.sleep(0.35)
+    try:
+        await page.go_back(wait_until="domcontentloaded", timeout=20000)
+    except Exception:
+        pass
+    await waitForPortalIdle(page)
+    if not await _challan_history_page_ready(page, timeout_ms=10000):
+        await _open_challan_history_page(session_id)
+
+
+async def _open_challan_history_page_index(session_id: str, page, page_index: int) -> None:
+    index = max(1, int(page_index or 1))
+    await _open_challan_history_page(session_id)
+    await _set_challan_table_page_size_100(page)
+    if index <= 1:
+        await _challan_history_page_ready(page, timeout_ms=15000)
+        return
+    current = 1
+    while current < index:
+        clicked_next = await _go_to_next_challan_page_if_available(page)
+        if not clicked_next:
+            raise RuntimeError(f"Challan history page {index} not reachable from pagination.")
+        current += 1
+        await _challan_history_page_ready(page, timeout_ms=15000)
+
+
+async def _collect_challan_rows_across_pages(session_id: str, page) -> list[dict[str, Any]]:
+    await _set_challan_table_page_size_100(page)
+    all_rows: list[dict[str, Any]] = []
+    seen_cpins: set[str] = set()
+    seen_page_signatures: set[str] = set()
+    for page_index in range(1, 61):
+        current_rows = await _extract_challan_rows_with_retry(session_id, page, page_index)
+        if not current_rows:
+            cpin_only = await _extract_challan_cpins_table_and_body(page)
+            if cpin_only:
+                current_rows = [
+                    {
+                        "cpin": cpin,
+                        "createdOn": "",
+                        "amount": "",
+                        "mode": "",
+                        "challanReason": "",
+                        "expiryDate": "",
+                        "depositDate": "",
+                        "depositStatus": "",
+                        "cpinHref": "",
+                    }
+                    for cpin in cpin_only
+                ]
+        cpin_tokens = [str(item.get("cpin") or "").strip() for item in current_rows if str(item.get("cpin") or "").strip()]
+        if cpin_tokens:
+            _challan_update(session_id, message=f"Found CPIN links: {', '.join(cpin_tokens[:25])}")
+        else:
+            _challan_update(session_id, message=f"Found CPIN links: none on page {page_index}")
+        signature = "|".join(item.get("cpin", "") for item in current_rows if item.get("cpin"))
+        if signature and signature in seen_page_signatures:
+            break
+        if signature:
+            seen_page_signatures.add(signature)
+        if not current_rows:
+            # If page appears empty, stop pagination only when Next is unavailable.
+            has_next_when_empty = await _go_to_next_challan_page_if_available(page)
+            if not has_next_when_empty:
+                break
+            continue
+        for row in current_rows:
+            cpin = _normalize_challan_cpin(row.get("cpin"))
+            if not cpin or cpin in seen_cpins:
+                continue
+            seen_cpins.add(cpin)
+            all_rows.append({**row, "pageIndex": page_index})
+        _challan_update(session_id, message=f"Reading Challan History table page {page_index}: {len(current_rows)} rows")
+        has_next = await _go_to_next_challan_page_if_available(page)
+        if not has_next:
+            break
+    return all_rows
+
+
+async def _process_challans_across_pages(session_id: str, page, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        page_index = int(row.get("pageIndex") or 1)
+        grouped.setdefault(page_index, []).append(row)
+    processed_rows: list[dict[str, Any]] = []
+    total = len(rows)
+    serial = 0
+    for page_index in sorted(grouped.keys()):
+        page_rows = grouped.get(page_index, [])
+        _challan_update(session_id, message=f"Found CPIN links on page {page_index}: {len(page_rows)}")
+        for page_serial, seed_row in enumerate(page_rows, start=1):
+            serial += 1
+            cpin = _normalize_challan_cpin(seed_row.get("cpin"))
+            if not cpin:
+                continue
+            result_row = dict(seed_row)
+            _challan_update(session_id, status="processing", message=f"Processing CPIN {serial} of {total}: {cpin}")
+            detail_page = page
+            opened_new_tab = False
+            try:
+                await _open_challan_history_page_index(session_id, page, page_index)
+                _challan_update(session_id, message=f"Opening CPIN {cpin}")
+                detail_page, opened_new_tab = await _open_challan_detail_from_current_table(
+                    session_id,
+                    page,
+                    cpin,
+                    _normalize_challan_text(seed_row.get("cpinHref")),
+                )
+                _challan_update(session_id, message="Opening challan detail")
+                detail = await _extract_challan_detail_from_page(detail_page, cpin, _normalize_challan_text(seed_row.get("gstin")))
+                _challan_update(session_id, message="Downloading challan report")
+                file_path = await _download_challan_report_for_cpin(session_id, detail_page, cpin)
+                _challan_update(session_id, message=f"Saved challan report: {cpin}")
+                result_row.update(
+                    {
+                        "details": detail,
+                        "downloadStatus": "Downloaded",
+                        "filePath": file_path,
+                        "downloadDateTime": datetime.utcnow().isoformat() + "Z",
+                        "errorMessage": "",
+                    }
+                )
+            except Exception as exc:
+                result_row.update(
+                    {
+                        "downloadStatus": "Failed",
+                        "errorMessage": str(exc) or exc.__class__.__name__,
+                    }
+                )
+                _challan_update(session_id, message=f"CPIN {cpin} failed: {str(exc) or exc.__class__.__name__}")
+            finally:
+                try:
+                    await _return_to_challan_history_after_detail(session_id, page, detail_page, opened_new_tab)
+                except Exception:
+                    pass
+                _challan_update(session_id, message="Processing next CPIN")
+            processed_rows.append(result_row)
+            _challan_update(session_id, rows=list(processed_rows))
+            _challan_update(session_id, message=f"Completed CPIN {page_serial} of {len(page_rows)} on page {page_index}")
+    return processed_rows
+
+
+async def _fetch_challan_history_for_session(session_id: str) -> None:
+    session = _challan_session(session_id)
+    page = session["page"]
+    company_id = int(session.get("company_id") or 0)
+    gstin = _normalize_gstin(session.get("gstin") or "")
+    business_name = _normalize_challan_text(session.get("business_name"))
+    await _open_challan_history_page(session_id)
+    _challan_update(session_id, status="reading_table", message="Reading Challan History table")
+    all_rows = await _collect_challan_rows_across_pages(session_id, page)
+    if not all_rows:
+        debug_path = ""
+        try:
+            debug_path = await _capture_page_debug(session_id, page, "challan-history-empty-table")
+        except Exception:
+            debug_path = ""
+        merged = _sync_challan_rows(company_id, gstin, business_name, [])
+        message = "No challan records found."
+        if debug_path:
+            message = f"{message} Debug saved: {debug_path}"
+        _challan_update(session_id, status="completed", rows=merged, message=message)
+        return
+    # Publish/save the challan-history table immediately so Payments tab can show rows
+    # even before CPIN-wise download processing starts.
+    seed_rows: list[dict[str, Any]] = []
+    for row in all_rows:
+        seed_rows.append(
+            {
+                **row,
+                "downloadStatus": "Pending",
+                "filePath": "",
+                "downloadDateTime": "",
+                "errorMessage": "",
+            }
+        )
+    initial_merged = _sync_challan_rows(company_id, gstin, business_name, seed_rows)
+    _challan_update(
+        session_id,
+        status="processing",
+        rows=initial_merged,
+        message=f"Challan table loaded with {len(initial_merged)} rows. Starting CPIN processing...",
+    )
+    _challan_update(session_id, status="processing", message=f"Found CPIN links: {len(all_rows)} total")
+    await _open_challan_history_page(session_id)
+    processed_rows = await _process_challans_across_pages(session_id, page, all_rows)
+    for row in processed_rows:
+        row.setdefault("clientId", company_id)
+        row.setdefault("gstin", gstin)
+        row.setdefault("businessName", business_name)
+        row.setdefault("downloadStatus", "Pending")
+        row.setdefault("filePath", "")
+        row.setdefault("downloadDateTime", "")
+        row.setdefault("errorMessage", "")
+    merged = _sync_challan_rows(company_id, gstin, business_name, processed_rows)
+    _challan_update(session_id, status="completed", rows=merged, message="Completed")
+
+
+async def _wait_for_challan_login_result(session_id: str, page) -> None:
+    deadline = time.monotonic() + 300.0
+    while time.monotonic() < deadline:
+        if await _notices_authenticated_page_detected(page):
+            _challan_update(session_id, status="logged_in", message="Login successful")
+            return
+        if await _has_visible_text(page, ["invalid username", "invalid password", "incorrect username", "incorrect password"], timeout=250):
+            raise RuntimeError("Login failed. Please verify username, password, and captcha.")
+        if await _has_visible_text(page, ["invalid captcha", "captcha.*incorrect", "captcha.*invalid"], timeout=250):
+            _challan_update(session_id, status="waiting_portal_captcha", message="Waiting for captcha/manual login")
+            await asyncio.sleep(2.0)
+            continue
+        await asyncio.sleep(0.5)
+    debug_path = await _capture_page_debug(session_id, page, "challan-login-result-timeout")
+    if await _login_form_visible(page, timeout=800):
+        raise RuntimeError(f"Captcha not completed or login failed. Debug saved: {debug_path}")
+    raise RuntimeError(f"GST dashboard not loaded after login. Debug saved: {debug_path}")
+
+
+async def _challan_open_login_session(session_id: str, username: str, password: str) -> None:
+    try:
+        from playwright.async_api import async_playwright
+
+        _challan_update(session_id, status="opening", message="Opening GST portal")
+        playwright = await async_playwright().start()
+        browser = await playwright.chromium.launch(
+            headless=False,
+            slow_mo=150,
+            args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+        )
+        context = await browser.new_context(
+            accept_downloads=True,
+            viewport=None,
+            locale="en-IN",
+            timezone_id="Asia/Kolkata",
+        )
+        page = await context.new_page()
+        await page.bring_to_front()
+        _challan_update(session_id, playwright=playwright, browser=browser, context=context, page=page)
+
+        await _open_gst_login_page(session_id, page)
+        if not await _login_form_visible(page, timeout=15000):
+            debug_path = await _capture_page_debug(session_id, page, "challan-login-form-not-found")
+            raise RuntimeError(f"GST Portal username field not found. Debug saved: {debug_path}")
+
+        _challan_update(session_id, message="Filling login credentials")
+        await _fill_login_credentials_fast(page, username, password)
+        await page.bring_to_front()
+        _challan_update(session_id, status="waiting_portal_captcha", message="Waiting for captcha/manual login")
+        await _wait_for_challan_login_result(session_id, page)
+        await waitForPortalIdle(page)
+        _challan_update(session_id, status="logged_in", message="Login successful")
+        await _fetch_challan_history_for_session(session_id)
+    except Exception as exc:
+        raw = str(exc) or exc.__class__.__name__
+        tb_text = traceback.format_exc(limit=25)
+        _challan_update(session_id, message=f"Challan worker error trace: {tb_text[-1200:]}")
+        try:
+            debug_dir = _repo_root() / "GSTDownloads" / "_debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            trace_path = debug_dir / f"{_safe_path_segment(session_id)}_challan-worker-trace.txt"
+            trace_path.write_text(tb_text, encoding="utf-8")
+            raw = f"{raw} Trace: {trace_path}"
+        except Exception:
+            pass
+        normalized = _challan_user_error_message(raw)
+        if "debug saved:" in raw.lower() and "debug saved:" not in normalized.lower():
+            debug_suffix = raw[raw.lower().find("debug saved:") :].strip()
+            normalized = f"{normalized} {debug_suffix}".strip()
+        _challan_update(session_id, status="failed", error=normalized, message=normalized)
+
+
+def _start_challan_loop(session_id: str, username: str, password: str) -> None:
+    loop = _new_playwright_worker_event_loop()
+    with _challan_sessions_lock:
+        if session_id in _challan_sessions:
+            _challan_sessions[session_id]["loop"] = loop
+    asyncio.set_event_loop(loop)
+    loop.create_task(_challan_open_login_session(session_id, username, password))
+    loop.run_forever()
+
+
+def _start_challan_fetch_session(
+    *,
+    company_id: int,
+    gstin: str,
+    business_name: str,
+    username: str,
+    password: str,
+) -> tuple[str, dict[str, Any]]:
+    session_id = str(uuid4())
+    event = threading.Event()
+    created_at = datetime.utcnow().isoformat() + "Z"
+    with _challan_sessions_lock:
+        _challan_sessions[session_id] = {
+            "id": session_id,
+            "status": "starting",
+            "company_id": int(company_id),
+            "gstin": _normalize_gstin(gstin),
+            "business_name": _normalize_challan_text(business_name),
+            "rows": _list_challan_rows(int(company_id)),
+            "messages": [
+                "Opening GST portal",
+                "Filling login credentials",
+                "Waiting for captcha/manual login",
+            ],
+            "warning": "",
+            "error": "",
+            "event": event,
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+    thread = threading.Thread(target=_start_challan_loop, args=(session_id, username, password), daemon=True)
+    with _challan_sessions_lock:
+        _challan_sessions[session_id]["thread"] = thread
+    thread.start()
+    event.wait(timeout=20)
+    return session_id, _challan_session(session_id)
+
+
 @router.get("/platform/context")
 async def gst_platform_context(
     request: Request,
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
-) -> Response:
-    # GST data screens must use the sidecar financial_years ids. Admin financial
-    # years are workspace metadata and do not match imported GST rows.
-    return await _forward_request(request, "platform/context", db, user)
+) -> dict:
+    workspace = resolve_user_workspace(db=db, user_id=user.id, request=request)
+    selected_company_id = (
+        _parse_positive_int(request.query_params.get("company_id"))
+        or _parse_positive_int(request.headers.get("x-company-id"))
+        or _parse_positive_int(request.headers.get("x-selected-company-id"))
+    )
+    company_query = db.query(Company).filter(Company.workspace_id == workspace.id)
+    company = None
+    if selected_company_id:
+        company = company_query.filter(Company.id == selected_company_id).first()
+    if not company:
+        company = (
+            company_query.filter(Company.is_active.is_(True))
+            .order_by(Company.display_name.asc(), Company.id.asc())
+            .first()
+        )
+    if not company:
+        company = company_query.order_by(Company.display_name.asc(), Company.id.asc()).first()
+
+    financial_years = _list_workspace_financial_year_payloads(db, workspace.id)
+    active_financial_year = next((year for year in financial_years if year.get("is_active")), None)
+    if not active_financial_year and financial_years:
+        active_financial_year = financial_years[0]
+
+    client_name = (
+        (getattr(company, "display_name", "") or getattr(company, "tally_company_name", "") or "").strip()
+        if company
+        else ""
+    )
+    payload = {
+        "workspaceId": int(workspace.id),
+        "clientId": int(company.id) if company else None,
+        "activeFinancialYearId": active_financial_year.get("id") if active_financial_year else None,
+        "financialYears": financial_years,
+        "workspace": {
+            "id": int(workspace.id),
+            "name": workspace.license_name,
+            "license_name": workspace.license_name,
+        },
+        "client": {
+            "id": int(company.id) if company else None,
+            "name": client_name,
+            "display_name": client_name,
+            "gstin": (getattr(company, "gstin", "") or "").strip() if company else "",
+            "is_active": bool(getattr(company, "is_active", False)) if company else False,
+        },
+    }
+    return {"data": payload}
 
 
 @router.get("/platform/entities")
@@ -14069,6 +21044,874 @@ async def save_gst_portal_credentials(
     return _credentials_response(row)
 
 
+def _start_notice_fetch_session(
+    *,
+    company_id: int,
+    gstin: str,
+    username: str,
+    password: str,
+) -> tuple[str, dict[str, Any]]:
+    session_id = str(uuid4())
+    event = threading.Event()
+    created_at = datetime.utcnow().isoformat() + "Z"
+    with _notice_sessions_lock:
+        _notice_sessions[session_id] = {
+            "id": session_id,
+            "status": "starting",
+            "company_id": int(company_id),
+            "gstin": _normalize_gstin(gstin),
+            "rows": _sync_notice_rows(int(company_id), _normalize_gstin(gstin), []),
+            "messages": ["Opening GST portal"],
+            "warning": "",
+            "error": "",
+            "event": event,
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+    thread = threading.Thread(target=_start_notice_loop, args=(session_id, username, password), daemon=True)
+    with _notice_sessions_lock:
+        _notice_sessions[session_id]["thread"] = thread
+    thread.start()
+    event.wait(timeout=20)
+    return session_id, _notice_session(session_id)
+
+
+def _notice_session_response(session_id: str, session: dict[str, Any]) -> dict[str, Any]:
+    status_value = str(session.get("status") or "starting").strip().lower()
+    completed = status_value == "completed"
+    message = "Notices fetched successfully" if completed else "Notices fetch started"
+    return {
+        "success": status_value != "failed",
+        "sessionId": session_id,
+        "status": session.get("status") or "starting",
+        "message": message,
+        "rows": session.get("rows") or [],
+        "messages": session.get("messages") or [],
+        "warning": session.get("warning") or "",
+        "error": session.get("error") or "",
+    }
+
+
+def _resolve_notice_action_company_id(payload_company_id: int | None, scope_company_id: int) -> int:
+    if payload_company_id and payload_company_id > 0 and payload_company_id != scope_company_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payload company_id does not match selected company scope.",
+        )
+    return scope_company_id
+
+
+async def _view_notice_for_session(session_id: str, notice_order_id: str) -> dict[str, Any]:
+    await _open_notices_table_direct_for_action(session_id)
+    session = _notice_session(session_id)
+    return await viewNoticeById(session["page"], notice_order_id)
+
+
+async def _download_notice_for_session(session_id: str, notice_order_id: str) -> dict[str, str]:
+    await _open_notices_table_direct_for_action(session_id)
+    session = _notice_session(session_id)
+    return await downloadNoticeById(session["page"], notice_order_id, session.get("gstin", ""))
+
+
+def _workflow_ledger_type(sub_workflow: str, payload: dict[str, Any]) -> str:
+    direct = str(payload.get("ledger_type") or payload.get("ledgerType") or "").strip().lower()
+    if direct in {"cash", "credit", "liability"}:
+        return direct
+    token = (sub_workflow or "").strip().lower()
+    mapping = {
+        "electronic-cash-ledger": "cash",
+        "electronic-credit-ledger": "credit",
+        "electronic-liability-register": "liability",
+    }
+    return mapping.get(token, "cash")
+
+
+def _raw_string_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str):
+        return [item.strip() for item in re.split(r"[,\n;|]+", value) if item.strip()]
+    return []
+
+
+def _build_returns_payload_from_captcha_session(session: dict[str, Any], payload: dict[str, Any]) -> GstAutomationFetchRequest:
+    data = dict(payload or {})
+    financial_year = str(data.get("financial_year") or data.get("financialYear") or "").strip()
+    if not financial_year:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Financial year is required for returns workflow.")
+
+    return_type_token = str(data.get("return_type") or data.get("returnType") or "GSTR3B").strip().upper()
+    if return_type_token not in {"ALL", *ALL_GSTR_RETURN_TYPES}:
+        return_type_token = "GSTR3B"
+
+    requested_return_types = [item.upper() for item in _raw_string_list(data.get("return_types"))]
+    return_types = [item for item in requested_return_types if item in ALL_GSTR_RETURN_TYPES]
+    if not return_types and return_type_token in ALL_GSTR_RETURN_TYPES:
+        return_types = [return_type_token]
+    if return_type_token == "ALL" and not return_types:
+        return_types = list(ALL_GSTR_RETURN_TYPES)
+
+    months = _raw_month_values(
+        data.get("selected_periods")
+        or data.get("selected_months")
+        or data.get("selectedMonths")
+        or data.get("months")
+        or [],
+    )
+
+    action_token = str(data.get("action") or "").strip().lower()
+    action_value: Literal["generate", "download"] | None = action_token if action_token in {"generate", "download"} else None
+
+    return GstAutomationFetchRequest(
+        username=str(session.get("username") or ""),
+        password=str(session.get("password") or ""),
+        gstin=str(session.get("gstin") or ""),
+        company_name=str(session.get("company_name") or ""),
+        financial_year_id=None,
+        financial_year=financial_year,
+        return_type=return_type_token if return_type_token in {"ALL", *ALL_GSTR_RETURN_TYPES} else "GSTR3B",
+        return_types=return_types or None,
+        selected_periods=months,
+        action=action_value,
+        automation_kind=str(data.get("automation_kind") or data.get("automationKind") or "returns"),
+        active_return_tab=str(data.get("active_return_tab") or data.get("activeReturnTab") or ""),
+        process_mode="all_periods",
+        quarter=str(data.get("quarter") or ""),
+        month=str(data.get("month") or ""),
+        months=months,
+        selectedMonths=months,
+        selected_months=months,
+    )
+
+
+def _build_ledgers_payload_from_captcha_session(
+    session: dict[str, Any],
+    sub_workflow: str,
+    payload: dict[str, Any],
+) -> GstLedgerAutomationRequest:
+    data = dict(payload or {})
+    ledger_type = _workflow_ledger_type(sub_workflow, data)
+    if ledger_type == "liability":
+        period = _validate_and_enrich_liability_period(
+            from_financial_year=str(data.get("from_financial_year") or data.get("fromFinancialYear") or ""),
+            from_month=str(data.get("from_month") or data.get("fromMonth") or ""),
+            to_financial_year=str(data.get("to_financial_year") or data.get("toFinancialYear") or ""),
+            to_month=str(data.get("to_month") or data.get("toMonth") or ""),
+        )
+        return GstLedgerAutomationRequest(
+            ledger_type="liability",
+            from_date=period["from_date"],
+            to_date=period["to_date"],
+            from_financial_year=period["from_financial_year"],
+            from_month=period["from_month"],
+            to_financial_year=period["to_financial_year"],
+            to_month=period["to_month"],
+            username=str(session.get("username") or ""),
+            password=str(session.get("password") or ""),
+            gstin=str(session.get("gstin") or ""),
+            company_name=str(session.get("company_name") or ""),
+            financial_year=period["period_label"],
+            direct_liability_navigation=True,
+        )
+
+    from_date = str(data.get("from_date") or data.get("fromDate") or "").strip()
+    to_date = str(data.get("to_date") or data.get("toDate") or "").strip()
+    if not from_date or not to_date:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="From Date and To Date are required for selected ledger.")
+    from_dt = _parse_iso_date_or_raise(from_date, "From Date")
+    to_dt = _parse_iso_date_or_raise(to_date, "To Date")
+    if from_dt > to_dt:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="From Date cannot be greater than To Date.")
+
+    return GstLedgerAutomationRequest(
+        ledger_type=ledger_type if ledger_type in {"cash", "credit"} else "cash",
+        from_date=from_date,
+        to_date=to_date,
+        from_financial_year="",
+        from_month="",
+        to_financial_year="",
+        to_month="",
+        username=str(session.get("username") or ""),
+        password=str(session.get("password") or ""),
+        gstin=str(session.get("gstin") or ""),
+        company_name=str(session.get("company_name") or ""),
+        financial_year=str(data.get("financial_year") or data.get("financialYear") or ""),
+        direct_liability_navigation=False,
+    )
+
+
+async def _submit_captcha_login_for_session(session_id: str, captcha: str) -> dict[str, Any]:
+    session = _gst_captcha_session(session_id)
+    page = session.get("page")
+    if not page:
+        raise RuntimeError("GST captcha session is not active.")
+    _gst_captcha_update(
+        session_id,
+        status="submitting_captcha",
+        captchaInvalid=False,
+        error="",
+        message="Submitting captcha",
+    )
+    await submitCaptchaToPortal(page, captcha)
+    _gst_captcha_update(session_id, status="login_check", message="Waiting for GST login to complete")
+    try:
+        await _wait_for_login_result(session_id, page)
+        _gst_captcha_update(session_id, status="logged_in", message="Login successful")
+        return {"success": True, "captchaInvalid": False}
+    except Exception as exc:
+        message = str(exc) or exc.__class__.__name__
+        lowered = message.lower()
+        invalid_captcha = "captcha" in lowered
+        invalid_credentials = "invalid username" in lowered or "invalid password" in lowered or "credentials" in lowered
+        if invalid_captcha or invalid_credentials:
+            attempts = int(session.get("captcha_attempts") or 0) + 1
+            image = ""
+            try:
+                image = await _refresh_login_captcha_on_page(page)
+            except Exception:
+                try:
+                    image = await captureCaptchaImage(page)
+                except Exception:
+                    image = ""
+            if attempts >= GST_CAPTCHA_MAX_INVALID_ATTEMPTS:
+                _gst_captcha_update(
+                    session_id,
+                    captcha_attempts=attempts,
+                    status="failed",
+                    captchaInvalid=True,
+                    captchaImage=image,
+                    error="Too many invalid captcha attempts. Session closed.",
+                    message="Too many invalid captcha attempts. Session closed.",
+                )
+                await _close_gst_captcha_resources(session_id)
+                return {"success": False, "captchaInvalid": True, "message": "Too many invalid captcha attempts. Session closed."}
+            _gst_captcha_update(
+                session_id,
+                captcha_attempts=attempts,
+                status="captcha_ready",
+                captchaInvalid=True,
+                captchaImage=image,
+                error="Invalid captcha. Please refresh captcha and try again.",
+                message="Invalid captcha. Please refresh captcha and try again.",
+            )
+            return {
+                "success": False,
+                "captchaInvalid": True,
+                "message": "Invalid captcha. Please refresh captcha and try again.",
+                "captchaImage": image,
+            }
+        _gst_captcha_update(session_id, status="failed", error=message, message=message)
+        return {"success": False, "captchaInvalid": False, "message": message}
+
+
+async def _run_returns_workflow_for_captcha_session(
+    session_id: str,
+    run_id: str,
+    payload: GstAutomationFetchRequest,
+) -> None:
+    try:
+        session = _gst_captcha_session(session_id)
+        page = session.get("page")
+        context = session.get("context")
+        if not page or not context:
+            raise RuntimeError("GST session context is not active.")
+        _gst_captcha_update(session_id, status="running_workflow", message="Running selected workflow")
+        await _run_returns_workflow_after_login(run_id, context, page, payload)
+        _gst_captcha_update(session_id, status="completed", message="Workflow completed")
+    except Exception as exc:
+        message = _normalize_returns_automation_error((str(exc) or exc.__class__.__name__).strip() or "Download Failed")
+        _update_automation_run(run_id, status="failed", progress=100, message=message, error=message)
+        _gst_captcha_update(session_id, status="failed", error=message, message=message)
+    finally:
+        try:
+            await _close_gst_captcha_resources(session_id)
+        except Exception:
+            pass
+        try:
+            _stop_gst_captcha_loop(session_id)
+        except Exception:
+            pass
+        _drop_gst_captcha_session(session_id)
+
+
+async def _run_ledgers_workflow_for_captcha_session(
+    session_id: str,
+    run_id: str,
+    payload: GstLedgerAutomationRequest,
+) -> None:
+    try:
+        session = _gst_captcha_session(session_id)
+        page = session.get("page")
+        context = session.get("context")
+        if not page:
+            raise RuntimeError("GST session page is not active.")
+        _gst_captcha_update(session_id, status="running_workflow", message="Running selected workflow")
+        await _run_ledgers_workflow_after_login(run_id, page, payload, context=context)
+        _gst_captcha_update(session_id, status="completed", message="Workflow completed")
+    except Exception as exc:
+        message = _normalize_ledger_automation_error((str(exc) or exc.__class__.__name__).strip() or "Ledger automation failed.")
+        _update_automation_run(run_id, status="failed", progress=100, message=message, error=message)
+        _gst_captcha_update(session_id, status="failed", error=message, message=message)
+    finally:
+        try:
+            await _close_gst_captcha_resources(session_id)
+        except Exception:
+            pass
+        try:
+            _stop_gst_captcha_loop(session_id)
+        except Exception:
+            pass
+        _drop_gst_captcha_session(session_id)
+
+
+@router.post("/session/start-captcha")
+async def start_gst_captcha_session(
+    payload: GstCaptchaSessionStartRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    payload_company_id = _parse_positive_int(str(payload.clientId)) if payload.clientId is not None else scope.company_id
+    if payload_company_id and payload_company_id != scope.company_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="clientId does not match selected company scope.")
+
+    username, password, _source = _resolve_gst_portal_login_credentials(db, scope)
+    company_name, resolved_gstin = _resolve_company_and_gstin_for_automation(db, request, user)
+    gstin = _normalize_gstin(payload.gstin or scope.entity_gstin or resolved_gstin)
+    if not username.strip() or not password.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username/password missing for selected GSTIN.",
+        )
+    session_id = str(uuid4())
+    event = threading.Event()
+    created_at = datetime.utcnow().isoformat() + "Z"
+    with _gst_captcha_sessions_lock:
+        _gst_captcha_sessions[session_id] = {
+            "id": session_id,
+            "status": "starting",
+            "workflow": payload.workflow,
+            "subWorkflow": (payload.subWorkflow or "").strip(),
+            "company_id": scope.company_id,
+            "company_name": company_name,
+            "gstin": gstin,
+            "username": username,
+            "password": password,
+            "username_ok": bool(username.strip()),
+            "password_ok": bool(password.strip()),
+            "messages": ["Preparing GST login session"],
+            "message": "Preparing GST login session",
+            "warning": "",
+            "error": "",
+            "captchaImage": "",
+            "captchaInvalid": False,
+            "captcha_attempts": 0,
+            "created_by": user.username,
+            "created_at": created_at,
+            "updated_at": created_at,
+            "event": event,
+            "scope": scope,
+        }
+    _schedule_gst_captcha_session_timeout(session_id)
+    thread = threading.Thread(target=_captcha_session_worker_loop, args=(session_id, username, password), daemon=True)
+    with _gst_captcha_sessions_lock:
+        if session_id in _gst_captcha_sessions:
+            _gst_captcha_sessions[session_id]["thread"] = thread
+    thread.start()
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        session = _gst_captcha_session(session_id)
+        status_value = str(session.get("status") or "").strip().lower()
+        if status_value in {"captcha_ready", "failed", "expired", "cancelled"} or str(session.get("captchaImage") or "").strip():
+            break
+        remaining = max(0.0, deadline - time.time())
+        if remaining <= 0:
+            break
+        event.wait(timeout=min(0.5, remaining))
+        event.clear()
+    session = _gst_captcha_session(session_id)
+    if str(session.get("status") or "").lower() == "failed":
+        return _gst_captcha_session_response(session_id, session)
+    return _gst_captcha_session_response(session_id, session)
+
+
+@router.post("/session/refresh-captcha")
+async def refresh_gst_captcha_session(
+    payload: GstCaptchaSessionRefreshRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    session = _gst_captcha_session(payload.sessionId)
+    if str(session.get("created_by") or "") != user.username:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="GST captcha session access denied.")
+    future = _gst_captcha_schedule(payload.sessionId, _refresh_login_captcha_on_page(session.get("page")))
+    image = ""
+    try:
+        image = str(future.result(timeout=25) or "")
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to refresh captcha: {exc}") from exc
+    _gst_captcha_update(
+        payload.sessionId,
+        status="captcha_ready",
+        captchaImage=image,
+        captchaInvalid=False,
+        error="",
+        message="Captcha refreshed",
+    )
+    return {
+        "success": True,
+        "captchaImage": image,
+        "sessionId": payload.sessionId,
+        "message": "Captcha loaded",
+    }
+
+
+@router.post("/session/submit-captcha-and-run")
+async def submit_gst_captcha_and_run(
+    payload: GstCaptchaSessionSubmitRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    session = _gst_captcha_session(payload.sessionId)
+    if str(session.get("created_by") or "") != user.username:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="GST captcha session access denied.")
+
+    workflow = (payload.workflow or session.get("workflow") or "").strip().lower()
+    sub_workflow = (payload.subWorkflow or session.get("subWorkflow") or "").strip()
+    submit_future = _gst_captcha_schedule(payload.sessionId, _submit_captcha_login_for_session(payload.sessionId, payload.captcha))
+    try:
+        login_result = submit_future.result(timeout=180)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to submit captcha: {exc}") from exc
+    if not isinstance(login_result, dict):
+        login_result = {"success": False, "message": "Login check failed."}
+    if not login_result.get("success"):
+        return {
+            "success": False,
+            "captchaInvalid": bool(login_result.get("captchaInvalid")),
+            "message": str(login_result.get("message") or "Invalid captcha. Please refresh captcha and try again."),
+            "captchaImage": str(login_result.get("captchaImage") or ""),
+            "sessionId": payload.sessionId,
+        }
+
+    latest_session = _gst_captcha_session(payload.sessionId)
+    with _gst_captcha_sessions_lock:
+        active_session = _gst_captcha_sessions.get(payload.sessionId)
+        if active_session:
+            _cancel_gst_captcha_timeout_timer_locked(active_session)
+            active_session["expires_at"] = ""
+            active_session["expires_at_ts"] = 0
+    raw_payload = payload.payload if isinstance(payload.payload, dict) else {}
+    session_scope = latest_session.get("scope")
+    user_ref = type("SessionUserRef", (), {"username": str(latest_session.get("created_by") or user.username)})()
+
+    if workflow == "returns":
+        returns_payload = _build_returns_payload_from_captcha_session(latest_session, raw_payload)
+        run = _create_automation_run(returns_payload, user_ref)
+        if isinstance(session_scope, ScopeSnapshot):
+            _tag_automation_run_scope(run["id"], session_scope)
+        _gst_captcha_update(payload.sessionId, runId=run["id"], status="running_workflow", message="Running selected workflow")
+        _gst_captcha_schedule(
+            payload.sessionId,
+            _run_returns_workflow_for_captcha_session(payload.sessionId, run["id"], returns_payload),
+        )
+        return {
+            "success": True,
+            "sessionId": payload.sessionId,
+            "runId": run["id"],
+            "status": "running_workflow",
+            "message": "Login successful. Running selected workflow.",
+        }
+
+    if workflow == "ledgers":
+        ledgers_payload = _build_ledgers_payload_from_captcha_session(latest_session, sub_workflow, raw_payload)
+        run = _create_ledger_automation_run(ledgers_payload, user_ref)
+        if isinstance(session_scope, ScopeSnapshot):
+            _tag_automation_run_scope(run["id"], session_scope)
+        _gst_captcha_update(payload.sessionId, runId=run["id"], status="running_workflow", message="Running selected workflow")
+        _gst_captcha_schedule(
+            payload.sessionId,
+            _run_ledgers_workflow_for_captcha_session(payload.sessionId, run["id"], ledgers_payload),
+        )
+        return {
+            "success": True,
+            "sessionId": payload.sessionId,
+            "runId": run["id"],
+            "status": "running_workflow",
+            "message": "Login successful. Running selected workflow.",
+        }
+
+    if workflow == "notices":
+        created_at = datetime.utcnow().isoformat() + "Z"
+        with _notice_sessions_lock:
+            _notice_sessions[payload.sessionId] = {
+                "id": payload.sessionId,
+                "status": "logged_in",
+                "company_id": int(latest_session.get("company_id") or 0),
+                "gstin": _normalize_gstin(str(latest_session.get("gstin") or "")),
+                "rows": _sync_notice_rows(int(latest_session.get("company_id") or 0), _normalize_gstin(str(latest_session.get("gstin") or "")), []),
+                "messages": ["Login successful", "Running selected workflow"],
+                "warning": "",
+                "error": "",
+                "playwright": latest_session.get("playwright"),
+                "browser": latest_session.get("browser"),
+                "context": latest_session.get("context"),
+                "page": latest_session.get("page"),
+                "loop": latest_session.get("loop"),
+                "created_at": created_at,
+                "updated_at": created_at,
+            }
+        with _gst_captcha_sessions_lock:
+            gst_session = _gst_captcha_sessions.get(payload.sessionId)
+            if gst_session:
+                gst_session["playwright"] = None
+                gst_session["browser"] = None
+                gst_session["context"] = None
+                gst_session["page"] = None
+                _cancel_gst_captcha_timeout_timer_locked(gst_session)
+        _drop_gst_captcha_session(payload.sessionId)
+        _notice_schedule(payload.sessionId, _fetch_notices_for_session(payload.sessionId))
+        return {
+            "success": True,
+            "sessionId": payload.sessionId,
+            "status": "running_workflow",
+            "message": "Login successful. Running selected workflow.",
+        }
+
+    if workflow == "payments":
+        created_at = datetime.utcnow().isoformat() + "Z"
+        company_id = int(latest_session.get("company_id") or 0)
+        gstin = _normalize_gstin(str(latest_session.get("gstin") or ""))
+        with _challan_sessions_lock:
+            _challan_sessions[payload.sessionId] = {
+                "id": payload.sessionId,
+                "status": "logged_in",
+                "company_id": company_id,
+                "gstin": gstin,
+                "business_name": str(latest_session.get("company_name") or ""),
+                "rows": _sync_challan_rows(company_id, gstin, str(latest_session.get("company_name") or ""), []),
+                "messages": ["Login successful", "Running selected workflow"],
+                "warning": "",
+                "error": "",
+                "playwright": latest_session.get("playwright"),
+                "browser": latest_session.get("browser"),
+                "context": latest_session.get("context"),
+                "page": latest_session.get("page"),
+                "loop": latest_session.get("loop"),
+                "created_at": created_at,
+                "updated_at": created_at,
+            }
+        with _gst_captcha_sessions_lock:
+            gst_session = _gst_captcha_sessions.get(payload.sessionId)
+            if gst_session:
+                gst_session["playwright"] = None
+                gst_session["browser"] = None
+                gst_session["context"] = None
+                gst_session["page"] = None
+                _cancel_gst_captcha_timeout_timer_locked(gst_session)
+        _drop_gst_captcha_session(payload.sessionId)
+        _challan_schedule(payload.sessionId, _fetch_challan_history_for_session(payload.sessionId))
+        return {
+            "success": True,
+            "sessionId": payload.sessionId,
+            "status": "running_workflow",
+            "message": "Login successful. Running selected workflow.",
+        }
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported workflow for captcha session.")
+
+
+@router.post("/session/cancel")
+async def cancel_gst_captcha_session(
+    payload: GstCaptchaSessionCancelRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    try:
+        session = _gst_captcha_session(payload.sessionId)
+    except HTTPException:
+        return {"success": True, "sessionId": payload.sessionId, "message": "Session already closed."}
+    if str(session.get("created_by") or "") != user.username:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="GST captcha session access denied.")
+    _gst_captcha_update(payload.sessionId, status="cancelled", message="Session cancelled by user")
+    try:
+        future = _gst_captcha_schedule(payload.sessionId, _close_gst_captcha_resources(payload.sessionId))
+        try:
+            future.result(timeout=10)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    try:
+        _stop_gst_captcha_loop(payload.sessionId)
+    except Exception:
+        pass
+    _drop_gst_captcha_session(payload.sessionId)
+    return {"success": True, "sessionId": payload.sessionId, "message": "Session cancelled."}
+
+
+@router.post("/notices/start")
+async def start_gst_notices_fetch(
+    payload: GstNoticesStartRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    username, password, _source = _resolve_gst_portal_login_credentials(db, scope)
+    _, resolved_gstin = _resolve_company_and_gstin_for_automation(db, request, user)
+    gstin = _normalize_gstin(payload.gstin or scope.entity_gstin or resolved_gstin)
+    session_id, session = _start_notice_fetch_session(
+        company_id=scope.company_id,
+        gstin=gstin,
+        username=username,
+        password=password,
+    )
+    if str(session.get("status") or "").strip().lower() == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=session.get("error") or "Unable to open GST Portal browser.",
+        )
+    return {
+        "status": session.get("status") or "starting",
+        "sessionId": session_id,
+        "messages": session.get("messages") or [],
+        "error": session.get("error") or "",
+    }
+
+
+@router.post("/notices/fetch")
+async def fetch_gst_notices(
+    payload: GstNoticesFetchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    _resolve_notice_action_company_id(payload.company_id, scope.company_id)
+    username, password, _source = _resolve_gst_portal_login_credentials(db, scope)
+    _, resolved_gstin = _resolve_company_and_gstin_for_automation(db, request, user)
+    gstin = _normalize_gstin(payload.gstin or scope.entity_gstin or resolved_gstin)
+    session_id, session = _start_notice_fetch_session(
+        company_id=scope.company_id,
+        gstin=gstin,
+        username=username,
+        password=password,
+    )
+    if str(session.get("status") or "").strip().lower() == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=session.get("error") or "GST login failed. Please check captcha or credentials.",
+        )
+    return _notice_session_response(session_id, session)
+
+
+@router.get("/notices")
+async def list_gst_notices(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    rows = _list_notice_rows(scope.company_id, scope.entity_gstin or scope.company_gstin or "")
+    return {
+        "success": True,
+        "message": "Saved notices loaded.",
+        "rows": rows,
+    }
+
+
+@router.post("/notices/submit-captcha")
+async def submit_gst_notices_captcha(payload: GstNoticesCaptchaRequest, user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    _notice_update(payload.sessionId, status="captcha_submitted", error="", message="Captcha submitted. Logging in...")
+    future = _notice_schedule(payload.sessionId, _notices_submit_captcha_and_fetch(payload.sessionId, payload.captcha))
+    try:
+        future.result(timeout=2)
+    except Exception:
+        pass
+    session = _notice_session(payload.sessionId)
+    if session.get("status") == "captcha_required" and session.get("error"):
+        return {"status": "captcha_required", "captchaImage": session.get("captchaImage", ""), "message": session.get("error")}
+    return {"status": "success", "sessionId": payload.sessionId}
+
+
+@router.post("/notices/focus")
+async def focus_gst_notices_window(payload: GstNoticeSessionRequest, user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    session = _notice_session(payload.sessionId)
+    page = session.get("page")
+    if not page:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="GST portal window is not active.")
+    future = _notice_schedule(payload.sessionId, _focus_notice_portal_page(page))
+    try:
+        future.result(timeout=5)
+    except Exception:
+        pass
+    _notice_update(payload.sessionId, message="Bringing original GST portal window to front.")
+    return {"status": "success", "sessionId": payload.sessionId}
+
+
+@router.get("/notices/table")
+async def get_gst_notices_table(sessionId: str = Query(...), user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    session = _notice_session(sessionId)
+    return {
+        "success": str(session.get("status") or "").strip().lower() != "failed",
+        "sessionId": sessionId,
+        "status": session.get("status") or "unknown",
+        "rows": session.get("rows") or [],
+        "messages": session.get("messages") or [],
+        "warning": session.get("warning") or "",
+        "error": session.get("error") or "",
+        "captchaImage": session.get("captchaImage") if session.get("status") == "captcha_required" else "",
+    }
+
+
+@router.post("/notices/view")
+async def view_gst_notice(
+    payload: GstNoticeActionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_notice_action_company_id(payload.company_id, scope.company_id)
+    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
+    cached_response = _notice_cached_document_response(cached_row or {})
+    if cached_response:
+        return {"success": True, "status": "success", **cached_response}
+    session_id, _session = _resolve_notice_session_for_company(company_id, payload.sessionId)
+    future = _notice_schedule(session_id, _view_notice_for_session(session_id, payload.noticeOrderId))
+    try:
+        result = future.result(timeout=45)
+    except Exception as exc:
+        message = _notice_user_error_message(str(exc) or "Notice view failed.")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=message) from exc
+    return {"success": True, "status": "success", **result}
+
+
+@router.post("/notices/download")
+async def download_gst_notice(
+    payload: GstNoticeActionRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_notice_action_company_id(payload.company_id, scope.company_id)
+    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
+    for key in ("documentPdfPath", "documentFilePath", "documentHtmlPath"):
+        raw_path = str((cached_row or {}).get(key) or "").strip()
+        if raw_path:
+            path = Path(raw_path)
+            if path.exists() and path.is_file():
+                return {"success": True, "status": "success", "fileName": path.name, "downloadUrl": _notice_file_url(path)}
+    session_id, _session = _resolve_notice_session_for_company(company_id, payload.sessionId)
+    future = _notice_schedule(session_id, _download_notice_for_session(session_id, payload.noticeOrderId))
+    try:
+        result = future.result(timeout=60)
+    except Exception as exc:
+        message = _notice_user_error_message(str(exc) or "Notice download failed.")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=message) from exc
+    return {"success": True, "status": "success", **result}
+
+
+@router.post("/payments/challan-history/fetch")
+async def fetch_gst_payments_challan_history(
+    payload: GstPaymentsChallanHistoryFetchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_challan_action_company_id(payload.clientId, scope.company_id)
+    username, password, _source = _resolve_gst_portal_login_credentials(db, scope)
+    company_name, resolved_gstin = _resolve_company_and_gstin_for_automation(db, request, user)
+    gstin = _normalize_gstin(payload.gstin or scope.entity_gstin or resolved_gstin)
+    session_id, session = _start_challan_fetch_session(
+        company_id=company_id,
+        gstin=gstin,
+        business_name=company_name,
+        username=username,
+        password=password,
+    )
+    if str(session.get("status") or "").strip().lower() == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=session.get("error") or "Unable to open GST Portal browser.",
+        )
+    return _challan_session_response(session_id, session)
+
+
+@router.get("/payments/challan-history/table")
+async def get_gst_payments_challan_history_table(
+    request: Request,
+    sessionId: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    session = _challan_session(sessionId)
+    session_company_id = _parse_positive_int(str(session.get("company_id") or "")) or 0
+    if session_company_id and session_company_id != scope.company_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Challan history session access denied.")
+    return _challan_session_response(sessionId, session)
+
+
+@router.get("/payments/challan-history/{client_id}")
+async def list_gst_payments_challan_history(
+    client_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
+    rows = _list_challan_rows(company_id)
+    return {
+        "success": True,
+        "message": "Saved challan history loaded.",
+        "rows": rows,
+    }
+
+
+@router.get("/payments/challan-history/{client_id}/{cpin}")
+async def get_gst_payments_challan_history_row(
+    client_id: int,
+    cpin: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
+    row = _find_challan_row(company_id, cpin)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan detail not found.")
+    return {
+        "success": True,
+        "row": row,
+    }
+
+
+@router.get("/payments/challan-history/{client_id}/{cpin}/download")
+async def download_gst_payments_challan_report(
+    client_id: int,
+    cpin: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> FileResponse:
+    scope = _resolve_scope(db, request, user)
+    company_id = _resolve_challan_action_company_id(client_id, scope.company_id)
+    row = _find_challan_row(company_id, cpin)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan detail not found.")
+    file_path = _normalize_challan_text(row.get("filePath"))
+    if not file_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Challan report not downloaded yet.")
+    target = _resolve_challan_download_file(file_path)
+    return FileResponse(path=str(target), filename=target.name, media_type="application/pdf")
+
+
 @router.post("/automation/fetch")
 async def start_gst_portal_fetch(
     payload: GstAutomationFetchRequest,
@@ -14119,6 +21962,12 @@ async def start_gst_portal_fetch(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Select at least one valid Month in the Returns tab before fetching from GST Portal.",
         )
+    requested_action = payload.action
+    if selected_return_types in (["GSTR1"], ["GSTR2A"]) and requested_action not in {"generate", "download"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Select Generate or Download before fetching GSTR1/GSTR2A from GST Portal.",
+        )
     normalized_return_type = "ALL" if len(selected_return_types) == len(ALL_GSTR_RETURN_TYPES) else selected_return_types[0]
     process_mode = "all_periods"
 
@@ -14139,6 +21988,8 @@ async def start_gst_portal_fetch(
             "months": selected_months,
             "selectedMonths": selected_months,
             "selected_months": selected_months,
+            "selected_periods": selected_months,
+            "action": requested_action,
         }
     )
     normalized_payload = GstAutomationFetchRequest(**payload_data)
@@ -14168,6 +22019,8 @@ async def start_gst_portal_fetch(
     _update_automation_run(run["id"], message="Reading Selected GSTR Type...")
     _update_automation_run(run["id"], message=f"GSTPORTAL GSTR Type: {', '.join(selected_return_types)}")
     _update_automation_run(run["id"], message=f"Selected GSTR Type: {', '.join(selected_return_types)}")
+    if requested_action:
+        _update_automation_run(run["id"], message=f"Selected Action: {requested_action.title()}")
 
     worker = threading.Thread(
         target=_run_gst_portal_automation,
@@ -14335,16 +22188,20 @@ async def get_gst_portal_fetch_run(
 @router.get("/automation/history")
 async def list_gst_portal_fetch_history(
     request: Request,
+    include_all_scopes: bool = Query(False, description="When true, return automation history across all scopes for this user."),
     db: Session = Depends(get_db),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> list[dict]:
     _load_automation_store()
-    try:
-        scope = _resolve_scope(db, request, user)
-    except HTTPException as exc:
-        if exc.status_code != status.HTTP_400_BAD_REQUEST:
-            raise
+    if include_all_scopes:
         scope = None
+    else:
+        try:
+            scope = _resolve_scope(db, request, user)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_400_BAD_REQUEST:
+                raise
+            scope = None
 
     with _automation_lock:
         run_ids = list(_automation_history)
@@ -14399,10 +22256,50 @@ async def get_gst_portal_automation_version(
 @router.get("/automation/files")
 async def get_gst_portal_download_file(
     file_path: str = Query(..., min_length=1),
+    disposition: str = Query("attachment", pattern="^(attachment|inline)$"),
     user: LocalAuthUser = Depends(get_current_user),
 ) -> FileResponse:
     target = _resolve_download_file(file_path)
-    return FileResponse(path=str(target), filename=target.name)
+    suffix = target.suffix.lower()
+    media_type = "application/octet-stream"
+    if suffix == ".pdf":
+        media_type = "application/pdf"
+    elif suffix == ".xlsx":
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif suffix == ".xls":
+        media_type = "application/vnd.ms-excel"
+    elif suffix == ".csv":
+        media_type = "text/csv"
+
+    response = FileResponse(path=str(target), filename=target.name, media_type=media_type)
+    if disposition == "inline":
+        response.headers["Content-Disposition"] = f'inline; filename="{target.name}"'
+    return response
+
+
+@router.post("/automation/files/open")
+async def open_gst_portal_download_file(
+    file_path: str = Query(..., min_length=1),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    target = _resolve_download_file(file_path)
+    try:
+        if os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to open file: {exc}",
+        ) from exc
+    return {
+        "success": True,
+        "message": "File opened successfully.",
+        "filePath": str(target),
+    }
 
 
 @router.post("/automation/ledgers/fetch")
@@ -14421,16 +22318,6 @@ async def start_gst_portal_ledger_fetch(
         payload_password=str(payload_data.get("password") or ""),
     )
 
-    from_date = str(payload_data.get("from_date") or "").strip()
-    to_date = str(payload_data.get("to_date") or "").strip()
-    from_dt = _parse_iso_date_or_raise(from_date, "From Date")
-    to_dt = _parse_iso_date_or_raise(to_date, "To Date")
-    if from_dt > to_dt:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="From Date cannot be greater than To Date.",
-        )
-
     company_name, gstin = _resolve_company_and_gstin_for_automation(db, request, user)
     if not (payload_data.get("company_name") or "").strip():
         payload_data["company_name"] = company_name
@@ -14438,20 +22325,63 @@ async def start_gst_portal_ledger_fetch(
         payload_data["gstin"] = gstin
     payload_data.update({"username": username, "password": password})
 
+    ledger_type = str(payload_data.get("ledger_type") or "cash").strip().lower()
+    liability_period: dict[str, str] | None = None
+    if ledger_type == "liability":
+        liability_period = _validate_and_enrich_liability_period(
+            from_financial_year=str(payload_data.get("from_financial_year") or ""),
+            from_month=str(payload_data.get("from_month") or ""),
+            to_financial_year=str(payload_data.get("to_financial_year") or ""),
+            to_month=str(payload_data.get("to_month") or ""),
+        )
+        payload_data["from_financial_year"] = liability_period["from_financial_year"]
+        payload_data["from_month"] = liability_period["from_month"]
+        payload_data["to_financial_year"] = liability_period["to_financial_year"]
+        payload_data["to_month"] = liability_period["to_month"]
+        payload_data["from_date"] = liability_period["from_date"]
+        payload_data["to_date"] = liability_period["to_date"]
+        payload_data["financial_year"] = liability_period["period_label"]
+    else:
+        from_date = str(payload_data.get("from_date") or "").strip()
+        to_date = str(payload_data.get("to_date") or "").strip()
+        from_dt = _parse_iso_date_or_raise(from_date, "From Date")
+        to_dt = _parse_iso_date_or_raise(to_date, "To Date")
+        if from_dt > to_dt:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="From Date cannot be greater than To Date.",
+            )
+
     normalized_payload = GstLedgerAutomationRequest(**payload_data)
     run = _create_ledger_automation_run(normalized_payload, user)
     _tag_automation_run_scope(run["id"], scope)
     _update_automation_run(run["id"], status="queued", progress=3, message="Preparing ledger automation...")
+    _update_automation_run(run["id"], message=f"Automation Engine: {GST_AUTOMATION_ENGINE_VERSION}")
     if credentials_source == "entity_gstin":
         _update_automation_run(run["id"], message="Using GST Portal login saved in selected GSTIN settings.")
     elif credentials_source == "legacy_workspace":
         _update_automation_run(run["id"], message="Using saved GST Portal credentials from Workspace settings.")
     _update_automation_run(
         run["id"],
-        message=f"Selected Ledger: Electronic {'Cash' if normalized_payload.ledger_type == 'cash' else 'Credit'} Ledger",
+        message=(
+            "Selected Ledger: Electronic Liability Register"
+            if normalized_payload.ledger_type == "liability"
+            else f"Selected Ledger: Electronic {'Cash' if normalized_payload.ledger_type == 'cash' else 'Credit'} Ledger"
+        ),
     )
-    _update_automation_run(run["id"], message=f"From Date: {_format_ledger_portal_date(normalized_payload.from_date)}")
-    _update_automation_run(run["id"], message=f"To Date: {_format_ledger_portal_date(normalized_payload.to_date)}")
+    if normalized_payload.ledger_type == "liability":
+        _update_automation_run(
+            run["id"],
+            message=(
+                f"From Period: {normalized_payload.from_month} {normalized_payload.from_financial_year} | "
+                f"To Period: {normalized_payload.to_month} {normalized_payload.to_financial_year}"
+            ),
+        )
+        if liability_period:
+            _update_automation_run(run["id"], message=liability_period["period_text"])
+    else:
+        _update_automation_run(run["id"], message=f"From Date: {_format_ledger_portal_date(normalized_payload.from_date)}")
+        _update_automation_run(run["id"], message=f"To Date: {_format_ledger_portal_date(normalized_payload.to_date)}")
 
     worker = threading.Thread(
         target=_run_gst_ledger_automation,
@@ -14461,6 +22391,84 @@ async def start_gst_portal_ledger_fetch(
     )
     worker.start()
     return _run_snapshot(run["id"])
+
+
+@router.post("/ledgers/electronic-liability-register/fetch")
+async def fetch_electronic_liability_register(
+    payload: GstElectronicLiabilityRegisterFetchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    period = _validate_and_enrich_liability_period(
+        from_financial_year=payload.fromFinancialYear,
+        from_month=payload.fromMonth,
+        to_financial_year=payload.toFinancialYear,
+        to_month=payload.toMonth,
+    )
+    ledger_payload = GstLedgerAutomationRequest(
+        ledger_type="liability",
+        from_date=period["from_date"],
+        to_date=period["to_date"],
+        from_financial_year=period["from_financial_year"],
+        from_month=period["from_month"],
+        to_financial_year=period["to_financial_year"],
+        to_month=period["to_month"],
+        financial_year=period["period_label"],
+    )
+    run = await start_gst_portal_ledger_fetch(payload=ledger_payload, request=request, db=db, user=user)
+    return {
+        "success": True,
+        "message": "Electronic Liability Register fetch started successfully",
+        "runId": run.get("id", ""),
+        "status": run.get("status", "queued"),
+        "period": period["period_label"],
+        "rows": [],
+        "pdfPath": "",
+        "excelPath": "",
+    }
+
+
+@router.get("/ledgers/electronic-liability-register/runs/{run_id}")
+async def get_electronic_liability_register_run(
+    run_id: str,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    run = await get_gst_portal_ledger_run(run_id=run_id, user=user)
+    if str(run.get("ledger_type") or "").lower() != "liability":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Run does not belong to Electronic Liability Register.")
+    return run
+
+
+@router.get("/ledgers/electronic-liability-register/runs/{run_id}/data")
+async def get_electronic_liability_register_run_data(
+    run_id: str,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict:
+    payload = await get_gst_portal_ledger_run_data(run_id=run_id, user=user)
+    _load_automation_store()
+    with _automation_lock:
+        run = _automation_runs.get(run_id) or {}
+    if str(run.get("ledger_type") or "").lower() != "liability":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Run does not belong to Electronic Liability Register.")
+    period_label = str(run.get("ledger_period_label") or run.get("financial_year") or "").strip()
+    period_text = str(run.get("ledger_period_text") or "").strip()
+    return {
+        "success": str(run.get("status") or "").lower() == "completed",
+        "message": (
+            "Electronic Liability Register fetched successfully"
+            if str(run.get("status") or "").lower() == "completed"
+            else "Electronic Liability Register fetch in progress"
+        ),
+        "status": run.get("status", ""),
+        "period": period_label,
+        "periodText": period_text,
+        "rows": payload.get("rows", []),
+        "pdfPath": payload.get("pdf_file", "") or str(run.get("ledger_pdf_file") or ""),
+        "excelPath": payload.get("excel_file", "") or str(run.get("ledger_excel_file") or ""),
+        "columns": payload.get("columns", []),
+        "row_count": payload.get("row_count", 0),
+    }
 
 
 @router.get("/automation/ledgers/runs/{run_id}")
@@ -14510,17 +22518,53 @@ async def get_gst_portal_ledger_run_data(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Run does not belong to ledger automation.")
         data_path = str(run.get("ledger_data_file") or "").strip()
         excel_path = str(run.get("ledger_excel_file") or "").strip()
+        pdf_path = str(run.get("ledger_pdf_file") or "").strip()
+        period_label = str(run.get("ledger_period_label") or run.get("financial_year") or "").strip()
+        period_text = str(run.get("ledger_period_text") or "").strip()
+        metadata_file = str(run.get("ledger_metadata_file") or "").strip()
+        ledger_type = str(run.get("ledger_type") or "").strip().lower()
         row_count = int(run.get("ledger_row_count") or 0)
         status_value = str(run.get("status") or "")
+        from_financial_year = str(run.get("from_financial_year") or "").strip()
+        from_month = str(run.get("from_month") or "").strip()
+        to_financial_year = str(run.get("to_financial_year") or "").strip()
+        to_month = str(run.get("to_month") or "").strip()
 
-    if not data_path:
-        return {"columns": [], "rows": [], "row_count": row_count, "status": status_value, "excel_file": excel_path}
+    stored_payload = _load_ledger_data_payload(run_id)
 
-    target = _resolve_download_file(data_path)
-    try:
-        payload = json.loads(target.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to read parsed ledger data: {exc}") from exc
+    if not data_path and not isinstance(stored_payload, dict):
+        return {
+            "columns": [],
+            "rows": [],
+            "row_count": row_count,
+            "status": status_value,
+            "ledger_type": ledger_type,
+            "excel_file": excel_path,
+            "pdf_file": pdf_path,
+            "period_label": period_label,
+            "period_text": period_text,
+            "metadata_file": metadata_file,
+            "from_financial_year": from_financial_year,
+            "from_month": from_month,
+            "to_financial_year": to_financial_year,
+            "to_month": to_month,
+        }
+
+    target: Path | None = None
+    payload: Any = None
+    if data_path:
+        try:
+            target = _resolve_download_file(data_path)
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except Exception:
+            payload = None
+    if not isinstance(payload, dict) and isinstance(stored_payload, dict):
+        payload = stored_payload
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to read parsed ledger data.",
+        )
 
     columns = payload.get("columns") if isinstance(payload, dict) else []
     rows = payload.get("rows") if isinstance(payload, dict) else []
@@ -14543,17 +22587,20 @@ async def get_gst_portal_ledger_run_data(
             columns_out = [str(item) for item in reparsed_columns]
             rows_out = reparsed_rows
             row_count = len(reparsed_rows)
-            try:
-                target.write_text(
-                    json.dumps({"columns": columns_out, "rows": rows_out}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
-            except Exception:
-                # File may be locked by another process; still return repaired payload in response.
-                pass
+            data_path = _persist_ledger_data(run_id, columns_out, rows_out)
+            if target is not None:
+                try:
+                    target.write_text(
+                        json.dumps({"columns": columns_out, "rows": rows_out}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    # File may be locked by another process; still return repaired payload in response.
+                    pass
             with _automation_lock:
                 existing_run = _automation_runs.get(run_id)
                 if isinstance(existing_run, dict):
+                    existing_run["ledger_data_file"] = data_path
                     existing_run["ledger_row_count"] = row_count
                     existing_run["updated_at"] = datetime.utcnow().isoformat()
                     _persist_automation_store_locked()
@@ -14562,9 +22609,3281 @@ async def get_gst_portal_ledger_run_data(
         "rows": rows_out,
         "row_count": len(rows_out),
         "status": status_value,
+        "ledger_type": ledger_type,
         "excel_file": excel_path,
+        "pdf_file": pdf_path,
+        "period_label": period_label,
+        "period_text": period_text,
+        "metadata_file": metadata_file,
+        "from_financial_year": from_financial_year,
+        "from_month": from_month,
+        "to_financial_year": to_financial_year,
+        "to_month": to_month,
     }
 
+
+PAYMENT_MODULE_VERSION = "2026-05-22-payment-workflow-v1"
+PAYMENT_STATUSES: tuple[str, ...] = (
+    "Draft",
+    "Submitted",
+    "Under Review",
+    "Approved",
+    "Scheduled",
+    "Disbursed",
+    "Pending for Reconciliation",
+    "Reconciled",
+    "Closed",
+    "Rejected",
+    "On Hold",
+    "Sent Back for Changes",
+    "Cancelled",
+    "Deferred",
+    "Archived",
+    "Pending for Action",
+    "Planned",
+)
+PAYMENT_TYPE_OPTIONS: tuple[str, ...] = (
+    "Advance",
+    "Invoice Payment",
+    "Loan Repayment",
+    "Salaries",
+    "Investment",
+    "Others / Custom Type",
+)
+PAYMENT_MODES: tuple[str, ...] = (
+    "CSV",
+    "IMPS",
+    "NEFT",
+    "RTGS",
+    "UPI",
+    "Manual",
+    "Direct Payment",
+    "Net Banking",
+    "Others",
+)
+PAYMENT_URGENCY: tuple[str, ...] = ("Normal", "High", "Critical")
+PAYMENT_PERIODICITY: tuple[str, ...] = ("Weekly", "Monthly", "Quarterly", "Custom")
+PAYMENT_DEFAULT_APPROVAL_FLOW: tuple[dict[str, Any], ...] = (
+    {"sequence": 1, "role": "checker", "title": "Checker", "min_amount": 0, "max_amount": None},
+    {"sequence": 2, "role": "finance_manager", "title": "Finance Manager", "min_amount": 100000, "max_amount": None},
+    {"sequence": 3, "role": "entity_approver", "title": "Entity Approver", "min_amount": 500000, "max_amount": None},
+)
+
+
+class PaymentModuleRequestUpsert(BaseModel):
+    request_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleRequestSubmit(BaseModel):
+    request_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleApprovalActionRequest(BaseModel):
+    action: Literal["approve", "reject", "hold", "send_back"]
+    remarks: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleClosingActionRequest(BaseModel):
+    action: Literal["schedule", "disburse", "mark_pending_reconciliation", "reconcile", "close", "defer", "cancel", "push_next_date"]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleActionRemarksRequest(BaseModel):
+    remarks: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleClosingPayloadRequest(BaseModel):
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleSettingsUpdateRequest(BaseModel):
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class PaymentModuleQuickVendorRequest(BaseModel):
+    vendor_name: str = Field(min_length=1)
+    gstn_or_pan: str | None = None
+    bank_name: str | None = None
+    account_number: str | None = None
+    ifsc: str | None = None
+    email: str | None = None
+
+
+class PaymentModuleReportCsvRequest(BaseModel):
+    request_ids: list[str] = Field(default_factory=list)
+    column_map: dict[str, str] = Field(default_factory=dict)
+
+
+class PaymentModuleUtrMailRequest(BaseModel):
+    request_ids: list[str] = Field(default_factory=list)
+    mode: Literal["individual", "bulk"] = "individual"
+    to_email: str | None = None
+
+
+class PaymentModuleExcelImportRequest(BaseModel):
+    preview_id: str = Field(min_length=1)
+
+
+def _payment_module_setting_key(company_id: int) -> str:
+    return f"gst_portal:payment_module:{int(company_id)}:v1"
+
+
+def _payment_module_store_dir(company_id: int) -> Path:
+    return _repo_root() / "data" / "gst" / str(int(company_id)) / "payment-module"
+
+
+def _payment_module_store_path(company_id: int) -> Path:
+    return _payment_module_store_dir(company_id) / "store.json"
+
+
+def _payment_module_attachments_dir(company_id: int) -> Path:
+    return _payment_module_store_dir(company_id) / "attachments"
+
+
+def _payment_now_iso() -> str:
+    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def _payment_clean_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip())
+
+
+def _payment_to_float(value: Any, fallback: float = 0.0) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = _payment_clean_text(value)
+    if not text:
+        return fallback
+    try:
+        return float(text.replace(",", ""))
+    except Exception:
+        return fallback
+
+
+def _payment_parse_iso_date(value: Any) -> date | None:
+    text = _payment_clean_text(value)
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except Exception:
+            continue
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
+    except Exception:
+        return None
+
+
+def _payment_status_label(value: Any) -> str:
+    text = _payment_clean_text(value)
+    if not text:
+        return "Draft"
+    lowered = text.lower()
+    for status_value in PAYMENT_STATUSES:
+        if status_value.lower() == lowered:
+            return status_value
+    return text.title()
+
+
+def _payment_decimal_round(value: float) -> float:
+    return round(float(value or 0.0), 2)
+
+
+def _payment_default_settings() -> dict[str, Any]:
+    return {
+        "approval_levels": list(PAYMENT_DEFAULT_APPROVAL_FLOW),
+        "allow_backdated_entry": False,
+        "bank_account_change_approval_required": True,
+        "default_payment_mode": "NEFT",
+        "attachment_limit_mb": 10,
+        "allowed_attachment_types": ["pdf", "png", "jpg", "jpeg", "xlsx", "xls", "csv", "doc", "docx"],
+        "notification_preferences": {"email": True, "sms": False, "in_app": True},
+        "maker_checker_enabled": True,
+        "payment_carry_forward_enabled": True,
+        "recurring_variance_threshold_percent": 10.0,
+        "default_ledger_mapping": "",
+        "expense_module_active": False,
+        "role_assignments": {
+            "checker": [],
+            "approver": [],
+            "finance_disburser": [],
+            "admin": [],
+        },
+        "approval_mandatory_for_payments": True,
+    }
+
+
+def _payment_default_store(company_id: int) -> dict[str, Any]:
+    now = _payment_now_iso()
+    return {
+        "version": PAYMENT_MODULE_VERSION,
+        "company_id": int(company_id),
+        "updated_at": now,
+        "sequences": {
+            "request": 0,
+            "attachment": 0,
+            "audit": 0,
+            "vendor": 0,
+            "import": 0,
+            "closing": 0,
+            "reconciliation": 0,
+            "approval_history": 0,
+            "utr_mail": 0,
+        },
+        "payment_requests": [],
+        "payment_request_items": [],
+        "payment_additions": [],
+        "payment_deductions": [],
+        "payment_attachments": [],
+        "payment_approval_flow": [],
+        "payment_approval_history": [],
+        "payment_bank_details": [],
+        "payment_recurring_links": [],
+        "payment_closing_details": [],
+        "payment_disbursement_details": [],
+        "payment_reconciliation": [],
+        "payment_utr_mail_logs": [],
+        "payment_audit_trail": [],
+        "payment_settings": _payment_default_settings(),
+        "payment_excel_import_logs": [],
+        "masters": {
+            "vendors": [],
+            "employees": [],
+            "addition_types": [
+                {"id": "Tax", "label": "Tax"},
+                {"id": "Freight", "label": "Freight"},
+                {"id": "Insurance", "label": "Insurance"},
+                {"id": "Others", "label": "Others"},
+            ],
+            "deduction_types": [
+                {"id": "TDS", "label": "TDS"},
+                {"id": "Retention", "label": "Retention"},
+                {"id": "Advance Adjustment", "label": "Advance Adjustment"},
+                {"id": "Others", "label": "Others"},
+            ],
+            "custom_payment_fields": [],
+        },
+    }
+
+
+def _payment_merge_dict(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _payment_merge_dict(merged[key], value)  # type: ignore[index]
+        else:
+            merged[key] = value
+    return merged
+
+
+def _payment_load_store(company_id: int) -> dict[str, Any]:
+    default_store = _payment_default_store(company_id)
+    payload = _read_system_setting_json(_payment_module_setting_key(company_id))
+    from_file = False
+    if not isinstance(payload, dict):
+        from_file = True
+        path = _payment_module_store_path(company_id)
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                payload = {}
+        else:
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    store = _payment_merge_dict(default_store, payload)
+    store["company_id"] = int(company_id)
+    store["version"] = PAYMENT_MODULE_VERSION
+    store["updated_at"] = _payment_clean_text(store.get("updated_at")) or _payment_now_iso()
+
+    list_keys = (
+        "payment_requests",
+        "payment_request_items",
+        "payment_additions",
+        "payment_deductions",
+        "payment_attachments",
+        "payment_approval_flow",
+        "payment_approval_history",
+        "payment_bank_details",
+        "payment_recurring_links",
+        "payment_closing_details",
+        "payment_disbursement_details",
+        "payment_reconciliation",
+        "payment_utr_mail_logs",
+        "payment_audit_trail",
+        "payment_excel_import_logs",
+    )
+    for key in list_keys:
+        if not isinstance(store.get(key), list):
+            store[key] = []
+    if not isinstance(store.get("masters"), dict):
+        store["masters"] = _payment_default_store(company_id)["masters"]
+    masters = store["masters"]
+    for key in ("vendors", "employees", "addition_types", "deduction_types", "custom_payment_fields"):
+        if not isinstance(masters.get(key), list):
+            masters[key] = []
+    if not isinstance(store.get("payment_settings"), dict):
+        store["payment_settings"] = _payment_default_settings()
+    else:
+        store["payment_settings"] = _payment_merge_dict(_payment_default_settings(), store["payment_settings"])
+    if not isinstance(store.get("sequences"), dict):
+        store["sequences"] = {}
+    for seq_key in ("request", "attachment", "audit", "vendor", "import", "closing", "reconciliation", "approval_history", "utr_mail"):
+        if not isinstance(store["sequences"].get(seq_key), int):
+            store["sequences"][seq_key] = 0
+
+    if from_file and payload:
+        _payment_save_store(company_id, store)
+    return store
+
+
+def _payment_save_store(company_id: int, store: dict[str, Any]) -> None:
+    safe_store = _json_safe_clone(store)
+    safe_store["company_id"] = int(company_id)
+    safe_store["version"] = PAYMENT_MODULE_VERSION
+    safe_store["updated_at"] = _payment_now_iso()
+    _write_system_setting_json(_payment_module_setting_key(company_id), safe_store)
+    path = _payment_module_store_path(company_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(safe_store, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _payment_next_sequence(store: dict[str, Any], key: str) -> int:
+    sequences = store.setdefault("sequences", {})
+    current = int(sequences.get(key) or 0)
+    next_value = current + 1
+    sequences[key] = next_value
+    return next_value
+
+
+def _payment_generate_request_id(company_id: int, store: dict[str, Any]) -> str:
+    seq = _payment_next_sequence(store, "request")
+    stamp = datetime.utcnow().strftime("%Y%m%d")
+    return f"PMT-{int(company_id)}-{stamp}-{seq:05d}"
+
+
+def _payment_find_request(store: dict[str, Any], request_id: str) -> dict[str, Any] | None:
+    normalized = _payment_clean_text(request_id)
+    for row in store.get("payment_requests", []):
+        if _payment_clean_text((row or {}).get("request_id")) == normalized:
+            return row if isinstance(row, dict) else None
+    return None
+
+
+def _payment_remove_child_rows(store: dict[str, Any], request_id: str) -> None:
+    normalized = _payment_clean_text(request_id)
+    for key in (
+        "payment_request_items",
+        "payment_additions",
+        "payment_deductions",
+        "payment_bank_details",
+        "payment_recurring_links",
+        "payment_approval_flow",
+    ):
+        rows = store.get(key)
+        if not isinstance(rows, list):
+            store[key] = []
+            continue
+        store[key] = [row for row in rows if _payment_clean_text((row or {}).get("request_id")) != normalized]
+
+
+def _payment_append_audit(
+    store: dict[str, Any],
+    *,
+    company_id: int,
+    request_id: str,
+    actor: LocalAuthUser,
+    event_type: str,
+    status_from: str = "",
+    status_to: str = "",
+    remarks: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    audit_rows = store.setdefault("payment_audit_trail", [])
+    if not isinstance(audit_rows, list):
+        store["payment_audit_trail"] = []
+        audit_rows = store["payment_audit_trail"]
+    audit_id = _payment_next_sequence(store, "audit")
+    payload = {
+        "id": f"AUD-{int(company_id)}-{audit_id:06d}",
+        "request_id": request_id,
+        "event_type": _payment_clean_text(event_type),
+        "status_from": _payment_status_label(status_from),
+        "status_to": _payment_status_label(status_to),
+        "actor_user_id": actor.id,
+        "actor_username": actor.username,
+        "actor_name": actor.full_name,
+        "remarks": _payment_clean_text(remarks),
+        "metadata": _json_safe_clone(metadata or {}),
+        "created_at": _payment_now_iso(),
+    }
+    audit_rows.append(payload)
+
+
+def _payment_role_capabilities(settings: dict[str, Any], user: LocalAuthUser) -> dict[str, bool]:
+    role_token = _payment_clean_text(user.role).upper()
+    assignments = settings.get("role_assignments") if isinstance(settings, dict) else {}
+    if not isinstance(assignments, dict):
+        assignments = {}
+
+    def _has_assignment(role_key: str) -> bool:
+        names = assignments.get(role_key)
+        if not isinstance(names, list):
+            return False
+        normalized = {_payment_clean_text(item).lower() for item in names}
+        return _payment_clean_text(user.username).lower() in normalized or _payment_clean_text(user.full_name).lower() in normalized
+
+    is_admin = role_token in {"ADMIN", "MASTER_ADMIN"} or _has_assignment("admin")
+    is_checker = is_admin or _has_assignment("checker")
+    is_approver = is_admin or _has_assignment("approver")
+    is_finance = is_admin or _has_assignment("finance_disburser")
+    return {
+        "maker": True,
+        "checker": is_checker,
+        "approver": is_approver,
+        "finance_disburser": is_finance,
+        "admin": is_admin,
+    }
+
+
+def _payment_resolve_action_company_id(payload_company_id: str | int | None, scope_company_id: int) -> int:
+    if payload_company_id is None or str(payload_company_id).strip() == "":
+        return int(scope_company_id)
+    resolved = _parse_positive_int(str(payload_company_id))
+    if not resolved:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="company_id must be a positive integer.")
+    if resolved != scope_company_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="company_id does not match selected company scope.")
+    return int(resolved)
+
+
+def _payment_vendor_from_tds_record(row: Any) -> dict[str, Any]:
+    payload = row.payload if hasattr(row, "payload") and isinstance(row.payload, dict) else {}
+    vendor_name = _payment_clean_text(payload.get("vendor_name") or payload.get("name"))
+    if not vendor_name:
+        vendor_name = _payment_clean_text(getattr(row, "record_key", ""))
+    vendor_code = _payment_clean_text(getattr(row, "record_key", "")) or f"VEN-{_safe_path_segment(vendor_name).upper()}"
+    gstn_value = _payment_clean_text(payload.get("gstin"))
+    gstn_tokens = []
+    if gstn_value:
+        for token in re.split(r"[,;/\s]+", gstn_value):
+            cleaned = _normalize_gstin(token)
+            if cleaned and cleaned not in gstn_tokens:
+                gstn_tokens.append(cleaned)
+    if not gstn_tokens:
+        gstn_tokens.append("")
+    bank_accounts = payload.get("bank_accounts")
+    normalized_banks: list[dict[str, Any]] = []
+    if isinstance(bank_accounts, list):
+        for index, bank in enumerate(bank_accounts, start=1):
+            if not isinstance(bank, dict):
+                continue
+            account_no = _payment_clean_text(bank.get("account_number"))
+            bank_name = _payment_clean_text(bank.get("bank_name"))
+            if not account_no and not bank_name:
+                continue
+            normalized_banks.append(
+                {
+                    "bank_account_id": f"{vendor_code}-BANK-{index}",
+                    "bank_name": bank_name or "Bank",
+                    "account_number": account_no or "",
+                    "ifsc": _payment_clean_text(bank.get("ifsc")),
+                    "gstn": _normalize_gstin(bank.get("gstn")) or (gstn_tokens[0] if gstn_tokens else ""),
+                    "is_default": bool(bank.get("is_default", index == 1)),
+                    "payment_mode": _payment_clean_text(bank.get("payment_mode")) or "NEFT",
+                }
+            )
+    if not normalized_banks:
+        fallback_account = _payment_clean_text(payload.get("account_number") or payload.get("bank_account"))
+        fallback_bank = _payment_clean_text(payload.get("bank_name"))
+        normalized_banks = [
+            {
+                "bank_account_id": f"{vendor_code}-BANK-1",
+                "bank_name": fallback_bank or "Bank",
+                "account_number": fallback_account,
+                "ifsc": _payment_clean_text(payload.get("ifsc")),
+                "gstn": gstn_tokens[0] if gstn_tokens else "",
+                "is_default": True,
+                "payment_mode": _payment_clean_text(payload.get("payment_mode")) or "NEFT",
+            }
+        ]
+    gstn_rows = []
+    for token in gstn_tokens:
+        gstn_rows.append(
+            {
+                "gstn": token,
+                "is_default": token == gstn_tokens[0],
+                "bank_account_ids": [bank["bank_account_id"] for bank in normalized_banks if _normalize_gstin(bank.get("gstn")) == token]
+                or [normalized_banks[0]["bank_account_id"]],
+            }
+        )
+    return {
+        "vendor_id": f"tds-{getattr(row, 'id', vendor_code)}",
+        "vendor_name": vendor_name,
+        "vendor_code": vendor_code,
+        "pan": _payment_clean_text(payload.get("pan")),
+        "email": _payment_clean_text(payload.get("email")),
+        "phone": _payment_clean_text(payload.get("phone_number") or payload.get("phone")),
+        "address": _payment_clean_text(payload.get("address")),
+        "is_active": _payment_clean_text(getattr(row, "status", "active")).lower() not in {"deleted", "inactive"},
+        "gstns": gstn_rows,
+        "bank_accounts": normalized_banks,
+        "source": "vendor_master",
+        "payment_mode_default": normalized_banks[0]["payment_mode"] if normalized_banks else "NEFT",
+    }
+
+
+def _payment_list_vendor_master(db: Session, company_id: int, store: dict[str, Any]) -> list[dict[str, Any]]:
+    vendors: list[dict[str, Any]] = []
+    if hasattr(TdsRecord, "company_id") and hasattr(TdsRecord, "record_type"):
+        try:
+            rows = (
+                db.query(TdsRecord)
+                .filter(TdsRecord.company_id == company_id)  # type: ignore[attr-defined]
+                .filter(TdsRecord.record_type == "vendor_master")  # type: ignore[attr-defined]
+                .order_by(TdsRecord.updated_at.desc())  # type: ignore[attr-defined]
+                .all()
+            )
+            for row in rows:
+                vendor = _payment_vendor_from_tds_record(row)
+                if _payment_clean_text(vendor.get("vendor_name")):
+                    vendors.append(vendor)
+        except Exception:
+            vendors = []
+    local_vendors = store.get("masters", {}).get("vendors", [])
+    if isinstance(local_vendors, list):
+        for row in local_vendors:
+            if not isinstance(row, dict):
+                continue
+            vendor_name = _payment_clean_text(row.get("vendor_name"))
+            if not vendor_name:
+                continue
+            vendor = _json_safe_clone(row)
+            vendor["source"] = vendor.get("source") or "payment_quick_create"
+            if not isinstance(vendor.get("gstns"), list):
+                vendor["gstns"] = []
+            if not isinstance(vendor.get("bank_accounts"), list):
+                vendor["bank_accounts"] = []
+            vendors.append(vendor)
+    deduped: dict[str, dict[str, Any]] = {}
+    for vendor in vendors:
+        key = _payment_clean_text(vendor.get("vendor_code")).lower() or _payment_clean_text(vendor.get("vendor_name")).lower()
+        if not key:
+            continue
+        if key not in deduped:
+            deduped[key] = vendor
+    out = list(deduped.values())
+    out.sort(key=lambda row: _payment_clean_text(row.get("vendor_name")).lower())
+    return out
+
+
+def _payment_list_ledger_options(db: Session, company_id: int) -> list[dict[str, Any]]:
+    try:
+        rows = (
+            db.query(LedgerMaster)
+            .filter(LedgerMaster.company_id == company_id)
+            .order_by(LedgerMaster.name.asc())
+            .limit(5000)
+            .all()
+        )
+    except Exception:
+        rows = []
+    return [
+        {
+            "ledger_id": int(row.id),
+            "ledger_name": _payment_clean_text(row.name),
+            "primary_group": _payment_clean_text(row.primary_group),
+            "parent": _payment_clean_text(row.parent),
+        }
+        for row in rows
+    ]
+
+
+def _payment_list_entities(db: Session, scope: ScopeSnapshot) -> list[dict[str, Any]]:
+    rows = (
+        db.query(Company)
+        .filter(Company.workspace_id == scope.workspace_id)
+        .filter(Company.is_active == True)  # noqa: E712
+        .order_by(Company.display_name.asc())
+        .all()
+    )
+    out = []
+    for row in rows:
+        out.append(
+            {
+                "id": int(row.id),
+                "display_name": _payment_clean_text(row.display_name),
+                "gstin": _payment_clean_text(row.gstin),
+                "is_selected": int(row.id) == int(scope.company_id),
+            }
+        )
+    return out
+
+
+def _payment_list_employee_options(store: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = store.get("masters", {}).get("employees", [])
+    if not isinstance(rows, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = _payment_clean_text(row.get("employee_name"))
+        code = _payment_clean_text(row.get("employee_code"))
+        if not name:
+            continue
+        out.append({"employee_name": name, "employee_code": code, "employee_id": _payment_clean_text(row.get("employee_id")) or code or name})
+    return out
+
+
+def _payment_find_vendor(vendors: list[dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any] | None:
+    vendor_id = _payment_clean_text(payload.get("vendor_id"))
+    vendor_code = _payment_clean_text(payload.get("vendor_code"))
+    vendor_name = _payment_clean_text(payload.get("vendor_name"))
+    for row in vendors:
+        if not isinstance(row, dict):
+            continue
+        if vendor_id and vendor_id == _payment_clean_text(row.get("vendor_id")):
+            return row
+        if vendor_code and vendor_code.lower() == _payment_clean_text(row.get("vendor_code")).lower():
+            return row
+        if vendor_name and vendor_name.lower() == _payment_clean_text(row.get("vendor_name")).lower():
+            return row
+    return None
+
+
+def _payment_find_ledger(ledgers: list[dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any] | None:
+    ledger_id = _parse_positive_int(str(payload.get("ledger_id") or "")) or 0
+    ledger_name = _payment_clean_text(payload.get("ledger_name"))
+    for row in ledgers:
+        if not isinstance(row, dict):
+            continue
+        if ledger_id and int(row.get("ledger_id") or 0) == ledger_id:
+            return row
+        if ledger_name and ledger_name.lower() == _payment_clean_text(row.get("ledger_name")).lower():
+            return row
+    return None
+
+
+def _payment_bank_selection(vendor: dict[str, Any] | None, payload: dict[str, Any], settings: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    warnings: list[str] = []
+    selected_gstn = _normalize_gstin(payload.get("gstn"))
+    selected_bank_id = _payment_clean_text(payload.get("bank_account_id"))
+    selected_payment_mode = _payment_clean_text(payload.get("payment_mode"))
+    details = {
+        "vendor_bank_accounts": [],
+        "selected_gstn": selected_gstn,
+        "selected_bank_account_id": selected_bank_id,
+        "default_bank_account_id": "",
+        "bank_changed_from_default": False,
+        "approval_required_for_bank_change": bool(settings.get("bank_account_change_approval_required", True)),
+        "selected_payment_mode": selected_payment_mode or _payment_clean_text(settings.get("default_payment_mode")) or "NEFT",
+        "bank_account": None,
+    }
+    if not vendor:
+        return details, warnings
+    bank_accounts = vendor.get("bank_accounts") if isinstance(vendor.get("bank_accounts"), list) else []
+    details["vendor_bank_accounts"] = bank_accounts
+    if not bank_accounts:
+        return details, warnings
+
+    candidate_default: dict[str, Any] | None = None
+    if selected_gstn:
+        matched = [row for row in bank_accounts if _normalize_gstin((row or {}).get("gstn")) == selected_gstn]
+    else:
+        matched = list(bank_accounts)
+    if len(bank_accounts) == 1:
+        candidate_default = bank_accounts[0]
+    elif matched:
+        candidate_default = next((row for row in matched if bool((row or {}).get("is_default"))), matched[0])
+    else:
+        candidate_default = next((row for row in bank_accounts if bool((row or {}).get("is_default"))), bank_accounts[0])
+
+    default_id = _payment_clean_text((candidate_default or {}).get("bank_account_id"))
+    details["default_bank_account_id"] = default_id
+    selected = next((row for row in bank_accounts if _payment_clean_text((row or {}).get("bank_account_id")) == selected_bank_id), None)
+    if not selected:
+        selected = candidate_default
+        details["selected_bank_account_id"] = default_id
+    details["bank_account"] = selected
+    selected_id = _payment_clean_text((selected or {}).get("bank_account_id"))
+    changed = bool(default_id and selected_id and default_id != selected_id)
+    details["bank_changed_from_default"] = changed
+    if changed:
+        warnings.append("Bank account changed from default.")
+    if not selected_payment_mode:
+        details["selected_payment_mode"] = _payment_clean_text((selected or {}).get("payment_mode")) or details["selected_payment_mode"]
+    return details, warnings
+
+
+def _payment_build_approval_flow(payload: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    net_amount = _payment_to_float(payload.get("net_amount"))
+    urgency = _payment_status_label(payload.get("urgency") or "Normal")
+    bank_changed = bool(payload.get("bank_changed_from_default"))
+    maker_checker_enabled = bool(settings.get("maker_checker_enabled", True))
+    approval_mandatory = bool(settings.get("approval_mandatory_for_payments", True))
+    approval_levels = settings.get("approval_levels") if isinstance(settings.get("approval_levels"), list) else list(PAYMENT_DEFAULT_APPROVAL_FLOW)
+
+    required = approval_mandatory and maker_checker_enabled
+    reason_parts: list[str] = []
+    if required:
+        reason_parts.append("Maker-checker is enabled by Payment Settings.")
+    if bank_changed and bool(settings.get("bank_account_change_approval_required", True)):
+        required = True
+        reason_parts.append("Bank account changed from default and requires approval.")
+    if urgency in {"High", "Critical"}:
+        required = True
+        reason_parts.append(f"Urgency is {urgency}.")
+    if net_amount >= 0:
+        reason_parts.append(f"Net amount considered: {net_amount:,.2f}.")
+
+    steps: list[dict[str, Any]] = []
+    if required and bank_changed and bool(settings.get("bank_account_change_approval_required", True)):
+        steps.append(
+            {
+                "sequence": 1,
+                "role": "bank_checker",
+                "title": "Bank Checker",
+                "reason": "Bank account changed from default.",
+                "min_amount": 0,
+                "max_amount": None,
+            }
+        )
+
+    for row in approval_levels:
+        if not isinstance(row, dict):
+            continue
+        min_amount = _payment_to_float(row.get("min_amount"), 0.0)
+        max_amount_raw = row.get("max_amount")
+        max_amount = _payment_to_float(max_amount_raw) if max_amount_raw not in (None, "", "null") else None
+        if net_amount < min_amount:
+            continue
+        if max_amount is not None and net_amount > max_amount:
+            continue
+        steps.append(
+            {
+                "sequence": 0,
+                "role": _payment_clean_text(row.get("role")) or "approver",
+                "title": _payment_clean_text(row.get("title")) or "Approver",
+                "reason": f"Amount between {min_amount:,.2f} and {max_amount:,.2f}" if max_amount is not None else f"Amount above {min_amount:,.2f}",
+                "min_amount": min_amount,
+                "max_amount": max_amount,
+            }
+        )
+
+    if required and urgency in {"High", "Critical"} and not any(_payment_clean_text(step.get("role")) == "finance_manager" for step in steps):
+        steps.append(
+            {
+                "sequence": 0,
+                "role": "finance_manager",
+                "title": "Finance Manager",
+                "reason": f"Added due to {urgency} urgency.",
+                "min_amount": 0,
+                "max_amount": None,
+            }
+        )
+
+    if required and not steps:
+        steps = [
+            {
+                "sequence": 1,
+                "role": "approver",
+                "title": "Approver",
+                "reason": "Default approval flow applied.",
+                "min_amount": 0,
+                "max_amount": None,
+            }
+        ]
+
+    for index, step in enumerate(steps, start=1):
+        step["sequence"] = index
+
+    return {
+        "approval_required": bool(required and steps),
+        "approval_rule_applied": "payment_module_dynamic_rule",
+        "steps": steps,
+        "reason": " ".join(reason_parts).strip(),
+    }
+
+
+def _payment_flatten_request_items(payload: dict[str, Any], request_id: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    details = payload.get("payment_type_details") if isinstance(payload.get("payment_type_details"), dict) else {}
+    payment_type = _payment_clean_text(payload.get("payment_type"))
+    mapping = {
+        "Advance": ("advance_entries", "advance"),
+        "Invoice Payment": ("invoice_entries", "invoice"),
+        "Loan Repayment": ("loan_entries", "loan"),
+        "Salaries": ("salary_entries", "salary"),
+        "Investment": ("investment_entries", "investment"),
+        "Others / Custom Type": ("custom_entries", "custom"),
+    }
+    key_name, item_type = mapping.get(payment_type, ("custom_entries", "custom"))
+    rows = details.get(key_name) if isinstance(details.get(key_name), list) else []
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            continue
+        out.append(
+            {
+                "request_id": request_id,
+                "item_id": f"{request_id}-ITEM-{index:03d}",
+                "item_type": item_type,
+                "sequence": index,
+                "data": _json_safe_clone(row),
+                "created_at": _payment_now_iso(),
+            }
+        )
+    custom_fields = details.get("custom_fields") if isinstance(details.get("custom_fields"), list) else []
+    for index, row in enumerate(custom_fields, start=1):
+        if not isinstance(row, dict):
+            continue
+        out.append(
+            {
+                "request_id": request_id,
+                "item_id": f"{request_id}-CF-{index:03d}",
+                "item_type": "custom_field",
+                "sequence": index,
+                "data": _json_safe_clone(row),
+                "created_at": _payment_now_iso(),
+            }
+        )
+    return out
+
+
+def _payment_is_status_pending_review(status_value: str) -> bool:
+    return _payment_status_label(status_value) in {"Submitted", "Under Review", "On Hold", "Sent Back for Changes"}
+
+
+def _payment_display_status(row: dict[str, Any]) -> str:
+    status_value = _payment_status_label(row.get("status"))
+    if status_value == "Submitted":
+        return "Under Review" if bool(row.get("approval_required")) else "Submitted"
+    return status_value
+
+
+def _payment_validate_and_normalize_request(
+    *,
+    payload: dict[str, Any],
+    company_id: int,
+    scope: ScopeSnapshot,
+    user: LocalAuthUser,
+    settings: dict[str, Any],
+    vendors: list[dict[str, Any]],
+    ledgers: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    today = date.today()
+
+    scheduled_date_value = _payment_parse_iso_date(payload.get("scheduled_date"))
+    if not scheduled_date_value:
+        errors.append("Initiated/Scheduled Date is mandatory.")
+        scheduled_date_value = today
+    allow_backdated = bool(settings.get("allow_backdated_entry", False))
+    if scheduled_date_value < today and not allow_backdated:
+        errors.append("Backdated entry is disabled in settings.")
+    is_planned_payment = scheduled_date_value > today
+    if is_planned_payment:
+        warnings.append("Future-dated payment tagged as Planned.")
+
+    payment_type = _payment_clean_text(payload.get("payment_type"))
+    if payment_type not in PAYMENT_TYPE_OPTIONS:
+        errors.append("Payment Type is mandatory.")
+
+    urgency = _payment_status_label(payload.get("urgency") or "Normal")
+    urgency_remarks = _payment_clean_text(payload.get("urgency_remarks") or payload.get("remarks"))
+    if urgency in {"High", "Critical"} and not urgency_remarks:
+        errors.append("Remarks are mandatory for High/Critical urgency.")
+
+    vendor = _payment_find_vendor(vendors, payload)
+    if not vendor:
+        errors.append("Vendor is mandatory.")
+    elif not bool(vendor.get("is_active", True)):
+        errors.append("Vendor is not active.")
+
+    ledger = _payment_find_ledger(ledgers, payload)
+    if not ledger:
+        errors.append("Ledger / Expense Head is mandatory.")
+
+    gross_amount = _payment_to_float(payload.get("gross_amount"))
+    additions = payload.get("additions") if isinstance(payload.get("additions"), list) else []
+    deductions = payload.get("deductions") if isinstance(payload.get("deductions"), list) else []
+    additions_rows: list[dict[str, Any]] = []
+    deductions_rows: list[dict[str, Any]] = []
+    additions_total = 0.0
+    deductions_total = 0.0
+    for index, row in enumerate(additions, start=1):
+        if not isinstance(row, dict):
+            continue
+        amount = _payment_to_float(row.get("amount"))
+        additions_total += amount
+        remarks = _payment_clean_text(row.get("remarks"))
+        if amount and not remarks:
+            errors.append(f"Addition row {index}: remarks are mandatory.")
+        if amount and not _payment_clean_text(row.get("attachment_id")):
+            errors.append(f"Addition row {index}: attachment is mandatory.")
+        additions_rows.append(
+            {
+                "request_id": "",
+                "row_id": "",
+                "sequence": index,
+                "addition_type": _payment_clean_text(row.get("addition_type")),
+                "ledger": _payment_clean_text(row.get("ledger")),
+                "amount": _payment_decimal_round(amount),
+                "remarks": remarks,
+                "attachment_id": _payment_clean_text(row.get("attachment_id")),
+                "linked_advance_ref": _payment_clean_text(row.get("linked_advance_ref")),
+            }
+        )
+    for index, row in enumerate(deductions, start=1):
+        if not isinstance(row, dict):
+            continue
+        amount = _payment_to_float(row.get("amount"))
+        deductions_total += amount
+        remarks = _payment_clean_text(row.get("remarks"))
+        if amount and not remarks:
+            errors.append(f"Deduction row {index}: remarks are mandatory.")
+        deductions_rows.append(
+            {
+                "request_id": "",
+                "row_id": "",
+                "sequence": index,
+                "deduction_type": _payment_clean_text(row.get("deduction_type")),
+                "ledger": _payment_clean_text(row.get("ledger")),
+                "amount": _payment_decimal_round(amount),
+                "remarks": remarks,
+                "linked_advance_ref": _payment_clean_text(row.get("linked_advance_ref")),
+            }
+        )
+    computed_net = _payment_decimal_round(gross_amount + additions_total - deductions_total)
+    if computed_net <= 0:
+        errors.append("Net Amount Payable must be greater than zero.")
+
+    bank_context, bank_warnings = _payment_bank_selection(vendor, payload, settings)
+    warnings.extend(bank_warnings)
+    selected_bank = bank_context.get("bank_account") if isinstance(bank_context.get("bank_account"), dict) else None
+    if not selected_bank:
+        errors.append("Bank Account is mandatory.")
+
+    attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
+    attachment_ids = {_payment_clean_text((row or {}).get("attachment_id")) for row in attachments if isinstance(row, dict)}
+    if payment_type == "Advance" and not attachment_ids:
+        errors.append("Attachment is mandatory for Advance payment.")
+    if payment_type == "Advance":
+        details = payload.get("payment_type_details") if isinstance(payload.get("payment_type_details"), dict) else {}
+        if not _payment_clean_text(details.get("approval_copy_attachment_id")):
+            errors.append("Approval Copy attachment is mandatory for Advance payment.")
+    if payment_type == "Invoice Payment" and not bool(settings.get("expense_module_active", False)) and not attachment_ids:
+        errors.append("Attachment is mandatory for Invoice Payment when Expense Module is not activated.")
+
+    recurring = payload.get("recurring") if isinstance(payload.get("recurring"), dict) else {}
+    is_recurring = bool(payload.get("is_recurring") or recurring.get("enabled"))
+    if is_recurring:
+        periodicity = _payment_clean_text(recurring.get("periodicity"))
+        if periodicity not in PAYMENT_PERIODICITY:
+            errors.append("Recurring Periodicity is mandatory when recurring payment is enabled.")
+
+    normalized = {
+        "request_id": _payment_clean_text(payload.get("request_id")),
+        "entity_id": int(company_id),
+        "entity_name": _payment_clean_text(scope.company_name) or f"Entity {company_id}",
+        "scheduled_date": scheduled_date_value.isoformat(),
+        "initiated_by_user_id": int(user.id),
+        "initiated_by_username": _payment_clean_text(user.username),
+        "initiated_by_name": _payment_clean_text(user.full_name) or _payment_clean_text(user.username),
+        "vendor_id": _payment_clean_text((vendor or {}).get("vendor_id")),
+        "vendor_name": _payment_clean_text((vendor or {}).get("vendor_name")) or _payment_clean_text(payload.get("vendor_name")),
+        "vendor_code": _payment_clean_text((vendor or {}).get("vendor_code")) or _payment_clean_text(payload.get("vendor_code")),
+        "vendor_pan": _payment_clean_text((vendor or {}).get("pan")),
+        "vendor_email": _payment_clean_text((vendor or {}).get("email")),
+        "vendor_phone": _payment_clean_text((vendor or {}).get("phone")),
+        "vendor_status": "Active" if bool((vendor or {}).get("is_active", True)) else "Inactive",
+        "vendor_category": _payment_clean_text((vendor or {}).get("category")),
+        "gstn": _normalize_gstin(payload.get("gstn")) or _normalize_gstin((vendor or {}).get("gstns", [{}])[0].get("gstn") if isinstance((vendor or {}).get("gstns"), list) and (vendor or {}).get("gstns") else ""),
+        "bank_account_id": _payment_clean_text((selected_bank or {}).get("bank_account_id")),
+        "bank_name": _payment_clean_text((selected_bank or {}).get("bank_name")),
+        "bank_account_number": _payment_clean_text((selected_bank or {}).get("account_number")),
+        "bank_ifsc": _payment_clean_text((selected_bank or {}).get("ifsc")),
+        "payment_type": payment_type,
+        "payment_mode": bank_context.get("selected_payment_mode") or "NEFT",
+        "gross_amount": _payment_decimal_round(gross_amount),
+        "additions_total": _payment_decimal_round(additions_total),
+        "deductions_total": _payment_decimal_round(deductions_total),
+        "net_amount": computed_net,
+        "urgency": urgency if urgency in PAYMENT_URGENCY else "Normal",
+        "urgency_remarks": urgency_remarks,
+        "ledger_id": int((ledger or {}).get("ledger_id") or 0),
+        "ledger_name": _payment_clean_text((ledger or {}).get("ledger_name")) or _payment_clean_text(payload.get("ledger_name")),
+        "attachments": _json_safe_clone(attachments),
+        "payment_type_details": _json_safe_clone(payload.get("payment_type_details") if isinstance(payload.get("payment_type_details"), dict) else {}),
+        "is_recurring": is_recurring,
+        "recurring": _json_safe_clone(recurring if isinstance(recurring, dict) else {}),
+        "is_planned_payment": bool(is_planned_payment),
+        "planned_reason": "Future-dated payment." if is_planned_payment else "",
+        "bank_changed_from_default": bool(bank_context.get("bank_changed_from_default")),
+        "approval_required_for_bank_change": bool(bank_context.get("approval_required_for_bank_change")),
+        "default_bank_account_id": _payment_clean_text(bank_context.get("default_bank_account_id")),
+        "additions": additions_rows,
+        "deductions": deductions_rows,
+        "remarks": _payment_clean_text(payload.get("remarks")),
+        "status": _payment_status_label(payload.get("status")),
+    }
+    normalized["approval_preview"] = _payment_build_approval_flow(normalized, settings)
+    return normalized, errors, warnings
+
+
+def _payment_upsert_request_row(
+    *,
+    store: dict[str, Any],
+    scope: ScopeSnapshot,
+    user: LocalAuthUser,
+    normalized: dict[str, Any],
+    submit: bool,
+) -> dict[str, Any]:
+    request_id = _payment_clean_text(normalized.get("request_id"))
+    existing = _payment_find_request(store, request_id) if request_id else None
+    now = _payment_now_iso()
+    if existing:
+        request_id = _payment_clean_text(existing.get("request_id"))
+        status_from = _payment_status_label(existing.get("status"))
+    else:
+        request_id = _payment_generate_request_id(scope.company_id, store)
+        status_from = ""
+    approval_preview = normalized.get("approval_preview") if isinstance(normalized.get("approval_preview"), dict) else {"approval_required": False, "steps": []}
+    approval_required = bool(approval_preview.get("approval_required"))
+    flow_steps = approval_preview.get("steps") if isinstance(approval_preview.get("steps"), list) else []
+    status_to = "Draft"
+    current_level = 0
+    if submit:
+        if approval_required:
+            status_to = "Submitted"
+            current_level = 1 if flow_steps else 0
+        else:
+            status_to = "Approved"
+            current_level = 0
+    row = {
+        "request_id": request_id,
+        "entity_id": int(normalized.get("entity_id") or scope.company_id),
+        "entity_name": _payment_clean_text(normalized.get("entity_name")) or _payment_clean_text(scope.company_name),
+        "created_by_user_id": int(existing.get("created_by_user_id") if existing else user.id),
+        "created_by_username": _payment_clean_text(existing.get("created_by_username") if existing else user.username),
+        "created_by_name": _payment_clean_text(existing.get("created_by_name") if existing else user.full_name),
+        "vendor_id": _payment_clean_text(normalized.get("vendor_id")),
+        "vendor_name": _payment_clean_text(normalized.get("vendor_name")),
+        "vendor_code": _payment_clean_text(normalized.get("vendor_code")),
+        "vendor_pan": _payment_clean_text(normalized.get("vendor_pan")),
+        "vendor_email": _payment_clean_text(normalized.get("vendor_email")),
+        "vendor_phone": _payment_clean_text(normalized.get("vendor_phone")),
+        "vendor_status": _payment_clean_text(normalized.get("vendor_status")) or "Active",
+        "vendor_category": _payment_clean_text(normalized.get("vendor_category")),
+        "gstn": _normalize_gstin(normalized.get("gstn")),
+        "bank_account_id": _payment_clean_text(normalized.get("bank_account_id")),
+        "bank_name": _payment_clean_text(normalized.get("bank_name")),
+        "bank_account_number": _payment_clean_text(normalized.get("bank_account_number")),
+        "bank_ifsc": _payment_clean_text(normalized.get("bank_ifsc")),
+        "payment_type": _payment_clean_text(normalized.get("payment_type")),
+        "gross_amount": _payment_decimal_round(_payment_to_float(normalized.get("gross_amount"))),
+        "additions_total": _payment_decimal_round(_payment_to_float(normalized.get("additions_total"))),
+        "deductions_total": _payment_decimal_round(_payment_to_float(normalized.get("deductions_total"))),
+        "net_amount": _payment_decimal_round(_payment_to_float(normalized.get("net_amount"))),
+        "scheduled_date": _payment_clean_text(normalized.get("scheduled_date")),
+        "payment_mode": _payment_clean_text(normalized.get("payment_mode")),
+        "status": status_to,
+        "urgency": _payment_status_label(normalized.get("urgency")),
+        "urgency_remarks": _payment_clean_text(normalized.get("urgency_remarks")),
+        "approval_required": approval_required,
+        "approval_rule_applied": _payment_clean_text(approval_preview.get("approval_rule_applied")) or "payment_module_dynamic_rule",
+        "approval_reason": _payment_clean_text(approval_preview.get("reason")),
+        "approval_flow": _json_safe_clone(flow_steps),
+        "approval_level_total": len(flow_steps),
+        "current_approval_level": int(current_level),
+        "bank_changed_from_default": bool(normalized.get("bank_changed_from_default")),
+        "approval_required_for_bank_change": bool(normalized.get("approval_required_for_bank_change")),
+        "default_bank_account_id": _payment_clean_text(normalized.get("default_bank_account_id")),
+        "ledger_id": int(normalized.get("ledger_id") or 0),
+        "ledger_name": _payment_clean_text(normalized.get("ledger_name")),
+        "payment_type_details": _json_safe_clone(normalized.get("payment_type_details") if isinstance(normalized.get("payment_type_details"), dict) else {}),
+        "is_recurring": bool(normalized.get("is_recurring")),
+        "recurring": _json_safe_clone(normalized.get("recurring") if isinstance(normalized.get("recurring"), dict) else {}),
+        "is_planned_payment": bool(normalized.get("is_planned_payment")),
+        "planned_reason": _payment_clean_text(normalized.get("planned_reason")),
+        "remarks": _payment_clean_text(normalized.get("remarks")),
+        "attachments": _json_safe_clone(normalized.get("attachments") if isinstance(normalized.get("attachments"), list) else []),
+        "created_at": _payment_clean_text(existing.get("created_at") if existing else now) or now,
+        "updated_at": now,
+        "submitted_at": _payment_clean_text(existing.get("submitted_at") if existing else ""),
+        "approved_at": _payment_clean_text(existing.get("approved_at") if existing else ""),
+        "disbursed_at": _payment_clean_text(existing.get("disbursed_at") if existing else ""),
+        "closed_at": _payment_clean_text(existing.get("closed_at") if existing else ""),
+        "last_action_by": _payment_clean_text(user.username),
+    }
+    if submit and status_to == "Submitted":
+        row["submitted_at"] = now
+        row["status"] = "Submitted"
+    if submit and status_to == "Approved":
+        row["approved_at"] = now
+    if existing:
+        existing.clear()
+        existing.update(row)
+        request_row = existing
+    else:
+        store.setdefault("payment_requests", []).append(row)
+        request_row = row
+
+    _payment_remove_child_rows(store, request_id)
+    item_rows = _payment_flatten_request_items(normalized, request_id)
+    store.setdefault("payment_request_items", []).extend(item_rows)
+    for index, add_row in enumerate(normalized.get("additions", []), start=1):
+        if not isinstance(add_row, dict):
+            continue
+        row_item = _json_safe_clone(add_row)
+        row_item["request_id"] = request_id
+        row_item["row_id"] = f"{request_id}-ADD-{index:03d}"
+        store.setdefault("payment_additions", []).append(row_item)
+    for index, ded_row in enumerate(normalized.get("deductions", []), start=1):
+        if not isinstance(ded_row, dict):
+            continue
+        row_item = _json_safe_clone(ded_row)
+        row_item["request_id"] = request_id
+        row_item["row_id"] = f"{request_id}-DED-{index:03d}"
+        store.setdefault("payment_deductions", []).append(row_item)
+
+    store.setdefault("payment_bank_details", []).append(
+        {
+            "request_id": request_id,
+            "bank_account_id": row.get("bank_account_id"),
+            "default_bank_account_id": row.get("default_bank_account_id"),
+            "bank_changed_from_default": row.get("bank_changed_from_default"),
+            "approval_required_for_bank_change": row.get("approval_required_for_bank_change"),
+            "captured_at": now,
+        }
+    )
+
+    if row.get("is_recurring"):
+        store.setdefault("payment_recurring_links", []).append(
+            {
+                "request_id": request_id,
+                "periodicity": _payment_clean_text((row.get("recurring") or {}).get("periodicity")),
+                "recurring_date": _payment_clean_text((row.get("recurring") or {}).get("recurring_date")),
+                "fixed_or_variable": _payment_clean_text((row.get("recurring") or {}).get("fixed_or_variable")),
+                "expected_amount": _payment_to_float((row.get("recurring") or {}).get("expected_amount")),
+                "variance_tracking_enabled": bool((row.get("recurring") or {}).get("variance_tracking_enabled", True)),
+                "created_at": now,
+            }
+        )
+
+    if submit:
+        flow_rows = []
+        for step in flow_steps:
+            if not isinstance(step, dict):
+                continue
+            seq = int(step.get("sequence") or len(flow_rows) + 1)
+            flow_rows.append(
+                {
+                    "request_id": request_id,
+                    "sequence": seq,
+                    "role": _payment_clean_text(step.get("role")),
+                    "title": _payment_clean_text(step.get("title")),
+                    "reason": _payment_clean_text(step.get("reason")),
+                    "status": "Pending" if seq >= current_level else "Approved",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+        store.setdefault("payment_approval_flow", []).extend(flow_rows)
+
+    _payment_append_audit(
+        store,
+        company_id=scope.company_id,
+        request_id=request_id,
+        actor=user,
+        event_type="payment_request_submitted" if submit else "payment_request_saved_draft",
+        status_from=status_from or "Draft",
+        status_to=status_to,
+        remarks=_payment_clean_text(row.get("remarks")),
+        metadata={"approval_required": approval_required, "net_amount": row.get("net_amount")},
+    )
+    return request_row
+
+
+def _payment_attach_request_children(store: dict[str, Any], request_row: dict[str, Any]) -> dict[str, Any]:
+    request_id = _payment_clean_text(request_row.get("request_id"))
+    row = _json_safe_clone(request_row)
+    row["display_status"] = _payment_display_status(request_row)
+    row["items"] = [item for item in store.get("payment_request_items", []) if _payment_clean_text((item or {}).get("request_id")) == request_id]
+    row["additions"] = [item for item in store.get("payment_additions", []) if _payment_clean_text((item or {}).get("request_id")) == request_id]
+    row["deductions"] = [item for item in store.get("payment_deductions", []) if _payment_clean_text((item or {}).get("request_id")) == request_id]
+    row["approval_flow_rows"] = [
+        item for item in store.get("payment_approval_flow", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["approval_history"] = [
+        item for item in store.get("payment_approval_history", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["closing_details"] = [
+        item for item in store.get("payment_closing_details", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["disbursement_details"] = [
+        item for item in store.get("payment_disbursement_details", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["reconciliation_details"] = [
+        item for item in store.get("payment_reconciliation", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["utr_mail_logs"] = [
+        item for item in store.get("payment_utr_mail_logs", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    row["audit_trail"] = [
+        item for item in store.get("payment_audit_trail", []) if _payment_clean_text((item or {}).get("request_id")) == request_id
+    ]
+    return row
+
+
+def _payment_apply_auto_carry_forward(store: dict[str, Any]) -> bool:
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else {}
+    if not bool(settings.get("payment_carry_forward_enabled", True)):
+        return False
+    today = date.today()
+    changed = False
+    system_user = LocalAuthUser(
+        id=0,
+        username="system",
+        email="system@local",
+        full_name="System",
+        role="SYSTEM",
+        is_active=True,
+        permissions=[],
+    )
+    for row in store.get("payment_requests", []):
+        if not isinstance(row, dict):
+            continue
+        status_value = _payment_status_label(row.get("status"))
+        if status_value not in {"Approved", "Deferred", "Planned", "Pending for Action"}:
+            continue
+        scheduled = _payment_parse_iso_date(row.get("scheduled_date"))
+        if not scheduled or scheduled >= today:
+            continue
+        next_day = scheduled + timedelta(days=1)
+        row["scheduled_date"] = next_day.isoformat()
+        row["status"] = "Deferred"
+        row["updated_at"] = _payment_now_iso()
+        changed = True
+        _payment_append_audit(
+            store,
+            company_id=int(store.get("company_id") or 0),
+            request_id=_payment_clean_text(row.get("request_id")),
+            actor=system_user,
+            event_type="payment_carry_forward",
+            status_from=status_value,
+            status_to="Deferred",
+            remarks="Auto carry forward to next day by payment settings.",
+            metadata={"new_scheduled_date": next_day.isoformat()},
+        )
+    return changed
+
+
+def _payment_filter_request_rows(
+    rows: list[dict[str, Any]],
+    *,
+    query: dict[str, Any],
+    user: LocalAuthUser,
+) -> list[dict[str, Any]]:
+    entity_filter = _payment_clean_text(query.get("entity")).lower()
+    status_filter = _payment_clean_text(query.get("status")).lower()
+    vendor_filter = _payment_clean_text(query.get("vendor")).lower()
+    payment_type_filter = _payment_clean_text(query.get("payment_type")).lower()
+    ledger_filter = _payment_clean_text(query.get("ledger")).lower()
+    urgency_filter = _payment_clean_text(query.get("urgency")).lower()
+    assigned_filter = _payment_clean_text(query.get("assigned_to")).lower()
+    assigned_to_me = _payment_clean_text(query.get("assigned_to_me")).lower() in {"1", "true", "yes"}
+    date_from = _payment_parse_iso_date(query.get("date_from"))
+    date_to = _payment_parse_iso_date(query.get("date_to"))
+    bank_date_from = _payment_parse_iso_date(query.get("bank_date_from"))
+    bank_date_to = _payment_parse_iso_date(query.get("bank_date_to"))
+    planned_filter = _payment_clean_text(query.get("planned")).lower()
+    recurring_filter = _payment_clean_text(query.get("recurring")).lower()
+    bank_changed_filter = _payment_clean_text(query.get("bank_changed")).lower()
+    payment_mode_filter = _payment_clean_text(query.get("payment_mode")).lower()
+    utr_available_filter = _payment_clean_text(query.get("utr_available")).lower()
+    deferred_only = _payment_clean_text(query.get("deferred_only")).lower() in {"1", "true", "yes"}
+    amount_min = _payment_to_float(query.get("amount_min"), float("-inf"))
+    amount_max = _payment_to_float(query.get("amount_max"), float("inf"))
+    view = _payment_clean_text(query.get("view")).lower()
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_status = _payment_status_label(row.get("status"))
+        row_display_status = _payment_display_status(row)
+        if view == "approval" and row_status not in {"Submitted", "Under Review", "On Hold", "Sent Back for Changes"}:
+            continue
+        if view == "closing" and row_status not in {"Approved", "Scheduled", "Disbursed", "Pending for Reconciliation", "Reconciled", "Closed", "Deferred", "Cancelled"}:
+            continue
+        if entity_filter:
+            entity_value = f"{_payment_clean_text(row.get('entity_name'))} {_payment_clean_text(row.get('entity_id'))}".lower()
+            if entity_filter not in entity_value:
+                continue
+        if status_filter and status_filter not in row_status.lower() and status_filter not in row_display_status.lower():
+            continue
+        if vendor_filter and vendor_filter not in _payment_clean_text(row.get("vendor_name")).lower():
+            continue
+        if payment_type_filter and payment_type_filter not in _payment_clean_text(row.get("payment_type")).lower():
+            continue
+        if ledger_filter and ledger_filter not in _payment_clean_text(row.get("ledger_name")).lower():
+            continue
+        if urgency_filter and urgency_filter != _payment_clean_text(row.get("urgency")).lower():
+            continue
+        if payment_mode_filter and payment_mode_filter not in _payment_clean_text(row.get("payment_mode")).lower():
+            continue
+        if assigned_filter:
+            approval_flow = row.get("approval_flow") if isinstance(row.get("approval_flow"), list) else []
+            current_level = int(row.get("current_approval_level") or 0)
+            current_step = next((step for step in approval_flow if int((step or {}).get("sequence") or 0) == current_level), None)
+            assigned_value = _payment_clean_text((current_step or {}).get("title")) + " " + _payment_clean_text((current_step or {}).get("role"))
+            if assigned_filter not in assigned_value.lower():
+                continue
+        if assigned_to_me:
+            approval_flow = row.get("approval_flow") if isinstance(row.get("approval_flow"), list) else []
+            current_level = int(row.get("current_approval_level") or 0)
+            current_step = next((step for step in approval_flow if int((step or {}).get("sequence") or 0) == current_level), None)
+            assigned_value = f"{_payment_clean_text((current_step or {}).get('assigned_to'))} {_payment_clean_text((current_step or {}).get('title'))} {_payment_clean_text((current_step or {}).get('role'))}".lower()
+            my_tokens = {
+                _payment_clean_text(user.username).lower(),
+                _payment_clean_text(user.full_name).lower(),
+                _payment_clean_text(user.role).lower(),
+            }
+            if not any(token and token in assigned_value for token in my_tokens):
+                continue
+        scheduled_date = _payment_parse_iso_date(row.get("scheduled_date"))
+        if date_from and (not scheduled_date or scheduled_date < date_from):
+            continue
+        if date_to and (not scheduled_date or scheduled_date > date_to):
+            continue
+        bank_date = _payment_parse_iso_date(row.get("bank_date"))
+        if bank_date_from and (not bank_date or bank_date < bank_date_from):
+            continue
+        if bank_date_to and (not bank_date or bank_date > bank_date_to):
+            continue
+        if planned_filter in {"yes", "true"} and not bool(row.get("is_planned_payment")):
+            continue
+        if planned_filter in {"no", "false"} and bool(row.get("is_planned_payment")):
+            continue
+        if recurring_filter in {"yes", "true"} and not bool(row.get("is_recurring")):
+            continue
+        if recurring_filter in {"no", "false"} and bool(row.get("is_recurring")):
+            continue
+        if bank_changed_filter in {"yes", "true"} and not bool(row.get("bank_changed_from_default")):
+            continue
+        if bank_changed_filter in {"no", "false"} and bool(row.get("bank_changed_from_default")):
+            continue
+        if utr_available_filter in {"yes", "true"} and not _payment_clean_text(row.get("utr_reference")):
+            continue
+        if utr_available_filter in {"no", "false"} and _payment_clean_text(row.get("utr_reference")):
+            continue
+        if deferred_only and row_status != "Deferred":
+            continue
+        net_amount = _payment_to_float(row.get("net_amount"))
+        if net_amount < amount_min or net_amount > amount_max:
+            continue
+        filtered.append(row)
+    filtered.sort(key=lambda item: (_payment_clean_text(item.get("updated_at")), _payment_clean_text(item.get("request_id"))), reverse=True)
+    return filtered
+
+
+def _payment_reports_payload(store: dict[str, Any], filtered_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = filtered_rows
+    pending_approvals = [row for row in rows if _payment_is_status_pending_review(_payment_status_label(row.get("status")))]
+    recurring_rows = [row for row in rows if bool(row.get("is_recurring"))]
+    planned_rows = [row for row in rows if bool(row.get("is_planned_payment"))]
+    advances = [row for row in rows if _payment_clean_text(row.get("payment_type")) == "Advance"]
+    calendar_rows = [
+        {
+            "request_id": row.get("request_id"),
+            "date": row.get("scheduled_date"),
+            "status": _payment_status_label(row.get("status")),
+            "vendor": row.get("vendor_name"),
+            "amount": row.get("net_amount"),
+        }
+        for row in rows
+    ]
+    recurring_variance = []
+    for row in recurring_rows:
+        recurring = row.get("recurring") if isinstance(row.get("recurring"), dict) else {}
+        expected = _payment_to_float(recurring.get("expected_amount"))
+        actual = _payment_to_float(row.get("net_amount"))
+        variance = _payment_decimal_round(actual - expected)
+        variance_pct = _payment_decimal_round((variance / expected) * 100.0) if expected else 0.0
+        recurring_variance.append(
+            {
+                "request_id": row.get("request_id"),
+                "vendor": row.get("vendor_name"),
+                "expected_amount": expected,
+                "actual_amount": actual,
+                "variance_amount": variance,
+                "variance_percent": variance_pct,
+                "periodicity": recurring.get("periodicity"),
+            }
+        )
+
+    advance_adjusted = 0.0
+    for row in advances:
+        row_deductions = [d for d in store.get("payment_deductions", []) if _payment_clean_text((d or {}).get("request_id")) == _payment_clean_text(row.get("request_id"))]
+        advance_adjusted += sum(_payment_to_float(item.get("amount")) for item in row_deductions if "advance" in _payment_clean_text(item.get("deduction_type")).lower())
+    advance_total = sum(_payment_to_float(row.get("net_amount")) for row in advances)
+    audit_rows = store.get("payment_audit_trail") if isinstance(store.get("payment_audit_trail"), list) else []
+
+    status_counts: dict[str, int] = {}
+    for row in rows:
+        label = _payment_status_label(row.get("status"))
+        status_counts[label] = int(status_counts.get(label) or 0) + 1
+
+    return {
+        "payment_register": rows,
+        "pending_approvals": pending_approvals,
+        "recurring_variance_report": recurring_variance,
+        "planned_payments_summary": {
+            "total": len(planned_rows),
+            "rows": planned_rows,
+            "deferred_count": len([row for row in planned_rows if _payment_status_label(row.get("status")) == "Deferred"]),
+        },
+        "payment_calendar": calendar_rows,
+        "audit_trail": sorted(audit_rows, key=lambda item: _payment_clean_text((item or {}).get("created_at")), reverse=True),
+        "advances_dashboard": {
+            "total_advance_payments": len(advances),
+            "total_advance_amount": _payment_decimal_round(advance_total),
+            "adjusted_amount": _payment_decimal_round(advance_adjusted),
+            "balance_advance": _payment_decimal_round(advance_total - advance_adjusted),
+        },
+        "status_summary": status_counts,
+    }
+
+
+def _payment_validate_request_editable(row: dict[str, Any], user_caps: dict[str, bool]) -> None:
+    status_value = _payment_status_label(row.get("status"))
+    if user_caps.get("admin"):
+        return
+    if status_value not in {"Draft", "Sent Back for Changes", "On Hold"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Draft/Sent Back/On Hold requests can be edited.")
+
+
+def _payment_append_approval_history(
+    store: dict[str, Any],
+    *,
+    company_id: int,
+    request_id: str,
+    actor: LocalAuthUser,
+    action: str,
+    level: int,
+    remarks: str,
+    status_from: str,
+    status_to: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    seq = _payment_next_sequence(store, "approval_history")
+    store.setdefault("payment_approval_history", []).append(
+        {
+            "history_id": f"APH-{int(company_id)}-{seq:06d}",
+            "request_id": request_id,
+            "action": action,
+            "approval_level": level,
+            "remarks": _payment_clean_text(remarks),
+            "status_from": _payment_status_label(status_from),
+            "status_to": _payment_status_label(status_to),
+            "actor_user_id": actor.id,
+            "actor_username": actor.username,
+            "actor_name": actor.full_name,
+            "metadata": _json_safe_clone(metadata or {}),
+            "created_at": _payment_now_iso(),
+        }
+    )
+
+
+def _payment_append_utr_mail_log(
+    store: dict[str, Any],
+    *,
+    company_id: int,
+    request_id: str,
+    vendor_email: str,
+    actor: LocalAuthUser,
+    mail_status: str = "Queued",
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    seq = _payment_next_sequence(store, "utr_mail")
+    row = {
+        "mail_log_id": f"UML-{int(company_id)}-{seq:06d}",
+        "request_id": _payment_clean_text(request_id),
+        "vendor_email": _payment_clean_text(vendor_email),
+        "sent_by_user_id": actor.id,
+        "sent_by_username": actor.username,
+        "sent_by_name": actor.full_name,
+        "sent_at": _payment_now_iso(),
+        "mail_status": _payment_clean_text(mail_status) or "Queued",
+        "metadata": _json_safe_clone(metadata or {}),
+    }
+    store.setdefault("payment_utr_mail_logs", []).append(row)
+    return row
+
+
+def _payment_approval_summary(rows: list[dict[str, Any]]) -> dict[str, int]:
+    pending_rows = [row for row in rows if _payment_status_label(row.get("status")) in {"Submitted", "Under Review"}]
+    return {
+        "total_pending_approvals": len(pending_rows),
+        "high_critical_urgency_requests": len([row for row in pending_rows if _payment_status_label(row.get("urgency")) in {"High", "Critical"}]),
+        "bank_changed_requests": len([row for row in pending_rows if bool(row.get("bank_changed_from_default"))]),
+        "planned_payments_awaiting_approval": len([row for row in pending_rows if bool(row.get("is_planned_payment"))]),
+        "sent_back_or_on_hold_requests": len([row for row in rows if _payment_status_label(row.get("status")) in {"Sent Back for Changes", "On Hold"}]),
+    }
+
+
+def _payment_closing_summary(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {
+        "approved_payments": 0,
+        "scheduled_payments": 0,
+        "disbursed_payments": 0,
+        "pending_reconciliation": 0,
+        "reconciled": 0,
+        "closed": 0,
+        "deferred": 0,
+        "cancelled": 0,
+    }
+    for row in rows:
+        status_value = _payment_status_label(row.get("status"))
+        if status_value == "Approved":
+            counts["approved_payments"] += 1
+        elif status_value == "Scheduled":
+            counts["scheduled_payments"] += 1
+        elif status_value == "Disbursed":
+            counts["disbursed_payments"] += 1
+        elif status_value == "Pending for Reconciliation":
+            counts["pending_reconciliation"] += 1
+        elif status_value == "Reconciled":
+            counts["reconciled"] += 1
+        elif status_value == "Closed":
+            counts["closed"] += 1
+        elif status_value == "Deferred":
+            counts["deferred"] += 1
+        elif status_value == "Cancelled":
+            counts["cancelled"] += 1
+    return counts
+
+
+def _payment_execute_approval_action(
+    *,
+    store: dict[str, Any],
+    company_id: int,
+    request_id: str,
+    payload: PaymentModuleApprovalActionRequest,
+    actor: LocalAuthUser,
+    caps: dict[str, bool],
+) -> dict[str, Any]:
+    if not (caps.get("checker") or caps.get("approver") or caps.get("admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Checker/Approver permission is required.")
+    row = _payment_find_request(store, request_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    status_from = _payment_status_label(row.get("status"))
+    if status_from not in {"Submitted", "Under Review", "On Hold", "Sent Back for Changes"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Approval action is not allowed in current status.")
+
+    action = payload.action
+    remarks = _payment_clean_text(payload.remarks)
+    if action in {"reject", "hold", "send_back"} and not remarks:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Remarks are mandatory for selected action.")
+    if action == "approve" and bool(row.get("bank_changed_from_default")) and bool(row.get("approval_required_for_bank_change")) and not remarks:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Remarks are mandatory for bank account change approval.")
+
+    flow_rows = [
+        item
+        for item in store.get("payment_approval_flow", [])
+        if _payment_clean_text((item or {}).get("request_id")) == _payment_clean_text(request_id)
+    ]
+    current_level = int(row.get("current_approval_level") or 0)
+    current_flow_row = next((item for item in flow_rows if int((item or {}).get("sequence") or 0) == current_level), None)
+    now = _payment_now_iso()
+    status_to = status_from
+
+    if action == "approve":
+        if isinstance(current_flow_row, dict):
+            current_flow_row["status"] = "Approved"
+            current_flow_row["updated_at"] = now
+            current_flow_row["remarks"] = remarks
+            current_flow_row["actor"] = actor.username
+        pending = sorted(
+            [item for item in flow_rows if _payment_status_label((item or {}).get("status")) == "Pending"],
+            key=lambda item: int((item or {}).get("sequence") or 0),
+        )
+        if pending:
+            next_level = int((pending[0] or {}).get("sequence") or 0)
+            row["current_approval_level"] = next_level
+            row["status"] = "Under Review"
+            status_to = "Under Review"
+        else:
+            row["current_approval_level"] = int(row.get("approval_level_total") or 0)
+            row["status"] = "Approved"
+            row["approved_at"] = now
+            status_to = "Approved"
+    elif action == "reject":
+        if isinstance(current_flow_row, dict):
+            current_flow_row["status"] = "Rejected"
+            current_flow_row["updated_at"] = now
+            current_flow_row["remarks"] = remarks
+            current_flow_row["actor"] = actor.username
+        row["status"] = "Rejected"
+        status_to = "Rejected"
+    elif action == "hold":
+        if isinstance(current_flow_row, dict):
+            current_flow_row["status"] = "On Hold"
+            current_flow_row["updated_at"] = now
+            current_flow_row["remarks"] = remarks
+            current_flow_row["actor"] = actor.username
+        row["status"] = "On Hold"
+        status_to = "On Hold"
+    elif action == "send_back":
+        if isinstance(current_flow_row, dict):
+            current_flow_row["status"] = "Sent Back for Changes"
+            current_flow_row["updated_at"] = now
+            current_flow_row["remarks"] = remarks
+            current_flow_row["actor"] = actor.username
+        row["status"] = "Sent Back for Changes"
+        status_to = "Sent Back for Changes"
+
+    row["updated_at"] = now
+    row["last_action_by"] = actor.username
+
+    _payment_append_approval_history(
+        store,
+        company_id=company_id,
+        request_id=_payment_clean_text(request_id),
+        actor=actor,
+        action=action,
+        level=current_level,
+        remarks=remarks,
+        status_from=status_from,
+        status_to=status_to,
+        metadata=payload.metadata,
+    )
+    _payment_append_audit(
+        store,
+        company_id=company_id,
+        request_id=_payment_clean_text(request_id),
+        actor=actor,
+        event_type=f"payment_{action}",
+        status_from=status_from,
+        status_to=status_to,
+        remarks=remarks,
+        metadata=payload.metadata,
+    )
+    return row
+
+
+def _payment_execute_closing_action(
+    *,
+    store: dict[str, Any],
+    company_id: int,
+    request_id: str,
+    payload: PaymentModuleClosingActionRequest,
+    actor: LocalAuthUser,
+    caps: dict[str, bool],
+) -> dict[str, Any]:
+    if not (caps.get("finance_disburser") or caps.get("admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Finance/Disburser permission is required.")
+    row = _payment_find_request(store, request_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    action = payload.action
+    details = payload.payload if isinstance(payload.payload, dict) else {}
+    status_from = _payment_status_label(row.get("status"))
+    now = _payment_now_iso()
+    status_to = status_from
+
+    if status_from in {"Rejected", "Cancelled", "Closed"} and action not in {"push_next_date"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{status_from} payment cannot be processed further.")
+
+    if action == "schedule":
+        if status_from not in {"Approved", "Deferred"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Approved/Deferred payments can be scheduled.")
+        value_date = _payment_parse_iso_date(details.get("value_date"))
+        if not value_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Value Date is mandatory.")
+        payment_mode = _payment_clean_text(details.get("payment_mode"))
+        if not payment_mode:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment Mode is mandatory.")
+        entity_bank = _payment_clean_text(details.get("entity_bank_account_id") or details.get("entity_bank_account") or details.get("bank"))
+        vendor_bank = _payment_clean_text(details.get("vendor_bank_account_id") or row.get("bank_account_id"))
+        if not entity_bank and not vendor_bank:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bank Account is mandatory.")
+        row["scheduled_date"] = value_date.isoformat()
+        row["value_date"] = value_date.isoformat()
+        row["payment_mode"] = payment_mode
+        row["status"] = "Scheduled"
+        status_to = "Scheduled"
+        store.setdefault("payment_closing_details", []).append(
+            {
+                "closing_id": f"CLS-{company_id}-{_payment_next_sequence(store, 'closing'):06d}",
+                "request_id": request_id,
+                "action": "schedule",
+                "value_date": value_date.isoformat(),
+                "entity_bank_account_id": entity_bank,
+                "vendor_bank_account_id": vendor_bank,
+                "payment_mode": payment_mode,
+                "remarks": _payment_clean_text(details.get("remarks")),
+                "actor": actor.username,
+                "created_at": now,
+            }
+        )
+    elif action == "disburse":
+        if status_from not in {"Scheduled"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Scheduled payments can be marked as disbursed.")
+        bank_date = _payment_parse_iso_date(details.get("bank_date"))
+        if not bank_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bank Date is mandatory.")
+        utr = _payment_clean_text(details.get("utr_reference") or details.get("utr") or details.get("transaction_reference"))
+        if not utr:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="UTR / Transaction Reference No. is mandatory.")
+        payment_mode = _payment_clean_text(details.get("payment_mode")) or _payment_clean_text(row.get("payment_mode"))
+        if not payment_mode:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment Mode is mandatory.")
+        row["status"] = "Disbursed"
+        row["disbursed_at"] = now
+        row["utr_reference"] = utr
+        row["bank_date"] = bank_date.isoformat()
+        row["payment_mode"] = payment_mode
+        status_to = "Disbursed"
+        detail_row = {
+            "disbursement_id": f"DSB-{company_id}-{_payment_next_sequence(store, 'closing'):06d}",
+            "request_id": request_id,
+            "bank_date": bank_date.isoformat(),
+            "utr_reference": utr,
+            "payment_mode": payment_mode,
+            "proof_attachment_id": _payment_clean_text(details.get("attachment_id") or details.get("proof_attachment_id")),
+            "remarks": _payment_clean_text(details.get("remarks")),
+            "actor": actor.username,
+            "created_at": now,
+        }
+        store.setdefault("payment_disbursement_details", []).append(detail_row)
+        store.setdefault("payment_closing_details", []).append(
+            {
+                "closing_id": f"CLS-{company_id}-{_payment_next_sequence(store, 'closing'):06d}",
+                "request_id": request_id,
+                "action": "disburse",
+                **detail_row,
+            }
+        )
+    elif action == "mark_pending_reconciliation":
+        if status_from not in {"Disbursed"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Disbursed payments can move to Pending for Reconciliation.")
+        row["status"] = "Pending for Reconciliation"
+        status_to = "Pending for Reconciliation"
+    elif action == "reconcile":
+        if status_from not in {"Disbursed", "Pending for Reconciliation"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Disbursed/Pending for Reconciliation payments can be reconciled.")
+        reference = _payment_clean_text(details.get("bank_statement_reference"))
+        if not reference:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bank Statement Reference is mandatory.")
+        matched_date = _payment_parse_iso_date(details.get("matched_date"))
+        if not matched_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Matched Date is mandatory.")
+        matched_amount = _payment_to_float(details.get("matched_amount"), 0.0)
+        if matched_amount <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Matched Amount is mandatory.")
+        net_amount = _payment_to_float(row.get("net_amount"))
+        if abs(matched_amount - net_amount) > 0.009 and not (caps.get("admin") or _payment_clean_text(details.get("remarks"))):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Matched amount differs from payment amount. Remarks are required.")
+        store.setdefault("payment_reconciliation", []).append(
+            {
+                "reconciliation_id": f"REC-{company_id}-{_payment_next_sequence(store, 'reconciliation'):06d}",
+                "request_id": request_id,
+                "bank_statement_reference": reference,
+                "matched_amount": _payment_decimal_round(matched_amount),
+                "matched_date": matched_date.isoformat(),
+                "difference_amount": _payment_decimal_round(matched_amount - net_amount),
+                "remarks": _payment_clean_text(details.get("remarks") or details.get("reconciliation_remarks")),
+                "attachment_id": _payment_clean_text(details.get("attachment_id")),
+                "actor": actor.username,
+                "created_at": now,
+            }
+        )
+        row["status"] = "Reconciled"
+        status_to = "Reconciled"
+    elif action == "close":
+        if status_from not in {"Reconciled"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Reconciled payments can be closed.")
+        row["status"] = "Closed"
+        row["closed_at"] = now
+        row["ledger_posting_completed"] = True
+        status_to = "Closed"
+    elif action == "defer":
+        if status_from not in {"Approved", "Scheduled"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Approved/Scheduled payments can be deferred.")
+        deferred_date = _payment_parse_iso_date(details.get("deferred_date"))
+        reason = _payment_clean_text(details.get("reason"))
+        if not deferred_date:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Deferred Date is mandatory.")
+        if not reason:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reason is mandatory for defer action.")
+        row["scheduled_date"] = deferred_date.isoformat()
+        row["deferred_date"] = deferred_date.isoformat()
+        row["status"] = "Deferred"
+        row["defer_reason"] = reason
+        row["deferred_by"] = actor.username
+        row["deferred_at"] = now
+        status_to = "Deferred"
+    elif action == "cancel":
+        if status_from not in {"Approved", "Scheduled", "Deferred"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Approved/Scheduled/Deferred payments can be cancelled.")
+        reason = _payment_clean_text(details.get("reason") or details.get("cancellation_reason"))
+        if not reason:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cancellation reason is mandatory.")
+        row["status"] = "Cancelled"
+        row["cancelled_by"] = actor.username
+        row["cancelled_at"] = now
+        row["cancellation_reason"] = reason
+        status_to = "Cancelled"
+    elif action == "push_next_date":
+        if status_from not in {"Scheduled"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only Scheduled payments can be pushed to next date.")
+        scheduled_date_value = _payment_parse_iso_date(row.get("scheduled_date")) or date.today()
+        next_date = scheduled_date_value + timedelta(days=1)
+        row["scheduled_date"] = next_date.isoformat()
+        row["value_date"] = next_date.isoformat()
+        row["status"] = "Scheduled"
+        status_to = "Scheduled"
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported closing action.")
+
+    row["updated_at"] = now
+    row["last_action_by"] = actor.username
+    _payment_append_audit(
+        store,
+        company_id=company_id,
+        request_id=request_id,
+        actor=actor,
+        event_type=f"payment_closing_{action}",
+        status_from=status_from,
+        status_to=status_to,
+        remarks=_payment_clean_text(details.get("remarks") or details.get("reason")),
+        metadata=_json_safe_clone(details),
+    )
+    return row
+
+
+@router.get("/payments/module/bootstrap")
+async def gst_payment_module_bootstrap(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    if _payment_apply_auto_carry_forward(store):
+        _payment_save_store(resolved_company_id, store)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    entity_rows = _payment_list_entities(db, scope)
+    employee_rows = _payment_list_employee_options(store)
+    capabilities = _payment_role_capabilities(settings, user)
+    request_rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    reports = _payment_reports_payload(store, request_rows)
+    return {
+        "success": True,
+        "version": PAYMENT_MODULE_VERSION,
+        "company": {
+            "id": resolved_company_id,
+            "name": _payment_clean_text(scope.company_name) or f"Entity {resolved_company_id}",
+            "gstin": _payment_clean_text(scope.entity_gstin or scope.company_gstin),
+        },
+        "initiated_by": {
+            "user_id": user.id,
+            "username": user.username,
+            "full_name": user.full_name,
+            "role": user.role,
+        },
+        "settings": settings,
+        "capabilities": capabilities,
+        "options": {
+            "payment_types": list(PAYMENT_TYPE_OPTIONS),
+            "payment_modes": list(PAYMENT_MODES),
+            "urgency_levels": list(PAYMENT_URGENCY),
+            "periodicity": list(PAYMENT_PERIODICITY),
+            "statuses": list(PAYMENT_STATUSES),
+            "entities": entity_rows,
+            "vendors": vendor_rows,
+            "ledgers": ledger_rows,
+            "employees": employee_rows,
+            "addition_types": store.get("masters", {}).get("addition_types", []),
+            "deduction_types": store.get("masters", {}).get("deduction_types", []),
+            "custom_payment_fields": store.get("masters", {}).get("custom_payment_fields", []),
+        },
+        "summary": {
+            "total_requests": len(request_rows),
+            "status_counts": reports.get("status_summary", {}),
+            "pending_approvals_count": len(reports.get("pending_approvals", [])),
+            "planned_count": int(reports.get("planned_payments_summary", {}).get("total") or 0),
+        },
+    }
+
+
+@router.get("/payments/module/settings")
+async def gst_payment_module_get_settings(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    return {"success": True, "settings": settings, "capabilities": _payment_role_capabilities(settings, user)}
+
+
+@router.put("/payments/module/settings")
+async def gst_payment_module_update_settings(
+    payload: PaymentModuleSettingsUpdateRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    if not caps.get("admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can update payment settings.")
+    updates = payload.settings if isinstance(payload.settings, dict) else {}
+    next_settings = _payment_merge_dict(settings, updates)
+    store["payment_settings"] = next_settings
+    _payment_append_audit(
+        store,
+        company_id=resolved_company_id,
+        request_id="settings",
+        actor=user,
+        event_type="payment_settings_updated",
+        status_from="",
+        status_to="",
+        remarks="Payment settings updated.",
+        metadata={"updated_keys": sorted(list(updates.keys()))},
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "settings": next_settings}
+
+
+@router.post("/payments/module/vendors/quick-create")
+async def gst_payment_module_quick_create_vendor(
+    payload: PaymentModuleQuickVendorRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    vendor_name = _payment_clean_text(payload.vendor_name)
+    if not vendor_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Vendor Name is required.")
+    seq = _payment_next_sequence(store, "vendor")
+    vendor_code = f"VEN-{resolved_company_id}-{seq:04d}"
+    gstn = _normalize_gstin(payload.gstn_or_pan) if payload.gstn_or_pan and len(_normalize_gstin(payload.gstn_or_pan)) == 15 else ""
+    pan = _payment_clean_text(payload.gstn_or_pan) if not gstn else ""
+    bank_account_id = f"{vendor_code}-BANK-1"
+    vendor_row = {
+        "vendor_id": f"pv-{resolved_company_id}-{seq:04d}",
+        "vendor_name": vendor_name,
+        "vendor_code": vendor_code,
+        "pan": pan,
+        "email": _payment_clean_text(payload.email),
+        "phone": "",
+        "address": "",
+        "is_active": True,
+        "gstns": [{"gstn": gstn, "is_default": True, "bank_account_ids": [bank_account_id]}] if gstn else [],
+        "bank_accounts": [
+            {
+                "bank_account_id": bank_account_id,
+                "bank_name": _payment_clean_text(payload.bank_name) or "Bank",
+                "account_number": _payment_clean_text(payload.account_number),
+                "ifsc": _payment_clean_text(payload.ifsc),
+                "gstn": gstn,
+                "is_default": True,
+                "payment_mode": "NEFT",
+            }
+        ],
+        "source": "payment_quick_create",
+        "payment_mode_default": "NEFT",
+        "created_at": _payment_now_iso(),
+    }
+    store.setdefault("masters", {}).setdefault("vendors", []).append(vendor_row)
+    _payment_append_audit(
+        store,
+        company_id=resolved_company_id,
+        request_id="vendor-master",
+        actor=user,
+        event_type="payment_vendor_quick_created",
+        status_from="",
+        status_to="",
+        remarks=vendor_name,
+        metadata={"vendor_code": vendor_code},
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "vendor": vendor_row}
+
+
+@router.post("/payments/module/approval-preview")
+async def gst_payment_module_approval_preview(
+    payload: PaymentModuleRequestUpsert,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    normalized, errors, warnings = _payment_validate_and_normalize_request(
+        payload=payload.payload if isinstance(payload.payload, dict) else {},
+        company_id=resolved_company_id,
+        scope=scope,
+        user=user,
+        settings=settings,
+        vendors=vendor_rows,
+        ledgers=ledger_rows,
+    )
+    return {
+        "success": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "approval": normalized.get("approval_preview", {}),
+        "bank_changed_from_default": bool(normalized.get("bank_changed_from_default")),
+        "net_amount": normalized.get("net_amount"),
+        "planned_payment": bool(normalized.get("is_planned_payment")),
+    }
+
+
+@router.post("/payments/module/attachments/upload")
+async def gst_payment_module_upload_attachment(
+    request: Request,
+    file: UploadFile = File(...),
+    related_field: str = Form(default=""),
+    attachment_type: str = Form(default="General"),
+    request_id: str = Form(default=""),
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    allowed_ext = settings.get("allowed_attachment_types") if isinstance(settings.get("allowed_attachment_types"), list) else []
+    allowed_ext_set = {_payment_clean_text(item).lower() for item in allowed_ext if _payment_clean_text(item)}
+    file_name = _payment_clean_text(file.filename) or f"attachment-{int(time.time())}.bin"
+    suffix = Path(file_name).suffix.lower().lstrip(".")
+    if allowed_ext_set and suffix and suffix not in allowed_ext_set:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Attachment type .{suffix} is not allowed.")
+    content = await file.read()
+    max_mb = _payment_to_float(settings.get("attachment_limit_mb"), 10.0)
+    if max_mb > 0 and len(content) > int(max_mb * 1024 * 1024):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Attachment exceeds {max_mb:g} MB limit.")
+    seq = _payment_next_sequence(store, "attachment")
+    attachment_id = f"ATT-{resolved_company_id}-{seq:06d}"
+    safe_base = _safe_path_segment(Path(file_name).stem)
+    safe_suffix = Path(file_name).suffix or ".bin"
+    folder = _payment_module_attachments_dir(resolved_company_id) / _safe_path_segment(request_id or "unlinked")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{attachment_id}_{safe_base}{safe_suffix}"
+    target.write_bytes(content)
+    row = {
+        "attachment_id": attachment_id,
+        "request_id": _payment_clean_text(request_id),
+        "attachment_type": _payment_clean_text(attachment_type) or "General",
+        "related_field": _payment_clean_text(related_field),
+        "file_name": file_name,
+        "file_path": str(target),
+        "file_size": len(content),
+        "uploaded_by_user_id": user.id,
+        "uploaded_by_username": user.username,
+        "uploaded_by_name": user.full_name,
+        "uploaded_at": _payment_now_iso(),
+        "download_url": f"/api/compliance/gst/payments/module/attachments/{attachment_id}/download",
+    }
+    store.setdefault("payment_attachments", []).append(row)
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "attachment": row}
+
+
+@router.get("/payments/module/attachments/{attachment_id}/download")
+async def gst_payment_module_download_attachment(
+    attachment_id: str,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> FileResponse:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    normalized_id = _payment_clean_text(attachment_id)
+    row = next(
+        (
+            item
+            for item in store.get("payment_attachments", [])
+            if _payment_clean_text((item or {}).get("attachment_id")) == normalized_id
+        ),
+        None,
+    )
+    if not isinstance(row, dict):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found.")
+    target = Path(str(row.get("file_path") or "")).resolve()
+    root = _payment_module_attachments_dir(resolved_company_id).resolve()
+    if root not in target.parents and target != root:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment file path is invalid.")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment file not found.")
+    return FileResponse(path=str(target), filename=_payment_clean_text(row.get("file_name")) or target.name)
+
+
+@router.get("/payments/module/requests")
+async def gst_payment_module_list_requests(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    view: str | None = Query(default=None),
+    status_value: str | None = Query(default=None, alias="status"),
+    entity: str | None = Query(default=None),
+    vendor: str | None = Query(default=None),
+    payment_type: str | None = Query(default=None),
+    ledger: str | None = Query(default=None),
+    urgency: str | None = Query(default=None),
+    assigned_to: str | None = Query(default=None),
+    assigned_to_me: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    bank_date_from: str | None = Query(default=None),
+    bank_date_to: str | None = Query(default=None),
+    bank_changed: str | None = Query(default=None),
+    recurring: str | None = Query(default=None),
+    planned: str | None = Query(default=None),
+    payment_mode: str | None = Query(default=None),
+    utr_available: str | None = Query(default=None),
+    deferred_only: str | None = Query(default=None),
+    amount_min: float | None = Query(default=None),
+    amount_max: float | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    changed = _payment_apply_auto_carry_forward(store)
+    if changed:
+        _payment_save_store(resolved_company_id, store)
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    filtered = _payment_filter_request_rows(
+        [row for row in rows if isinstance(row, dict)],
+        query={
+            "view": view,
+            "status": status_value,
+            "entity": entity,
+            "vendor": vendor,
+            "payment_type": payment_type,
+            "ledger": ledger,
+            "urgency": urgency,
+            "assigned_to": assigned_to,
+            "assigned_to_me": assigned_to_me,
+            "date_from": date_from,
+            "date_to": date_to,
+            "bank_date_from": bank_date_from,
+            "bank_date_to": bank_date_to,
+            "bank_changed": bank_changed,
+            "recurring": recurring,
+            "planned": planned,
+            "payment_mode": payment_mode,
+            "utr_available": utr_available,
+            "deferred_only": deferred_only,
+            "amount_min": amount_min,
+            "amount_max": amount_max,
+        },
+        user=user,
+    )
+    return {
+        "success": True,
+        "total": len(filtered),
+        "rows": [_payment_attach_request_children(store, row) for row in filtered],
+    }
+
+
+@router.get("/payments/module/requests/{request_id}")
+async def gst_payment_module_get_request(
+    request_id: str,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    row = _payment_find_request(store, request_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/module/requests")
+async def gst_payment_module_upsert_request(
+    payload: PaymentModuleRequestUpsert,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    if not caps.get("maker"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Maker permission is required.")
+    request_payload = payload.payload if isinstance(payload.payload, dict) else {}
+    request_id = _payment_clean_text(payload.request_id or request_payload.get("request_id"))
+    existing = _payment_find_request(store, request_id) if request_id else None
+    if existing:
+        _payment_validate_request_editable(existing, caps)
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    normalized, errors, warnings = _payment_validate_and_normalize_request(
+        payload={**request_payload, "request_id": request_id},
+        company_id=resolved_company_id,
+        scope=scope,
+        user=user,
+        settings=settings,
+        vendors=vendor_rows,
+        ledgers=ledger_rows,
+    )
+    if errors:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"message": "Validation failed.", "errors": errors, "warnings": warnings})
+    row = _payment_upsert_request_row(store=store, scope=scope, user=user, normalized=normalized, submit=False)
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "warnings": warnings, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/module/requests/{request_id}/submit")
+async def gst_payment_module_submit_request(
+    request_id: str,
+    payload: PaymentModuleRequestSubmit,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    if not caps.get("maker"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Maker permission is required.")
+
+    existing = _payment_find_request(store, request_id)
+    request_payload = payload.payload if isinstance(payload.payload, dict) else {}
+    if not request_payload and existing:
+        request_payload = _json_safe_clone(existing)
+    request_payload["request_id"] = request_id
+    if existing:
+        _payment_validate_request_editable(existing, caps)
+
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    normalized, errors, warnings = _payment_validate_and_normalize_request(
+        payload=request_payload,
+        company_id=resolved_company_id,
+        scope=scope,
+        user=user,
+        settings=settings,
+        vendors=vendor_rows,
+        ledgers=ledger_rows,
+    )
+    if errors:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"message": "Validation failed.", "errors": errors, "warnings": warnings})
+    row = _payment_upsert_request_row(store=store, scope=scope, user=user, normalized=normalized, submit=True)
+    _payment_append_approval_history(
+        store,
+        company_id=resolved_company_id,
+        request_id=_payment_clean_text(row.get("request_id")),
+        actor=user,
+        action="submit",
+        level=int(row.get("current_approval_level") or 0),
+        remarks=_payment_clean_text(row.get("remarks")),
+        status_from="Draft",
+        status_to=_payment_clean_text(row.get("status")),
+        metadata={"approval_required": bool(row.get("approval_required"))},
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "warnings": warnings, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/module/requests/{request_id}/approval-action")
+async def gst_payment_module_approval_action(
+    request_id: str,
+    payload: PaymentModuleApprovalActionRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    row = _payment_execute_approval_action(
+        store=store,
+        company_id=resolved_company_id,
+        request_id=request_id,
+        payload=payload,
+        actor=user,
+        caps=caps,
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/module/requests/{request_id}/closing-action")
+async def gst_payment_module_closing_action(
+    request_id: str,
+    payload: PaymentModuleClosingActionRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    row = _payment_execute_closing_action(
+        store=store,
+        company_id=resolved_company_id,
+        request_id=request_id,
+        payload=payload,
+        actor=user,
+        caps=caps,
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.get("/payments/approvals")
+async def gst_payment_approvals_list(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    status_value: str | None = Query(default=None, alias="status"),
+    entity: str | None = Query(default=None),
+    vendor: str | None = Query(default=None),
+    payment_type: str | None = Query(default=None),
+    ledger: str | None = Query(default=None),
+    urgency: str | None = Query(default=None),
+    assigned_to: str | None = Query(default=None),
+    assigned_to_me: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    bank_changed: str | None = Query(default=None),
+    recurring: str | None = Query(default=None),
+    planned: str | None = Query(default=None),
+    amount_min: float | None = Query(default=None),
+    amount_max: float | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    filtered = _payment_filter_request_rows(
+        [row for row in rows if isinstance(row, dict)],
+        query={
+            "view": "approval",
+            "status": status_value,
+            "entity": entity,
+            "vendor": vendor,
+            "payment_type": payment_type,
+            "ledger": ledger,
+            "urgency": urgency,
+            "assigned_to": assigned_to,
+            "assigned_to_me": assigned_to_me,
+            "date_from": date_from,
+            "date_to": date_to,
+            "bank_changed": bank_changed,
+            "recurring": recurring,
+            "planned": planned,
+            "amount_min": amount_min,
+            "amount_max": amount_max,
+        },
+        user=user,
+    )
+    return {
+        "success": True,
+        "total": len(filtered),
+        "summary": _payment_approval_summary(filtered),
+        "rows": [_payment_attach_request_children(store, row) for row in filtered],
+    }
+
+
+@router.get("/payments/approvals/{request_id}")
+async def gst_payment_approval_detail(
+    request_id: str,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    row = _payment_find_request(store, request_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.get("/payments/approvals/{request_id}/history")
+async def gst_payment_approval_history(
+    request_id: str,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    request_key = _payment_clean_text(request_id)
+    rows = [
+        row
+        for row in store.get("payment_approval_history", [])
+        if _payment_clean_text((row or {}).get("request_id")) == request_key
+    ]
+    rows.sort(key=lambda row: _payment_clean_text((row or {}).get("created_at")), reverse=True)
+    return {"success": True, "rows": rows}
+
+
+async def _payment_approval_path_action(
+    *,
+    request_id: str,
+    action: Literal["approve", "reject", "hold", "send_back"],
+    payload: PaymentModuleActionRemarksRequest,
+    request: Request,
+    company_id: int | None,
+    db: Session,
+    user: LocalAuthUser,
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    action_payload = PaymentModuleApprovalActionRequest(action=action, remarks=payload.remarks, metadata=payload.metadata)
+    row = _payment_execute_approval_action(
+        store=store,
+        company_id=resolved_company_id,
+        request_id=request_id,
+        payload=action_payload,
+        actor=user,
+        caps=caps,
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/approvals/{request_id}/approve")
+async def gst_payment_approval_approve(
+    request_id: str,
+    payload: PaymentModuleActionRemarksRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_approval_path_action(
+        request_id=request_id,
+        action="approve",
+        payload=payload,
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.post("/payments/approvals/{request_id}/reject")
+async def gst_payment_approval_reject(
+    request_id: str,
+    payload: PaymentModuleActionRemarksRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_approval_path_action(
+        request_id=request_id,
+        action="reject",
+        payload=payload,
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.post("/payments/approvals/{request_id}/hold")
+async def gst_payment_approval_hold(
+    request_id: str,
+    payload: PaymentModuleActionRemarksRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_approval_path_action(
+        request_id=request_id,
+        action="hold",
+        payload=payload,
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.post("/payments/approvals/{request_id}/send-back")
+async def gst_payment_approval_send_back(
+    request_id: str,
+    payload: PaymentModuleActionRemarksRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_approval_path_action(
+        request_id=request_id,
+        action="send_back",
+        payload=payload,
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.get("/payments/closing")
+async def gst_payment_closing_list(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    status_value: str | None = Query(default=None, alias="status"),
+    entity: str | None = Query(default=None),
+    vendor: str | None = Query(default=None),
+    payment_type: str | None = Query(default=None),
+    ledger: str | None = Query(default=None),
+    payment_mode: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    bank_date_from: str | None = Query(default=None),
+    bank_date_to: str | None = Query(default=None),
+    recurring: str | None = Query(default=None),
+    planned: str | None = Query(default=None),
+    deferred_only: str | None = Query(default=None),
+    utr_available: str | None = Query(default=None),
+    amount_min: float | None = Query(default=None),
+    amount_max: float | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    filtered = _payment_filter_request_rows(
+        [row for row in rows if isinstance(row, dict)],
+        query={
+            "view": "closing",
+            "status": status_value,
+            "entity": entity,
+            "vendor": vendor,
+            "payment_type": payment_type,
+            "ledger": ledger,
+            "payment_mode": payment_mode,
+            "date_from": date_from,
+            "date_to": date_to,
+            "bank_date_from": bank_date_from,
+            "bank_date_to": bank_date_to,
+            "recurring": recurring,
+            "planned": planned,
+            "deferred_only": deferred_only,
+            "utr_available": utr_available,
+            "amount_min": amount_min,
+            "amount_max": amount_max,
+        },
+        user=user,
+    )
+    return {
+        "success": True,
+        "total": len(filtered),
+        "summary": _payment_closing_summary(filtered),
+        "rows": [_payment_attach_request_children(store, row) for row in filtered],
+    }
+
+
+@router.get("/payments/closing/{request_id}")
+async def gst_payment_closing_detail(
+    request_id: str,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    row = _payment_find_request(store, request_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment request not found.")
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+async def _payment_closing_path_action(
+    *,
+    request_id: str,
+    action: Literal["schedule", "disburse", "mark_pending_reconciliation", "reconcile", "close", "defer", "push_next_date", "cancel"],
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None,
+    db: Session,
+    user: LocalAuthUser,
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    row = _payment_execute_closing_action(
+        store=store,
+        company_id=resolved_company_id,
+        request_id=request_id,
+        payload=PaymentModuleClosingActionRequest(action=action, payload=payload.payload),
+        actor=user,
+        caps=caps,
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "row": _payment_attach_request_children(store, row)}
+
+
+@router.post("/payments/closing/{request_id}/schedule")
+async def gst_payment_closing_schedule(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="schedule", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/disburse")
+async def gst_payment_closing_disburse(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="disburse", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/mark-pending-reconciliation")
+async def gst_payment_closing_mark_pending_reconciliation(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="mark_pending_reconciliation", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/reconcile")
+async def gst_payment_closing_reconcile(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="reconcile", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/close")
+async def gst_payment_closing_close(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="close", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/defer")
+async def gst_payment_closing_defer(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="defer", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/push-next-date")
+async def gst_payment_closing_push_next_date(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="push_next_date", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/cancel")
+async def gst_payment_closing_cancel(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _payment_closing_path_action(request_id=request_id, action="cancel", payload=payload, request=request, company_id=company_id, db=db, user=user)
+
+
+@router.post("/payments/closing/{request_id}/send-utr-mail")
+async def gst_payment_closing_send_utr_mail(
+    request_id: str,
+    payload: PaymentModuleClosingPayloadRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    to_email = _payment_clean_text((payload.payload or {}).get("to_email"))
+    return await gst_payment_module_utr_mail(
+        payload=PaymentModuleUtrMailRequest(request_ids=[request_id], mode="individual", to_email=to_email or None),
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.post("/payments/closing/send-bulk-utr-mail")
+async def gst_payment_closing_send_bulk_utr_mail(
+    payload: PaymentModuleUtrMailRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await gst_payment_module_utr_mail(
+        payload=PaymentModuleUtrMailRequest(request_ids=payload.request_ids, mode="bulk", to_email=payload.to_email),
+        request=request,
+        company_id=company_id,
+        db=db,
+        user=user,
+    )
+
+
+@router.get("/payments/module/reports")
+async def gst_payment_module_reports(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    vendor: str | None = Query(default=None),
+    payment_type: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    filtered = _payment_filter_request_rows(
+        [row for row in rows if isinstance(row, dict)],
+        query={"vendor": vendor, "payment_type": payment_type, "date_from": date_from, "date_to": date_to},
+        user=user,
+    )
+    return {"success": True, **_payment_reports_payload(store, filtered)}
+
+
+@router.post("/payments/module/reports/bank-csv")
+async def gst_payment_module_bank_csv(
+    payload: PaymentModuleReportCsvRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    row_map = {_payment_clean_text((row or {}).get("request_id")): row for row in rows if isinstance(row, dict)}
+    selected_rows = [row_map[_payment_clean_text(item)] for item in payload.request_ids if _payment_clean_text(item) in row_map]
+    if not selected_rows:
+        selected_rows = [row for row in rows if isinstance(row, dict) and _payment_status_label((row or {}).get("status")) in {"Scheduled", "Disbursed", "Approved"}]
+    column_map = payload.column_map if isinstance(payload.column_map, dict) and payload.column_map else {
+        "request_id": "Request ID",
+        "vendor_name": "Vendor",
+        "net_amount": "Net Amount",
+        "scheduled_date": "Scheduled Date",
+        "payment_mode": "Payment Mode",
+        "bank_account_number": "Bank Account",
+        "utr_reference": "UTR",
+        "status": "Status",
+    }
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    keys = list(column_map.keys())
+    writer.writerow([column_map[key] for key in keys])
+    for row in selected_rows:
+        writer.writerow([row.get(key, "") for key in keys])
+    data = stream.getvalue().encode("utf-8")
+    file_name = f"payment-bank-csv-{resolved_company_id}-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}.csv"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+    )
+
+
+@router.post("/payments/module/utr-mail")
+async def gst_payment_module_utr_mail(
+    payload: PaymentModuleUtrMailRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    if not (caps.get("finance_disburser") or caps.get("admin")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Finance/Disburser permission is required.")
+    rows = store.get("payment_requests") if isinstance(store.get("payment_requests"), list) else []
+    row_map = {_payment_clean_text((row or {}).get("request_id")): row for row in rows if isinstance(row, dict)}
+    target_ids = [_payment_clean_text(item) for item in payload.request_ids if _payment_clean_text(item)]
+    selected_rows = [row_map[item] for item in target_ids if item in row_map]
+    if not selected_rows:
+        selected_rows = [row for row in rows if isinstance(row, dict) and _payment_status_label((row or {}).get("status")) == "Disbursed"]
+    mailed = []
+    for row in selected_rows:
+        email = _payment_clean_text((row or {}).get("vendor_email"))
+        if payload.to_email:
+            email = _payment_clean_text(payload.to_email)
+        if not email:
+            continue
+        log_row = _payment_append_utr_mail_log(
+            store,
+            company_id=resolved_company_id,
+            request_id=_payment_clean_text(row.get("request_id")),
+            vendor_email=email,
+            actor=user,
+            metadata={
+                "mode": payload.mode,
+                "vendor_name": _payment_clean_text(row.get("vendor_name")),
+                "entity_name": _payment_clean_text(row.get("entity_name")),
+                "payment_amount": _payment_to_float(row.get("net_amount")),
+                "bank_date": _payment_clean_text(row.get("bank_date")),
+                "utr_reference": _payment_clean_text(row.get("utr_reference")),
+                "payment_mode": _payment_clean_text(row.get("payment_mode")),
+            },
+        )
+        row["last_utr_mail_sent_at"] = _payment_clean_text(log_row.get("sent_at"))
+        row["last_utr_mail_sent_by"] = _payment_clean_text(user.username)
+        mailed.append(
+            {
+                "request_id": row.get("request_id"),
+                "vendor": row.get("vendor_name"),
+                "email": email,
+                "utr_reference": _payment_clean_text(row.get("utr_reference")),
+                "amount": _payment_to_float(row.get("net_amount")),
+                "mail_log_id": _payment_clean_text(log_row.get("mail_log_id")),
+                "mail_status": _payment_clean_text(log_row.get("mail_status")) or "Queued",
+            }
+        )
+        _payment_append_audit(
+            store,
+            company_id=resolved_company_id,
+            request_id=_payment_clean_text(row.get("request_id")),
+            actor=user,
+            event_type="payment_utr_mail_queued",
+            status_from=_payment_status_label(row.get("status")),
+            status_to=_payment_status_label(row.get("status")),
+            remarks=f"UTR mail queued to {email}",
+            metadata={"mode": payload.mode, "utr_reference": _payment_clean_text(row.get("utr_reference"))},
+        )
+    _payment_save_store(resolved_company_id, store)
+    return {"success": True, "queued_count": len(mailed), "rows": mailed, "mode": payload.mode}
+
+
+def _payment_excel_normalize_header(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", _payment_clean_text(value).lower()).strip("_")
+
+
+def _payment_excel_row_to_payload(row_map: dict[str, Any], company_id: int) -> dict[str, Any]:
+    scheduled_date = _payment_clean_text(row_map.get("scheduled_date") or row_map.get("initiated_scheduled_date"))
+    payment_type = _payment_clean_text(row_map.get("payment_type"))
+    gross_amount = _payment_to_float(row_map.get("gross_amount"))
+    additions = _payment_to_float(row_map.get("additions"))
+    deductions = _payment_to_float(row_map.get("deductions"))
+    net_amount = _payment_decimal_round(gross_amount + additions - deductions)
+    return {
+        "entity_id": company_id,
+        "scheduled_date": scheduled_date,
+        "vendor_name": _payment_clean_text(row_map.get("vendor_name")),
+        "vendor_code": _payment_clean_text(row_map.get("vendor_code")),
+        "payment_type": payment_type,
+        "ledger_name": _payment_clean_text(row_map.get("ledger") or row_map.get("ledger_expense_head")),
+        "gross_amount": gross_amount,
+        "additions": [
+            {
+                "addition_type": "Imported Addition",
+                "ledger": _payment_clean_text(row_map.get("ledger") or row_map.get("ledger_expense_head")),
+                "amount": additions,
+                "remarks": "Imported from Excel",
+                "attachment_id": "",
+            }
+        ]
+        if additions
+        else [],
+        "deductions": [
+            {
+                "deduction_type": "Imported Deduction",
+                "ledger": _payment_clean_text(row_map.get("ledger") or row_map.get("ledger_expense_head")),
+                "amount": deductions,
+                "remarks": "Imported from Excel",
+            }
+        ]
+        if deductions
+        else [],
+        "net_amount": net_amount,
+        "urgency": _payment_status_label(row_map.get("urgency") or "Normal"),
+        "urgency_remarks": _payment_clean_text(row_map.get("remarks")),
+        "payment_mode": _payment_clean_text(row_map.get("payment_mode")),
+        "gstn": _payment_clean_text(row_map.get("gstn")),
+        "bank_account_id": _payment_clean_text(row_map.get("bank_account")),
+        "is_recurring": _payment_clean_text(row_map.get("is_recurring")).lower() in {"yes", "true", "1"},
+        "recurring": {
+            "periodicity": _payment_clean_text(row_map.get("periodicity")),
+            "recurring_date": _payment_clean_text(row_map.get("recurring_date")),
+            "fixed_or_variable": _payment_clean_text(row_map.get("fixed_variable")) or "Fixed",
+            "expected_amount": _payment_to_float(row_map.get("expected_amount"), net_amount),
+            "variance_tracking_enabled": True,
+        },
+        "payment_type_details": {
+            "invoice_entries": [
+                {
+                    "invoice_no": _payment_clean_text(row_map.get("invoice_no")),
+                    "invoice_date": _payment_clean_text(row_map.get("invoice_date")),
+                    "invoice_amount": _payment_to_float(row_map.get("invoice_amount")),
+                }
+            ]
+            if _payment_clean_text(row_map.get("invoice_no"))
+            else [],
+            "advance_entries": [
+                {
+                    "documentary_reference_no": _payment_clean_text(row_map.get("documentary_reference_no")),
+                    "reference_date": _payment_clean_text(row_map.get("reference_date")),
+                    "remarks": _payment_clean_text(row_map.get("remarks")),
+                }
+            ]
+            if _payment_clean_text(row_map.get("documentary_reference_no"))
+            else [],
+        },
+        "remarks": _payment_clean_text(row_map.get("remarks")),
+    }
+
+
+@router.get("/payments/module/excel/template")
+async def gst_payment_module_excel_template(
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> StreamingResponse:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    try:
+        import openpyxl
+        from openpyxl.worksheet.datavalidation import DataValidation
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "PaymentRequests"
+    headers = [
+        "Scheduled Date",
+        "Vendor Name",
+        "Vendor Code",
+        "Payment Type",
+        "Ledger",
+        "Gross Amount",
+        "Additions",
+        "Deductions",
+        "Urgency",
+        "Remarks",
+        "Payment Mode",
+        "GSTN",
+        "Bank Account",
+        "Is Recurring",
+        "Periodicity",
+        "Recurring Date",
+        "Expected Amount",
+        "Invoice No",
+        "Invoice Date",
+        "Invoice Amount",
+        "Documentary Reference No",
+        "Reference Date",
+    ]
+    ws.append(headers)
+    for idx, title in enumerate(headers, start=1):
+        ws.cell(row=1, column=idx).value = title
+    vendor_sheet = wb.create_sheet("Vendors")
+    vendor_sheet.append(["Vendor Name", "Vendor Code", "GSTN", "Default Bank Account"])
+    for row in vendor_rows:
+        gstn_rows = row.get("gstns") if isinstance(row.get("gstns"), list) else []
+        default_gstn = _payment_clean_text((gstn_rows[0] or {}).get("gstn")) if gstn_rows else ""
+        bank_rows = row.get("bank_accounts") if isinstance(row.get("bank_accounts"), list) else []
+        default_bank = next((bank for bank in bank_rows if bool((bank or {}).get("is_default"))), bank_rows[0] if bank_rows else {})
+        vendor_sheet.append(
+            [
+                _payment_clean_text(row.get("vendor_name")),
+                _payment_clean_text(row.get("vendor_code")),
+                default_gstn,
+                _payment_clean_text((default_bank or {}).get("bank_account_id")),
+            ]
+        )
+    ledger_sheet = wb.create_sheet("Ledgers")
+    ledger_sheet.append(["Ledger"])
+    for row in ledger_rows[:5000]:
+        ledger_sheet.append([_payment_clean_text(row.get("ledger_name"))])
+
+    if len(vendor_rows) >= 1:
+        vendor_dv = DataValidation(type="list", formula1=f"=Vendors!$A$2:$A${len(vendor_rows)+1}", allow_blank=False)
+        ws.add_data_validation(vendor_dv)
+        vendor_dv.add("B2:B2000")
+    payment_type_dv = DataValidation(type="list", formula1='"Advance,Invoice Payment,Loan Repayment,Salaries,Investment,Others / Custom Type"', allow_blank=False)
+    ws.add_data_validation(payment_type_dv)
+    payment_type_dv.add("D2:D2000")
+    urgency_dv = DataValidation(type="list", formula1='"Normal,High,Critical"', allow_blank=False)
+    ws.add_data_validation(urgency_dv)
+    urgency_dv.add("I2:I2000")
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    file_name = f"payment-request-template-{resolved_company_id}.xlsx"
+    return StreamingResponse(
+        stream,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+    )
+
+
+@router.post("/payments/module/excel/preview")
+async def gst_payment_module_excel_preview(
+    request: Request,
+    file: UploadFile = File(...),
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    vendor_rows = _payment_list_vendor_master(db, resolved_company_id, store)
+    ledger_rows = _payment_list_ledger_options(db, resolved_company_id)
+    vendor_name_set = {_payment_clean_text(row.get("vendor_name")).lower() for row in vendor_rows if isinstance(row, dict)}
+    vendor_code_set = {_payment_clean_text(row.get("vendor_code")).lower() for row in vendor_rows if isinstance(row, dict)}
+    ledger_set = {_payment_clean_text(row.get("ledger_name")).lower() for row in ledger_rows if isinstance(row, dict)}
+
+    content = await file.read()
+    try:
+        from openpyxl import load_workbook
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"openpyxl unavailable: {exc}") from exc
+    try:
+        workbook = load_workbook(io.BytesIO(content), data_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid Excel file: {exc}") from exc
+    worksheet = workbook[workbook.sheetnames[0]]
+    raw_headers = [cell.value for cell in next(worksheet.iter_rows(min_row=1, max_row=1))]
+    headers = [_payment_excel_normalize_header(item) for item in raw_headers]
+    preview_rows: list[dict[str, Any]] = []
+    valid_payloads: list[dict[str, Any]] = []
+    error_count = 0
+
+    for excel_row_index, row_values in enumerate(worksheet.iter_rows(min_row=2, values_only=True), start=2):
+        if not any(value not in (None, "") for value in row_values):
+            continue
+        row_map = {headers[idx]: row_values[idx] for idx in range(min(len(headers), len(row_values)))}
+        row_errors: list[str] = []
+        vendor_name = _payment_clean_text(row_map.get("vendor_name"))
+        vendor_code = _payment_clean_text(row_map.get("vendor_code"))
+        ledger_name = _payment_clean_text(row_map.get("ledger"))
+        payment_type = _payment_clean_text(row_map.get("payment_type"))
+        if not vendor_name and not vendor_code:
+            row_errors.append("Vendor Name or Vendor Code is required.")
+        if vendor_name and vendor_name.lower() not in vendor_name_set:
+            row_errors.append("Vendor not found in Vendor Master.")
+        if vendor_code and vendor_code.lower() not in vendor_code_set:
+            row_errors.append("Vendor code not found in Vendor Master.")
+        if not payment_type or payment_type not in PAYMENT_TYPE_OPTIONS:
+            row_errors.append("Payment Type is invalid.")
+        if not ledger_name or ledger_name.lower() not in ledger_set:
+            row_errors.append("Ledger is invalid.")
+        scheduled_date = _payment_parse_iso_date(row_map.get("scheduled_date") or row_map.get("initiated_scheduled_date"))
+        if not scheduled_date:
+            row_errors.append("Scheduled Date is invalid.")
+        payload_row = _payment_excel_row_to_payload(row_map, resolved_company_id)
+        normalized, validation_errors, validation_warnings = _payment_validate_and_normalize_request(
+            payload=payload_row,
+            company_id=resolved_company_id,
+            scope=scope,
+            user=user,
+            settings=settings,
+            vendors=vendor_rows,
+            ledgers=ledger_rows,
+        )
+        row_errors.extend(validation_errors)
+        preview_rows.append(
+            {
+                "row_number": excel_row_index,
+                "status": "valid" if not row_errors else "invalid",
+                "errors": row_errors,
+                "warnings": validation_warnings,
+                "payload": _json_safe_clone(payload_row),
+            }
+        )
+        if row_errors:
+            error_count += 1
+        else:
+            valid_payloads.append(normalized)
+
+    preview_id = f"IMP-{resolved_company_id}-{_payment_next_sequence(store, 'import'):06d}"
+    log_entry = {
+        "preview_id": preview_id,
+        "file_name": _payment_clean_text(file.filename),
+        "created_at": _payment_now_iso(),
+        "created_by": user.username,
+        "status": "previewed",
+        "total_rows": len(preview_rows),
+        "valid_rows": len(valid_payloads),
+        "invalid_rows": error_count,
+        "rows": preview_rows,
+        "valid_payloads": valid_payloads,
+    }
+    store.setdefault("payment_excel_import_logs", []).append(log_entry)
+    _payment_save_store(resolved_company_id, store)
+    return {
+        "success": True,
+        "preview_id": preview_id,
+        "total_rows": len(preview_rows),
+        "valid_rows": len(valid_payloads),
+        "invalid_rows": error_count,
+        "rows": preview_rows,
+    }
+
+
+@router.post("/payments/module/excel/import")
+async def gst_payment_module_excel_import(
+    payload: PaymentModuleExcelImportRequest,
+    request: Request,
+    company_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    scope = _resolve_scope(db, request, user)
+    resolved_company_id = _payment_resolve_action_company_id(company_id, scope.company_id)
+    store = _payment_load_store(resolved_company_id)
+    settings = store.get("payment_settings") if isinstance(store.get("payment_settings"), dict) else _payment_default_settings()
+    caps = _payment_role_capabilities(settings, user)
+    if not caps.get("maker"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Maker permission is required.")
+
+    logs = store.get("payment_excel_import_logs") if isinstance(store.get("payment_excel_import_logs"), list) else []
+    preview_id = _payment_clean_text(payload.preview_id)
+    log_row = next((item for item in logs if _payment_clean_text((item or {}).get("preview_id")) == preview_id), None)
+    if not isinstance(log_row, dict):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Excel preview log not found.")
+    if _payment_clean_text(log_row.get("status")).lower() == "imported":
+        return {"success": True, "message": "Preview already imported.", "created_request_ids": log_row.get("created_request_ids", [])}
+    valid_payloads = log_row.get("valid_payloads") if isinstance(log_row.get("valid_payloads"), list) else []
+    created_request_ids: list[str] = []
+    for normalized in valid_payloads:
+        if not isinstance(normalized, dict):
+            continue
+        row = _payment_upsert_request_row(store=store, scope=scope, user=user, normalized=normalized, submit=False)
+        created_request_ids.append(_payment_clean_text(row.get("request_id")))
+    log_row["status"] = "imported"
+    log_row["imported_at"] = _payment_now_iso()
+    log_row["imported_by"] = user.username
+    log_row["created_request_ids"] = created_request_ids
+    _payment_append_audit(
+        store,
+        company_id=resolved_company_id,
+        request_id="excel-import",
+        actor=user,
+        event_type="payment_excel_import_commit",
+        status_from="previewed",
+        status_to="imported",
+        remarks=f"Imported {len(created_request_ids)} rows from Excel.",
+        metadata={"preview_id": preview_id, "created_request_ids": created_request_ids},
+    )
+    _payment_save_store(resolved_company_id, store)
+    return {
+        "success": True,
+        "preview_id": preview_id,
+        "created_count": len(created_request_ids),
+        "created_request_ids": created_request_ids,
+    }
 
 @router.api_route(
     "",

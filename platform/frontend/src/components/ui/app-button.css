@@ -1,0 +1,509 @@
+.app-btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transform: translateZ(0);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease-out,
+    background-color 220ms ease-out,
+    border-color 220ms ease-out,
+    color 220ms ease-out;
+}
+
+.app-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.app-btn:disabled {
+  cursor: not-allowed;
+}
+
+.app-btn-shape-bevel {
+  border-radius: 11px 18px 11px 18px;
+}
+
+.app-btn-shape-asymmetric {
+  border-radius: 16px 9px 16px 9px;
+}
+
+.app-btn-content {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-btn-icon {
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 220ms ease-out;
+}
+
+.app-btn-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.app-btn-icon-wrap-filled {
+  width: 1.3rem;
+  height: 1.3rem;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.25);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+}
+
+.app-btn-icon-wrap-badge {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 0.42rem;
+  background: rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+}
+
+.app-btn-icon-wrap-minimal {
+  opacity: 0.92;
+}
+
+.app-btn-icon-wrap-duotone .app-btn-icon-duotone {
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.22));
+}
+
+.app-btn[data-icon-type="filled"] .app-btn-icon-wrap-filled,
+.app-btn[data-icon-type="badge"] .app-btn-icon-wrap-badge {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.app-btn[data-icon-type="filled"].text-slate-700 .app-btn-icon-wrap-filled,
+.app-btn[data-icon-type="filled"].text-slate-800 .app-btn-icon-wrap-filled,
+.app-btn[data-icon-type="filled"].text-slate-900 .app-btn-icon-wrap-filled,
+.app-btn[data-icon-type="badge"].text-slate-700 .app-btn-icon-wrap-badge,
+.app-btn[data-icon-type="badge"].text-slate-800 .app-btn-icon-wrap-badge,
+.app-btn[data-icon-type="badge"].text-slate-900 .app-btn-icon-wrap-badge {
+  background: rgba(148, 163, 184, 0.24);
+  border-color: rgba(100, 116, 139, 0.36);
+}
+
+.app-btn-ripple {
+  position: absolute;
+  border-radius: 9999px;
+  transform: scale(0);
+  pointer-events: none;
+  opacity: 0.4;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.1) 65%, transparent 70%);
+  animation: appBtnRipple 520ms ease-out forwards;
+  z-index: 1;
+}
+
+@keyframes appBtnRipple {
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes appBtnGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(46, 199, 211, 0.2), 0 10px 26px rgba(15, 28, 63, 0.12);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(46, 199, 211, 0.4), 0 14px 34px rgba(15, 28, 63, 0.16);
+  }
+}
+
+.app-btn-anim-glow-pulse {
+  animation: appBtnGlowPulse 3.2s ease-in-out infinite;
+}
+
+.app-btn-anim-glow-pulse:hover {
+  box-shadow: 0 0 20px rgba(46, 199, 211, 0.52), 0 16px 36px rgba(15, 28, 63, 0.2);
+}
+
+.app-btn-anim-glow-pulse-red {
+  box-shadow: 0 8px 22px rgba(185, 28, 28, 0.22);
+}
+
+.app-btn-anim-glow-pulse-red:hover {
+  box-shadow: 0 0 20px rgba(239, 68, 68, 0.35), 0 16px 32px rgba(185, 28, 28, 0.22);
+}
+
+.app-btn-anim-gradient-slide {
+  background-size: 220% 220%;
+  background-position: 0% 50%;
+}
+
+.app-btn-anim-gradient-slide:hover {
+  background-position: 100% 50%;
+}
+
+.app-btn-anim-icon-lift:hover .app-btn-content {
+  transform: translateY(-2px);
+}
+
+.app-btn-anim-icon-lift:hover .app-btn-icon {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.app-btn-anim-icon-lift:hover {
+  box-shadow: 0 12px 28px rgba(15, 28, 63, 0.17);
+}
+
+.app-btn-anim-border-draw::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid currentColor;
+  opacity: 0.7;
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 0;
+}
+
+.app-btn-anim-border-draw:hover::before {
+  clip-path: inset(0 0 0 0);
+}
+
+@keyframes appBtnNeonBreath {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(94, 234, 212, 0.15), 0 10px 26px rgba(20, 184, 166, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.35), 0 0 18px rgba(45, 212, 191, 0.32);
+  }
+}
+
+.app-btn-anim-scale-pop:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.app-btn-anim-scale-pop:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.app-btn-anim-neon-ring {
+  animation: appBtnNeonBreath 2s ease-in-out infinite;
+}
+
+.app-btn-anim-neon-ring:hover {
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.36), 0 0 20px rgba(45, 212, 191, 0.32);
+}
+
+.app-btn-anim-red-glow {
+  box-shadow: 0 8px 22px rgba(185, 28, 28, 0.22);
+}
+
+.app-btn-anim-red-glow:hover {
+  box-shadow: 0 0 20px rgba(239, 68, 68, 0.35), 0 16px 32px rgba(185, 28, 28, 0.22);
+}
+
+.app-btn-anim-scale-press:active {
+  transform: scale(0.95);
+}
+
+.app-btn-anim-frost-disabled {
+  backdrop-filter: blur(4px);
+  filter: grayscale(0.25);
+  opacity: 0.6;
+}
+
+@keyframes appBtnBounceHover {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  35% {
+    transform: translateY(-2px);
+  }
+  60% {
+    transform: translateY(0.5px);
+  }
+}
+
+@keyframes appBtnWiggleHover {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(-2deg);
+  }
+  60% {
+    transform: rotate(2deg);
+  }
+}
+
+@keyframes appBtnPulseRing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(45, 76, 184, 0.18), 0 10px 22px rgba(15, 23, 42, 0.1);
+  }
+  60% {
+    box-shadow: 0 0 0 6px rgba(45, 76, 184, 0.04), 0 14px 28px rgba(15, 23, 42, 0.12);
+  }
+}
+
+.app-btn-anim-pop-animation:hover {
+  transform: translateY(-1px) scale(1.03);
+  box-shadow: 0 14px 28px rgba(30, 64, 175, 0.24);
+}
+
+.app-btn-anim-pop-animation:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.app-btn-anim-bounce-tap:active .app-btn-content {
+  animation: appBtnBounceHover 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-btn-anim-bounce-animation:hover .app-btn-content {
+  animation: appBtnBounceHover 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-btn-anim-bounce-animation:hover {
+  box-shadow: 0 14px 28px rgba(16, 185, 129, 0.2);
+}
+
+.app-btn-anim-pulse-animation {
+  animation: appBtnPulseRing 1.8s ease-in-out infinite;
+}
+
+.app-btn-anim-pulse-animation:hover .app-btn-content {
+  transform: translateY(-1px);
+}
+
+.app-btn-anim-wiggle-animation:hover .app-btn-content {
+  animation: appBtnWiggleHover 320ms ease-out;
+}
+
+.app-btn-anim-wiggle-animation:hover {
+  box-shadow: 0 14px 28px rgba(249, 115, 22, 0.22);
+}
+
+.app-btn-anim-shake-animation:hover .app-btn-content {
+  animation: appBtnShake 220ms ease-out;
+}
+
+.app-btn-anim-shake-animation:hover {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.16), 0 12px 24px rgba(185, 28, 28, 0.2);
+}
+
+.app-btn-anim-shadow-lift:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 16px 30px rgba(15, 23, 42, 0.18);
+}
+
+.app-btn-anim-wave-fill::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.05));
+  transform: translateX(-105%);
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-btn-anim-wave-fill:hover::before {
+  transform: translateX(0%);
+}
+
+.app-btn-anim-wave-fill .app-btn-content {
+  position: relative;
+  z-index: 2;
+}
+
+.app-btn-anim-icon-drop:hover .app-btn-icon {
+  transform: translateY(2px) scale(0.98);
+}
+
+.app-btn-anim-icon-drop:active .app-btn-icon {
+  transform: translateY(-1px) scale(1.02);
+}
+
+.app-btn-anim-glass-hover:hover {
+  background-color: rgba(255, 255, 255, 0.68);
+  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.1);
+  backdrop-filter: blur(6px);
+}
+
+.app-btn-anim-underline-sweep::before {
+  content: "";
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  bottom: 5px;
+  height: 2px;
+  border-radius: 999px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 280ms ease-out;
+  opacity: 0.75;
+}
+
+.app-btn-anim-underline-sweep:hover::before {
+  transform: scaleX(1);
+}
+
+.app-btn-anim-blue-glow:hover {
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16), 0 14px 30px rgba(14, 116, 144, 0.18);
+}
+
+.app-btn-anim-muted-fade {
+  opacity: 0.56;
+  filter: grayscale(0.38);
+}
+
+.app-btn-anim-no-hover:hover {
+  transform: none;
+  box-shadow: inherit;
+  background-position: 0% 50%;
+}
+
+.app-btn-anim-lock-state {
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.55);
+}
+
+.app-btn-anim-grey-glass {
+  background-color: rgba(148, 163, 184, 0.2);
+  border-color: rgba(148, 163, 184, 0.38);
+  color: rgba(71, 85, 105, 0.95);
+  backdrop-filter: blur(6px);
+}
+
+.app-btn-anim-shimmer-sweep::after {
+  content: "";
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: -55%;
+  width: 44%;
+  transform: translateX(-135%) skewX(-18deg);
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(255, 255, 255, 0.14) 45%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0.14) 55%,
+    transparent 100%
+  );
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.app-btn-anim-shimmer-sweep:hover::after {
+  transform: translateX(280%) skewX(-18deg);
+}
+
+.app-btn-anim-rotate-refresh:hover .app-btn-icon,
+.app-btn-anim-rotate-refresh[data-loading="true"] .app-btn-icon,
+.app-btn-anim-rotate-sync:hover .app-btn-icon,
+.app-btn-anim-rotate-sync[data-loading="true"] .app-btn-icon,
+.app-btn-anim-icon-spin:hover .app-btn-icon {
+  transform: rotate(360deg);
+}
+
+.app-btn-anim-rotate-refresh[data-loading="true"] .app-btn-icon,
+.app-btn-anim-rotate-sync[data-loading="true"] .app-btn-icon,
+.app-btn-anim-icon-spin[data-loading="true"] .app-btn-icon {
+  animation: appBtnSpin 0.9s linear infinite;
+}
+
+@keyframes appBtnSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes appBtnShake {
+  20% {
+    transform: translateX(-1px);
+  }
+  40% {
+    transform: translateX(1px);
+  }
+  60% {
+    transform: translateX(-1px);
+  }
+  80% {
+    transform: translateX(1px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.app-btn-anim-danger-shake:hover {
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.2), 0 12px 24px rgba(239, 68, 68, 0.2);
+}
+
+.app-btn-anim-danger-shake:active .app-btn-content {
+  animation: appBtnShake 220ms ease-out;
+}
+
+@keyframes appBtnWarnPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(245, 158, 11, 0.1);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.16);
+  }
+}
+
+.app-btn-anim-warning-pulse {
+  animation: appBtnWarnPulse 2.5s ease-in-out infinite;
+}
+
+.app-btn-anim-warning-pulse:hover {
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.2), 0 10px 24px rgba(245, 158, 11, 0.25);
+}
+
+.app-btn-anim-disabled-frost {
+  backdrop-filter: blur(4px);
+  filter: grayscale(0.25);
+  opacity: 0.6;
+}
+
+.app-btn-anim-minimal-ghost-hover:hover {
+  background-color: rgba(15, 23, 42, 0.07);
+  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.08);
+}
+
+.app-btn-anim-soft-slide-left:hover .app-btn-content {
+  transform: translateX(-3px);
+}
+
+.app-btn-anim-soft-slide-right:hover .app-btn-content {
+  transform: translateX(3px);
+}
+
+.app-btn-anim-soft-blue-glow:hover {
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16), 0 14px 30px rgba(14, 116, 144, 0.18);
+}
+
+.app-btn-anim-amber-glow:hover {
+  box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.18), 0 14px 30px rgba(180, 83, 9, 0.16);
+}
+
+.app-btn-loading-pulse {
+  animation: appBtnLoadingPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes appBtnLoadingPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.86;
+  }
+}

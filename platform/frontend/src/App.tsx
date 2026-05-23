@@ -40,7 +40,11 @@ import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgeP
 import GstPortalModuleLayout from "./modules/gst-portal/layout/GstPortalModuleLayout";
 import GstPortalCompaniesBranchesPage from "./modules/gst-portal/pages/GstPortalCompaniesBranchesPage";
 import GstPortalFinancialYearsPage from "./modules/gst-portal/pages/GstPortalFinancialYearsPage";
+import GstPortalNoticesPage from "./modules/gst-portal/pages/GstPortalNoticesPage";
+import GstPortalPaymentsChallanHistoryPage from "./modules/gst-portal/pages/GstPortalPaymentsChallanHistoryPage";
+import GstPortalPaymentsPage from "./modules/gst-portal/pages/GstPortalPaymentsPage";
 import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPage";
+import GstPortalStylesPage from "./modules/gst-portal/pages/GstPortalStylesPage";
 import {
   GstBooksPurchasesPage,
   GstBooksSalesPage,
@@ -473,6 +477,10 @@ function AppRoutes() {
         <Route path="books-purchases" element={<PortalGstBooksPurchasesPage />} />
         <Route path="reconciliation" element={<PortalGstReconciliationPage />} />
         <Route path="reports" element={<PortalGstReportsPage />} />
+        <Route path="notices" element={<GstPortalNoticesPage />} />
+        <Route path="challan-payments" element={<GstPortalPaymentsChallanHistoryPage />} />
+        <Route path="payments" element={<GstPortalPaymentsPage />} />
+        <Route path="styles/*" element={<GstPortalStylesPage />} />
         <Route path="download-history" element={<GstPortalDownloadHistoryPage />} />
         <Route path="ledger-excel-reports" element={<PortalGstLedgersPage />} />
         <Route path="tagging" element={<PortalGstTaggingPage />} />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { FileText, X } from "lucide-react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
@@ -16,6 +16,7 @@ type WorkspaceFinancialYear = {
 type BaseReturnType = "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B";
 type ReturnType = "ALL" | BaseReturnType;
 type ReturnTypeTab = "EINVOICE" | BaseReturnType;
+type ReturnFetchAction = "generate" | "download";
 type MonthName =
   | "April"
   | "May"
@@ -50,6 +51,7 @@ type AutomationRun = {
   return_type: string;
   automation_kind?: string;
   active_return_tab?: string;
+  action?: string;
   error?: string;
   created_at: string;
   updated_at: string;
@@ -123,6 +125,13 @@ type ReturnModalState =
       files: MonthCardFile[];
     };
 
+type ReturnModalAnchor = {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight?: number;
+};
+
 type GstPortalCredentials = {
   username: string;
   password: string;
@@ -137,6 +146,23 @@ type GstPortalCredentialsResponse = {
   updatedAt?: string;
 };
 
+type AutomationMode = "portal_window" | "in_app_captcha";
+
+type GstCaptchaSessionResponse = {
+  success?: boolean;
+  sessionId?: string;
+  status?: string;
+  message?: string;
+  messages?: unknown[];
+  error?: string;
+  captchaImage?: string;
+  captchaInvalid?: boolean;
+  runId?: string;
+  usernameStatus?: string;
+  passwordStatus?: string;
+  gstin?: string;
+};
+
 type GstFetchPayload = {
   username: string;
   password: string;
@@ -148,16 +174,19 @@ type GstFetchPayload = {
   return_types: BaseReturnType[];
   automation_kind: "returns" | "gstr1_dashboard" | "gstr2_dashboard" | "einvoice";
   active_return_tab: ReturnTypeTab;
+  action?: ReturnFetchAction;
   process_mode: "single_period" | "all_periods";
   months: MonthName[];
   selectedMonths: MonthName[];
   selected_months: MonthName[];
+  selected_periods: MonthName[];
 };
 
 const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
 const GST_PORTAL_HISTORY_CACHE_KEY = "gst_portal_returns_download_history";
 const GST_PORTAL_HISTORY_CACHE_LIMIT = 150;
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const SELECTED_COMPANY_KEY = "selected_company_id";
 const FETCH_RETURN_TYPES: BaseReturnType[] = ["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"];
 const RETURN_TYPE_TABS: { key: ReturnTypeTab; label: string; mappedReturnType: BaseReturnType }[] = [
   { key: "EINVOICE", label: "E-Invoice", mappedReturnType: "GSTR1" },
@@ -249,6 +278,13 @@ function asNumber(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function getSelectedCompanyId(): number | null {
+  const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 function normalizeDownloadRecord(raw: unknown): DownloadRecord {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   return {
@@ -296,6 +332,7 @@ function normalizeAutomationRun(raw: unknown): AutomationRun {
     return_type: asText(data.return_type, "GSTR3B"),
     automation_kind: asText(data.automation_kind, ""),
     active_return_tab: asText(data.active_return_tab, ""),
+    action: asText(data.action, ""),
     error: asText(data.error, ""),
     created_at: asText(data.created_at, new Date().toISOString()),
     updated_at: asText(data.updated_at, new Date().toISOString()),
@@ -536,46 +573,6 @@ function displayReturnTypeLabel(value: string): string {
   return value;
 }
 
-function messageMentionsReturnType(message: string, returnType: SupportedReturnType): boolean {
-  const normalized = String(message || "").toLowerCase();
-  const tokenMap: Record<SupportedReturnType, string[]> = {
-    EINVOICE: ["e-invoice", "e invoice", "einvoice"],
-    GSTR1: ["gstr1", "gstr-1", "form gstr-1"],
-    GSTR2A: ["gstr2a", "gstr-2a", "form gstr-2a"],
-    GSTR2B: ["gstr2b", "gstr-2b", "form gstr-2b"],
-    GSTR3B: ["gstr3b", "gstr-3b", "form gstr-3b"],
-  };
-  return tokenMap[returnType].some((token) => normalized.includes(token));
-}
-
-function runMatchesReturnType(item: AutomationRun, returnType: SupportedReturnType): boolean {
-  const activeTab = String(item.active_return_tab || "").trim().toUpperCase();
-  const automationKind = String(item.automation_kind || "").trim().toLowerCase();
-  if (returnType === "EINVOICE" && (activeTab === "EINVOICE" || automationKind === "einvoice")) return true;
-  if (returnType === "GSTR1" && (activeTab === "EINVOICE" || automationKind === "einvoice")) return false;
-
-  const records = item.download_records || [];
-  if (returnType === "EINVOICE" && records.some((record) => resolveRecordReturnType(item, record) === "EINVOICE")) return true;
-  if (returnType === "GSTR1" && records.length > 0 && records.every((record) => resolveRecordReturnType(item, record) === "EINVOICE")) {
-    return false;
-  }
-
-  const runType = normalizeSupportedReturnType(item.return_type);
-  if (runType === returnType) return true;
-  if (String(item.return_type || "").trim().toUpperCase() === "ALL") {
-    if (item.download_records?.some((record) => normalizeSupportedReturnType(record.return_type) === returnType)) {
-      return true;
-    }
-    if (item.messages?.some((message) => messageMentionsReturnType(message, returnType))) {
-      return true;
-    }
-  }
-  if (item.download_records?.some((record) => normalizeSupportedReturnType(record.return_type) === returnType)) {
-    return true;
-  }
-  return false;
-}
-
 function recordLooksLikeEinvoice(item: AutomationRun, record: DownloadRecord): boolean {
   const activeTab = String(item.active_return_tab || "").trim().toUpperCase();
   const automationKind = String(item.automation_kind || "").trim().toLowerCase();
@@ -791,6 +788,15 @@ function formatBytes(size: number | null): string {
   return `${(size / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatAutomationStatus(value: string): string {
+  const status = String(value || "").trim().toLowerCase();
+  if (status === "generated") return "Generated";
+  if (status === "downloaded") return "Downloaded";
+  if (status === "generation_triggered") return "Download not visible, generation triggered";
+  if (status === "failed") return "Failed";
+  return value || "-";
+}
+
 export default function GstPortalReturnsPage() {
   const toast = useToast();
   const [financialYears, setFinancialYears] = useState<WorkspaceFinancialYear[]>([]);
@@ -798,8 +804,22 @@ export default function GstPortalReturnsPage() {
   const [selectedReturnTypes, setSelectedReturnTypes] = useState<Record<BaseReturnType, boolean>>(
     () => ({ ...buildReturnTypeSelection(false), GSTR1: true }),
   );
+  const [selectedReturnActions, setSelectedReturnActions] = useState<Record<"GSTR1" | "GSTR2A", ReturnFetchAction | "">>({
+    GSTR1: "",
+    GSTR2A: "",
+  });
   const [selectedEinvoice, setSelectedEinvoice] = useState(true);
   const [activeReturnTypeTab, setActiveReturnTypeTab] = useState<ReturnTypeTab>("EINVOICE");
+  const [automationMode, setAutomationMode] = useState<AutomationMode>("portal_window");
+  const [captchaSessionId, setCaptchaSessionId] = useState("");
+  const [captchaImage, setCaptchaImage] = useState("");
+  const [captchaInput, setCaptchaInput] = useState("");
+  const [captchaGstin, setCaptchaGstin] = useState("");
+  const [captchaLogs, setCaptchaLogs] = useState<string[]>([]);
+  const [captchaError, setCaptchaError] = useState("");
+  const [captchaBusy, setCaptchaBusy] = useState(false);
+  const [usernameStatus, setUsernameStatus] = useState("Unknown");
+  const [passwordStatus, setPasswordStatus] = useState("Unknown");
   const [selectedMonths, setSelectedMonths] = useState<Record<MonthName, boolean>>(
     () => buildMonthSelection(false),
   );
@@ -813,8 +833,9 @@ export default function GstPortalReturnsPage() {
   const [historyRuns, setHistoryRuns] = useState<AutomationRun[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
-  const [activeReturnLogsType, setActiveReturnLogsType] = useState<SupportedReturnType | null>(null);
+  const [logsModalAnchor, setLogsModalAnchor] = useState<ReturnModalAnchor | null>(null);
   const [activeReturnModal, setActiveReturnModal] = useState<ReturnModalState | null>(null);
+  const [returnModalAnchor, setReturnModalAnchor] = useState<ReturnModalAnchor | null>(null);
   const [modalActionMessage, setModalActionMessage] = useState("");
   const [fileSizeByPath, setFileSizeByPath] = useState<Record<string, number | null>>({});
 
@@ -876,6 +897,15 @@ export default function GstPortalReturnsPage() {
       setFetching(false);
       setHistoryRuns([]);
       setFileSizeByPath({});
+      setCaptchaSessionId("");
+      setCaptchaImage("");
+      setCaptchaInput("");
+      setCaptchaGstin("");
+      setCaptchaLogs([]);
+      setCaptchaError("");
+      setCaptchaBusy(false);
+      setUsernameStatus("Unknown");
+      setPasswordStatus("Unknown");
       writeCachedHistoryRuns([]);
       void loadHistory();
     };
@@ -884,6 +914,12 @@ export default function GstPortalReturnsPage() {
       window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (automationMode === "in_app_captcha") return;
+    if (!captchaSessionId) return;
+    void cancelInAppCaptchaSession();
+  }, [automationMode]);
 
   useEffect(() => {
     if (!run?.id || ["completed", "failed"].includes(run.status)) return;
@@ -1003,6 +1039,8 @@ export default function GstPortalReturnsPage() {
   const activeReturnTypeTabLabel = RETURN_TYPE_TABS.find((tab) => tab.key === activeReturnTypeTab)?.label || "E-Invoice";
   const activeTabShowsMonths = activeReturnTypeTab === "EINVOICE" || activeReturnTypeTab === "GSTR3B";
   const activeTabShowsQuarters = !activeTabShowsMonths;
+  const activeTabNeedsAction = activeReturnTypeTab === "GSTR1" || activeReturnTypeTab === "GSTR2A";
+  const selectedFetchAction = activeTabNeedsAction ? selectedReturnActions[activeReturnTypeTab] : "";
   const activePeriodHelpText = activeTabShowsMonths
     ? "Select months for this return type."
     : "Select quarters for this return type.";
@@ -1016,6 +1054,13 @@ export default function GstPortalReturnsPage() {
       ...buildReturnTypeSelection(false),
       [target.mappedReturnType]: true,
     });
+  }
+
+  function selectReturnAction(returnType: "GSTR1" | "GSTR2A", action: ReturnFetchAction) {
+    setSelectedReturnActions((current) => ({
+      ...current,
+      [returnType]: action,
+    }));
   }
 
   function toggleMonthSelection(month: MonthName, checked: boolean) {
@@ -1120,45 +1165,37 @@ export default function GstPortalReturnsPage() {
     () => buildManagedReturnMonthHistoryMap(gstr2bHistoryFiles),
     [gstr2bHistoryFiles],
   );
-  const combinedRunsForLogs = combinedRunsForHistory;
-  const latestRunLogsByType = useMemo<Record<SupportedReturnType, AutomationRun | null>>(() => {
-    const resolveForType = (returnType: SupportedReturnType) =>
-      combinedRunsForLogs.find((item) => runMatchesReturnType(item, returnType) && item.messages.length > 0) || null;
-    return {
-      EINVOICE: resolveForType("EINVOICE"),
-      GSTR3B: resolveForType("GSTR3B"),
-      GSTR1: resolveForType("GSTR1"),
-      GSTR2B: resolveForType("GSTR2B"),
-      GSTR2A: resolveForType("GSTR2A"),
-    };
-  }, [combinedRunsForLogs]);
-  const activeReturnLogsRun = useMemo<AutomationRun | null>(() => {
-    if (!activeReturnLogsType) return null;
-    return latestRunLogsByType[activeReturnLogsType] || null;
-  }, [activeReturnLogsType, latestRunLogsByType]);
-  const activeReturnLogsMessages = useMemo<string[]>(() => {
-    if (!activeReturnLogsType || !activeReturnLogsRun) return [];
-    const filtered = activeReturnLogsRun.messages.filter((message) => messageMentionsReturnType(message, activeReturnLogsType));
-    return filtered.length ? filtered : activeReturnLogsRun.messages;
-  }, [activeReturnLogsRun, activeReturnLogsType]);
-
-  function openReturnLogsModal(returnType: SupportedReturnType) {
-    setShowLogsModal(true);
-    setActiveReturnLogsType(returnType);
-  }
-
   function closeLogsModal() {
     setShowLogsModal(false);
-    setActiveReturnLogsType(null);
+    setLogsModalAnchor(null);
   }
 
-  function handleReturnLogsIconClick(
-    event: { preventDefault: () => void; stopPropagation: () => void },
-    returnType: SupportedReturnType,
-  ) {
+  function openAutomationLogsPopup(event: MouseEvent<HTMLElement>) {
     event.preventDefault();
     event.stopPropagation();
-    openReturnLogsModal(returnType);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 768;
+    const edgePadding = 12;
+    const popupWidth = Math.min(360, Math.max(240, viewportWidth - edgePadding * 2));
+    const availableBelow = Math.max(0, viewportHeight - rect.bottom - edgePadding);
+    const availableAbove = Math.max(0, rect.top - edgePadding);
+    const openBelow = availableBelow >= 220 || availableBelow >= availableAbove;
+    const maxHeightFromSpace = Math.max(140, Math.min(280, (openBelow ? availableBelow : availableAbove) - 12));
+    const top = openBelow
+      ? Math.max(edgePadding, Math.min(rect.bottom + 8, viewportHeight - maxHeightFromSpace - edgePadding))
+      : Math.max(edgePadding, rect.top - maxHeightFromSpace - 8);
+    const left = Math.max(
+      edgePadding,
+      Math.min(rect.right - popupWidth, viewportWidth - popupWidth - edgePadding),
+    );
+    setLogsModalAnchor({
+      top,
+      left,
+      width: popupWidth,
+      maxHeight: maxHeightFromSpace,
+    });
+    setShowLogsModal(true);
   }
 
   async function loadCredentialsFromWorkspace(): Promise<GstPortalCredentials | null> {
@@ -1173,6 +1210,149 @@ export default function GstPortalReturnsPage() {
       // Continue to local fallback.
     }
     return readSavedCredentials();
+  }
+
+  function appendCaptchaLogs(lines: unknown) {
+    const normalized = Array.isArray(lines)
+      ? lines.map((item) => asText(item, "").trim()).filter(Boolean)
+      : [];
+    if (!normalized.length) return;
+    setCaptchaLogs((current) => {
+      const seen = new Set<string>(current);
+      const next = [...current];
+      for (const line of normalized) {
+        if (seen.has(line)) continue;
+        seen.add(line);
+        next.push(line);
+      }
+      return next;
+    });
+  }
+
+  function resolveReturnsSubWorkflow(): string {
+    if (activeReturnTypeTab === "GSTR1") return "gstr1";
+    if (activeReturnTypeTab === "GSTR3B") return "gstr3b";
+    if (activeReturnTypeTab === "EINVOICE") return "view-filed-returns";
+    if (activeReturnTypeTab === "GSTR2A" || activeReturnTypeTab === "GSTR2B") return "filed-returns";
+    return "gstr3b";
+  }
+
+  async function startInAppCaptchaSession() {
+    setCaptchaBusy(true);
+    setCaptchaError("");
+    setCaptchaLogs(["Preparing GST login session", "Filling saved username and password"]);
+    try {
+      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/start-captcha", {
+        clientId: getSelectedCompanyId(),
+        workflow: "returns",
+        subWorkflow: resolveReturnsSubWorkflow(),
+      });
+      const nextSessionId = asText(response.data?.sessionId, "");
+      const nextImage = asText(response.data?.captchaImage, "");
+      const nextError = asText(response.data?.error, "");
+      if (!nextSessionId) throw new Error("Captcha session was not created.");
+      let resolvedImage = nextImage;
+      if (!resolvedImage && !nextError) {
+        try {
+          appendCaptchaLogs(["Captcha image not received yet. Retrying once..."]);
+          const refreshResponse = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/refresh-captcha", {
+            sessionId: nextSessionId,
+          });
+          resolvedImage = asText(refreshResponse.data?.captchaImage, "");
+          appendCaptchaLogs(["Captcha refreshed", ...(Array.isArray(refreshResponse.data?.messages) ? refreshResponse.data?.messages : [])]);
+        } catch {
+          // Keep the original response/error behavior below.
+        }
+      }
+      setCaptchaSessionId(nextSessionId);
+      setCaptchaImage(resolvedImage);
+      setCaptchaGstin(asText(response.data?.gstin, ""));
+      setUsernameStatus(asText(response.data?.usernameStatus, "Unknown"));
+      setPasswordStatus(asText(response.data?.passwordStatus, "Unknown"));
+      appendCaptchaLogs(response.data?.messages);
+      if (nextError) {
+        setCaptchaError(nextError);
+        toast.error(nextError);
+      } else if (!resolvedImage) {
+        const message = "Captcha image not found. Please click Refresh Captcha.";
+        setCaptchaError(message);
+        toast.error(message);
+      } else {
+        toast.info("Captcha loaded. Enter captcha and click Fetch Data From GST Portal.");
+      }
+    } catch (error: unknown) {
+      const message = (error as any)?.response?.data?.detail || asText((error as any)?.message, "Failed to load captcha.");
+      setCaptchaError(message);
+      toast.error(message);
+    } finally {
+      setCaptchaBusy(false);
+    }
+  }
+
+  async function refreshInAppCaptcha() {
+    if (!captchaSessionId) {
+      await startInAppCaptchaSession();
+      return;
+    }
+    setCaptchaBusy(true);
+    setCaptchaError("");
+    try {
+      const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/refresh-captcha", {
+        sessionId: captchaSessionId,
+      });
+      const nextImage = asText(response.data?.captchaImage, "");
+      if (nextImage) setCaptchaImage(nextImage);
+      setCaptchaInput("");
+      appendCaptchaLogs(["Captcha refreshed", ...(Array.isArray(response.data?.messages) ? response.data?.messages : [])]);
+    } catch (error: unknown) {
+      const message = (error as any)?.response?.data?.detail || asText((error as any)?.message, "Failed to refresh captcha.");
+      setCaptchaError(message);
+      toast.error(message);
+    } finally {
+      setCaptchaBusy(false);
+    }
+  }
+
+  async function cancelInAppCaptchaSession() {
+    if (!captchaSessionId) return;
+    setCaptchaBusy(true);
+    try {
+      await api.post("/compliance/gst/session/cancel", { sessionId: captchaSessionId });
+    } catch {
+      // Best-effort cancellation.
+    } finally {
+      setCaptchaBusy(false);
+      setCaptchaSessionId("");
+      setCaptchaImage("");
+      setCaptchaInput("");
+      setCaptchaGstin("");
+      setCaptchaLogs([]);
+      setCaptchaError("");
+      setUsernameStatus("Unknown");
+      setPasswordStatus("Unknown");
+    }
+  }
+
+  function buildPendingRun(runId: string): AutomationRun {
+    const now = new Date().toISOString();
+    return {
+      id: runId,
+      status: "running_workflow",
+      progress: 40,
+      messages: ["Captcha submitted.", "Running selected workflow in background."],
+      downloaded_files: [],
+      download_records: [],
+      tracker: {},
+      company_name: "",
+      financial_year: selectedPortalFinancialYearLabel || selectedFinancialYearLabel,
+      return_type: returnType,
+      automation_kind: "returns",
+      active_return_tab: activeReturnTypeTab,
+      action: selectedFetchAction || "",
+      error: "",
+      created_at: now,
+      updated_at: now,
+    };
   }
 
   async function fetchDataFromGstPortal() {
@@ -1216,6 +1396,13 @@ export default function GstPortalReturnsPage() {
       return;
     }
 
+    if (activeTabNeedsAction && !selectedFetchAction) {
+      const message = "Select Generate or Download.";
+      setError(message);
+      toast.error(message);
+      return;
+    }
+
     const payload: GstFetchPayload = {
       username: "",
       password: "",
@@ -1238,7 +1425,76 @@ export default function GstPortalReturnsPage() {
       months: selectedMonthsForFetch,
       selectedMonths: selectedMonthsForFetch,
       selected_months: selectedMonthsForFetch,
+      selected_periods: selectedMonthsForFetch,
     };
+    if (activeTabNeedsAction && selectedFetchAction) {
+      payload.action = selectedFetchAction;
+    }
+
+    if (automationMode === "in_app_captcha") {
+      setError("");
+      if (!captchaSessionId) {
+        await startInAppCaptchaSession();
+        return;
+      }
+      const captchaValue = captchaInput.trim();
+      if (!captchaValue) {
+        const message = "Enter GST captcha.";
+        setCaptchaError(message);
+        toast.error(message);
+        return;
+      }
+      if (fetching && (!run?.id || run.status === "completed" || run.status === "failed")) {
+        setFetching(false);
+      }
+      appendCaptchaLogs(["Submitting captcha", "Running selected workflow"]);
+      setCaptchaBusy(true);
+      try {
+        const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/submit-captcha-and-run", {
+          sessionId: captchaSessionId,
+          clientId: getSelectedCompanyId(),
+          captcha: captchaValue,
+          workflow: "returns",
+          subWorkflow: resolveReturnsSubWorkflow(),
+          payload,
+        });
+        appendCaptchaLogs(response.data?.messages);
+        const invalidCaptcha = Boolean(response.data?.captchaInvalid);
+        const responseMessage = asText(response.data?.message, "");
+        if (invalidCaptcha || response.data?.success === false) {
+          const nextImage = asText(response.data?.captchaImage, "");
+          if (nextImage) setCaptchaImage(nextImage);
+          const message = responseMessage || "Invalid captcha. Please refresh captcha and try again.";
+          setCaptchaError(message);
+          toast.error(message);
+          setCaptchaInput("");
+          return;
+        }
+        const runId = asText(response.data?.runId, "");
+        if (!runId) {
+          throw new Error("Workflow did not return run id.");
+        }
+        const nextRun = buildPendingRun(runId);
+        setRun(nextRun);
+        setFetching(true);
+        setCaptchaError("");
+        setCaptchaInput("");
+        setHistoryRuns((current) => {
+          const merged = mergeAutomationRuns([nextRun], current);
+          writeCachedHistoryRuns(merged);
+          return merged;
+        });
+        toast.info(responseMessage || "Captcha submitted. Running selected workflow in background.");
+        setCaptchaSessionId("");
+      } catch (err: any) {
+        const detail = err?.response?.data?.detail || "Failed to submit captcha and start workflow.";
+        setCaptchaError(detail);
+        toast.error(detail);
+      } finally {
+        setCaptchaBusy(false);
+      }
+      return;
+    }
 
     setFetching(true);
     try {
@@ -1371,9 +1627,26 @@ export default function GstPortalReturnsPage() {
     setFileSizeByPath((current) => ({ ...current, ...nextSizes }));
   }
 
-  function openMonthModal(returnType: SupportedReturnType, summary: MonthCardSummary) {
+  function openMonthModal(event: MouseEvent<HTMLElement>, returnType: SupportedReturnType, summary: MonthCardSummary) {
     try {
       setModalActionMessage("");
+      const rect = event.currentTarget.getBoundingClientRect();
+      const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 768;
+      const popupWidth = isHistoryManagedReturnType(returnType)
+        ? Math.min(viewportWidth - 24, 760)
+        : Math.min(viewportWidth - 24, 360);
+      const popupMaxHeight = isHistoryManagedReturnType(returnType)
+        ? Math.min(viewportHeight - 24, 640)
+        : Math.min(viewportHeight - 24, 520);
+      const left = Math.max(12, Math.min(rect.left, viewportWidth - popupWidth - 12));
+      const top = Math.max(12, Math.min(rect.bottom + 8, viewportHeight - popupMaxHeight - 12));
+      setReturnModalAnchor({
+        top,
+        left,
+        width: popupWidth,
+        maxHeight: popupMaxHeight,
+      });
       setActiveReturnModal({ returnType, type: "month", summary });
       if (isHistoryManagedReturnType(returnType)) {
         const historyByMonth = returnType === "GSTR2A" ? gstr2aHistoryByMonth : gstr2bHistoryByMonth;
@@ -1395,6 +1668,7 @@ export default function GstPortalReturnsPage() {
   function openAllModal(returnType: SupportedReturnType, files: MonthCardFile[]) {
     try {
       setModalActionMessage("");
+      setReturnModalAnchor(null);
       setActiveReturnModal({ returnType, type: "all", files });
       if (isHistoryManagedReturnType(returnType) && files.length) {
         setModalActionMessage("Loading Files...");
@@ -1523,6 +1797,25 @@ export default function GstPortalReturnsPage() {
   const isManagedHistoryMonthModal =
     activeReturnModal?.type === "month"
     && Boolean(activeReturnModal.returnType && isHistoryManagedReturnType(activeReturnModal.returnType));
+  const isAnchoredMonthModal = activeReturnModal?.type === "month" && Boolean(returnModalAnchor);
+  const runSummaryRecords = useMemo<DownloadRecord[]>(() => {
+    if (!run) return [];
+    return run.download_records?.length
+      ? run.download_records
+      : run.downloaded_files.map((filePath) => ({
+          quarter: "-",
+          month: "-",
+          return_type: run.return_type,
+          format: "-",
+          status: "downloaded",
+          file_path: filePath,
+          file_name: fileNameFromPath(filePath),
+          download_date: run.updated_at,
+          message: "",
+        }));
+  }, [run]);
+  const generatedStatusCount = runSummaryRecords.filter((record) => record.status.toLowerCase().includes("generated")).length;
+  const generationTriggeredStatusCount = runSummaryRecords.filter((record) => record.status.toLowerCase().includes("generation_triggered")).length;
 
   function renderManagedFileHistorySection(
     title: string,
@@ -1672,7 +1965,7 @@ export default function GstPortalReturnsPage() {
                       disabled={fetching}
                       className={`h-8 rounded-lg px-4 text-xs font-semibold transition ${
                         active
-                          ? "bg-slate-950 text-white shadow-sm"
+                          ? "border border-primary-300 bg-primary-50 text-primary-800 shadow-sm"
                           : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                       } disabled:opacity-60 disabled:cursor-not-allowed`}
                     >
@@ -1690,20 +1983,111 @@ export default function GstPortalReturnsPage() {
                 <h3 className="text-sm font-semibold text-slate-900">{activeReturnTypeTabLabel}</h3>
                 <p className="mt-1 text-xs text-slate-500">{activePeriodHelpText}</p>
               </div>
+              <div className="min-w-[240px]">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Automation Mode</label>
+                <select
+                  value={automationMode}
+                  onChange={(event) => setAutomationMode(event.target.value as AutomationMode)}
+                  disabled={fetching || captchaBusy}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-60"
+                >
+                  <option value="portal_window">Open GST Portal Window</option>
+                  <option value="in_app_captcha">In-App Captcha Panel</option>
+                </select>
+              </div>
               <button
                 type="button"
                 onClick={() => void fetchDataFromGstPortal()}
                 disabled={
                   fetching ||
+                  captchaBusy ||
                   !selectedFinancialYearId ||
                   !selectedReturnTypeList.length ||
-                  (activeTabShowsQuarters ? !selectedQuarterList.length : !selectedMonthList.length)
+                  (activeTabShowsQuarters ? !selectedQuarterList.length : !selectedMonthList.length) ||
+                  (activeTabNeedsAction && !selectedFetchAction)
                 }
                 className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                {fetching ? "Fetching..." : "Fetch Data From GST Portal"}
+                {fetching
+                  ? "Fetching..."
+                  : captchaBusy
+                    ? "Processing..."
+                    : automationMode === "in_app_captcha"
+                      ? captchaSessionId
+                        ? "Search / Fetch / GO"
+                        : "Load GST Captcha"
+                      : "Fetch Data From GST Portal"}
               </button>
             </div>
+
+            {automationMode === "in_app_captcha" ? (
+              <div className="mt-4 rounded-lg border border-slate-200 bg-white p-3">
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-slate-700">GST Login Captcha</p>
+                    <p className="text-[11px] text-slate-600">
+                      GSTIN selected: {captchaGstin || "Auto from selected company/GSTIN scope"}
+                    </p>
+                    <p className="text-[11px] text-slate-600">Username status: {usernameStatus}</p>
+                    <p className="text-[11px] text-slate-600">Password status: {passwordStatus}</p>
+                    <div className="h-20 w-52 overflow-hidden rounded border border-slate-200 bg-slate-50 flex items-center justify-center">
+                      {captchaImage ? (
+                        <img src={captchaImage} alt="GST captcha" className="max-h-full max-w-full object-contain" />
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Captcha not loaded</span>
+                      )}
+                    </div>
+                    <input
+                      value={captchaInput}
+                      onChange={(event) => setCaptchaInput(event.target.value)}
+                      placeholder="Enter GST captcha"
+                      className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void fetchDataFromGstPortal()}
+                        disabled={captchaBusy || !captchaSessionId || !captchaInput.trim()}
+                        className="h-8 rounded-lg bg-primary-600 px-3 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+                      >
+                        Submit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void refreshInAppCaptcha()}
+                        disabled={captchaBusy}
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        Refresh Captcha
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void cancelInAppCaptchaSession()}
+                        disabled={!captchaSessionId || captchaBusy}
+                        className="h-8 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                      >
+                        Cancel Session
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700 mb-2">Status Log</p>
+                    <div className="h-40 overflow-auto rounded border border-slate-200 bg-slate-50 p-2">
+                      {captchaLogs.length ? (
+                        captchaLogs.map((line, idx) => (
+                          <p key={`${idx}-${line}`} className="text-[11px] leading-4 text-slate-700 mb-1 last:mb-0">
+                            {line}
+                          </p>
+                        ))
+                      ) : (
+                        <p className="text-[11px] text-slate-500">Preparing GST login session logs will appear here.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {captchaError ? <p className="mt-2 text-xs text-rose-700">{captchaError}</p> : null}
+              </div>
+            ) : null}
 
             <div className="mt-4 space-y-4">
               {activeTabShowsQuarters ? (
@@ -1735,6 +2119,33 @@ export default function GstPortalReturnsPage() {
                       />
                       <span className="whitespace-nowrap">ALL</span>
                     </label>
+                  </div>
+                </div>
+              ) : null}
+
+              {activeTabNeedsAction ? (
+                <div>
+                  <p className="block text-[11px] font-medium text-slate-500 mb-1">Action</p>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
+                    {(["generate", "download"] as ReturnFetchAction[]).map((action) => {
+                      const selected = selectedFetchAction === action;
+                      return (
+                        <button
+                          key={`${activeReturnTypeTab}-${action}`}
+                          type="button"
+                          onClick={() => selectReturnAction(activeReturnTypeTab as "GSTR1" | "GSTR2A", action)}
+                          disabled={fetching}
+                          className={`h-8 min-w-[96px] rounded-md px-3 text-xs font-semibold transition ${
+                            selected
+                              ? "border border-primary-300 bg-primary-50 text-primary-800 shadow-sm"
+                              : "border border-transparent bg-white text-slate-700 hover:bg-slate-50"
+                          } disabled:opacity-60 disabled:cursor-not-allowed`}
+                          aria-pressed={selected}
+                        >
+                          {action === "generate" ? "Generate" : "Download"}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               ) : null}
@@ -1800,24 +2211,14 @@ export default function GstPortalReturnsPage() {
             </p>
             <p className="mt-1 text-[11px] text-slate-500">Supported Formats : PDF</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(event) => handleReturnLogsIconClick(event, "GSTR3B")}
-              className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="View GSTR3B Logs"
-            >
-              <FileText className="h-4 w-4 mx-auto" />
-            </button>
-            {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
-          </div>
+          {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
         </div>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
           {gstr3bMonthSummaries.map((summary) => (
             <button
               key={summary.month}
               type="button"
-              onClick={() => openMonthModal("GSTR3B", summary)}
+              onClick={(event) => openMonthModal(event, "GSTR3B", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
                   ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
@@ -1856,24 +2257,14 @@ export default function GstPortalReturnsPage() {
             </p>
             <p className="mt-1 text-[11px] text-slate-500">Supported Formats : Excel</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(event) => handleReturnLogsIconClick(event, "EINVOICE")}
-              className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="View E-Invoice Logs"
-            >
-              <FileText className="h-4 w-4 mx-auto" />
-            </button>
-            {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
-          </div>
+          {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
         </div>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
           {einvoiceMonthSummaries.map((summary) => (
             <button
               key={`einvoice-${summary.month}`}
               type="button"
-              onClick={() => openMonthModal("EINVOICE", summary)}
+              onClick={(event) => openMonthModal(event, "EINVOICE", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
                   ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
@@ -1912,24 +2303,14 @@ export default function GstPortalReturnsPage() {
             </p>
             <p className="mt-1 text-[11px] text-slate-500">Supported Formats : ZIP (Generated JSON)</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(event) => handleReturnLogsIconClick(event, "GSTR1")}
-              className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="View GSTR1 Logs"
-            >
-              <FileText className="h-4 w-4 mx-auto" />
-            </button>
-            {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
-          </div>
+          {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
         </div>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
           {gstr1MonthSummaries.map((summary) => (
             <button
               key={`gstr1-${summary.month}`}
               type="button"
-              onClick={() => openMonthModal("GSTR1", summary)}
+              onClick={(event) => openMonthModal(event, "GSTR1", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
                   ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
@@ -1968,24 +2349,14 @@ export default function GstPortalReturnsPage() {
             </p>
             <p className="mt-1 text-[11px] text-slate-500">Supported Formats : JSON, Excel</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(event) => handleReturnLogsIconClick(event, "GSTR2B")}
-              className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="View GSTR2B Logs"
-            >
-              <FileText className="h-4 w-4 mx-auto" />
-            </button>
-            {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
-          </div>
+          {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
         </div>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
           {gstr2bMonthSummaries.map((summary) => (
             <button
               key={`gstr2b-${summary.month}`}
               type="button"
-              onClick={() => openMonthModal("GSTR2B", summary)}
+              onClick={(event) => openMonthModal(event, "GSTR2B", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
                   ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
@@ -2024,24 +2395,14 @@ export default function GstPortalReturnsPage() {
             </p>
             <p className="mt-1 text-[11px] text-slate-500">Supported Formats : JSON, Excel</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(event) => handleReturnLogsIconClick(event, "GSTR2A")}
-              className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="View GSTR2A Logs"
-            >
-              <FileText className="h-4 w-4 mx-auto" />
-            </button>
-            {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
-          </div>
+          {historyLoading ? <p className="text-xs text-slate-500">Refreshing imported files...</p> : null}
         </div>
         <div className="mt-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
           {gstr2aMonthSummaries.map((summary) => (
             <button
               key={`gstr2a-${summary.month}`}
               type="button"
-              onClick={() => openMonthModal("GSTR2A", summary)}
+              onClick={(event) => openMonthModal(event, "GSTR2A", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
                   ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
@@ -2081,10 +2442,7 @@ export default function GstPortalReturnsPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setActiveReturnLogsType(null);
-                  setShowLogsModal(true);
-                }}
+                onClick={openAutomationLogsPopup}
                 disabled={!run.messages.length}
                 className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
                 title="View Logs"
@@ -2102,20 +2460,24 @@ export default function GstPortalReturnsPage() {
               <p className="text-[11px] text-emerald-700">Downloaded Files</p>
               <p className="text-xs font-semibold text-emerald-800">{run.tracker?.downloaded_files_count ?? run.downloaded_files.length}</p>
             </div>
+            <div className="rounded-lg border border-slate-200 bg-sky-50 px-3 py-2">
+              <p className="text-[11px] text-sky-700">Generated</p>
+              <p className="text-xs font-semibold text-sky-800">{generatedStatusCount + generationTriggeredStatusCount}</p>
+            </div>
             <div className="rounded-lg border border-slate-200 bg-rose-50 px-3 py-2">
-              <p className="text-[11px] text-rose-700">Failed Downloads</p>
+              <p className="text-[11px] text-rose-700">Failed Actions</p>
               <p className="text-xs font-semibold text-rose-800">{run.tracker?.failed_downloads_count ?? 0}</p>
             </div>
           </div>
           {run.error ? <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{run.error}</div> : null}
-          {(run.download_records?.length || run.downloaded_files.length) ? (
+          {runSummaryRecords.length ? (
             <div className="mt-4">
-              <h3 className="text-xs font-semibold text-slate-700 mb-2">Downloaded Files</h3>
+              <h3 className="text-xs font-semibold text-slate-700 mb-2">Automation Result Summary</h3>
               <div className="overflow-auto border border-slate-200 rounded-lg">
                 <table className="min-w-full text-xs">
                   <thead className="bg-slate-50 text-slate-500">
                     <tr>
-                      <th className="text-left px-3 py-2 font-semibold">Download Date</th>
+                      <th className="text-left px-3 py-2 font-semibold">Action Date</th>
                       <th className="text-left px-3 py-2 font-semibold">Financial Year</th>
                       <th className="text-left px-3 py-2 font-semibold">Quarter</th>
                       <th className="text-left px-3 py-2 font-semibold">Month/Period</th>
@@ -2127,20 +2489,7 @@ export default function GstPortalReturnsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(run.download_records?.length
-                      ? (run.download_records || [])
-                      : run.downloaded_files.map((filePath) => ({
-                          quarter: "-",
-                          month: "-",
-                          return_type: run.return_type,
-                          format: "-",
-                          status: "downloaded",
-                          file_path: filePath,
-                          file_name: fileNameFromPath(filePath),
-                          download_date: run.updated_at,
-                          message: "",
-                        }))
-                    ).map((record, index) => {
+                    {runSummaryRecords.map((record, index) => {
                       const file = record.file_path;
                       return (
                         <tr key={`${file}-${index}`} className="border-t border-slate-100">
@@ -2151,7 +2500,7 @@ export default function GstPortalReturnsPage() {
                           <td className="px-3 py-2 text-slate-600">{record.return_type || "-"}</td>
                           <td className="px-3 py-2 text-slate-600">{record.format || "-"}</td>
                           <td className="px-3 py-2 text-slate-600">{record.file_name || fileNameFromPath(file)}</td>
-                          <td className="px-3 py-2 text-slate-600">{record.status || "-"}</td>
+                          <td className="px-3 py-2 text-slate-600">{formatAutomationStatus(record.status)}</td>
                           <td className="px-3 py-2 text-right text-slate-600">
                             <div className="flex items-center justify-end gap-2">
                               {file ? (
@@ -2174,9 +2523,21 @@ export default function GstPortalReturnsPage() {
         </div>
       ) : null}
 
-      {showLogsModal && !activeReturnLogsType ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl">
+      {showLogsModal ? (
+        <div className="fixed inset-0 z-50 pointer-events-none">
+          <div
+            className="pointer-events-auto w-full rounded-xl border border-slate-200 bg-white shadow-xl"
+            style={
+              logsModalAnchor
+                ? {
+                    left: logsModalAnchor.left,
+                    position: "fixed",
+                    top: logsModalAnchor.top,
+                    width: logsModalAnchor.width,
+                  }
+                : undefined
+            }
+          >
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <h3 className="text-sm font-semibold text-slate-900">Automation Logs</h3>
               <button
@@ -2188,7 +2549,14 @@ export default function GstPortalReturnsPage() {
                 <X className="h-4 w-4 mx-auto" />
               </button>
             </div>
-            <div className="max-h-[60vh] overflow-auto px-4 py-3">
+            <div
+              className="overflow-auto px-4 py-3"
+              style={
+                logsModalAnchor?.maxHeight
+                  ? { maxHeight: Math.max(96, logsModalAnchor.maxHeight - 56) }
+                  : undefined
+              }
+            >
               {run?.messages.length ? (
                 run.messages.map((message, index) => (
                   <p key={`automation-${message}-${index}`} className="text-xs text-slate-700 py-1">
@@ -2203,43 +2571,30 @@ export default function GstPortalReturnsPage() {
         </div>
       ) : null}
 
-      {activeReturnLogsType ? (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/35 p-4 pt-24">
-          <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white shadow-lg">
-            <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
-              <h3 className="text-xs font-semibold text-slate-900">{displayReturnTypeLabel(activeReturnLogsType)} Logs</h3>
-              <button
-                type="button"
-                onClick={closeLogsModal}
-                className="h-7 w-7 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                title="Close"
-              >
-                <X className="h-3.5 w-3.5 mx-auto" />
-              </button>
-            </div>
-            <div className="max-h-64 overflow-auto px-3 py-2">
-              {activeReturnLogsRun ? (
-                <p className="text-[10px] text-slate-500 mb-2">
-                  Run: {activeReturnLogsRun.id.slice(0, 8)} | {activeReturnLogsRun.status}
-                </p>
-              ) : null}
-              {activeReturnLogsMessages.length ? (
-                activeReturnLogsMessages.map((message, index) => (
-                  <p key={`${activeReturnLogsType}-${message}-${index}`} className="text-[11px] text-slate-700 py-0.5 leading-5">
-                    {message}
-                  </p>
-                ))
-              ) : (
-                <p className="text-[11px] text-slate-500">No logs available for {displayReturnTypeLabel(activeReturnLogsType)}.</p>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       {activeReturnModal ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className={`w-full rounded-2xl border border-slate-200 bg-white shadow-xl transition-all duration-200 ${isManagedHistoryMonthModal ? "max-w-6xl" : "max-w-md"}`}>
+        <div
+          className={
+            isAnchoredMonthModal
+              ? "fixed inset-0 z-50 pointer-events-none"
+              : "fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          }
+        >
+          <div
+            className={`w-full rounded-2xl border border-slate-200 bg-white shadow-xl transition-all duration-200 ${
+              isAnchoredMonthModal ? "pointer-events-auto" : isManagedHistoryMonthModal ? "max-w-6xl" : "max-w-md"
+            }`}
+            style={
+              isAnchoredMonthModal && returnModalAnchor
+                ? {
+                    left: returnModalAnchor.left,
+                    maxHeight: returnModalAnchor.maxHeight,
+                    position: "fixed",
+                    top: returnModalAnchor.top,
+                    width: returnModalAnchor.width,
+                  }
+                : undefined
+            }
+          >
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <h3 className="text-sm font-semibold text-slate-900">
                 {activeReturnModal.type === "month"
@@ -2250,6 +2605,7 @@ export default function GstPortalReturnsPage() {
                 type="button"
                 onClick={() => {
                   setModalActionMessage("");
+                  setReturnModalAnchor(null);
                   setActiveReturnModal(null);
                 }}
                 className="h-8 w-8 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -2258,7 +2614,7 @@ export default function GstPortalReturnsPage() {
                 <X className="h-4 w-4 mx-auto" />
               </button>
             </div>
-            <div className={`space-y-2 px-4 py-4 ${isManagedHistoryMonthModal ? "max-h-[72vh] overflow-auto" : ""}`}>
+            <div className={`space-y-2 px-4 py-4 ${isManagedHistoryMonthModal || isAnchoredMonthModal ? "max-h-[56vh] overflow-auto" : ""}`}>
               {activeReturnModal.type === "month" ? (
                 <>
                   <p className="text-xs text-slate-600">
@@ -2279,14 +2635,14 @@ export default function GstPortalReturnsPage() {
                       {activeReturnModal.returnType === "GSTR2A" ? (
                         <>
                           {renderManagedFileHistorySection(
-                            "Old Imported Files",
-                            "old",
-                            activeManagedMonthHistory?.oldImportedFiles || [],
-                          )}
-                          {renderManagedFileHistorySection(
                             "Latest Imported Files",
                             "latest",
                             activeManagedMonthHistory?.latestImportedFiles || [],
+                          )}
+                          {renderManagedFileHistorySection(
+                            "Old Imported Files",
+                            "old",
+                            activeManagedMonthHistory?.oldImportedFiles || [],
                           )}
                         </>
                       ) : (

@@ -1,4 +1,4 @@
-import { Bell, Building2, CalendarRange, FileText, History, Landmark, NotebookPen } from "lucide-react";
+import { Bell, Building2, CalendarRange, FileText, History, Landmark, NotebookPen, SwatchBook, Wallet } from "lucide-react";
 
 import ModuleShell, { PrimaryNavItem } from "../../../../../platform/frontend/src/components/ModuleShell";
 import { MODULE_OPTIONS } from "../../../../../platform/frontend/src/pages/module/moduleOptions";
@@ -20,9 +20,23 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     items: [
       { to: "/module/gst-portal/gstr3b", label: "Returns", icon: FileText },
       { to: "/module/gst-portal/ledgers", label: "Ledgers", icon: NotebookPen },
-      { to: "/module/gst-portal/reports", label: "Notices", icon: Bell },
+      { to: "/module/gst-portal/reports", label: "Reports", icon: FileText },
+      { to: "/module/gst-portal/notices", label: "Notices", icon: Bell },
+      { to: "/module/gst-portal/challan-payments", label: "Challan Payments", icon: Wallet },
       { to: "/module/gst-portal/download-history", label: "Download History", icon: History },
     ],
+  },
+  {
+    key: "payments",
+    label: "Payments",
+    icon: Wallet,
+    items: [{ to: "/module/gst-portal/payments", label: "Payment Module", icon: Wallet }],
+  },
+  {
+    key: "styles",
+    label: "Styles",
+    icon: SwatchBook,
+    items: [{ to: "/module/gst-portal/styles", label: "Style Reference", icon: SwatchBook }],
   },
 ];
 

@@ -155,6 +155,114 @@ function formatCell(value: Primitive): string {
   return value;
 }
 
+function formatLedgerAmountWithTwoDecimals(value: number): string {
+  return new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
+function normalizeKeyToken(value: string): string {
+  return toText(value, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function normalizeLiabilityRowsForDisplay(rows: TableRow[]): TableRow[] {
+  const parseAmount = (value: Primitive) =>
+    toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
+
+  const pickValue = (row: TableRow, candidates: string[]): Primitive => {
+    for (const key of candidates) {
+      if (Object.prototype.hasOwnProperty.call(row, key)) {
+        const value = row[key];
+        if (value !== null && toText(value, "").trim() !== "") return value;
+      }
+    }
+    const normalizedIndex = new Map<string, string>();
+    Object.keys(row).forEach((key) => {
+      const token = normalizeKeyToken(key);
+      if (token && !normalizedIndex.has(token)) normalizedIndex.set(token, key);
+    });
+    for (const key of candidates) {
+      const actual = normalizedIndex.get(normalizeKeyToken(key));
+      if (!actual) continue;
+      const value = row[actual];
+      if (value !== null && toText(value, "").trim() !== "") return value;
+    }
+    return null;
+  };
+
+  let runningIntegrated = 0;
+  let runningCentral = 0;
+  let runningState = 0;
+  let runningCess = 0;
+  let runningTotal = 0;
+
+  return rows.map((originalRow) => {
+    const row: TableRow = { ...originalRow };
+    const integratedValue = pickValue(row, ["Integrated tax (₹)", "Integrated tax (â‚¹)"]);
+    const centralValue = pickValue(row, ["Central tax", "Central Tax"]);
+    const stateValue = pickValue(row, ["State Tax", "State tax"]);
+    const cessValue = pickValue(row, ["Cess", "CESS"]);
+    const totalValue = pickValue(row, ["Total"]);
+    const balanceIntegratedValue = pickValue(row, ["Balance Integrated tax (₹)", "Balance Integrated tax (â‚¹)", "Integrated tax balance"]);
+    const balanceCentralValue = pickValue(row, ["Balance Central tax", "Central tax balance"]);
+    const balanceStateValue = pickValue(row, ["Balance State Tax", "State tax balance"]);
+    const balanceCessValue = pickValue(row, ["Balance Cess", "Cess balance"]);
+    const balanceTotalValue = pickValue(row, ["Balance Total", "Total balance"]);
+
+    row["Integrated tax (₹)"] = integratedValue;
+    row["Central tax"] = centralValue;
+    row["State Tax"] = stateValue;
+    row["Cess"] = cessValue;
+    row["Total"] = totalValue;
+
+    const txType = toText(row["Transaction Type (Debit/Credit)"] ?? null, "").toLowerCase();
+    const isCredit = txType.includes("credit");
+    const direction = isCredit ? -1 : 1;
+
+    const amountIntegrated = parseAmount(integratedValue);
+    const amountCentral = parseAmount(centralValue);
+    const amountState = parseAmount(stateValue);
+    const amountCess = parseAmount(cessValue);
+    const amountTotal = parseAmount(totalValue);
+
+    const hasProvidedBalance =
+      toText(balanceIntegratedValue, "").trim() !== ""
+      || toText(balanceCentralValue, "").trim() !== ""
+      || toText(balanceStateValue, "").trim() !== ""
+      || toText(balanceCessValue, "").trim() !== ""
+      || toText(balanceTotalValue, "").trim() !== "";
+
+    if (hasProvidedBalance) {
+      row["Balance Integrated tax (₹)"] = balanceIntegratedValue;
+      row["Balance Central tax"] = balanceCentralValue;
+      row["Balance State Tax"] = balanceStateValue;
+      row["Balance Cess"] = balanceCessValue;
+      row["Balance Total"] = balanceTotalValue;
+      runningIntegrated = parseAmount(balanceIntegratedValue);
+      runningCentral = parseAmount(balanceCentralValue);
+      runningState = parseAmount(balanceStateValue);
+      runningCess = parseAmount(balanceCessValue);
+      runningTotal = parseAmount(balanceTotalValue);
+    } else {
+      runningIntegrated += direction * amountIntegrated;
+      runningCentral += direction * amountCentral;
+      runningState += direction * amountState;
+      runningCess += direction * amountCess;
+      runningTotal += direction * amountTotal;
+      row["Balance Integrated tax (₹)"] = formatLedgerAmountWithTwoDecimals(runningIntegrated);
+      row["Balance Central tax"] = formatLedgerAmountWithTwoDecimals(runningCentral);
+      row["Balance State Tax"] = formatLedgerAmountWithTwoDecimals(runningState);
+      row["Balance Cess"] = formatLedgerAmountWithTwoDecimals(runningCess);
+      row["Balance Total"] = formatLedgerAmountWithTwoDecimals(runningTotal);
+    }
+
+    return row;
+  });
+}
+
 type LedgerColumnSpec = {
   key: string;
   label: string;
@@ -375,7 +483,7 @@ function buildCashLedgerPortalView(sourceColumns: string[], sourceRows: TableRow
   };
 }
 
-function buildLedgerTableView(ledgerType: "cash" | "credit", sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
+function buildLedgerTableView(ledgerType: "cash" | "credit" | "liability", sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
   if (ledgerType === "cash" && sourceRows.length) {
     return buildCashLedgerPortalView(sourceColumns, sourceRows);
   }
@@ -565,6 +673,36 @@ function formatMonthYearRange(fromIso: string, toIso: string): string {
   if (fromDate) return formatMonthYear(fromDate);
   if (toDate) return formatMonthYear(toDate);
   return "-";
+}
+
+function normalizeLiabilityPeriodText(value: unknown): string {
+  const normalized = toText(value, "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+
+  const strictMatch = normalized.match(
+    /Viewing details of electronic liability register for the tax period\s*-\s*[A-Za-z]{3}-\d{2}(?:\s*to\s*[A-Za-z]{3}-\d{2})?/i,
+  );
+  if (strictMatch?.[0]) {
+    return strictMatch[0].trim();
+  }
+
+  const lower = normalized.toLowerCase();
+  const anchor = "viewing details of electronic liability register for the tax period";
+  const startIndex = lower.indexOf(anchor);
+  if (startIndex < 0) return "";
+
+  const sliced = normalized.slice(startIndex);
+  const endTokens = [" Sr. No.", " Sr.No.", " Sr No.", " Note :", " BACK ", " SAVE AS PDF", " SAVE AS EXCEL"];
+  let endIndex = sliced.length;
+  for (const token of endTokens) {
+    const idx = sliced.indexOf(token);
+    if (idx >= 0) endIndex = Math.min(endIndex, idx);
+  }
+
+  const cleaned = sliced.slice(0, endIndex).trim();
+  if (!cleaned) return "";
+  if (cleaned.length > 180) return "";
+  return cleaned;
 }
 
 function normalizeComplianceStatus(value: unknown, fallback: string): string {
@@ -6487,7 +6625,7 @@ export function GstUploadsPage() {
 }
 
 export function GstLedgersPage() {
-  type LedgerTabKey = "cash" | "credit";
+  type LedgerTabKey = "cash" | "credit" | "liability";
   type LedgerRun = {
     id: string;
     status: string;
@@ -6497,14 +6635,37 @@ export function GstLedgersPage() {
     ledger_type: LedgerTabKey;
     from_date: string;
     to_date: string;
+    from_financial_year: string;
+    from_month: string;
+    to_financial_year: string;
+    to_month: string;
     financial_year: string;
     ledger_row_count: number;
+    ledger_pdf_file: string;
     ledger_excel_file: string;
+    ledger_period_label: string;
+    ledger_period_text: string;
+    ledger_metadata_file: string;
   };
+  type LedgerRunDataPayload = {
+    rows: TableRow[];
+    columns: string[];
+    pdfFile: string;
+    excelFile: string;
+    periodLabel: string;
+    periodText: string;
+    rowCount: number;
+  };
+  type LiabilityFileAction = "view_pdf" | "download_pdf" | "view_excel" | "download_excel";
   type LedgerSavedReport = {
     run: LedgerRun;
     rows: TableRow[];
     columns: string[];
+    pdfFile: string;
+    excelFile: string;
+    periodLabel: string;
+    periodText: string;
+    rowCount: number;
     error?: string;
   };
   type GstPortalCredentials = {
@@ -6519,84 +6680,263 @@ export function GstLedgersPage() {
     updated_at?: string;
     updatedAt?: string;
   };
+  type AutomationMode = "portal_window" | "in_app_captcha";
+  type GstCaptchaSessionResponse = {
+    success?: boolean;
+    sessionId?: string;
+    status?: string;
+    message?: string;
+    messages?: unknown[];
+    error?: string;
+    warning?: string;
+    captchaImage?: string;
+    captchaInvalid?: boolean;
+    runId?: string;
+    usernameStatus?: string;
+    passwordStatus?: string;
+    gstin?: string;
+  };
   type SortDirection = "asc" | "desc";
 
   const LEDGER_TAB_LABELS: Record<LedgerTabKey, string> = {
     cash: "Electronic Cash Ledger Reports",
     credit: "Electronic Credit Ledger Reports",
+    liability: "Electronic Liability Register",
   };
+  const LIABILITY_MONTH_OPTIONS = [
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+    "January",
+    "February",
+    "March",
+  ];
+  const LIABILITY_COLUMNS = [
+    "Sr. No.",
+    "Date",
+    "Reference No.",
+    "Ledger used for discharging liability",
+    "Description",
+    "Transaction Type (Debit/Credit)",
+    "Integrated tax (₹)",
+    "Central tax",
+    "State Tax",
+    "Cess",
+    "Total",
+    "Balance Integrated tax (₹)",
+    "Balance Central tax",
+    "Balance State Tax",
+    "Balance Cess",
+    "Balance Total",
+  ];
+  const LIABILITY_TRANSACTION_FILTERS = ["All", "Debit", "Credit"] as const;
   const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
+  const { context: ledgerContext, loading: ledgerContextLoading, error: ledgerContextError } = useGstContext();
+  const liabilityFinancialYearOptions = useMemo(() => {
+    const normalized: string[] = (ledgerContext?.financialYears || [])
+      .map((year) => normalizeFinancialYearLabel(toText(year.name, "").trim()))
+      .filter((value) => value.length > 0);
+    const unique: string[] = Array.from(new Set<string>(normalized));
+    unique.sort((left, right) => {
+      const leftMatch = /^(\d{4})-(\d{2})$/.exec(left);
+      const rightMatch = /^(\d{4})-(\d{2})$/.exec(right);
+      const leftStart = leftMatch ? Number(leftMatch[1]) : Number.MIN_SAFE_INTEGER;
+      const rightStart = rightMatch ? Number(rightMatch[1]) : Number.MIN_SAFE_INTEGER;
+      if (leftStart !== rightStart) return rightStart - leftStart;
+      return right.localeCompare(left);
+    });
+    return unique;
+  }, [ledgerContext?.financialYears]);
+  const preferredLiabilityFinancialYear = useMemo(() => {
+    const years = ledgerContext?.financialYears || [];
+    const activeId = ledgerContext?.activeFinancialYearId ?? null;
+    const activeYear = activeId ? years.find((year) => year.id === activeId) : null;
+    const activeLabel = activeYear ? normalizeFinancialYearLabel(toText(activeYear.name, "").trim()) : "";
+    if (activeLabel && liabilityFinancialYearOptions.includes(activeLabel)) return activeLabel;
+    return liabilityFinancialYearOptions[0] || "";
+  }, [ledgerContext?.activeFinancialYearId, ledgerContext?.financialYears, liabilityFinancialYearOptions]);
   const todayIso = new Date().toISOString().slice(0, 10);
   const [activeTab, setActiveTab] = useState<LedgerTabKey>("cash");
   const [fromDateByTab, setFromDateByTab] = useState<Record<LedgerTabKey, string>>({
     cash: todayIso,
     credit: todayIso,
+    liability: todayIso,
   });
   const [toDateByTab, setToDateByTab] = useState<Record<LedgerTabKey, string>>({
     cash: todayIso,
     credit: todayIso,
+    liability: todayIso,
   });
   const [runByTab, setRunByTab] = useState<Record<LedgerTabKey, LedgerRun | null>>({
     cash: null,
     credit: null,
+    liability: null,
   });
   const [runningByTab, setRunningByTab] = useState<Record<LedgerTabKey, boolean>>({
     cash: false,
     credit: false,
+    liability: false,
   });
   const [messageByTab, setMessageByTab] = useState<Record<LedgerTabKey, string>>({
     cash: "",
     credit: "",
+    liability: "",
   });
   const [errorByTab, setErrorByTab] = useState<Record<LedgerTabKey, string>>({
     cash: "",
     credit: "",
+    liability: "",
   });
   const [rowsByTab, setRowsByTab] = useState<Record<LedgerTabKey, TableRow[]>>({
     cash: [],
     credit: [],
+    liability: [],
   });
   const [columnsByTab, setColumnsByTab] = useState<Record<LedgerTabKey, string[]>>({
     cash: [],
     credit: [],
+    liability: [],
   });
   const [savedReportsByTab, setSavedReportsByTab] = useState<Record<LedgerTabKey, LedgerSavedReport[]>>({
     cash: [],
     credit: [],
+    liability: [],
   });
   const [searchByTab, setSearchByTab] = useState<Record<LedgerTabKey, string>>({
     cash: "",
     credit: "",
+    liability: "",
   });
   const [sortKeyByTab, setSortKeyByTab] = useState<Record<LedgerTabKey, string>>({
     cash: "",
     credit: "",
+    liability: "",
   });
   const [sortDirectionByTab, setSortDirectionByTab] = useState<Record<LedgerTabKey, SortDirection>>({
     cash: "asc",
     credit: "asc",
+    liability: "asc",
   });
   const [pageByTab, setPageByTab] = useState<Record<LedgerTabKey, number>>({
     cash: 1,
     credit: 1,
+    liability: 1,
   });
   const [pageSizeByTab, setPageSizeByTab] = useState<Record<LedgerTabKey, number>>({
     cash: DEFAULT_GST_PAGE_SIZE,
     credit: DEFAULT_GST_PAGE_SIZE,
+    liability: DEFAULT_GST_PAGE_SIZE,
   });
   const [logsOpenByTab, setLogsOpenByTab] = useState<Record<LedgerTabKey, boolean>>({
     cash: false,
     credit: false,
+    liability: false,
   });
   const [sessionLogsByTab, setSessionLogsByTab] = useState<Record<LedgerTabKey, string[]>>({
     cash: [],
     credit: [],
+    liability: [],
   });
+  const [automationModeByTab, setAutomationModeByTab] = useState<Record<LedgerTabKey, AutomationMode>>({
+    cash: "portal_window",
+    credit: "portal_window",
+    liability: "portal_window",
+  });
+  const [captchaSessionByTab, setCaptchaSessionByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+    liability: "",
+  });
+  const [captchaImageByTab, setCaptchaImageByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+    liability: "",
+  });
+  const [captchaInputByTab, setCaptchaInputByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+    liability: "",
+  });
+  const [captchaGstinByTab, setCaptchaGstinByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+    liability: "",
+  });
+  const [captchaBusyByTab, setCaptchaBusyByTab] = useState<Record<LedgerTabKey, boolean>>({
+    cash: false,
+    credit: false,
+    liability: false,
+  });
+  const [captchaErrorByTab, setCaptchaErrorByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "",
+    credit: "",
+    liability: "",
+  });
+  const [captchaLogsByTab, setCaptchaLogsByTab] = useState<Record<LedgerTabKey, string[]>>({
+    cash: [],
+    credit: [],
+    liability: [],
+  });
+  const [captchaUsernameStatusByTab, setCaptchaUsernameStatusByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "Unknown",
+    credit: "Unknown",
+    liability: "Unknown",
+  });
+  const [captchaPasswordStatusByTab, setCaptchaPasswordStatusByTab] = useState<Record<LedgerTabKey, string>>({
+    cash: "Unknown",
+    credit: "Unknown",
+    liability: "Unknown",
+  });
+  const [liabilityFromFinancialYear, setLiabilityFromFinancialYear] = useState<string>("");
+  const [liabilityFromMonth, setLiabilityFromMonth] = useState<string>(LIABILITY_MONTH_OPTIONS[0]);
+  const [liabilityToFinancialYear, setLiabilityToFinancialYear] = useState<string>("");
+  const [liabilityToMonth, setLiabilityToMonth] = useState<string>(LIABILITY_MONTH_OPTIONS[11]);
+  const [liabilityTransactionFilter, setLiabilityTransactionFilter] = useState<(typeof LIABILITY_TRANSACTION_FILTERS)[number]>("All");
+  const [transactionFilterByTab, setTransactionFilterByTab] = useState<
+    Record<LedgerTabKey, (typeof LIABILITY_TRANSACTION_FILTERS)[number]>
+  >({
+    cash: "All",
+    credit: "All",
+    liability: "All",
+  });
+  const [excelPreview, setExcelPreview] = useState<{
+    open: boolean;
+    title: string;
+    headers: string[];
+    rows: string[][];
+    error: string;
+  }>({
+    open: false,
+    title: "",
+    headers: [],
+    rows: [],
+    error: "",
+  });
+  const [selectedLiabilityActionByReport, setSelectedLiabilityActionByReport] = useState<Record<string, LiabilityFileAction | "">>({});
+
+  useEffect(() => {
+    if (!liabilityFinancialYearOptions.length) {
+      setLiabilityFromFinancialYear("");
+      setLiabilityToFinancialYear("");
+      return;
+    }
+    const fallback = preferredLiabilityFinancialYear || liabilityFinancialYearOptions[0];
+    setLiabilityFromFinancialYear((prev) => (prev && liabilityFinancialYearOptions.includes(prev) ? prev : fallback));
+    setLiabilityToFinancialYear((prev) => (prev && liabilityFinancialYearOptions.includes(prev) ? prev : fallback));
+  }, [liabilityFinancialYearOptions, preferredLiabilityFinancialYear]);
 
   const normalizeLedgerRun = (raw: unknown): LedgerRun => {
     const row = isRecord(raw) ? raw : {};
-    const rawType = toText(row.ledger_type, "cash").toLowerCase();
-    const ledgerType: LedgerTabKey = rawType === "credit" ? "credit" : "cash";
+    const rawType = toText(row.ledger_type, "").toLowerCase();
+    const returnType = toText(row.return_type, "").toLowerCase();
+    const inferredType = rawType || returnType;
+    const ledgerType: LedgerTabKey = inferredType.includes("liability") ? "liability" : inferredType.includes("credit") ? "credit" : "cash";
     const messages = Array.isArray(row.messages) ? row.messages.map((item) => toText(item, "")).filter(Boolean) : [];
     return {
       id: toText(row.id, ""),
@@ -6607,9 +6947,17 @@ export function GstLedgersPage() {
       ledger_type: ledgerType,
       from_date: toText(row.from_date, ""),
       to_date: toText(row.to_date, ""),
+      from_financial_year: toText(row.from_financial_year, ""),
+      from_month: toText(row.from_month, ""),
+      to_financial_year: toText(row.to_financial_year, ""),
+      to_month: toText(row.to_month, ""),
       financial_year: toText(row.financial_year, ""),
       ledger_row_count: Math.max(0, toInteger(row.ledger_row_count) ?? 0),
+      ledger_pdf_file: toText(row.ledger_pdf_file, ""),
       ledger_excel_file: toText(row.ledger_excel_file, ""),
+      ledger_period_label: toText(row.ledger_period_label, ""),
+      ledger_period_text: toText(row.ledger_period_text, ""),
+      ledger_metadata_file: toText(row.ledger_metadata_file, ""),
     };
   };
 
@@ -6658,7 +7006,7 @@ export function GstLedgersPage() {
     return readSavedCredentials();
   };
 
-  const fetchLedgerRunData = useCallback(async (runId: string): Promise<{ rows: TableRow[]; columns: string[] }> => {
+  const fetchLedgerRunData = useCallback(async (runId: string): Promise<LedgerRunDataPayload> => {
     const response = await api.get(`/compliance/gst/automation/ledgers/runs/${runId}/data`);
     const payload = isRecord(response.data) ? response.data : {};
     const rows = toTableRows(payload.rows);
@@ -6669,23 +7017,31 @@ export function GstLedgersPage() {
         : rows.length > 0
           ? Object.keys(rows[0])
           : [];
-    return { rows, columns: inferredColumns };
+    return {
+      rows,
+      columns: inferredColumns,
+      pdfFile: toText(payload.pdf_file, ""),
+      excelFile: toText(payload.excel_file, ""),
+      periodLabel: toText(payload.period_label, ""),
+      periodText: toText(payload.period_text, ""),
+      rowCount: Math.max(rows.length, toInteger(payload.row_count) ?? 0),
+    };
   }, []);
 
   const loadLedgerRunData = useCallback(
     async (tab: LedgerTabKey, runId: string) => {
       try {
-        const { rows, columns } = await fetchLedgerRunData(runId);
+        const { rows, columns, rowCount } = await fetchLedgerRunData(runId);
         setRowsByTab((prev) => ({ ...prev, [tab]: rows }));
         setColumnsByTab((prev) => ({ ...prev, [tab]: columns }));
         setPageByTab((prev) => ({ ...prev, [tab]: 1 }));
         setMessageByTab((prev) => ({
           ...prev,
-          [tab]: rows.length
-            ? `Loaded ${rows.length} rows for ${LEDGER_TAB_LABELS[tab]}.`
+          [tab]: rowCount
+            ? `Loaded ${rowCount} rows for ${LEDGER_TAB_LABELS[tab]}.`
             : `No rows returned for ${LEDGER_TAB_LABELS[tab]}.`,
         }));
-        return { rows, columns };
+        return { rows, columns, rowCount };
       } catch (error: unknown) {
         setErrorByTab((prev) => ({ ...prev, [tab]: toErrorMessage(error, "Failed to load ledger data.") }));
         return null;
@@ -6696,14 +7052,65 @@ export function GstLedgersPage() {
 
   const loadSavedReportsForTab = useCallback(
     async (tab: LedgerTabKey): Promise<boolean> => {
-      try {
-        const response = await api.get("/compliance/gst/automation/history");
-        const runs = Array.isArray(response.data) ? response.data : [];
-        const completedRuns = runs
+      const normalizeCompletedRuns = (rawRuns: unknown[]): LedgerRun[] =>
+        rawRuns
           .filter((raw): raw is JsonRecord => isRecord(raw))
           .filter((raw) => toText(raw.automation_kind, "").toLowerCase() === "ledgers")
           .map((raw) => normalizeLedgerRun(raw))
-          .filter((run) => run.id && run.status === "completed" && run.ledger_type === tab);
+          .filter(
+            (run) =>
+              Boolean(run.id) &&
+              toText(run.status, "").toLowerCase() === "completed" &&
+              run.ledger_type === tab,
+          );
+      const dedupeRunsById = (runs: LedgerRun[]): LedgerRun[] => {
+        const seen = new Set<string>();
+        const unique: LedgerRun[] = [];
+        for (const run of runs) {
+          const key = toText(run.id, "").trim();
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          unique.push(run);
+        }
+        return unique;
+      };
+      const dedupeReportsForTab = (items: LedgerSavedReport[]): LedgerSavedReport[] => {
+        if (tab !== "liability") return items;
+        const seen = new Set<string>();
+        const unique: LedgerSavedReport[] = [];
+        for (const report of items) {
+          const fromFy = toText(report.run.from_financial_year, "").trim().toLowerCase();
+          const fromMonth = toText(report.run.from_month, "").trim().toLowerCase();
+          const toFy = toText(report.run.to_financial_year, "").trim().toLowerCase();
+          const toMonth = toText(report.run.to_month, "").trim().toLowerCase();
+          const periodLabel = toText(report.periodLabel || report.run.ledger_period_label, "").trim().toLowerCase();
+          const periodText = normalizeLiabilityPeriodText(
+            toText(report.periodText || report.run.ledger_period_text, "").trim(),
+          ).toLowerCase();
+          const rowCount = Math.max(report.rowCount || 0, report.rows.length || 0);
+          const signature = [fromFy, fromMonth, toFy, toMonth, periodLabel, periodText, String(rowCount)].join("|");
+          if (seen.has(signature)) continue;
+          seen.add(signature);
+          unique.push(report);
+        }
+        return unique;
+      };
+
+      try {
+        const response = await api.get("/compliance/gst/automation/history");
+        const scopedRuns = Array.isArray(response.data) ? response.data : [];
+        let completedRuns = dedupeRunsById(normalizeCompletedRuns(scopedRuns));
+        let usedAllScopesFallback = false;
+
+        if (!completedRuns.length) {
+          const allScopesResponse = await api.get("/compliance/gst/automation/history", {
+            params: { include_all_scopes: 1 },
+          });
+          const allScopeRuns = Array.isArray(allScopesResponse.data) ? allScopesResponse.data : [];
+          completedRuns = dedupeRunsById(normalizeCompletedRuns(allScopeRuns));
+          usedAllScopesFallback = completedRuns.length > 0;
+        }
+
         if (!completedRuns.length) {
           setSavedReportsByTab((prev) => ({ ...prev, [tab]: [] }));
           return false;
@@ -6712,20 +7119,26 @@ export function GstLedgersPage() {
         const reports: LedgerSavedReport[] = [];
         for (const run of completedRuns) {
           try {
-            const { rows, columns } = await fetchLedgerRunData(run.id);
-            reports.push({ run, rows, columns });
+            const { rows, columns, pdfFile, excelFile, periodLabel, periodText, rowCount } = await fetchLedgerRunData(run.id);
+            reports.push({ run, rows, columns, pdfFile, excelFile, periodLabel, periodText, rowCount });
           } catch (error: unknown) {
             reports.push({
               run,
               rows: [],
               columns: [],
+              pdfFile: "",
+              excelFile: "",
+              periodLabel: "",
+              periodText: "",
+              rowCount: 0,
               error: toErrorMessage(error, `Saved data not available for run ${run.id}.`),
             });
           }
         }
+        const uniqueReports = dedupeReportsForTab(reports);
 
-        setSavedReportsByTab((prev) => ({ ...prev, [tab]: reports }));
-        const latestReport = reports[0];
+        setSavedReportsByTab((prev) => ({ ...prev, [tab]: uniqueReports }));
+        const latestReport = uniqueReports[0];
         if (latestReport) {
           setRunByTab((prev) => {
             const activeRun = prev[tab];
@@ -6740,63 +7153,352 @@ export function GstLedgersPage() {
           if (latestReport.run.to_date) {
             setToDateByTab((prev) => ({ ...prev, [tab]: latestReport.run.to_date }));
           }
+          if (tab === "liability") {
+            setLiabilityFromFinancialYear(latestReport.run.from_financial_year || preferredLiabilityFinancialYear || "");
+            setLiabilityFromMonth(latestReport.run.from_month || LIABILITY_MONTH_OPTIONS[0]);
+            setLiabilityToFinancialYear(latestReport.run.to_financial_year || preferredLiabilityFinancialYear || "");
+            setLiabilityToMonth(latestReport.run.to_month || LIABILITY_MONTH_OPTIONS[11]);
+          }
           setRowsByTab((prev) => ({ ...prev, [tab]: latestReport.rows }));
           setColumnsByTab((prev) => ({ ...prev, [tab]: latestReport.columns }));
           setPageByTab((prev) => ({ ...prev, [tab]: 1 }));
         }
         setMessageByTab((prev) => ({
           ...prev,
-          [tab]: `Loaded ${reports.length} saved report${reports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]}.`,
+          [tab]: usedAllScopesFallback
+            ? `Loaded ${uniqueReports.length} saved report${uniqueReports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]} (all saved scopes).`
+            : `Loaded ${uniqueReports.length} saved report${uniqueReports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]}.`,
         }));
-        return reports.length > 0;
-      } catch {
+        return uniqueReports.length > 0;
+      } catch (error: unknown) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: toErrorMessage(error, "Failed to load saved ledger reports.") }));
         return false;
       }
     },
-    [fetchLedgerRunData],
+    [fetchLedgerRunData, preferredLiabilityFinancialYear],
   );
+
+  const appendCaptchaLogsForTab = useCallback((tab: LedgerTabKey, lines: unknown) => {
+    const normalized = Array.isArray(lines)
+      ? lines.map((item) => toText(item, "").trim()).filter(Boolean)
+      : [];
+    if (!normalized.length) return;
+    setCaptchaLogsByTab((prev) => {
+      const current = prev[tab] || [];
+      const seen = new Set<string>(current);
+      const merged = [...current];
+      for (const line of normalized) {
+        if (seen.has(line)) continue;
+        seen.add(line);
+        merged.push(line);
+      }
+      return { ...prev, [tab]: merged };
+    });
+  }, []);
+
+  const resolveLedgerSubWorkflow = useCallback((tab: LedgerTabKey): string => {
+    if (tab === "cash") return "electronic-cash-ledger";
+    if (tab === "credit") return "electronic-credit-ledger";
+    return "electronic-liability-register";
+  }, []);
+
+  const buildLedgerCaptchaPayload = useCallback(
+    (tab: LedgerTabKey): Record<string, unknown> => {
+      if (tab === "liability") {
+        return {
+          ledger_type: "liability",
+          fromFinancialYear: liabilityFromFinancialYear,
+          fromMonth: liabilityFromMonth,
+          toFinancialYear: liabilityToFinancialYear,
+          toMonth: liabilityToMonth,
+          from_financial_year: liabilityFromFinancialYear,
+          from_month: liabilityFromMonth,
+          to_financial_year: liabilityToFinancialYear,
+          to_month: liabilityToMonth,
+        };
+      }
+      return {
+        ledger_type: tab,
+        from_date: fromDateByTab[tab],
+        to_date: toDateByTab[tab],
+      };
+    },
+    [
+      fromDateByTab,
+      toDateByTab,
+      liabilityFromFinancialYear,
+      liabilityFromMonth,
+      liabilityToFinancialYear,
+      liabilityToMonth,
+    ],
+  );
+
+  const startLedgerCaptchaSession = useCallback(
+    async (tab: LedgerTabKey) => {
+      const selectedCompanyIdRaw = localStorage.getItem("selected_company_id");
+      const selectedCompanyId = selectedCompanyIdRaw ? Number(selectedCompanyIdRaw) : null;
+      setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: true }));
+      setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaLogsByTab((prev) => ({
+        ...prev,
+        [tab]: ["Preparing GST login session", "Filling saved username and password"],
+      }));
+      try {
+        const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/start-captcha", {
+          clientId: Number.isInteger(selectedCompanyId) && (selectedCompanyId || 0) > 0 ? selectedCompanyId : undefined,
+          workflow: "ledgers",
+          subWorkflow: resolveLedgerSubWorkflow(tab),
+        });
+        const nextSessionId = toText(response.data?.sessionId, "");
+        if (!nextSessionId) throw new Error("Captcha session was not created.");
+        setCaptchaSessionByTab((prev) => ({ ...prev, [tab]: nextSessionId }));
+        setCaptchaImageByTab((prev) => ({ ...prev, [tab]: toText(response.data?.captchaImage, "") }));
+        setCaptchaGstinByTab((prev) => ({ ...prev, [tab]: toText(response.data?.gstin, "") }));
+        setCaptchaUsernameStatusByTab((prev) => ({ ...prev, [tab]: toText(response.data?.usernameStatus, "Unknown") }));
+        setCaptchaPasswordStatusByTab((prev) => ({ ...prev, [tab]: toText(response.data?.passwordStatus, "Unknown") }));
+        appendCaptchaLogsForTab(tab, response.data?.messages);
+        const nextError = toText(response.data?.error, "");
+        if (nextError) {
+          setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: nextError }));
+          setErrorByTab((prev) => ({ ...prev, [tab]: nextError }));
+        } else {
+          setMessageByTab((prev) => ({ ...prev, [tab]: "Captcha loaded. Enter captcha and click GO." }));
+        }
+      } catch (error: unknown) {
+        const message = toErrorMessage(error, "Failed to load GST captcha.");
+        setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: message }));
+        setErrorByTab((prev) => ({ ...prev, [tab]: message }));
+      } finally {
+        setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: false }));
+      }
+    },
+    [appendCaptchaLogsForTab, resolveLedgerSubWorkflow],
+  );
+
+  const refreshLedgerCaptchaSession = useCallback(
+    async (tab: LedgerTabKey) => {
+      const sessionId = captchaSessionByTab[tab];
+      if (!sessionId) {
+        await startLedgerCaptchaSession(tab);
+        return;
+      }
+      setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: true }));
+      setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+      try {
+        const response = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/refresh-captcha", { sessionId });
+        const nextImage = toText(response.data?.captchaImage, "");
+        if (nextImage) {
+          setCaptchaImageByTab((prev) => ({ ...prev, [tab]: nextImage }));
+        }
+        setCaptchaInputByTab((prev) => ({ ...prev, [tab]: "" }));
+        appendCaptchaLogsForTab(tab, ["Captcha refreshed", ...(Array.isArray(response.data?.messages) ? response.data?.messages : [])]);
+      } catch (error: unknown) {
+        const message = toErrorMessage(error, "Failed to refresh GST captcha.");
+        setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: message }));
+        setErrorByTab((prev) => ({ ...prev, [tab]: message }));
+      } finally {
+        setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: false }));
+      }
+    },
+    [appendCaptchaLogsForTab, captchaSessionByTab, startLedgerCaptchaSession],
+  );
+
+  const cancelLedgerCaptchaSession = useCallback(async (tab: LedgerTabKey) => {
+    const sessionId = captchaSessionByTab[tab];
+    if (!sessionId) return;
+    setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: true }));
+    try {
+      await api.post("/compliance/gst/session/cancel", { sessionId });
+    } catch {
+      // Best-effort cancellation.
+    } finally {
+      setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: false }));
+      setCaptchaSessionByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaImageByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaInputByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaGstinByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaLogsByTab((prev) => ({ ...prev, [tab]: [] }));
+      setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaUsernameStatusByTab((prev) => ({ ...prev, [tab]: "Unknown" }));
+      setCaptchaPasswordStatusByTab((prev) => ({ ...prev, [tab]: "Unknown" }));
+    }
+  }, [captchaSessionByTab]);
 
   const startLedgerAutomation = async (tab: LedgerTabKey) => {
     const fromDate = fromDateByTab[tab];
     const toDate = toDateByTab[tab];
-    if (!fromDate || !toDate) {
-      setErrorByTab((prev) => ({ ...prev, [tab]: "Select From Date and To Date." }));
-      return;
+    if (tab !== "liability") {
+      if (!fromDate || !toDate) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "Select From Date and To Date." }));
+        return;
+      }
+      if (fromDate > toDate) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "From Date cannot be greater than To Date." }));
+        return;
+      }
+    } else {
+      if (!liabilityFinancialYearOptions.length) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "No financial years are configured for the selected workspace/company." }));
+        return;
+      }
+      if (!liabilityFromFinancialYear || !liabilityFromMonth || !liabilityToFinancialYear || !liabilityToMonth) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "Financial Year and Month are mandatory for From and To period." }));
+        return;
+      }
+      const monthOrder = new Map(LIABILITY_MONTH_OPTIONS.map((month, idx) => [month.toLowerCase(), idx]));
+      const parseFyStart = (value: string) => {
+        const match = /(\d{4})/.exec(value || "");
+        return match ? Number(match[1]) : Number.NaN;
+      };
+      const fromYear = parseFyStart(liabilityFromFinancialYear);
+      const toYear = parseFyStart(liabilityToFinancialYear);
+      const fromMonthIndex = monthOrder.get(liabilityFromMonth.toLowerCase()) ?? -1;
+      const toMonthIndex = monthOrder.get(liabilityToMonth.toLowerCase()) ?? -1;
+      if (!Number.isFinite(fromYear) || !Number.isFinite(toYear) || fromMonthIndex < 0 || toMonthIndex < 0) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "Invalid period selected." }));
+        return;
+      }
+      const fromKey = fromYear * 12 + fromMonthIndex;
+      const toKey = toYear * 12 + toMonthIndex;
+      if (fromKey > toKey) {
+        setErrorByTab((prev) => ({ ...prev, [tab]: "From period should not be after To period." }));
+        return;
+      }
     }
-    if (fromDate > toDate) {
-      setErrorByTab((prev) => ({ ...prev, [tab]: "From Date cannot be greater than To Date." }));
+
+    if (automationModeByTab[tab] === "in_app_captcha") {
+      const sessionId = captchaSessionByTab[tab];
+      if (!sessionId) {
+        await startLedgerCaptchaSession(tab);
+        return;
+      }
+      const captchaValue = toText(captchaInputByTab[tab], "").trim();
+      if (!captchaValue) {
+        const message = "Enter GST captcha.";
+        setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: message }));
+        setErrorByTab((prev) => ({ ...prev, [tab]: message }));
+        return;
+      }
+      setRunningByTab((prev) => ({ ...prev, [tab]: true }));
+      setErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+      setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: true }));
+      setMessageByTab((prev) => ({ ...prev, [tab]: "Submitting captcha..." }));
+      appendCaptchaLogsForTab(tab, ["Submitting captcha", "Running selected workflow"]);
+      try {
+        const selectedCompanyIdRaw = localStorage.getItem("selected_company_id");
+        const selectedCompanyId = selectedCompanyIdRaw ? Number(selectedCompanyIdRaw) : null;
+        const submitResponse = await api.post<GstCaptchaSessionResponse>("/compliance/gst/session/submit-captcha-and-run", {
+          sessionId,
+          clientId: Number.isInteger(selectedCompanyId) && (selectedCompanyId || 0) > 0 ? selectedCompanyId : undefined,
+          captcha: captchaValue,
+          workflow: "ledgers",
+          subWorkflow: resolveLedgerSubWorkflow(tab),
+          payload: buildLedgerCaptchaPayload(tab),
+        });
+        appendCaptchaLogsForTab(tab, submitResponse.data?.messages);
+        const invalidCaptcha = Boolean(submitResponse.data?.captchaInvalid);
+        if (invalidCaptcha || submitResponse.data?.success === false) {
+          const nextImage = toText(submitResponse.data?.captchaImage, "");
+          if (nextImage) {
+            setCaptchaImageByTab((prev) => ({ ...prev, [tab]: nextImage }));
+          }
+          const message = toText(submitResponse.data?.message, "Invalid captcha. Please refresh captcha and try again.");
+          setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: message }));
+          setErrorByTab((prev) => ({ ...prev, [tab]: message }));
+          setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+          return;
+        }
+        const runId = toText(submitResponse.data?.runId, "");
+        if (!runId) {
+          throw new Error("Workflow did not return run id.");
+        }
+        const runResponse = await api.get(`/compliance/gst/automation/ledgers/runs/${runId}`);
+        const run = normalizeLedgerRun(runResponse.data);
+        setRunByTab((prev) => ({ ...prev, [tab]: run }));
+        const runFinancialYear = normalizeFinancialYearLabel(run.financial_year) || deriveFinancialYearFromRange(run.from_date, run.to_date) || "-";
+        const runContextLogs =
+          tab === "liability"
+            ? [
+                `From: ${run.from_month || liabilityFromMonth} ${run.from_financial_year || liabilityFromFinancialYear}`,
+                `To: ${run.to_month || liabilityToMonth} ${run.to_financial_year || liabilityToFinancialYear}`,
+                "Running selected workflow",
+              ]
+            : [
+                `Financial Year: ${runFinancialYear}`,
+                `From Date: ${formatDateLabel(run.from_date || fromDateByTab[tab])}`,
+                `To Date: ${formatDateLabel(run.to_date || toDateByTab[tab])}`,
+              ];
+        setSessionLogsByTab((prev) => ({ ...prev, [tab]: [...runContextLogs, ...run.messages] }));
+        setCaptchaErrorByTab((prev) => ({ ...prev, [tab]: "" }));
+        setCaptchaInputByTab((prev) => ({ ...prev, [tab]: "" }));
+        setCaptchaSessionByTab((prev) => ({ ...prev, [tab]: "" }));
+      } catch (error: unknown) {
+        setRunningByTab((prev) => ({ ...prev, [tab]: false }));
+        setErrorByTab((prev) => ({ ...prev, [tab]: toErrorMessage(error, "Failed to submit captcha and start workflow.") }));
+      } finally {
+        setCaptchaBusyByTab((prev) => ({ ...prev, [tab]: false }));
+      }
       return;
     }
 
     setRunningByTab((prev) => ({ ...prev, [tab]: true }));
     setErrorByTab((prev) => ({ ...prev, [tab]: "" }));
-    setMessageByTab((prev) => ({ ...prev, [tab]: "Browser opened. Enter CAPTCHA and click LOGIN manually." }));
+    setMessageByTab((prev) => ({ ...prev, [tab]: "Opening GST portal..." }));
     const requestedFinancialYear = deriveFinancialYearFromRange(fromDate, toDate) || "-";
     const requestedContextLogs = [
-      `Financial Year: ${requestedFinancialYear}`,
-      `From Date: ${formatDateLabel(fromDate)}`,
-      `To Date: ${formatDateLabel(toDate)}`,
-      "Starting ledger automation...",
+      tab === "liability"
+        ? `From: ${liabilityFromMonth} ${liabilityFromFinancialYear}`
+        : `Financial Year: ${requestedFinancialYear}`,
+      tab === "liability"
+        ? `To: ${liabilityToMonth} ${liabilityToFinancialYear}`
+        : `From Date: ${formatDateLabel(fromDate)}`,
+      tab === "liability" ? "Opening GST portal" : `To Date: ${formatDateLabel(toDate)}`,
+      tab === "liability" ? "Filling login credentials" : "Starting ledger automation...",
     ];
     setSessionLogsByTab((prev) => ({ ...prev, [tab]: requestedContextLogs }));
 
     try {
-      const response = await api.post(`/compliance/gst/automation/ledgers/fetch`, {
-        ledger_type: tab,
-        from_date: fromDate,
-        to_date: toDate,
-        username: "",
-        password: "",
-        gstin: "",
-        company_name: "",
-      });
-      const run = normalizeLedgerRun(response.data);
+      let runPayload: unknown;
+      if (tab === "liability") {
+        const response = await api.post(`/compliance/gst/ledgers/electronic-liability-register/fetch`, {
+          clientId: "",
+          fromFinancialYear: liabilityFromFinancialYear,
+          fromMonth: liabilityFromMonth,
+          toFinancialYear: liabilityToFinancialYear,
+          toMonth: liabilityToMonth,
+        });
+        const starter = isRecord(response.data) ? response.data : {};
+        const runId = toText(starter.runId, "").trim();
+        if (!runId) {
+          throw new Error("Liability fetch runId missing from server response.");
+        }
+        const runResponse = await api.get(`/compliance/gst/ledgers/electronic-liability-register/runs/${runId}`);
+        runPayload = runResponse.data;
+      } else {
+        const response = await api.post(`/compliance/gst/automation/ledgers/fetch`, {
+          ledger_type: tab,
+          from_date: fromDate,
+          to_date: toDate,
+          username: "",
+          password: "",
+          gstin: "",
+          company_name: "",
+        });
+        runPayload = response.data;
+      }
+      const run = normalizeLedgerRun(runPayload);
       setRunByTab((prev) => ({ ...prev, [tab]: run }));
       const runFinancialYear = normalizeFinancialYearLabel(run.financial_year) || requestedFinancialYear;
       const runContextLogs = [
-        `Financial Year: ${runFinancialYear}`,
-        `From Date: ${formatDateLabel(run.from_date || fromDate)}`,
-        `To Date: ${formatDateLabel(run.to_date || toDate)}`,
+        tab === "liability"
+          ? `From: ${run.from_month || liabilityFromMonth} ${run.from_financial_year || liabilityFromFinancialYear}`
+          : `Financial Year: ${runFinancialYear}`,
+        tab === "liability"
+          ? `To: ${run.to_month || liabilityToMonth} ${run.to_financial_year || liabilityToFinancialYear}`
+          : `From Date: ${formatDateLabel(run.from_date || fromDate)}`,
+        tab === "liability"
+          ? "Waiting for captcha/manual login"
+          : `To Date: ${formatDateLabel(run.to_date || toDate)}`,
       ];
       setSessionLogsByTab((prev) => ({ ...prev, [tab]: [...runContextLogs, ...run.messages] }));
     } catch (error: unknown) {
@@ -6807,25 +7509,37 @@ export function GstLedgersPage() {
   };
 
   const clearLedgerScopeState = useCallback(() => {
-    setRunByTab({ cash: null, credit: null });
-    setRunningByTab({ cash: false, credit: false });
-    setMessageByTab({ cash: "", credit: "" });
-    setErrorByTab({ cash: "", credit: "" });
-    setRowsByTab({ cash: [], credit: [] });
-    setColumnsByTab({ cash: [], credit: [] });
-    setSavedReportsByTab({ cash: [], credit: [] });
-    setSessionLogsByTab({ cash: [], credit: [] });
-    setPageByTab({ cash: 1, credit: 1 });
+    setRunByTab({ cash: null, credit: null, liability: null });
+    setRunningByTab({ cash: false, credit: false, liability: false });
+    setMessageByTab({ cash: "", credit: "", liability: "" });
+    setErrorByTab({ cash: "", credit: "", liability: "" });
+    setRowsByTab({ cash: [], credit: [], liability: [] });
+    setColumnsByTab({ cash: [], credit: [], liability: [] });
+    setSavedReportsByTab({ cash: [], credit: [], liability: [] });
+    setSessionLogsByTab({ cash: [], credit: [], liability: [] });
+    setCaptchaSessionByTab({ cash: "", credit: "", liability: "" });
+    setCaptchaImageByTab({ cash: "", credit: "", liability: "" });
+    setCaptchaInputByTab({ cash: "", credit: "", liability: "" });
+    setCaptchaGstinByTab({ cash: "", credit: "", liability: "" });
+    setCaptchaBusyByTab({ cash: false, credit: false, liability: false });
+    setCaptchaErrorByTab({ cash: "", credit: "", liability: "" });
+    setCaptchaLogsByTab({ cash: [], credit: [], liability: [] });
+    setCaptchaUsernameStatusByTab({ cash: "Unknown", credit: "Unknown", liability: "Unknown" });
+    setCaptchaPasswordStatusByTab({ cash: "Unknown", credit: "Unknown", liability: "Unknown" });
+    setPageByTab({ cash: 1, credit: 1, liability: 1 });
+    setTransactionFilterByTab({ cash: "All", credit: "All", liability: "All" });
+    setSelectedLiabilityActionByReport({});
   }, []);
 
   const restoreSavedReports = useCallback(async () => {
     clearLedgerScopeState();
     await loadSavedReportsForTab("cash");
     await loadSavedReportsForTab("credit");
+    await loadSavedReportsForTab("liability");
   }, [clearLedgerScopeState, loadSavedReportsForTab]);
 
   useEffect(() => {
-    const tabsNeedingPoll = (["cash", "credit"] as LedgerTabKey[]).filter((tab) => {
+    const tabsNeedingPoll = (["cash", "credit", "liability"] as LedgerTabKey[]).filter((tab) => {
       const run = runByTab[tab];
       return Boolean(run?.id && run.status !== "completed" && run.status !== "failed");
     });
@@ -6885,7 +7599,15 @@ export function GstLedgersPage() {
     return () => {
       timers.forEach((timer) => window.clearInterval(timer));
     };
-  }, [runByTab.cash?.id, runByTab.cash?.status, runByTab.credit?.id, runByTab.credit?.status, loadSavedReportsForTab]);
+  }, [
+    runByTab.cash?.id,
+    runByTab.cash?.status,
+    runByTab.credit?.id,
+    runByTab.credit?.status,
+    runByTab.liability?.id,
+    runByTab.liability?.status,
+    loadSavedReportsForTab,
+  ]);
 
   useEffect(() => {
     void restoreSavedReports();
@@ -6901,22 +7623,100 @@ export function GstLedgersPage() {
     };
   }, [restoreSavedReports]);
 
+  useEffect(() => {
+    (["cash", "credit", "liability"] as LedgerTabKey[]).forEach((tab) => {
+      if (automationModeByTab[tab] === "in_app_captcha") return;
+      if (!captchaSessionByTab[tab]) return;
+      void cancelLedgerCaptchaSession(tab);
+    });
+  }, [
+    automationModeByTab.cash,
+    automationModeByTab.credit,
+    automationModeByTab.liability,
+    captchaSessionByTab.cash,
+    captchaSessionByTab.credit,
+    captchaSessionByTab.liability,
+  ]);
+
   const savedReports = savedReportsByTab[activeTab];
   const latestSavedReport = savedReports[0] ?? null;
   const rows = latestSavedReport?.rows ?? rowsByTab[activeTab];
   const columns = latestSavedReport?.columns ?? columnsByTab[activeTab];
   const ledgerView = useMemo(() => buildLedgerTableView(activeTab, columns, rows), [activeTab, columns, rows]);
-  const tableRows = ledgerView.rows;
+  const tableRows =
+    activeTab === "liability" ? normalizeLiabilityRowsForDisplay(ledgerView.rows) : ledgerView.rows;
   const tableColumns = ledgerView.columns;
   const tableLabels = ledgerView.labels;
   const groupedCashHeader = ledgerView.groupedCashHeader;
+  const normalizeLedgerKey = useCallback((value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, ""), []);
+  const parseTransactionTypeValue = useCallback((value: unknown): string => {
+    const raw = toText(value, "").trim().toLowerCase();
+    if (!raw) return "";
+    if (/\bdebit\b/.test(raw) || /\bdr\b/.test(raw) || /^d$/.test(raw)) return "debit";
+    if (/\bcredit\b/.test(raw) || /\bcr\b/.test(raw) || /^c$/.test(raw)) return "credit";
+    return raw;
+  }, []);
+  const getReferenceNoText = useCallback((row: TableRow): string => {
+    return toText(
+      row["reference_no"] ??
+      row["Reference No."] ??
+      row["Reference No"] ??
+      row["Reference number"] ??
+      row["Reference Number"] ??
+      null,
+      "",
+    )
+      .trim()
+      .toLowerCase();
+  }, []);
+  const getTransactionTypeText = useCallback((row: TableRow): string => {
+    const directValue =
+      row["transaction_type"] ??
+      row["Transaction Type (Debit/Credit)"] ??
+      row["Transaction Type Debit/Credit"] ??
+      row["Transaction Type"] ??
+      null;
+    const parsedDirect = parseTransactionTypeValue(directValue);
+    if (parsedDirect) return parsedDirect;
+
+    const candidateKeys = new Set([
+      "transactiontype",
+      "transactiontypedebitcredit",
+      "transactiontypecreditdebit",
+      "drcr",
+      "crdr",
+      "debitcredit",
+      "creditdebit",
+      "entrytype",
+      "typeoftransaction",
+      "transfertype",
+    ]);
+    for (const [key, value] of Object.entries(row)) {
+      const normalizedKey = normalizeLedgerKey(key);
+      if (
+        candidateKeys.has(normalizedKey) ||
+        normalizedKey.includes("transactiontype") ||
+        normalizedKey.includes("debitcredit") ||
+        normalizedKey.includes("creditdebit") ||
+        normalizedKey.includes("drcr") ||
+        normalizedKey.includes("crdr")
+      ) {
+        const parsed = parseTransactionTypeValue(value);
+        if (parsed) return parsed;
+      }
+    }
+    return "";
+  }, [normalizeLedgerKey, parseTransactionTypeValue]);
   const rawSearchText = searchByTab[activeTab].trim();
   const normalizedReportSearchText = rawSearchText.replace(/\s+/g, " ");
-  const reportSearchMatch = /^report\s*#?\s*(\d+)$/i.exec(normalizedReportSearchText) || /^r\s*(\d+)$/i.exec(normalizedReportSearchText);
+  const reportSearchMatch =
+    activeTab === "liability"
+      ? null
+      : /^report\s*#?\s*(\d+)$/i.exec(normalizedReportSearchText) || /^r\s*(\d+)$/i.exec(normalizedReportSearchText);
   const reportSearchNumber = reportSearchMatch ? Number(reportSearchMatch[1]) : null;
   const reportSearchIndex =
     reportSearchNumber !== null && Number.isInteger(reportSearchNumber) && reportSearchNumber > 0 ? reportSearchNumber - 1 : null;
-  const isReportSelectorSearch = reportSearchIndex !== null;
+  const isReportSelectorSearch = activeTab !== "liability" && reportSearchIndex !== null;
   const searchText = isReportSelectorSearch ? "" : rawSearchText.toLowerCase();
   const sortKey = sortKeyByTab[activeTab];
   const sortDirection = sortDirectionByTab[activeTab];
@@ -6924,6 +7724,16 @@ export function GstLedgersPage() {
   const pageSize = pageSizeByTab[activeTab];
   const run = runByTab[activeTab];
   const isRunning = runningByTab[activeTab];
+  const activeAutomationMode = automationModeByTab[activeTab];
+  const activeCaptchaSessionId = captchaSessionByTab[activeTab];
+  const activeCaptchaImage = captchaImageByTab[activeTab];
+  const activeCaptchaInput = captchaInputByTab[activeTab];
+  const activeCaptchaGstin = captchaGstinByTab[activeTab];
+  const activeCaptchaBusy = captchaBusyByTab[activeTab];
+  const activeCaptchaError = captchaErrorByTab[activeTab];
+  const activeCaptchaLogs = captchaLogsByTab[activeTab];
+  const activeCaptchaUsernameStatus = captchaUsernameStatusByTab[activeTab];
+  const activeCaptchaPasswordStatus = captchaPasswordStatusByTab[activeTab];
   const isLogsOpen = logsOpenByTab[activeTab];
   const activeSessionLogs = sessionLogsByTab[activeTab];
   const visibleSavedReports = useMemo(() => {
@@ -6938,6 +7748,11 @@ export function GstLedgersPage() {
   const reportSearchNotFound = isReportSelectorSearch && visibleSavedReports.length === 0;
   const financialYearByTab = useMemo<Record<LedgerTabKey, string>>(() => {
     const resolveForTab = (tab: LedgerTabKey): string => {
+      if (tab === "liability") {
+        const fromToken = `${liabilityFromFinancialYear} ${liabilityFromMonth}`.trim();
+        const toToken = `${liabilityToFinancialYear} ${liabilityToMonth}`.trim();
+        return fromToken && toToken ? `${fromToken} to ${toToken}` : fromToken || toToken || "-";
+      }
       const runFinancialYear = normalizeFinancialYearLabel(toText(runByTab[tab]?.financial_year ?? "", ""));
       if (runFinancialYear) return runFinancialYear;
       return deriveFinancialYearFromRange(fromDateByTab[tab], toDateByTab[tab]);
@@ -6945,22 +7760,61 @@ export function GstLedgersPage() {
     return {
       cash: resolveForTab("cash"),
       credit: resolveForTab("credit"),
+      liability: resolveForTab("liability"),
     };
   }, [
     runByTab.cash?.financial_year,
     runByTab.credit?.financial_year,
+    runByTab.liability?.financial_year,
     fromDateByTab.cash,
     fromDateByTab.credit,
+    fromDateByTab.liability,
     toDateByTab.cash,
     toDateByTab.credit,
+    toDateByTab.liability,
+    liabilityFromFinancialYear,
+    liabilityFromMonth,
+    liabilityToFinancialYear,
+    liabilityToMonth,
   ]);
 
   const filteredRows = useMemo(() => {
-    if (!searchText) return tableRows;
-    return tableRows.filter((row) =>
-      tableColumns.some((column) => toText(row[column] ?? null, "").toLowerCase().includes(searchText)),
-    );
-  }, [tableRows, tableColumns, searchText]);
+    if (activeTab === "liability") {
+      let next = tableRows;
+      if (searchText) {
+        next = next.filter((row) => toText(row["Reference No."] ?? null, "").toLowerCase().includes(searchText));
+      }
+      if (liabilityTransactionFilter !== "All") {
+        next = next.filter((row) =>
+          toText(row["Transaction Type (Debit/Credit)"] ?? null, "")
+            .toLowerCase()
+            .includes(liabilityTransactionFilter.toLowerCase()),
+        );
+      }
+      return next;
+    }
+    let next = tableRows;
+    if (searchText) {
+      next = next.filter((row) => getReferenceNoText(row).includes(searchText));
+    }
+    const txFilter = transactionFilterByTab[activeTab];
+    if (txFilter !== "All") {
+      next = next.filter((row) => {
+        const txText = getTransactionTypeText(row);
+        if (!txText) return true;
+        return txText.includes(txFilter.toLowerCase());
+      });
+    }
+    return next;
+  }, [
+    tableRows,
+    searchText,
+    activeTab,
+    liabilityTransactionFilter,
+    transactionFilterByTab,
+    getReferenceNoText,
+    getTransactionTypeText,
+  ]);
 
   const sortedRows = useMemo(() => {
     if (!sortKey) return filteredRows;
@@ -6993,6 +7847,62 @@ export function GstLedgersPage() {
     const start = (safePage - 1) * pageSize;
     return sortedRows.slice(start, start + pageSize);
   }, [safePage, pageSize, sortedRows]);
+  const liabilityPeriodTextRaw =
+    toText(latestSavedReport?.periodText ?? null, "").trim()
+    || toText(run?.ledger_period_text ?? null, "").trim()
+    || "";
+  const liabilityPeriodText = normalizeLiabilityPeriodText(liabilityPeriodTextRaw);
+  const liabilityPeriodLabel =
+    toText(latestSavedReport?.periodLabel ?? null, "").trim()
+    || toText(run?.ledger_period_label ?? null, "").trim()
+    || "";
+  const liabilityReportYearLabel = useMemo(() => {
+    const runFromFy = toText(latestSavedReport?.run.from_financial_year ?? run?.from_financial_year ?? null, "").trim();
+    const runToFy = toText(latestSavedReport?.run.to_financial_year ?? run?.to_financial_year ?? null, "").trim();
+    const fromFy = runFromFy || liabilityFromFinancialYear;
+    const toFy = runToFy || liabilityToFinancialYear;
+    if (fromFy && toFy) return fromFy === toFy ? fromFy : `${fromFy} to ${toFy}`;
+    return fromFy || toFy || "-";
+  }, [
+    latestSavedReport?.run.from_financial_year,
+    latestSavedReport?.run.to_financial_year,
+    run?.from_financial_year,
+    run?.to_financial_year,
+    liabilityFromFinancialYear,
+    liabilityToFinancialYear,
+  ]);
+  const liabilityPdfPath = toText(latestSavedReport?.pdfFile ?? null, "").trim() || toText(run?.ledger_pdf_file ?? null, "").trim();
+  const liabilityExcelPath = toText(latestSavedReport?.excelFile ?? null, "").trim() || toText(run?.ledger_excel_file ?? null, "").trim();
+  const liabilityTotals = useMemo(() => {
+    const parseAmount = (value: Primitive) => toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
+    return sortedRows.reduce(
+      (acc, row) => {
+        acc.integrated += parseAmount(row["Integrated tax (₹)"] ?? null);
+        acc.central += parseAmount(row["Central tax"] ?? null);
+        acc.state += parseAmount(row["State Tax"] ?? null);
+        acc.cess += parseAmount(row["Cess"] ?? null);
+        acc.total += parseAmount(row["Total"] ?? null);
+        acc.balanceIntegrated += parseAmount(row["Balance Integrated tax (₹)"] ?? null);
+        acc.balanceCentral += parseAmount(row["Balance Central tax"] ?? null);
+        acc.balanceState += parseAmount(row["Balance State Tax"] ?? null);
+        acc.balanceCess += parseAmount(row["Balance Cess"] ?? null);
+        acc.balanceTotal += parseAmount(row["Balance Total"] ?? null);
+        return acc;
+      },
+      {
+        integrated: 0,
+        central: 0,
+        state: 0,
+        cess: 0,
+        total: 0,
+        balanceIntegrated: 0,
+        balanceCentral: 0,
+        balanceState: 0,
+        balanceCess: 0,
+        balanceTotal: 0,
+      },
+    );
+  }, [sortedRows]);
 
   const handleSort = (column: string) => {
     if (sortKey === column) {
@@ -7003,17 +7913,120 @@ export function GstLedgersPage() {
     setSortDirectionByTab((prev) => ({ ...prev, [activeTab]: "asc" }));
   };
 
+  const fileNameFromPath = (value: string) => {
+    const normalized = toText(value, "");
+    const parts = normalized.split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || "download.bin";
+  };
+
+  const viewAutomationFile = async (filePath: string) => {
+    const trimmed = toText(filePath, "").trim();
+    if (!trimmed) return;
+    try {
+      const normalizedName = fileNameFromPath(trimmed).toLowerCase();
+      const isExcelFile = normalizedName.endsWith(".xlsx") || normalizedName.endsWith(".xls") || normalizedName.endsWith(".csv");
+      if (isExcelFile) {
+        setExcelPreview({ open: false, title: "", headers: [], rows: [], error: "" });
+        let opened = false;
+        try {
+          await api.post(`/compliance/gst/automation/files/open`, null, {
+            params: { file_path: trimmed },
+          });
+          opened = true;
+        } catch {
+          opened = false;
+        }
+        if (!opened) {
+          const normalizedPath = trimmed.replace(/\\/g, "/");
+          const localFileUri = `file://${/^[a-zA-Z]:\//.test(normalizedPath) ? "/" : ""}${encodeURI(normalizedPath)}`;
+          const excelProtocolUri = `ms-excel:ofe|u|${localFileUri}`;
+          try {
+            window.location.href = excelProtocolUri;
+            opened = true;
+          } catch {
+            opened = false;
+          }
+        }
+        if (!opened) {
+          throw new Error("Unable to open Excel file automatically. Please use Download Excel.");
+        }
+        setMessageByTab((prev) => ({ ...prev, [activeTab]: `Opening Excel: ${fileNameFromPath(trimmed)}` }));
+        return;
+      }
+
+      const previewWindow = window.open("", "_blank");
+      if (previewWindow) {
+        previewWindow.document.title = "Opening report...";
+        previewWindow.document.body.innerHTML = "<p style='font-family: sans-serif; padding: 16px;'>Loading report...</p>";
+      }
+      const response = await api.get(`/compliance/gst/automation/files`, {
+        params: { file_path: trimmed, disposition: "inline" },
+        responseType: "blob",
+      });
+      const contentType = (response.headers as Record<string, string>)["content-type"] || "application/octet-stream";
+      const blob = new Blob([response.data], { type: contentType });
+      const objectUrl = URL.createObjectURL(blob);
+      if (previewWindow) {
+        previewWindow.location.href = objectUrl;
+      } else {
+        window.open(objectUrl, "_blank", "noopener,noreferrer");
+      }
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 120000);
+    } catch (error: unknown) {
+      setErrorByTab((prev) => ({ ...prev, [activeTab]: toErrorMessage(error, "Unable to open file.") }));
+    }
+  };
+
+  const downloadAutomationFile = async (filePath: string) => {
+    const trimmed = toText(filePath, "").trim();
+    if (!trimmed) return;
+    try {
+      const response = await api.get(`/compliance/gst/automation/files`, {
+        params: { file_path: trimmed },
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        fileNameFromPath(trimmed),
+      );
+      const contentType = (response.headers as Record<string, string>)["content-type"] || "application/octet-stream";
+      downloadBlob(response.data, filename, contentType);
+    } catch (error: unknown) {
+      setErrorByTab((prev) => ({ ...prev, [activeTab]: toErrorMessage(error, "Unable to download file.") }));
+    }
+  };
+
+  const getLiabilityActionButtonClass = (reportKey: string, action: LiabilityFileAction) => {
+    const isActive = selectedLiabilityActionByReport[reportKey] === action;
+    return `h-8 px-3 rounded-lg border text-xs transition disabled:opacity-50 ${
+      isActive
+        ? "border-primary-500 bg-primary-600 text-white hover:bg-primary-700"
+        : "border-slate-200 text-slate-700 hover:bg-slate-50"
+    }`;
+  };
+
+  const handleLiabilityFileAction = async (
+    reportKey: string,
+    action: LiabilityFileAction,
+    filePath: string,
+  ) => {
+    const trimmed = toText(filePath, "").trim();
+    if (!trimmed) return;
+    setSelectedLiabilityActionByReport((prev) => ({ ...prev, [reportKey]: action }));
+    if (action === "view_pdf" || action === "view_excel") {
+      await viewAutomationFile(trimmed);
+      return;
+    }
+    await downloadAutomationFile(trimmed);
+  };
+
   const refreshTable = async () => {
-    setFromDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
-    setToDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
     const currentRun = runByTab[activeTab];
     if (currentRun?.id && currentRun.status !== "completed" && currentRun.status !== "failed") {
       await loadLedgerRunData(activeTab, currentRun.id);
       return;
     }
     const restored = await loadSavedReportsForTab(activeTab);
-    setFromDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
-    setToDateByTab((prev) => ({ ...prev, [activeTab]: "" }));
     if (!restored) {
       setMessageByTab((prev) => ({
         ...prev,
@@ -7027,7 +8040,7 @@ export function GstLedgersPage() {
       <Section title="Ledgers" subtitle="GST portal styled ledger automation and data view.">
         <div className="space-y-4">
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {(["cash", "credit"] as LedgerTabKey[]).map((tab) => (
+            {(["cash", "credit", "liability"] as LedgerTabKey[]).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
@@ -7042,63 +8055,404 @@ export function GstLedgersPage() {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-end gap-2">
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
-              <input
-                type="date"
-                value={fromDateByTab[activeTab]}
-                onChange={(event) => setFromDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
-                className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
-              />
+          {activeTab === "liability" ? (
+            <div className="space-y-3">
+              {ledgerContextLoading ? <p className="text-xs text-slate-500">Loading financial years from workspace...</p> : null}
+              {!ledgerContextLoading && !liabilityFinancialYearOptions.length ? (
+                <p className="text-xs text-amber-700">No financial years found in selected workspace/company settings.</p>
+              ) : null}
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-xs font-semibold text-slate-700 mb-2">FROM DATE</p>
+                  <div className="space-y-3">
+                    <div className="min-w-0">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Financial Year</label>
+                      <select
+                        value={liabilityFromFinancialYear}
+                        onChange={(event) => setLiabilityFromFinancialYear(event.target.value)}
+                        disabled={!liabilityFinancialYearOptions.length}
+                        className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
+                      >
+                        {!liabilityFinancialYearOptions.length ? <option value="">No Financial Years</option> : null}
+                        {liabilityFinancialYearOptions.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Month</label>
+                      <select
+                        value={liabilityFromMonth}
+                        onChange={(event) => setLiabilityFromMonth(event.target.value)}
+                        className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
+                      >
+                        {LIABILITY_MONTH_OPTIONS.map((month) => (
+                          <option key={month} value={month}>
+                            {month}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-xs font-semibold text-slate-700 mb-2">TO DATE</p>
+                  <div className="space-y-3">
+                    <div className="min-w-0">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Financial Year</label>
+                      <select
+                        value={liabilityToFinancialYear}
+                        onChange={(event) => setLiabilityToFinancialYear(event.target.value)}
+                        disabled={!liabilityFinancialYearOptions.length}
+                        className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
+                      >
+                        {!liabilityFinancialYearOptions.length ? <option value="">No Financial Years</option> : null}
+                        {liabilityFinancialYearOptions.map((option) => (
+                          <option key={option} value={option}>
+                            {option}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Month</label>
+                      <select
+                        value={liabilityToMonth}
+                        onChange={(event) => setLiabilityToMonth(event.target.value)}
+                        className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
+                      >
+                        {LIABILITY_MONTH_OPTIONS.map((month) => (
+                          <option key={month} value={month}>
+                            {month}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="max-w-xs">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Automation Mode</label>
+                <select
+                  value={activeAutomationMode}
+                  onChange={(event) =>
+                    setAutomationModeByTab((prev) => ({
+                      ...prev,
+                      [activeTab]: event.target.value as AutomationMode,
+                    }))
+                  }
+                  disabled={isRunning || activeCaptchaBusy}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
+                >
+                  <option value="portal_window">Open GST Portal Window</option>
+                  <option value="in_app_captcha">In-App Captcha Panel</option>
+                </select>
+              </div>
+              {activeAutomationMode === "in_app_captcha" ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-slate-700">GST Login Captcha</p>
+                      <p className="text-[11px] text-slate-600">
+                        GSTIN selected: {activeCaptchaGstin || "Auto from selected company/GSTIN scope"}
+                      </p>
+                      <p className="text-[11px] text-slate-600">Username status: {activeCaptchaUsernameStatus}</p>
+                      <p className="text-[11px] text-slate-600">Password status: {activeCaptchaPasswordStatus}</p>
+                      <div className="h-20 w-52 overflow-hidden rounded border border-slate-200 bg-white flex items-center justify-center">
+                        {activeCaptchaImage ? (
+                          <img src={activeCaptchaImage} alt="GST captcha" className="max-h-full max-w-full object-contain" />
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Captcha not loaded</span>
+                        )}
+                      </div>
+                      <input
+                        value={activeCaptchaInput}
+                        onChange={(event) =>
+                          setCaptchaInputByTab((prev) => ({
+                            ...prev,
+                            [activeTab]: event.target.value,
+                          }))
+                        }
+                        placeholder="Enter GST captcha"
+                        className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void startLedgerAutomation(activeTab)}
+                          disabled={isRunning || activeCaptchaBusy || !activeCaptchaSessionId || !activeCaptchaInput.trim()}
+                          className="h-8 px-3 rounded-lg bg-primary-600 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+                        >
+                          Submit
+                        </button>
+                        <button
+                          onClick={() => void refreshLedgerCaptchaSession(activeTab)}
+                          disabled={activeCaptchaBusy}
+                          className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-white disabled:opacity-60"
+                        >
+                          Refresh Captcha
+                        </button>
+                        <button
+                          onClick={() => void cancelLedgerCaptchaSession(activeTab)}
+                          disabled={!activeCaptchaSessionId || activeCaptchaBusy}
+                          className="h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          Cancel Session
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700 mb-2">Status Log</p>
+                      <div className="h-40 overflow-auto rounded border border-slate-200 bg-white p-2">
+                        {activeCaptchaLogs.length ? (
+                          activeCaptchaLogs.map((line, idx) => (
+                            <p key={`${idx}-${line}`} className="mb-1 text-[11px] leading-4 text-slate-700 last:mb-0">
+                              {line}
+                            </p>
+                          ))
+                        ) : (
+                          <p className="text-[11px] text-slate-500">Preparing GST login session logs will appear here.</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {activeCaptchaError ? <p className="mt-2 text-xs text-rose-700">{activeCaptchaError}</p> : null}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-end gap-2">
+                <button
+                  onClick={() => void startLedgerAutomation(activeTab)}
+                  disabled={isRunning || activeCaptchaBusy || ledgerContextLoading || !liabilityFinancialYearOptions.length}
+                  className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
+                >
+                  {isRunning
+                    ? "Running..."
+                    : activeCaptchaBusy
+                      ? "Processing..."
+                      : activeAutomationMode === "in_app_captcha" && !activeCaptchaSessionId
+                        ? "Load Captcha"
+                        : "GO"}
+                </button>
+                <button
+                  onClick={() => void refreshTable()}
+                  disabled={isRunning}
+                  className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Refresh / Fetch Again
+                </button>
+                <button
+                  onClick={() => downloadRowsAsCsv(`electronic_liability_register_${liabilityFromFinancialYear}_${liabilityToFinancialYear}.csv`, sortedRows)}
+                  disabled={!sortedRows.length}
+                  className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Export CSV
+                </button>
+                <div className="ml-auto min-w-[220px]">
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Search by Reference No.</label>
+                  <input
+                    type="text"
+                    value={searchByTab[activeTab]}
+                    onChange={(event) => {
+                      setSearchByTab((prev) => ({ ...prev, [activeTab]: event.target.value }));
+                      setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
+                    }}
+                    placeholder="Type Reference No."
+                    className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                  />
+                </div>
+                <div className="min-w-[200px]">
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Transaction Type</label>
+                  <select
+                    value={liabilityTransactionFilter}
+                    onChange={(event) => setLiabilityTransactionFilter(event.target.value as (typeof LIABILITY_TRANSACTION_FILTERS)[number])}
+                    className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                  >
+                    {LIABILITY_TRANSACTION_FILTERS.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
-              <input
-                type="date"
-                value={toDateByTab[activeTab]}
-                onChange={(event) => setToDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
-                className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
-              />
+          ) : (
+            <div className="space-y-3">
+              <div className="max-w-xs">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Automation Mode</label>
+                <select
+                  value={activeAutomationMode}
+                  onChange={(event) =>
+                    setAutomationModeByTab((prev) => ({
+                      ...prev,
+                      [activeTab]: event.target.value as AutomationMode,
+                    }))
+                  }
+                  disabled={isRunning || activeCaptchaBusy}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
+                >
+                  <option value="portal_window">Open GST Portal Window</option>
+                  <option value="in_app_captcha">In-App Captcha Panel</option>
+                </select>
+              </div>
+              {activeAutomationMode === "in_app_captcha" ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-slate-700">GST Login Captcha</p>
+                      <p className="text-[11px] text-slate-600">
+                        GSTIN selected: {activeCaptchaGstin || "Auto from selected company/GSTIN scope"}
+                      </p>
+                      <p className="text-[11px] text-slate-600">Username status: {activeCaptchaUsernameStatus}</p>
+                      <p className="text-[11px] text-slate-600">Password status: {activeCaptchaPasswordStatus}</p>
+                      <div className="h-20 w-52 overflow-hidden rounded border border-slate-200 bg-white flex items-center justify-center">
+                        {activeCaptchaImage ? (
+                          <img src={activeCaptchaImage} alt="GST captcha" className="max-h-full max-w-full object-contain" />
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Captcha not loaded</span>
+                        )}
+                      </div>
+                      <input
+                        value={activeCaptchaInput}
+                        onChange={(event) =>
+                          setCaptchaInputByTab((prev) => ({
+                            ...prev,
+                            [activeTab]: event.target.value,
+                          }))
+                        }
+                        placeholder="Enter GST captcha"
+                        className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void startLedgerAutomation(activeTab)}
+                          disabled={isRunning || activeCaptchaBusy || !activeCaptchaSessionId || !activeCaptchaInput.trim()}
+                          className="h-8 px-3 rounded-lg bg-primary-600 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+                        >
+                          Submit
+                        </button>
+                        <button
+                          onClick={() => void refreshLedgerCaptchaSession(activeTab)}
+                          disabled={activeCaptchaBusy}
+                          className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-white disabled:opacity-60"
+                        >
+                          Refresh Captcha
+                        </button>
+                        <button
+                          onClick={() => void cancelLedgerCaptchaSession(activeTab)}
+                          disabled={!activeCaptchaSessionId || activeCaptchaBusy}
+                          className="h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          Cancel Session
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700 mb-2">Status Log</p>
+                      <div className="h-40 overflow-auto rounded border border-slate-200 bg-white p-2">
+                        {activeCaptchaLogs.length ? (
+                          activeCaptchaLogs.map((line, idx) => (
+                            <p key={`${idx}-${line}`} className="mb-1 text-[11px] leading-4 text-slate-700 last:mb-0">
+                              {line}
+                            </p>
+                          ))
+                        ) : (
+                          <p className="text-[11px] text-slate-500">Preparing GST login session logs will appear here.</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {activeCaptchaError ? <p className="mt-2 text-xs text-rose-700">{activeCaptchaError}</p> : null}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">From Date</label>
+                <input
+                  type="date"
+                  value={fromDateByTab[activeTab]}
+                  onChange={(event) => setFromDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
+                  className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">To Date</label>
+                <input
+                  type="date"
+                  value={toDateByTab[activeTab]}
+                  onChange={(event) => setToDateByTab((prev) => ({ ...prev, [activeTab]: event.target.value }))}
+                  className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[170px]"
+                />
+              </div>
+              <button
+                onClick={() => void startLedgerAutomation(activeTab)}
+                disabled={isRunning || activeCaptchaBusy}
+                className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
+              >
+                {isRunning
+                  ? "Running..."
+                  : activeCaptchaBusy
+                    ? "Processing..."
+                    : activeAutomationMode === "in_app_captcha" && !activeCaptchaSessionId
+                      ? "Load Captcha"
+                      : "GO"}
+              </button>
+              <button
+                onClick={() => void refreshTable()}
+                disabled={isRunning}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Refresh
+              </button>
+              <button
+                onClick={() => downloadRowsAsCsv(`${activeTab}_ledger_${fromDateByTab[activeTab]}_${toDateByTab[activeTab]}.csv`, sortedRows)}
+                disabled={!sortedRows.length}
+                className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Export
+              </button>
+              <div className="ml-auto min-w-[220px]">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Search by Reference No.</label>
+                <input
+                  type="text"
+                  value={searchByTab[activeTab]}
+                  onChange={(event) => {
+                    setSearchByTab((prev) => ({ ...prev, [activeTab]: event.target.value }));
+                    setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
+                  }}
+                  placeholder="Type Reference No. or report1"
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                />
+              </div>
+              <div className="min-w-[200px]">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Transaction Type</label>
+                <select
+                  value={transactionFilterByTab[activeTab]}
+                  onChange={(event) =>
+                    setTransactionFilterByTab((prev) => ({
+                      ...prev,
+                      [activeTab]: event.target.value as (typeof LIABILITY_TRANSACTION_FILTERS)[number],
+                    }))
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+                >
+                  {LIABILITY_TRANSACTION_FILTERS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-            <button
-              onClick={() => void startLedgerAutomation(activeTab)}
-              disabled={isRunning}
-              className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
-            >
-              {isRunning ? "Running..." : "GO"}
-            </button>
-            <button
-              onClick={() => void refreshTable()}
-              disabled={isRunning}
-              className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              Refresh
-            </button>
-            <button
-              onClick={() => downloadRowsAsCsv(`${activeTab}_ledger_${fromDateByTab[activeTab]}_${toDateByTab[activeTab]}.csv`, sortedRows)}
-              disabled={!sortedRows.length}
-              className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-            >
-              Export
-            </button>
-            <div className="ml-auto min-w-[220px]">
-              <label className="block text-[11px] font-medium text-slate-500 mb-1">Search</label>
-              <input
-                type="text"
-                value={searchByTab[activeTab]}
-                onChange={(event) => {
-                  setSearchByTab((prev) => ({ ...prev, [activeTab]: event.target.value }));
-                  setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
-                }}
-                placeholder="Search rows or type report1..."
-                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
-              />
             </div>
-          </div>
+          )}
         </div>
       </Section>
 
+      <MessageBanner message={activeTab === "liability" ? ledgerContextError : ""} type="error" />
       <MessageBanner message={errorByTab[activeTab]} type="error" />
       <MessageBanner message={messageByTab[activeTab]} type="success" />
 
@@ -7156,7 +8510,390 @@ export function GstLedgersPage() {
       ) : null}
 
       <Section title={LEDGER_TAB_LABELS[activeTab]}>
-        {!savedReports.length ? (
+        {activeTab === "liability" ? (
+          <div className="space-y-3">
+            {excelPreview.open ? (
+              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-700">Excel Report Preview</p>
+                    <p className="text-[11px] text-slate-600">{excelPreview.title}</p>
+                  </div>
+                  <button
+                    onClick={() =>
+                      setExcelPreview({
+                        open: false,
+                        title: "",
+                        headers: [],
+                        rows: [],
+                        error: "",
+                      })
+                    }
+                    className="h-7 px-2 rounded-md border border-slate-200 text-[11px] text-slate-700 hover:bg-white"
+                  >
+                    Close
+                  </button>
+                </div>
+                {excelPreview.error ? (
+                  <p className="px-3 py-2 text-xs text-amber-700 bg-amber-50 border-b border-amber-200">{excelPreview.error}</p>
+                ) : null}
+                {!excelPreview.headers.length ? (
+                  <p className="px-3 py-2 text-xs text-slate-500">No columns available in this Excel report.</p>
+                ) : (
+                  <div className="overflow-auto max-h-[420px]">
+                    <table className="min-w-full text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 text-slate-600">
+                        <tr>
+                          {excelPreview.headers.map((header, index) => (
+                            <th key={`${header}-${index}`} className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold">
+                              {header}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {excelPreview.rows.length ? (
+                          excelPreview.rows.map((row, rowIndex) => (
+                            <tr key={`excel-preview-row-${rowIndex}`} className="border-t border-slate-100">
+                              {excelPreview.headers.map((_, colIndex) => (
+                                <td key={`excel-preview-cell-${rowIndex}-${colIndex}`} className="px-3 py-2 text-slate-700 align-top">
+                                  {toText(row[colIndex] ?? "", "") || "-"}
+                                </td>
+                              ))}
+                            </tr>
+                          ))
+                        ) : (
+                          <tr>
+                            <td className="px-3 py-2 text-slate-500" colSpan={excelPreview.headers.length}>
+                              No data rows found in this Excel report.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : null}
+            {!savedReports.length ? (
+              <>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-xs font-semibold text-slate-700">Report1</p>
+                  <p className="text-xs text-slate-600">Financial Year: {liabilityReportYearLabel}</p>
+                </div>
+                {liabilityPeriodText ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                    {liabilityPeriodText}
+                  </div>
+                ) : liabilityPeriodLabel ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                    Selected Period: {liabilityPeriodLabel}
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(() => {
+                    const reportKey = "report1";
+                    return (
+                      <>
+                  <button
+                    onClick={() => void handleLiabilityFileAction(reportKey, "view_pdf", liabilityPdfPath)}
+                    disabled={!liabilityPdfPath}
+                    className={getLiabilityActionButtonClass(reportKey, "view_pdf")}
+                  >
+                    View PDF
+                  </button>
+                  <button
+                    onClick={() => void handleLiabilityFileAction(reportKey, "download_pdf", liabilityPdfPath)}
+                    disabled={!liabilityPdfPath}
+                    className={getLiabilityActionButtonClass(reportKey, "download_pdf")}
+                  >
+                    Download PDF
+                  </button>
+                  <button
+                    onClick={() => void handleLiabilityFileAction(reportKey, "view_excel", liabilityExcelPath)}
+                    disabled={!liabilityExcelPath}
+                    className={getLiabilityActionButtonClass(reportKey, "view_excel")}
+                  >
+                    View Excel
+                  </button>
+                  <button
+                    onClick={() => void handleLiabilityFileAction(reportKey, "download_excel", liabilityExcelPath)}
+                    disabled={!liabilityExcelPath}
+                    className={getLiabilityActionButtonClass(reportKey, "download_excel")}
+                  >
+                    Download Excel
+                  </button>
+                      </>
+                    );
+                  })()}
+                </div>
+                {!sortedRows.length ? (
+                  <p className="text-sm text-slate-500">No saved Electronic Liability Register rows available. Click GO to fetch data.</p>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="overflow-auto max-h-[560px]">
+                      <table className="min-w-full text-xs whitespace-nowrap">
+                        <thead className="bg-slate-50 text-slate-600">
+                          <tr>
+                            {LIABILITY_COLUMNS.map((column) => (
+                              <th
+                                key={column}
+                                onClick={() => handleSort(column)}
+                                className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                title="Click to sort"
+                              >
+                                {column}
+                                {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleRows.map((row, rowIndex) => (
+                            <tr key={`liability-row-${rowIndex}`} className="border-t border-slate-100">
+                              {LIABILITY_COLUMNS.map((column) => {
+                                const text = formatCell(row[column] ?? null);
+                                return (
+                                  <td key={column} className="px-3 py-2 text-slate-700 align-top">
+                                    <span className="inline-block" title={text}>
+                                      {text.length > 200 ? `${text.slice(0, 200)}...` : text}
+                                    </span>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                          <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
+                            <td className="px-3 py-2" colSpan={6}>
+                              Total
+                            </td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.integrated)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.central)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.state)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.cess)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.total)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceIntegrated)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceCentral)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceState)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceCess)}</td>
+                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceTotal)}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <TablePagination
+                      page={safePage}
+                      pageSize={pageSize}
+                      totalRows={sortedRows.length}
+                      onPageChange={(nextPage) => setPageByTab((prev) => ({ ...prev, [activeTab]: nextPage }))}
+                      onPageSizeChange={(nextPageSize) => {
+                        setPageSizeByTab((prev) => ({ ...prev, [activeTab]: nextPageSize }));
+                        setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
+                      }}
+                    />
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-4">
+                {visibleSavedReports.map(({ report, originalIndex }) => {
+                  const reportView = buildLedgerTableView("liability", report.columns, report.rows);
+                  const reportRows = normalizeLiabilityRowsForDisplay(reportView.rows);
+                  const reportFromFy = toText(report.run.from_financial_year, "").trim();
+                  const reportToFy = toText(report.run.to_financial_year, "").trim();
+                  const reportYearLabel = reportFromFy && reportToFy ? (reportFromFy === reportToFy ? reportFromFy : `${reportFromFy} to ${reportToFy}`) : reportFromFy || reportToFy || "-";
+                  const reportPeriodTextRaw =
+                    toText(report.periodText ?? null, "").trim()
+                    || toText(report.run.ledger_period_text ?? null, "").trim()
+                    || "";
+                  const reportPeriodText = normalizeLiabilityPeriodText(reportPeriodTextRaw);
+                  const reportPeriodLabel =
+                    toText(report.periodLabel ?? null, "").trim()
+                    || toText(report.run.ledger_period_label ?? null, "").trim()
+                    || "";
+                  const reportPdfPath = toText(report.pdfFile ?? null, "").trim() || toText(report.run.ledger_pdf_file ?? null, "").trim();
+                  const reportExcelPath = toText(report.excelFile ?? null, "").trim() || toText(report.run.ledger_excel_file ?? null, "").trim();
+                  const reportRowsFiltered = reportRows
+                    .filter((row) =>
+                      !searchText ? true : toText(row["Reference No."] ?? null, "").toLowerCase().includes(searchText),
+                    )
+                    .filter((row) =>
+                      liabilityTransactionFilter === "All"
+                        ? true
+                        : toText(row["Transaction Type (Debit/Credit)"] ?? null, "")
+                            .toLowerCase()
+                            .includes(liabilityTransactionFilter.toLowerCase()),
+                    );
+                  const reportRowsSorted = !sortKey
+                    ? reportRowsFiltered
+                    : [...reportRowsFiltered].sort((a, b) => {
+                        const av = a[sortKey];
+                        const bv = b[sortKey];
+                        const an = toNumber(av);
+                        const bn = toNumber(bv);
+                        if (an !== null && bn !== null) {
+                          return sortDirection === "asc" ? an - bn : bn - an;
+                        }
+                        const as = toText(av, "").toLowerCase();
+                        const bs = toText(bv, "").toLowerCase();
+                        if (as === bs) return 0;
+                        return sortDirection === "asc" ? (as > bs ? 1 : -1) : (as > bs ? -1 : 1);
+                      });
+                  const parseAmount = (value: Primitive) => toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
+                  const reportTotals = reportRowsSorted.reduce<{
+                    integrated: number;
+                    central: number;
+                    state: number;
+                    cess: number;
+                    total: number;
+                    balanceIntegrated: number;
+                    balanceCentral: number;
+                    balanceState: number;
+                    balanceCess: number;
+                    balanceTotal: number;
+                  }>(
+                    (acc, row) => {
+                      acc.integrated += parseAmount(row["Integrated tax (₹)"] ?? null);
+                      acc.central += parseAmount(row["Central tax"] ?? null);
+                      acc.state += parseAmount(row["State Tax"] ?? null);
+                      acc.cess += parseAmount(row["Cess"] ?? null);
+                      acc.total += parseAmount(row["Total"] ?? null);
+                      acc.balanceIntegrated += parseAmount(row["Balance Integrated tax (₹)"] ?? null);
+                      acc.balanceCentral += parseAmount(row["Balance Central tax"] ?? null);
+                      acc.balanceState += parseAmount(row["Balance State Tax"] ?? null);
+                      acc.balanceCess += parseAmount(row["Balance Cess"] ?? null);
+                      acc.balanceTotal += parseAmount(row["Balance Total"] ?? null);
+                      return acc;
+                    },
+                    {
+                      integrated: 0,
+                      central: 0,
+                      state: 0,
+                      cess: 0,
+                      total: 0,
+                      balanceIntegrated: 0,
+                      balanceCentral: 0,
+                      balanceState: 0,
+                      balanceCess: 0,
+                      balanceTotal: 0,
+                    },
+                  );
+
+                  return (
+                    <div key={report.run.id || `liability-saved-report-${originalIndex}`} className="border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200">
+                        <p className="text-xs font-semibold text-slate-700">Report{originalIndex + 1}</p>
+                        <p className="text-xs text-slate-600">
+                          Financial Year: {reportYearLabel} | From Date: {formatDateLabel(report.run.from_date)} | To Date: {formatDateLabel(report.run.to_date)}
+                        </p>
+                      </div>
+                      {reportPeriodText ? (
+                        <div className="px-3 py-2 border-b border-slate-200 text-xs text-slate-700 bg-slate-50">
+                          {reportPeriodText}
+                        </div>
+                      ) : reportPeriodLabel ? (
+                        <div className="px-3 py-2 border-b border-slate-200 text-xs text-slate-700 bg-slate-50">
+                          Selected Period: {reportPeriodLabel}
+                        </div>
+                      ) : null}
+                      <div className="px-3 py-2 border-b border-slate-200 flex flex-wrap items-center gap-2">
+                        {(() => {
+                          const reportKey = report.run.id || `report${originalIndex + 1}`;
+                          return (
+                            <>
+                        <button
+                          onClick={() => void handleLiabilityFileAction(reportKey, "view_pdf", reportPdfPath)}
+                          disabled={!reportPdfPath}
+                          className={getLiabilityActionButtonClass(reportKey, "view_pdf")}
+                        >
+                          View PDF
+                        </button>
+                        <button
+                          onClick={() => void handleLiabilityFileAction(reportKey, "download_pdf", reportPdfPath)}
+                          disabled={!reportPdfPath}
+                          className={getLiabilityActionButtonClass(reportKey, "download_pdf")}
+                        >
+                          Download PDF
+                        </button>
+                        <button
+                          onClick={() => void handleLiabilityFileAction(reportKey, "view_excel", reportExcelPath)}
+                          disabled={!reportExcelPath}
+                          className={getLiabilityActionButtonClass(reportKey, "view_excel")}
+                        >
+                          View Excel
+                        </button>
+                        <button
+                          onClick={() => void handleLiabilityFileAction(reportKey, "download_excel", reportExcelPath)}
+                          disabled={!reportExcelPath}
+                          className={getLiabilityActionButtonClass(reportKey, "download_excel")}
+                        >
+                          Download Excel
+                        </button>
+                            </>
+                          );
+                        })()}
+                      </div>
+                      {!reportRowsSorted.length ? (
+                        <p className="px-3 py-3 text-sm text-slate-500">No rows available for this saved report.</p>
+                      ) : (
+                        <div className="overflow-auto max-h-[560px]">
+                          <table className="min-w-full text-xs whitespace-nowrap">
+                            <thead className="bg-slate-50 text-slate-600">
+                              <tr>
+                                {LIABILITY_COLUMNS.map((column) => (
+                                  <th
+                                    key={column}
+                                    onClick={() => handleSort(column)}
+                                    className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                    title="Click to sort"
+                                  >
+                                    {column}
+                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {reportRowsSorted.map((row, rowIndex) => (
+                                <tr key={`${report.run.id || originalIndex}-liability-row-${rowIndex}`} className="border-t border-slate-100">
+                                  {LIABILITY_COLUMNS.map((column) => {
+                                    const text = formatCell(row[column] ?? null);
+                                    return (
+                                      <td key={column} className="px-3 py-2 text-slate-700 align-top">
+                                        <span className="inline-block" title={text}>
+                                          {text.length > 200 ? `${text.slice(0, 200)}...` : text}
+                                        </span>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                              <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
+                                <td className="px-3 py-2" colSpan={6}>
+                                  Total
+                                </td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.integrated)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.central)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.state)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.cess)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.total)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceIntegrated)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceCentral)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceState)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceCess)}</td>
+                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceTotal)}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : !savedReports.length ? (
           <p className="text-sm text-slate-500">No saved ledger data available. Click Refresh to load saved reports or click GO.</p>
         ) : reportSearchNotFound ? (
           <p className="text-sm text-slate-500">
@@ -7175,12 +8912,19 @@ export function GstLedgersPage() {
                 "-";
               const reportRowsFiltered = !searchText
                 ? reportView.rows
-                : reportView.rows.filter((row) =>
-                    reportColumns.some((column) => toText(row[column] ?? null, "").toLowerCase().includes(searchText)),
-                  );
+                : reportView.rows.filter((row) => getReferenceNoText(row).includes(searchText));
+              const reportTxFilter = transactionFilterByTab[activeTab];
+              const reportRowsFilteredByTransaction =
+                reportTxFilter === "All"
+                  ? reportRowsFiltered
+                  : reportRowsFiltered.filter((row) => {
+                      const txText = getTransactionTypeText(row);
+                      if (!txText) return true;
+                      return txText.includes(reportTxFilter.toLowerCase());
+                    });
               const reportRowsSorted = !sortKey
-                ? reportRowsFiltered
-                : [...reportRowsFiltered].sort((a, b) => {
+                ? reportRowsFilteredByTransaction
+                : [...reportRowsFilteredByTransaction].sort((a, b) => {
                     const av = a[sortKey];
                     const bv = b[sortKey];
                     const an = toNumber(av);
