@@ -401,6 +401,20 @@ if ($hasGstBackend) {
 }
 
 if ($hasTrackerBackend) {
+    $trackerNodeModulesPath = Join-Path $trackerDir "node_modules"
+    if (-not (Test-Path $trackerNodeModulesPath)) {
+        Write-Host "Installing Tracker backend dependencies (npm install) ..."
+        Push-Location $trackerDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "Tracker dependency install" `
+                -FailureMessage "Tracker npm install failed" `
+                -Action { & npm.cmd install }
+        } finally {
+            Pop-Location
+        }
+    }
+
     $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
     if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
         throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"

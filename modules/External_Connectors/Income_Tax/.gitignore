@@ -1,0 +1,5 @@
+backend/data/downloads/**
+backend/data/diagnostics/**
+backend/data/tmp/**
+backend/data/metadata/*.json
+!backend/data/**/.gitkeep

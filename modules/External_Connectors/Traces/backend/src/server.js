@@ -158,18 +158,48 @@ app.post("/api/traces/open-login", async (req, res) => {
 });
 
 async function handleRefreshCaptchaRequest(req, res) {
+  let requestedSessionType = "deductor";
   try {
     const entityId = String(req.body?.entityId || "").trim();
     const userId = String(req.body?.userId || "").trim();
     const sessionType = normalizeSessionType(req.body?.sessionType || req.body?.session_type);
+    requestedSessionType = sessionType;
     const sessionKey = resolveSessionKey({ entityId, userId, sessionType });
     if (!entityId || !sessionKey) {
       return res.status(400).json({ success: false, message: "entityId is required" });
     }
     await ensureEntityStorage(entityId);
     const result = await tracesPlaywrightService.refreshCaptcha(sessionKey);
+    if (sessionType === "deductor" && !result?.success) {
+      return res.status(400).json({
+        success: false,
+        sessionType: "deductor",
+        message: "Unable to refresh DEDUCTOR CAPTCHA. Please reopen login.",
+      });
+    }
+    if (sessionType === "taxpayer" && !result?.success) {
+      return res.status(400).json({
+        success: false,
+        sessionType: "taxpayer",
+        message: "Unable to refresh TAX PAYER CAPTCHA. Please reopen login.",
+      });
+    }
     return res.status(result.success ? 200 : 400).json(result);
   } catch (error) {
+    if (requestedSessionType === "deductor") {
+      return res.status(400).json({
+        success: false,
+        sessionType: "deductor",
+        message: "Unable to refresh DEDUCTOR CAPTCHA. Please reopen login.",
+      });
+    }
+    if (requestedSessionType === "taxpayer") {
+      return res.status(400).json({
+        success: false,
+        sessionType: "taxpayer",
+        message: "Unable to refresh TAX PAYER CAPTCHA. Please reopen login.",
+      });
+    }
     return res.status(500).json({ success: false, message: error?.message || "Failed to refresh CAPTCHA." });
   }
 }

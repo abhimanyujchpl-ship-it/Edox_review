@@ -1,7 +1,9 @@
 ﻿from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Depends
@@ -15,6 +17,13 @@ if spec is None or spec.loader is None:
     raise RuntimeError(f"Unable to load traces service module from {services_file}")
 traces_service_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(traces_service_module)
+
+income_tax_services_file = Path(__file__).resolve().parents[1] / "services" / "income_tax_service.py"
+income_tax_spec = importlib.util.spec_from_file_location("external_connectors_income_tax_service", income_tax_services_file)
+if income_tax_spec is None or income_tax_spec.loader is None:
+    raise RuntimeError(f"Unable to load income tax service module from {income_tax_services_file}")
+income_tax_service_module = importlib.util.module_from_spec(income_tax_spec)
+income_tax_spec.loader.exec_module(income_tax_service_module)
 
 router = APIRouter(prefix="/api/external-connectors", tags=["External Connectors"])
 
@@ -116,6 +125,235 @@ class TracesDateRangeFetchRequest(BaseModel):
     entity_id: str = Field(..., min_length=1)
     from_date: str = Field(..., min_length=1)
     to_date: str = Field(..., min_length=1)
+
+
+class IncomeTaxBaseScopedRequest(BaseModel):
+    entity_id: str | None = None
+    company_id: str | None = None
+    workflowType: str | None = None
+    panNumber: str | None = None
+    tanNumber: str | None = None
+    portalUserId: str | None = None
+    portalPassword: str | None = None
+
+
+class IncomeTaxItrDownloadRequest(IncomeTaxBaseScopedRequest):
+    assessmentYear: str = Field(..., min_length=1)
+    documentKind: str = Field(..., min_length=1)
+
+
+class IncomeTaxItrBulkDownloadRequest(IncomeTaxBaseScopedRequest):
+    assessmentYears: list[str] = Field(default_factory=list)
+    documentKind: str | None = None
+    documentKinds: list[str] = Field(default_factory=list)
+
+
+class IncomeTaxForm26AsExportRequest(IncomeTaxBaseScopedRequest):
+    assessmentYear: str = Field(..., min_length=1)
+    viewAs: str | None = None
+    viewType: str | None = None
+
+
+class IncomeTaxForm26AsPrepareRequest(IncomeTaxBaseScopedRequest):
+    pass
+
+
+class IncomeTaxForm26AsDownloadRequest(IncomeTaxBaseScopedRequest):
+    assessmentYearValue: str = Field(..., min_length=1)
+    assessmentYearLabel: str = Field(..., min_length=1)
+    viewType: str = Field(..., min_length=1)
+
+
+class IncomeTaxForm26AsViewRequest(IncomeTaxBaseScopedRequest):
+    assessmentYear: str = Field(..., min_length=1)
+    viewAs: str | None = None
+    viewType: str | None = None
+
+
+class IncomeTaxAisExportRequest(IncomeTaxBaseScopedRequest):
+    financialYear: str = Field(..., min_length=1)
+    documentType: str = Field(..., min_length=1)
+
+
+class IncomeTaxCaptchaRefreshRequest(IncomeTaxBaseScopedRequest):
+    pass
+
+
+class IncomeTaxEpayTaxContinueRequest(IncomeTaxBaseScopedRequest):
+    selectedActCode: str | None = None
+    selectedInputId: str | None = None
+    selectedTitle: str | None = None
+
+
+class IncomeTaxLoginTestRequest(IncomeTaxBaseScopedRequest):
+    portalUserId: str = Field(..., min_length=1)
+    portalPassword: str = Field(..., min_length=1)
+
+
+def _income_tax_ok(data: Any | None = None, status_code: int = 200) -> JSONResponse:
+    payload = {"success": True, "data": data if data is not None else {}}
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+def _income_tax_error(error: str, status_code: int = 400, code: str | None = None) -> JSONResponse:
+    payload: dict[str, Any] = {"success": False, "error": str(error or "Unknown error")}
+    if code:
+        payload["code"] = code
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+def _income_tax_error_with_data(error: str, data: Any, status_code: int = 400, code: str | None = None) -> JSONResponse:
+    payload: dict[str, Any] = {
+        "success": False,
+        "error": str(error or "Unknown error"),
+        "data": data if data is not None else {},
+    }
+    if code:
+        payload["code"] = code
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+def _resolve_income_tax_entity_id(
+    payload: IncomeTaxBaseScopedRequest | None = None,
+    *,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+) -> str:
+    resolved = (
+        str(entity_id or "").strip()
+        or str(company_id or "").strip()
+        or str(getattr(payload, "entity_id", None) or "").strip()
+        or str(getattr(payload, "company_id", None) or "").strip()
+    )
+    return resolved
+
+
+def _require_income_tax_entity_id(
+    payload: IncomeTaxBaseScopedRequest | None = None,
+    *,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+) -> str:
+    resolved = _resolve_income_tax_entity_id(payload, entity_id=entity_id, company_id=company_id)
+    if not resolved:
+        raise ValueError("entity_id is required")
+    return resolved
+
+
+def _require_income_tax_credentials(payload: IncomeTaxBaseScopedRequest) -> tuple[str, str]:
+    portal_user_id = str(getattr(payload, "portalUserId", None) or "").strip()
+    portal_password = str(getattr(payload, "portalPassword", None) or "")
+    if not portal_user_id or not portal_password:
+        raise ValueError("portalUserId and portalPassword are required")
+    return portal_user_id, portal_password
+
+
+def _normalize_assessment_year(value: str) -> str:
+    return str(value or "").strip()
+
+
+def _normalize_income_tax_workflow_type(value: str | None) -> str:
+    token = str(value or "").strip().lower()
+    if token in {"deductor", "tax_payer"}:
+        return token
+    if not token:
+        return "deductor"
+    raise ValueError("workflowType must be either 'deductor' or 'tax_payer'")
+
+
+def _resolve_income_tax_workflow_type(
+    payload: IncomeTaxBaseScopedRequest | None = None,
+    *,
+    workflow_type: str | None = None,
+) -> str:
+    token = (
+        str(workflow_type or "").strip()
+        or str(getattr(payload, "workflowType", None) or "").strip()
+    )
+    return _normalize_income_tax_workflow_type(token)
+
+
+def _normalize_form26as_status_payload(job: dict[str, Any], entity_id: str, workflow_type: str) -> dict[str, Any]:
+    result = job.get("result") if isinstance(job.get("result"), dict) else {}
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    file_info = result.get("file") if isinstance(result.get("file"), dict) else {}
+    file_id = str(file_info.get("fileId") or file_info.get("id") or "").strip()
+    download_url = (
+        f"/api/external-connectors/income-tax/files/{file_id}?entity_id={entity_id}&workflowType={workflow_type}"
+        if file_id
+        else ""
+    )
+    return {
+        "jobId": str(job.get("jobId") or ""),
+        "jobStatus": str(job.get("status") or ""),
+        "step": str(job.get("progressStep") or result.get("progressStep") or ""),
+        "assessmentYear": str(result.get("assessmentYear") or payload.get("assessmentYear") or ""),
+        "fileId": file_id,
+        "downloadUrl": download_url,
+        "error": str(job.get("error") or ""),
+        "workflowType": workflow_type,
+        "createdAt": str(job.get("createdAt") or ""),
+        "updatedAt": str(job.get("updatedAt") or ""),
+        "completedAt": str(job.get("completedAt") or ""),
+    }
+
+
+def _normalize_file_mode(value: str | None) -> str:
+    token = str(value or "").strip().lower()
+    if token in {"view", "download"}:
+        return token
+    raise ValueError("mode must be either 'view' or 'download'")
+
+
+def _build_file_disposition_headers(file_name: str, mode: str) -> dict[str, str]:
+    safe_name = str(file_name or "income-tax-file").replace("\\", "_").replace('"', "")
+    disposition = "inline" if mode == "view" else "attachment"
+    return {"Content-Disposition": f'{disposition}; filename="{safe_name}"'}
+
+
+def _assert_income_tax_entity_access(entity_id: str, user_id: int) -> None:
+    income_tax_service_module.assert_entity_access(entity_id, user_id)
+
+
+def _is_income_tax_session_inactive_error(error_message: str | None) -> bool:
+    token = str(error_message or "").strip().lower()
+    return "income tax session is inactive" in token or "session is inactive" in token
+
+
+def _is_income_tax_waiting_for_user_error(error_message: str | None) -> bool:
+    token = str(error_message or "").strip().lower()
+    return (
+        "waiting for captcha" in token
+        or "waiting for otp" in token
+        or "waiting for manual captcha" in token
+        or "waiting for manual otp" in token
+        or "captcha/otp completion" in token
+    )
+
+
+def _is_income_tax_session_busy_error(error_message: str | None) -> bool:
+    token = str(error_message or "").strip().lower()
+    return "session is currently busy" in token or "please wait for the running process to finish" in token
+
+
+def _normalize_income_tax_session_payload(
+    *,
+    session_payload: dict[str, Any] | None,
+    company_id: str,
+    workflow_type: str,
+) -> dict[str, Any]:
+    session = session_payload if isinstance(session_payload, dict) else {}
+    return {
+        "sessionId": str(session.get("sessionId") or ""),
+        "status": str(session.get("status") or "inactive"),
+        "workflowType": _normalize_income_tax_workflow_type(str(session.get("workflowType") or workflow_type)),
+        "portalUserIdMasked": str(session.get("portalUserIdMasked") or ""),
+        "portalSessionTime": str(session.get("portalSessionTime") or "").strip() or None,
+        "company_id": str(company_id),
+        "lastActiveAt": str(session.get("lastActiveAt") or ""),
+        "currentJobId": session.get("currentJobId"),
+        "error": session.get("error"),
+    }
 
 
 @router.get("/health")
@@ -543,3 +781,1104 @@ def traces_downloads_history_delete(
         status_code = int(result.get("status_code") or 404)
         raise HTTPException(status_code=status_code, detail=result.get("error") or "Delete failed")
     return result
+
+
+@router.get("/income-tax/health")
+def income_tax_health() -> JSONResponse:
+    return _income_tax_ok(
+        {
+            "module": "income-tax",
+            "status": "ok",
+            "phase": "phase-2-core-scaffold",
+        }
+    )
+
+
+@router.get("/income-tax/years")
+def income_tax_years(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        years = income_tax_service_module.get_assessment_years_for_scope(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        return _income_tax_ok(
+            {
+                "entity_id": scoped_entity_id,
+                "workflowType": workflow_type,
+                "years": years,
+                "from": years[0] if years else None,
+                "to": years[-1] if years else None,
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="VALIDATION_ERROR")
+    except Exception as error:
+        return _income_tax_error(f"Failed to fetch assessment years: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/session-status")
+def income_tax_session_status(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    # Backward-compatible alias. Preferred endpoint: /income-tax/session/status
+    return income_tax_session_status_v2(
+        entity_id=entity_id,
+        company_id=company_id,
+        workflowType=workflowType,
+        current_user=current_user,
+    )
+
+
+@router.post("/income-tax/session/login")
+def income_tax_session_login(payload: IncomeTaxLoginTestRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        portal_user_id, portal_password = _require_income_tax_credentials(payload)
+
+        progress_steps: list[dict[str, Any]] = []
+
+        def _capture_progress(event: dict[str, Any]) -> None:
+            progress_steps.append({
+                "at": str(event.get("at") or ""),
+                "step": str(event.get("step") or event.get("status") or ""),
+            })
+
+        result = income_tax_service_module.start_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            portal_user_id=portal_user_id,
+            portal_password=portal_password,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+            on_progress=_capture_progress,
+        )
+        session_payload = result.get("session") if isinstance(result.get("session"), dict) else {}
+        data = _normalize_income_tax_session_payload(
+            session_payload=session_payload,
+            company_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        data["message"] = (
+            "Income Tax portal session is active."
+            if str(data.get("status") or "").lower() == "active"
+            else ("Income Tax portal session is waiting for manual CAPTCHA/OTP completion." if str(data.get("status") or "").lower() == "waiting_for_user" else "Income Tax portal session status updated.")
+        )
+        data["steps"] = progress_steps
+
+        if bool(result.get("success")) or str(result.get("status") or "").lower() == "waiting_for_user":
+            return _income_tax_ok(data)
+
+        raw_code = str(result.get("code") or "").strip().upper()
+        error_code = "PORTAL_TIMEOUT" if "TIMEOUT" in raw_code else "LOGIN_FAILED"
+        return _income_tax_error_with_data(
+            str(result.get("error") or "Income Tax portal login failed."),
+            data,
+            status_code=400,
+            code=error_code,
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to start Income Tax session: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/session/status")
+def income_tax_session_status_v2(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        status_payload = income_tax_service_module.refresh_income_tax_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        session_payload = status_payload.get("session") if isinstance(status_payload.get("session"), dict) else {}
+        data = _normalize_income_tax_session_payload(
+            session_payload=session_payload,
+            company_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        if str(data.get("status") or "").lower() in {"inactive", "expired"}:
+            data["message"] = income_tax_service_module.INCOME_TAX_SESSION_INACTIVE_MESSAGE
+        return _income_tax_ok(data)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to fetch Income Tax session status: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/session/logout")
+def income_tax_session_logout(payload: IncomeTaxBaseScopedRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        result = income_tax_service_module.close_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        session_payload = result.get("session") if isinstance(result.get("session"), dict) else {}
+        data = _normalize_income_tax_session_payload(
+            session_payload=session_payload,
+            company_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        data["status"] = str(data.get("status") or "inactive").lower() or "inactive"
+        data["message"] = "Income Tax portal session logged out."
+        return _income_tax_ok(data)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to logout Income Tax session: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/session/refresh")
+def income_tax_session_refresh(payload: IncomeTaxBaseScopedRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        result = income_tax_service_module.refresh_income_tax_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        session_payload = result.get("session") if isinstance(result.get("session"), dict) else {}
+        data = _normalize_income_tax_session_payload(
+            session_payload=session_payload,
+            company_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        if str(data.get("status") or "").lower() in {"inactive", "expired"}:
+            data["message"] = income_tax_service_module.INCOME_TAX_SESSION_INACTIVE_MESSAGE
+        return _income_tax_ok(data)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to refresh Income Tax session: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/epay-tax/open")
+def income_tax_epay_tax_open(payload: IncomeTaxBaseScopedRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        progress_steps: list[dict[str, Any]] = []
+
+        def _capture_progress(event: dict[str, Any]) -> None:
+            progress_steps.append({
+                "at": str(event.get("at") or ""),
+                "step": str(event.get("step") or event.get("status") or ""),
+            })
+
+        result = income_tax_service_module.open_income_tax_epay_tax_dashboard(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            on_progress=_capture_progress,
+        )
+        if not bool(result.get("success", False)):
+            return _income_tax_error(
+                str(result.get("error") or "Failed to open e-Pay Tax dashboard."),
+                status_code=400,
+                code=str(result.get("code") or "EPAY_TAX_OPEN_FAILED"),
+            )
+
+        content_payload = result.get("content") if isinstance(result.get("content"), dict) else {}
+        table_sync: dict[str, Any] | None = None
+        if isinstance(content_payload.get("tableData"), dict):
+            try:
+                table_sync = income_tax_service_module.persist_income_tax_epay_tax_rows(
+                    user_id=current_user.id,
+                    entity_id=scoped_entity_id,
+                    workflow_type=workflow_type,
+                    content_payload=content_payload,
+                )
+            except Exception as persist_error:
+                table_sync = {
+                    "persisted": False,
+                    "rowsPersisted": 0,
+                    "error": str(persist_error),
+                }
+        data = {
+            "status": str(result.get("status") or "completed").strip().lower(),
+            "workflowType": workflow_type,
+            "entity_id": scoped_entity_id,
+            "dashboardUrl": str(result.get("dashboardUrl") or content_payload.get("currentUrl") or ""),
+            "content": {
+                "heading": str(content_payload.get("heading") or "Select Applicable Income Tax Act"),
+                "options": content_payload.get("options") if isinstance(content_payload.get("options"), list) else [],
+                "currentUrl": str(content_payload.get("currentUrl") or ""),
+            },
+            "steps": progress_steps,
+        }
+        if isinstance(table_sync, dict):
+            data["tableSync"] = table_sync
+        return _income_tax_ok(data)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to open e-Pay Tax dashboard: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/epay-tax/continue")
+def income_tax_epay_tax_continue(payload: IncomeTaxEpayTaxContinueRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        selected_act_code = str(getattr(payload, "selectedActCode", None) or "").strip()
+        selected_input_id = str(getattr(payload, "selectedInputId", None) or "").strip()
+        selected_title = str(getattr(payload, "selectedTitle", None) or "").strip()
+        if not selected_act_code and not selected_input_id and not selected_title:
+            raise ValueError("selectedActCode or selectedInputId is required")
+
+        progress_steps: list[dict[str, Any]] = []
+
+        def _capture_progress(event: dict[str, Any]) -> None:
+            progress_steps.append({
+                "at": str(event.get("at") or ""),
+                "step": str(event.get("step") or event.get("status") or ""),
+            })
+
+        result = income_tax_service_module.continue_income_tax_epay_tax_selection(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            selected_act_code=selected_act_code or None,
+            selected_input_id=selected_input_id or None,
+            selected_title=selected_title or None,
+            on_progress=_capture_progress,
+        )
+
+        if not bool(result.get("success", False)):
+            return _income_tax_error(
+                str(result.get("error") or "Failed to continue e-Pay Tax selection."),
+                status_code=400,
+                code=str(result.get("code") or "EPAY_TAX_CONTINUE_FAILED"),
+            )
+
+        content_payload = result.get("content") if isinstance(result.get("content"), dict) else {}
+        table_sync: dict[str, Any] | None = None
+        if isinstance(content_payload.get("tableData"), dict):
+            try:
+                table_sync = income_tax_service_module.persist_income_tax_epay_tax_rows(
+                    user_id=current_user.id,
+                    entity_id=scoped_entity_id,
+                    workflow_type=workflow_type,
+                    content_payload=content_payload,
+                )
+            except Exception as persist_error:
+                table_sync = {
+                    "persisted": False,
+                    "rowsPersisted": 0,
+                    "error": str(persist_error),
+                }
+
+        response_payload = {
+            "status": str(result.get("status") or "completed").strip().lower(),
+            "workflowType": workflow_type,
+            "entity_id": scoped_entity_id,
+            "currentUrl": str(result.get("currentUrl") or ""),
+            "message": str(result.get("message") or "Income Tax Act selection submitted."),
+            "steps": progress_steps,
+        }
+        if isinstance(table_sync, dict):
+            response_payload["tableSync"] = table_sync
+        return _income_tax_ok(response_payload)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to continue e-Pay Tax selection: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/epay-tax/rows")
+def income_tax_epay_tax_rows(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    tabKey: str | None = Query("generated_challans"),
+    taxYear: str | None = None,
+    typeOfPayment: str | None = None,
+    status: str | None = None,
+    savedOnFrom: str | None = None,
+    savedOnTo: str | None = None,
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(10, ge=1, le=200),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        rows_payload = income_tax_service_module.list_income_tax_epay_tax_rows(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            tab_key=tabKey,
+            tax_year=taxYear,
+            payment_type=typeOfPayment,
+            status=status,
+            saved_on_from=savedOnFrom,
+            saved_on_to=savedOnTo,
+            page=page,
+            page_size=pageSize,
+        )
+        data = {
+            **rows_payload,
+            "entity_id": scoped_entity_id,
+            "workflowType": workflow_type,
+        }
+        return _income_tax_ok(data)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to fetch e-Pay Tax rows: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/login-test")
+def income_tax_login_test(payload: IncomeTaxLoginTestRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        portal_user_id, portal_password = _require_income_tax_credentials(payload)
+
+        # Phase 3: Playwright login smoke test with diagnostics and supervised CAPTCHA/OTP wait flow.
+        result = income_tax_service_module.run_portal_login_test(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            portal_user_id=portal_user_id,
+            portal_password=portal_password,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+        )
+
+        response_data = {
+            "job": result.get("job"),
+            "status": result.get("status"),
+            "workflowType": workflow_type,
+            "dashboardReached": bool(result.get("dashboardReached")),
+            "steps": result.get("steps") if isinstance(result.get("steps"), list) else [],
+            "diagnostics": result.get("diagnostics") if isinstance(result.get("diagnostics"), dict) else None,
+            "entity_id": scoped_entity_id,
+        }
+
+        if bool(result.get("success")):
+            return _income_tax_ok(response_data)
+
+        error_message = str(result.get("error") or "Portal login test failed")
+        error_code = str(result.get("code") or "PORTAL_LOGIN_TEST_FAILED")
+        status_code = 400
+        if str(result.get("status") or "") == "waiting_for_user":
+            status_code = 409
+        return _income_tax_error_with_data(error_message, response_data, status_code=status_code, code=error_code)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to run login smoke test: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/itr/download")
+def income_tax_itr_download(payload: IncomeTaxItrDownloadRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        assessment_year = income_tax_service_module.normalize_single_assessment_year(payload.assessmentYear)
+        document_kind = income_tax_service_module.normalize_itr_document_kind(payload.documentKind)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        # Reuse active backend Income Tax Playwright session opened by Session Manager.
+        job = income_tax_service_module.queue_itr_download_job(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            assessment_year=assessment_year,
+            document_kind=document_kind,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+        )
+        return _income_tax_ok(
+            {
+                "jobId": job["jobId"],
+                "status": job["status"],
+                "workflowType": workflow_type,
+                "progressStep": job.get("progressStep"),
+                "job": job,
+                "entity_id": scoped_entity_id,
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to queue ITR download: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/itr/bulk-download")
+def income_tax_itr_bulk_download(payload: IncomeTaxItrBulkDownloadRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+
+        years = income_tax_service_module.normalize_bulk_assessment_years(payload.assessmentYears)
+        document_kind = str(getattr(payload, "documentKind", None) or "").strip().lower()
+        if not document_kind:
+            fallback_kinds = [str(item or "").strip().lower() for item in getattr(payload, "documentKinds", [])]
+            fallback_kinds = [kind for kind in fallback_kinds if kind]
+            document_kind = fallback_kinds[0] if fallback_kinds else ""
+        if not document_kind:
+            raise ValueError("documentKind is required")
+        normalized_kind = income_tax_service_module.normalize_itr_document_kind(document_kind)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        # Reuse active backend Income Tax Playwright session opened by Session Manager.
+        job = income_tax_service_module.queue_itr_bulk_download_job(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            assessment_years=years,
+            document_kind=normalized_kind,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+        )
+        return _income_tax_ok(
+            {
+                "jobId": job["jobId"],
+                "status": job["status"],
+                "workflowType": workflow_type,
+                "progressStep": job.get("progressStep"),
+                "job": job,
+                "entity_id": scoped_entity_id,
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to queue bulk ITR download: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/26as/export-pdf")
+def income_tax_26as_export_pdf(payload: IncomeTaxForm26AsExportRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+
+        assessment_year = income_tax_service_module.normalize_single_assessment_year(payload.assessmentYear)
+        view_as_raw = str(getattr(payload, "viewAs", None) or getattr(payload, "viewType", None) or "").strip()
+        if not view_as_raw:
+            raise ValueError("viewAs is required")
+        view_as = income_tax_service_module.normalize_form26as_view_type(view_as_raw)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        # Reuse active backend Income Tax Playwright session opened by Session Manager.
+        job = income_tax_service_module.queue_form26as_export_job(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            assessment_year=assessment_year,
+            view_as=view_as,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+        )
+        job_id = str(job.get("jobId") or "")
+        return _income_tax_ok(
+            {
+                "jobId": job_id,
+                "jobStatus": str(job.get("status") or "queued"),
+                "statusUrl": f"/api/external-connectors/income-tax/26as/export-status/{job_id}?company_id={scoped_entity_id}&workflowType={workflow_type}",
+                "workflowType": workflow_type,
+                "entity_id": scoped_entity_id,
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to queue Form 26AS export: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/26as/prepare")
+def income_tax_26as_prepare(payload: IncomeTaxForm26AsPrepareRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        prepared = income_tax_service_module.prepare_income_tax_form26as(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+        )
+
+        return _income_tax_ok(
+            {
+                "workflowType": workflow_type,
+                "status": str(prepared.get("status") or "ready"),
+                "assessmentYears": prepared.get("assessmentYears") if isinstance(prepared.get("assessmentYears"), list) else [],
+                "viewTypes": prepared.get("viewTypes") if isinstance(prepared.get("viewTypes"), list) else [],
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except RuntimeError as error:
+        return _income_tax_error(str(error), status_code=500, code="FORM26AS_PREPARE_FAILED")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to prepare Form 26AS: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/26as/download")
+def income_tax_26as_download(payload: IncomeTaxForm26AsDownloadRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        assessment_year_value = str(getattr(payload, "assessmentYearValue", None) or "").strip()
+        assessment_year_label = str(getattr(payload, "assessmentYearLabel", None) or "").strip()
+        view_type = str(getattr(payload, "viewType", None) or "").strip()
+        if not assessment_year_value:
+            raise ValueError("assessmentYearValue is required")
+        if not assessment_year_label:
+            raise ValueError("assessmentYearLabel is required")
+        if not view_type:
+            raise ValueError("viewType is required")
+
+        result = income_tax_service_module.download_income_tax_form26as(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            assessment_year_value=assessment_year_value,
+            assessment_year_label=assessment_year_label,
+            view_type=view_type,
+        )
+        return _income_tax_ok(
+            {
+                "workflowType": workflow_type,
+                "status": str(result.get("status") or "completed"),
+                "assessmentYearValue": str(result.get("assessmentYearValue") or assessment_year_value),
+                "assessmentYearLabel": str(result.get("assessmentYearLabel") or assessment_year_label),
+                "viewType": str(result.get("viewType") or view_type).upper(),
+                "file": result.get("file") if isinstance(result.get("file"), dict) else {},
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except RuntimeError as error:
+        return _income_tax_error(str(error), status_code=500, code="FORM26AS_DOWNLOAD_FAILED")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to download Form 26AS: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/26as/export-status/{jobId}")
+def income_tax_26as_export_status(
+    jobId: str,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        job = income_tax_service_module.get_job(
+            jobId,
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        if not job:
+            return _income_tax_error("Job not found", status_code=404, code="JOB_NOT_FOUND")
+        status_payload = _normalize_form26as_status_payload(job, scoped_entity_id, workflow_type)
+        return _income_tax_ok(status_payload)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to fetch Form 26AS export status: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/26as/view")
+def income_tax_26as_view(payload: IncomeTaxForm26AsViewRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        assessment_year = income_tax_service_module.normalize_single_assessment_year(payload.assessmentYear)
+        view_as_raw = str(getattr(payload, "viewAs", None) or getattr(payload, "viewType", None) or "").strip()
+        if not view_as_raw:
+            raise ValueError("viewAs is required")
+        view_as = income_tax_service_module.normalize_form26as_view_type(view_as_raw)
+
+        enable_mocks = str(os.getenv("ENABLE_INCOME_TAX_MOCKS", "false")).strip().lower() == "true"
+        if not enable_mocks:
+            return _income_tax_error(
+                "Form 26AS view endpoint is disabled in production. Use /income-tax/26as/export-pdf for real portal export.",
+                status_code=501,
+                code="FORM26AS_VIEW_DISABLED",
+            )
+
+        return _income_tax_ok(
+            {
+                "entity_id": scoped_entity_id,
+                "workflowType": workflow_type,
+                "assessmentYear": assessment_year,
+                "viewAs": view_as,
+                "isMock": True,
+                "status": "mock",
+                "statement": "Development-only mock output. This is not live portal data.",
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to prepare Form 26AS view: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/ais/export")
+def income_tax_ais_export(payload: IncomeTaxAisExportRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+
+        financial_year = income_tax_service_module.normalize_financial_year(payload.financialYear)
+        document_type = income_tax_service_module.normalize_ais_document_type(payload.documentType)
+        income_tax_service_module.assert_income_tax_active_session(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+
+        # Reuse active backend Income Tax Playwright session opened by Session Manager.
+        job = income_tax_service_module.queue_ais_export_job(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            company_id=getattr(payload, "company_id", None),
+            financial_year=financial_year,
+            document_type=document_type,
+            pan_number=getattr(payload, "panNumber", None),
+            tan_number=getattr(payload, "tanNumber", None),
+        )
+        return _income_tax_ok(
+            {
+                "jobId": job["jobId"],
+                "jobStatus": job["status"],
+                "workflowType": workflow_type,
+                "entity_id": scoped_entity_id,
+                "statusUrl": f"/api/external-connectors/income-tax/jobs/{job['jobId']}?entity_id={scoped_entity_id}&workflowType={workflow_type}",
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        if _is_income_tax_session_busy_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_BUSY")
+        if _is_income_tax_session_inactive_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="SESSION_REQUIRED")
+        if _is_income_tax_waiting_for_user_error(str(error)):
+            return _income_tax_error(str(error), status_code=409, code="WAITING_FOR_USER")
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except FileNotFoundError as error:
+        return _income_tax_error(str(error), status_code=500, code="AUTOMATION_RUNNER_MISSING")
+    except Exception as error:
+        return _income_tax_error(f"Failed to queue AIS export: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/files")
+def income_tax_files(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    category: str | None = None,
+    source: str | None = None,
+    documentKind: str | None = None,
+    document_kind: str | None = Query(None, alias="document_kind"),
+    assessmentYear: str | None = None,
+    assessment_year: str | None = Query(None, alias="assessment_year"),
+    financialYear: str | None = None,
+    financial_year: str | None = Query(None, alias="financial_year"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        items = income_tax_service_module.list_file_metadata(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            category=category,
+            source=source,
+            document_kind=documentKind or document_kind,
+            assessment_year=assessmentYear or assessment_year,
+            financial_year=financialYear or financial_year,
+        )
+        return _income_tax_ok({
+            "items": items,
+            "total": len(items),
+            "entity_id": scoped_entity_id,
+            "workflowType": workflow_type,
+        })
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to list files: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/filed-returns")
+def income_tax_filed_returns(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    assessmentYear: str | None = None,
+    assessment_year: str | None = Query(None, alias="assessment_year"),
+    documentKind: str | None = None,
+    document_kind: str | None = Query(None, alias="document_kind"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        grouped = income_tax_service_module.list_filed_return_groups(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            assessment_year=assessmentYear or assessment_year,
+            document_kind=documentKind or document_kind,
+        )
+        grouped["entity_id"] = scoped_entity_id
+        return _income_tax_ok(grouped)
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to list filed returns: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/files/{fileId}")
+def income_tax_file_download(
+    fileId: str,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    mode: str = Query("download"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+):
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        resolved_mode = _normalize_file_mode(mode)
+        stream_payload = income_tax_service_module.resolve_file_stream_payload(
+            file_id=fileId,
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            mode=resolved_mode,
+        )
+        if not stream_payload:
+            return _income_tax_error("File not found", status_code=404, code="FILE_NOT_FOUND")
+        response_mode = str(stream_payload.get("mode") or resolved_mode)
+        headers = _build_file_disposition_headers(str(stream_payload["fileName"]), response_mode)
+        return FileResponse(
+            path=stream_payload["filePath"],
+            media_type=stream_payload["mimeType"],
+            headers=headers,
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to stream file: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.delete("/income-tax/files/{fileId}")
+def income_tax_file_delete(
+    fileId: str,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        deleted = income_tax_service_module.delete_file_metadata(
+            file_id=fileId,
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        if not deleted:
+            return _income_tax_error("File not found", status_code=404, code="FILE_NOT_FOUND")
+        return _income_tax_ok({
+            "deleted": True,
+            "fileId": fileId,
+            "entity_id": scoped_entity_id,
+            "workflowType": workflow_type,
+        })
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to delete file: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/jobs")
+def income_tax_jobs(
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    status: str | None = None,
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        jobs = income_tax_service_module.list_jobs(
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+            status=status,
+        )
+        return _income_tax_ok({
+            "items": jobs,
+            "total": len(jobs),
+            "entity_id": scoped_entity_id,
+            "workflowType": workflow_type,
+        })
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to list jobs: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.get("/income-tax/jobs/{jobId}")
+def income_tax_job(
+    jobId: str,
+    entity_id: str | None = None,
+    company_id: str | None = None,
+    workflowType: str | None = Query("deductor"),
+    current_user: LocalAuthUser = Depends(get_current_user),
+) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(None, entity_id=entity_id, company_id=company_id)
+        workflow_type = _resolve_income_tax_workflow_type(None, workflow_type=workflowType)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        job = income_tax_service_module.get_job(
+            jobId,
+            user_id=current_user.id,
+            entity_id=scoped_entity_id,
+            workflow_type=workflow_type,
+        )
+        if not job:
+            return _income_tax_error("Job not found", status_code=404, code="JOB_NOT_FOUND")
+        return _income_tax_ok({
+            "job": job,
+            "entity_id": scoped_entity_id,
+            "workflowType": workflow_type,
+        })
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to fetch job: {error}", status_code=500, code="INTERNAL_ERROR")
+
+
+@router.post("/income-tax/captcha/refresh")
+def income_tax_captcha_refresh(payload: IncomeTaxCaptchaRefreshRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> JSONResponse:
+    try:
+        scoped_entity_id = _require_income_tax_entity_id(payload)
+        workflow_type = _resolve_income_tax_workflow_type(payload)
+        _assert_income_tax_entity_access(scoped_entity_id, current_user.id)
+        _require_income_tax_credentials(payload)
+
+        # Placeholder: Playwright captcha refresh flow will be connected here in Phase 3.
+        return _income_tax_ok(
+            {
+                "entity_id": scoped_entity_id,
+                "workflowType": workflow_type,
+                "status": "waiting_for_user",
+                "captchaImage": None,
+                "message": "Phase 2 stub. Live captcha refresh will be wired with portal automation in Phase 3.",
+            }
+        )
+    except PermissionError as error:
+        return _income_tax_error(str(error), status_code=403, code="ENTITY_ACCESS_DENIED")
+    except ValueError as error:
+        return _income_tax_error(str(error), status_code=400, code="INVALID_INPUT")
+    except Exception as error:
+        return _income_tax_error(f"Failed to refresh captcha: {error}", status_code=500, code="INTERNAL_ERROR")

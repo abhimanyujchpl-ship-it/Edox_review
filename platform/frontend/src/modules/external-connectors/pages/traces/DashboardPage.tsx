@@ -23,6 +23,13 @@ type LoginState = {
   error: string;
 };
 
+type ProfileVerificationPrompt = {
+  kind: TracesSessionType;
+  title: string;
+  message: string;
+  variant?: "warning" | "error";
+};
+
 type LoginCardConfig = {
   kind: TracesSessionType;
   title: string;
@@ -72,6 +79,30 @@ function statusBadgeClass(active: boolean) {
   return active ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700";
 }
 
+function normalizeProfileVerificationMessage(raw: unknown) {
+  const clean = String(raw || "").replace(/\s+/g, " ").trim();
+  if (clean) {
+    return clean;
+  }
+  return "Go to original TRACES website and verify & update your profile before continuing.";
+}
+
+function normalizeTaxpayerProfileAlertMessage(raw: unknown) {
+  const clean = String(raw || "").trim();
+  if (clean) {
+    return clean;
+  }
+  return "Alert : Kindly ‘Verify and Update Profile’ information to ensure that you’re able to login to TRACES Portal and to avoid any inconvenience.\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.";
+}
+
+function normalizeTaxpayerProfileAlertMessageSafe(raw: unknown) {
+  const clean = String(raw || "").trim();
+  if (clean) {
+    return clean;
+  }
+  return "Alert : Kindly 'Verify and Update Profile' information to ensure that you're able to login to TRACES Portal and to avoid any inconvenience.\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.";
+}
+
 function TracesLoginCard({
   config,
   state,
@@ -92,7 +123,7 @@ function TracesLoginCard({
   const idPrefix = `traces-${config.kind}`;
 
   return (
-    <section className="bg-white border border-slate-200 rounded-2xl p-5">
+    <section className="w-full min-w-0 bg-white border border-slate-200 rounded-2xl p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">{config.title}</h2>
@@ -192,6 +223,7 @@ export default function TracesDashboardPage() {
   const currentEntityId = useSelectedCompanyId();
   const [deductorLogin, setDeductorLogin] = useState<LoginState>(() => createLoginState());
   const [taxpayerLogin, setTaxpayerLogin] = useState<LoginState>(() => createLoginState());
+  const [profilePrompt, setProfilePrompt] = useState<ProfileVerificationPrompt | null>(null);
   const deductorStatus = useTracesSessionStatus(currentEntityId, 30000, "deductor");
   const taxpayerStatus = useTracesSessionStatus(currentEntityId, 30000, "taxpayer");
   const { showSuccess, showError } = useTracesToast();
@@ -267,8 +299,9 @@ export default function TracesDashboardPage() {
       showSuccess("CAPTCHA refreshed successfully.");
     } catch (requestError: any) {
       const apiMessage = requestError?.response?.data?.message || requestError?.response?.data?.detail;
-      updateLoginState(kind, { error: apiMessage || "Failed to refresh CAPTCHA." });
-      showError("Failed to refresh CAPTCHA.");
+      const fallbackMessage = "Unable to refresh CAPTCHA. Please try again.";
+      updateLoginState(kind, { error: apiMessage || fallbackMessage });
+      showError(fallbackMessage);
     } finally {
       updateLoginState(kind, { captchaLoading: false });
     }
@@ -286,6 +319,7 @@ export default function TracesDashboardPage() {
       return;
     }
 
+    setProfilePrompt(null);
     updateLoginState(kind, { loginLoading: true, error: "", message: "" });
     try {
       const loginPayload = {
@@ -295,6 +329,25 @@ export default function TracesDashboardPage() {
         captchaValue: cleanedCaptcha,
       };
       const result = await (tracesModule?.runOperation(() => submitTracesLogin(loginPayload)) || submitTracesLogin(loginPayload));
+
+      if (result?.requiresProfileVerification || result?.dialogType === "TRACES_PROFILE_UPDATE_REQUIRED") {
+        const profileMessage = normalizeProfileVerificationMessage(result?.message);
+        setProfilePrompt({
+          kind,
+          title: String(result?.title || "Profile Verification Required"),
+          message: profileMessage,
+          variant: "error",
+        });
+        updateLoginState(kind, {
+          message: "Profile verification is required before continuing.",
+          password: "",
+          captchaValue: "",
+        });
+        showError("Go to original TRACES website and verify & update your profile.");
+        await refreshStatusFor(kind, currentEntityId);
+        return;
+      }
+
       const successMessage = kind === "taxpayer"
         ? "TAX PAYER login successful."
         : result?.previousSessionHandled
@@ -316,6 +369,17 @@ export default function TracesDashboardPage() {
       if (kind === "taxpayer" && result?.taxCreditPageOpened) {
         showSuccess("View/Verify Tax Credit page opened successfully.");
       }
+      if (kind === "taxpayer" && result?.profileVerificationAlert) {
+        const profileAlertMessage = normalizeTaxpayerProfileAlertMessageSafe(
+          result?.frontendAlertMessage || result?.profileVerificationMessage
+        );
+        setProfilePrompt({
+          kind,
+          title: "TRACES Alert",
+          message: profileAlertMessage,
+          variant: "warning",
+        });
+      }
       if (taxpayerMarkedActive) {
         void refreshStatusFor(kind, currentEntityId);
       } else {
@@ -323,6 +387,24 @@ export default function TracesDashboardPage() {
       }
     } catch (requestError: any) {
       const apiMessage = requestError?.response?.data?.detail || requestError?.response?.data?.message || requestError?.message || "";
+      const profileVerificationRequired = /verify\s*(?:&|and)\s*update profile/i.test(String(apiMessage));
+      if (profileVerificationRequired) {
+        const profileMessage = normalizeProfileVerificationMessage(apiMessage);
+        setProfilePrompt({
+          kind,
+          title: "Profile Verification Required",
+          message: profileMessage,
+          variant: "error",
+        });
+        updateLoginState(kind, {
+          error: "Profile verification is required before continuing.",
+          password: "",
+          captchaValue: "",
+        });
+        showError("Go to original TRACES website and verify & update your profile.");
+        await refreshStatusFor(kind, currentEntityId);
+        return;
+      }
       const isCaptchaError = String(apiMessage).toLowerCase().includes("captcha");
       const isPreviousSessionError = String(apiMessage).toLowerCase().includes("continue previous traces session");
       const nextMessage = isCaptchaError
@@ -342,13 +424,13 @@ export default function TracesDashboardPage() {
   }
 
   return (
-    <section className="max-w-7xl space-y-5">
+    <section className="w-full max-w-[1500px] space-y-5">
       <div>
-        <h1 className="text-lg font-semibold text-slate-900">Traces Dashboard</h1>
+        <h1 className="text-lg font-semibold text-slate-900">TRACES Session Manager</h1>
         <p className="text-sm text-slate-500 mt-1">Manage Deductor and Tax Payer TRACES sessions for the selected entity.</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
         <TracesLoginCard
           config={loginConfigs.deductor}
           state={deductorLogin}
@@ -368,6 +450,39 @@ export default function TracesDashboardPage() {
           onSubmit={() => void handleSubmitLogin("taxpayer")}
         />
       </div>
+
+      {profilePrompt ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className={`w-full max-w-lg rounded-2xl bg-white shadow-xl ${
+            profilePrompt.variant === "warning" ? "border border-amber-300" : "border border-slate-200"
+          }`}>
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h3 className={`text-base font-semibold ${
+                profilePrompt.variant === "warning" ? "text-amber-800" : "text-slate-900"
+              }`}>
+                {profilePrompt.title || "Profile Verification Required"}
+              </h3>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <p className="text-sm text-slate-700 leading-6 whitespace-pre-line">{profilePrompt.message}</p>
+              {profilePrompt.variant !== "warning" ? (
+                <p className="text-sm font-medium text-slate-900">
+                  Go to original TRACES website and verify &amp; update your profile.
+                </p>
+              ) : null}
+            </div>
+            <div className="px-5 py-4 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setProfilePrompt(null)}
+                className="h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

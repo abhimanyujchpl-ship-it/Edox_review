@@ -1,3 +1,7 @@
+param(
+    [switch]$SkipDocker
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
@@ -25,12 +29,13 @@ if (-not (Test-Path $envFile)) {
 # Start Postgres from repo docker-compose if Docker is available.
 $composeFile = Join-Path $repoRoot "docker-compose.yml"
 $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
-if ($dockerCmd -and (Test-Path $composeFile)) {
+if (-not $SkipDocker -and $dockerCmd -and (Test-Path $composeFile)) {
     & $dockerCmd.Source compose -f $composeFile up -d db
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "Failed to start Postgres container (service: db) from docker-compose.yml"
-        exit 1
+        Write-Warning "Failed to start Postgres container (service: db) from docker-compose.yml. Continuing without Docker-managed db."
     }
+} elseif ($SkipDocker) {
+    Write-Host "Skipping Docker compose db startup (-SkipDocker)."
 }
 
 Push-Location $root

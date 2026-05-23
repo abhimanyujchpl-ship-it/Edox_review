@@ -1,0 +1,134 @@
+[traces] automation server running on 4105
+[safeStep] Starting "Open TRACES login page" attempt 1/1
+[safeStep] Completed "Open TRACES login page"
+[safeStep] Starting "Prefill TRACES user id if available" attempt 1/1
+[traces] Current session map keys: [ '6:6' ]
+[safeStep] Completed "Prefill TRACES user id if available"
+[safeStep] Starting "Wait for manual TRACES login completion" attempt 1/1
+[traces] Waiting for manual TRACES login completion
+[traces][login] Enable accessibility prompt detected
+[traces][deductor-login] DEDUCTOR tab selected on TRACES login page
+[traces][deductor-login] DEDUCTOR login fields filled via Playwright locators after clearing previous values
+[traces][deductor-login] DEDUCTOR login submitted via Login button click
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces] Current session map keys: [ '6:6' ]
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces] Current session map keys: [ '6:6' ]
+[traces][status-api] {
+  sessionKey: '6:6',
+  hasSession: true,
+  pageExists: true,
+  pageClosed: false,
+  complianceReady: false,
+  status: 'INACTIVE'
+}
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces] Current session map keys: [ '6:6' ]
+[traces] Current session map keys: [ '6:6' ]
+[traces][status-api] {
+  sessionKey: '6:6',
+  hasSession: true,
+  pageExists: true,
+  pageClosed: false,
+  complianceReady: false,
+  status: 'INACTIVE'
+}
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[traces][login] No old session popup detected
+[safeStep] Starting "Open TRACES login page" attempt 1/1
+[safeStep] Completed "Open TRACES login page"
+[traces][login] Enable accessibility prompt detected
+[traces][taxpayer-login] TAX PAYER tab selected on TRACES login page
+[traces][taxpayer-login] TAX PAYER tab selected on TRACES login page
+[traces][taxpayer-login] TAX PAYER login fields filled via Playwright locators after clearing previous values
+[traces][taxpayer-login] Checking TAX PAYER previous-session browser dialog
+[traces][taxpayer-login] TAX PAYER login submitted via Login button click
+[traces][taxpayer-login] Checking TAX PAYER previous-session popup
+[traces][login] No old session popup detected
+[traces] Checking optional login Continue dialog
+[traces] No Continue dialog found
+[traces][taxpayer-login] Checking TAX PAYER previous-session popup
+[traces][login] No old session popup detected
+[traces] Checking optional login Continue dialog
+[traces] No Continue dialog found
+[traces][taxpayer-login] Checking TAX PAYER previous-session popup
+[traces][login] No old session popup detected
+[traces] Checking optional login Continue dialog
+[traces] No Continue dialog found
+[traces][taxpayer-login] Checking TAX PAYER previous-session popup
+[traces][login] No old session popup detected
+[traces] Checking optional login Continue dialog
+[traces] No Continue dialog found
+[taxpayer-login] wait-success: 10.185s
+[traces] Current session map keys: [ '6:6', 'taxpayer:6:6' ]
+[traces][status-api] {
+  sessionKey: 'taxpayer:6:6',
+  hasSession: true,
+  pageExists: true,
+  pageClosed: true,
+  complianceReady: false,
+  status: 'INACTIVE'
+}

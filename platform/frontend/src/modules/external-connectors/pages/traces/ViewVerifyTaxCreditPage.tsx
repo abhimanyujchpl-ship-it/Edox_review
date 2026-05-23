@@ -139,7 +139,7 @@ export default function ViewVerifyTaxCreditPage() {
           viewType,
         }));
       await refreshStatus();
-      if (result?.requiresConfirmation) {
+      if (result?.requiresConfirmation && result?.dialogType === "FORM_26AS_ON_DEMAND_REQUEST") {
         setForm26AsConfirmation({
           title: result.title || "Submit Form 26AS/Annual Tax Statement Download Request",
           message: result.message || "This request can only be processed on-demand. Please submit download request for the selected Assessment Year.",
@@ -149,6 +149,12 @@ export default function ViewVerifyTaxCreditPage() {
           viewType,
         });
         setMessage("");
+        return;
+      }
+      if (result?.requiresConfirmation) {
+        const nextMessage = result?.message || "TRACES requires confirmation for this request, but the dialog type is unsupported.";
+        setError(nextMessage);
+        showError(nextMessage);
         return;
       }
       await loadHistory(true);

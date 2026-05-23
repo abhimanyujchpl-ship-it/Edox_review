@@ -1068,10 +1068,19 @@ def submit_assisted_login(
         node_payload,
         timeout=240.0,
     )
-    if result.get("success"):
+    requires_profile_verification = bool(result.get("requiresProfileVerification"))
+    if result.get("success") and not requires_profile_verification:
         _update_account_status(
             entity_id,
             STATUS_ACTIVE,
+            tan_number=clean_identifier or None,
+            user_id=user_id,
+            session_type=normalized_session_type,
+        )
+    elif requires_profile_verification:
+        _update_account_status(
+            entity_id,
+            STATUS_INACTIVE,
             tan_number=clean_identifier or None,
             user_id=user_id,
             session_type=normalized_session_type,
@@ -1090,6 +1099,14 @@ def request_taxpayer_tax_credit(entity_id: str, payload: dict, user_id: int | No
     _assert_entity_access(entity_id, user_id)
     ensure_traces_tables()
     ensure_traces_node_server()
+
+    requested_session_type = _normalize_session_type(payload.get("sessionType") or payload.get("session_type") or SESSION_TYPE_TAXPAYER)
+    if requested_session_type != SESSION_TYPE_TAXPAYER:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "Only TAX PAYER session can access Form 26AS view/download.",
+        }
 
     assessment_year = str(payload.get("assessmentYear") or payload.get("assessment_year") or "").strip()
     assessment_year_display = _assessment_year_label(
@@ -1130,7 +1147,22 @@ def request_taxpayer_tax_credit(entity_id: str, payload: dict, user_id: int | No
         return result
 
     if result.get("requiresConfirmation"):
-        return result
+        confirmation_result = {
+            **result,
+            "requiresConfirmation": True,
+            "dialogType": result.get("dialogType") or "FORM_26AS_ON_DEMAND_REQUEST",
+            "title": result.get("title") or "Submit Form 26AS/Annual Tax Statement Download Request",
+            "message": result.get("message")
+            or "This request can only be processed on-demand. Please submit download request for Form 26AS/Annual Tax Statement which would be made available to you in Excel format. Click on Proceed to submit download request for the selected Assessment Year.",
+        }
+        _insert_job_log(
+            entity_id,
+            "taxpayer_tax_credit",
+            "success",
+            "Form 26AS on-demand request dialog detected; frontend confirmation required.",
+            user_id=user_id,
+        )
+        return confirmation_result
 
     pan_number = str(result.get("panNumber") or current_status.get("panNumber") or "").strip() or None
     source_path = Path(result.get("filePath") or "") if result.get("filePath") else None
@@ -1245,6 +1277,14 @@ def confirm_taxpayer_form26as_request(entity_id: str, payload: dict, user_id: in
     ensure_traces_tables()
     ensure_traces_node_server()
 
+    requested_session_type = _normalize_session_type(payload.get("sessionType") or payload.get("session_type") or SESSION_TYPE_TAXPAYER)
+    if requested_session_type != SESSION_TYPE_TAXPAYER:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "Only TAX PAYER session can confirm Form 26AS request.",
+        }
+
     assessment_year = str(payload.get("assessmentYear") or payload.get("assessment_year") or "").strip()
     assessment_year_display = _assessment_year_label(
         payload.get("assessmentYearLabel")
@@ -1318,6 +1358,11 @@ def confirm_taxpayer_form26as_request(entity_id: str, payload: dict, user_id: in
             },
         ).mappings().first()
 
+    print(
+        "[traces][taxpayer-form26as] request history saved "
+        f"entity={entity_id} assessmentYear={assessment_year_display or assessment_year} "
+        f"viewType={view_type} requestNumber={request_number or 'null'} requestId={(row['id'] if row else None)}"
+    )
     _insert_job_log(
         entity_id,
         "taxpayer_form26as_request",
@@ -1337,6 +1382,13 @@ def confirm_taxpayer_form26as_request(entity_id: str, payload: dict, user_id: in
 def cancel_taxpayer_form26as_request(entity_id: str, payload: dict | None = None, user_id: int | None = None) -> dict:
     _assert_entity_access(entity_id, user_id)
     ensure_traces_node_server()
+    requested_session_type = _normalize_session_type((payload or {}).get("sessionType") or (payload or {}).get("session_type") or SESSION_TYPE_TAXPAYER)
+    if requested_session_type != SESSION_TYPE_TAXPAYER:
+        return {
+            "success": False,
+            "status_code": 400,
+            "error": "Only TAX PAYER session can cancel Form 26AS request.",
+        }
 
     current_status = session_status(entity_id, user_id=user_id, session_type=SESSION_TYPE_TAXPAYER)
     if current_status.get("sessionStatus") != STATUS_ACTIVE:

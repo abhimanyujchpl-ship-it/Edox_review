@@ -39,6 +39,11 @@ export default defineConfig({
         target: "http://127.0.0.1:5201",
         changeOrigin: true
       },
+      "/tracker-api": {
+        target: "http://127.0.0.1:5101",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/tracker-api/, "/api")
+      },
       "/api": {
         target: "http://127.0.0.1:8016",
         changeOrigin: true

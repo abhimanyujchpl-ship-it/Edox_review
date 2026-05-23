@@ -1,0 +1,15 @@
+{
+  "name": "edox-income-tax-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "login-test": "node backend/src/cli/loginTest.cli.js",
+    "itr-download": "node backend/src/cli/itrDownload.cli.js",
+    "form26as-export": "node backend/src/cli/form26asExport.cli.js",
+    "ais-export": "node backend/src/cli/aisExport.cli.js"
+  },
+  "dependencies": {
+    "playwright": "^1.59.1"
+  }
+}

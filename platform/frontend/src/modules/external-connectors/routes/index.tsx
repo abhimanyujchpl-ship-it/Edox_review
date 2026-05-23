@@ -1,4 +1,5 @@
 export const EXTERNAL_CONNECTORS_ROUTES = {
+  gst: "/module/external-connectors/gst",
   traces: "/module/external-connectors/traces",
   tracesDashboard: "/module/external-connectors/traces/dashboard",
   tracesDeductor: "/module/external-connectors/traces/deductor",
@@ -27,5 +28,8 @@ export const EXTERNAL_CONNECTORS_ROUTES = {
   tracesLegacyDefaults: "/module/external-connectors/traces/defaults",
   tracesLegacyStatementsPayments: "/module/external-connectors/traces/statements-payments",
   tracesLegacyViewVerifyTaxCredit: "/module/external-connectors/traces/view-verify-tax-credit",
-  incomeTax: "/module/external-connectors/income-tax"
+  incomeTax: "/module/external-connectors/income-tax",
+  incomeTaxSessionManager: "/module/external-connectors/income-tax/session-manager",
+  incomeTaxDeductor: "/module/external-connectors/income-tax/deductor",
+  incomeTaxTaxPayers: "/module/external-connectors/income-tax/tax-payers"
 } as const;
