@@ -5,6 +5,7 @@ import api from "../../../lib/api";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { isLicenseReadOnly } from "../../../lib/permissions";
+import AdminLicenseAccessLegacyPage from "./AdminLicenseAccessLegacyPage";
 
 type CurrentLicense = {
   license_id: number;
@@ -215,6 +216,16 @@ function isEmptyAccess(access: { modules: string[]; entities: Record<string, str
 }
 
 export default function AdminLicenseAccessPage() {
+  const [useLegacyPage, setUseLegacyPage] = useState(false);
+
+  if (useLegacyPage) {
+    return <AdminLicenseAccessLegacyPage />;
+  }
+
+  return <AdminLicenseAssignmentsPage onLegacyFallback={() => setUseLegacyPage(true)} />;
+}
+
+function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: () => void }) {
   const toast = useToast();
   const { user, refreshUser } = useAuth();
   const readOnly = isLicenseReadOnly(user);
@@ -289,6 +300,10 @@ export default function AdminLicenseAccessPage() {
       setGroups((groupsRes.data || []).filter((item) => item.is_active));
       setEntities((entitiesRes.data || []).filter((item) => item.is_active));
     } catch (err: any) {
+      if (err?.response?.status === 404 && err?.response?.data?.detail === "Not Found") {
+        onLegacyFallback();
+        return;
+      }
       const detail = err?.response?.data?.detail || "Failed to load assignment data.";
       setError(detail);
       setAssignableAccessError("Could not load licensed features. Please refresh.");
