@@ -10,17 +10,55 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "books-closure": "books_closure.open",
   tracker: "tracker.open",
   books: "books.open",
+  "builder-to-portal": "builder_to_portal.open",
 };
 
 export function normalizePermission(value: string): string {
   return (value || "").trim().toLowerCase();
 }
 
+function normalizeModuleKey(value: string): string {
+  return normalizePermission(value).replace("-", "_");
+}
+
 export function hasPermission(user: AuthUser | null, permission: string): boolean {
   if (!user) return false;
   if ((user.role || "").toUpperCase() === "MASTER_ADMIN") return true;
   const wanted = normalizePermission(permission);
-  return (user.permissions || []).map(normalizePermission).includes(wanted);
+  const direct = (user.permissions || []).map(normalizePermission);
+  if (direct.includes(wanted)) {
+    if (user.license_id && wanted.includes(".")) {
+      const [moduleKey] = wanted.split(".", 1);
+      const normalizedModule = normalizeModuleKey(moduleKey);
+      const effectiveModules = (user.effective_access?.modules || []).map(normalizeModuleKey);
+      return effectiveModules.includes(normalizedModule);
+    }
+    return true;
+  }
+  if (wanted.includes(".")) {
+    const [moduleKey] = wanted.split(".", 1);
+    const normalizedModule = normalizeModuleKey(moduleKey);
+    const effectiveModules = (user.effective_access?.modules || []).map(normalizeModuleKey);
+    if (effectiveModules.includes(normalizedModule)) return true;
+  }
+  return false;
+}
+
+export function isLicenseReadOnly(user: AuthUser | null): boolean {
+  if (!user) return false;
+  if (user.license_is_read_only) return true;
+  if (!user.license_expiry) return false;
+  const expiresAt = new Date(user.license_expiry);
+  if (Number.isNaN(expiresAt.getTime())) return false;
+  return expiresAt.getTime() <= Date.now();
+}
+
+export function daysUntilLicenseExpiry(user: AuthUser | null): number | null {
+  if (!user?.license_expiry) return null;
+  const expiresAt = new Date(user.license_expiry);
+  if (Number.isNaN(expiresAt.getTime())) return null;
+  const diffMs = expiresAt.getTime() - Date.now();
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 }
 
 export function hasAnyPermission(user: AuthUser | null, permissions: string[]): boolean {
@@ -28,13 +66,22 @@ export function hasAnyPermission(user: AuthUser | null, permissions: string[]): 
 }
 
 export function canAccessModule(user: AuthUser | null, moduleKey: string): boolean {
-  if (user?.modules?.includes(moduleKey)) return true;
+  const normalizedKey = normalizeModuleKey(moduleKey);
+  const effectiveModules = (user?.effective_access?.modules || []).map(normalizeModuleKey);
+  if (user?.license_id) {
+    return effectiveModules.includes(normalizedKey);
+  }
+  if (effectiveModules.includes(normalizedKey)) return true;
+  if ((user?.modules || []).map(normalizeModuleKey).includes(normalizedKey)) return true;
   const permission = MODULE_PERMISSION_MAP[moduleKey];
   if (!permission) return true;
   return hasPermission(user, permission);
 }
 
 export function canViewModule(user: AuthUser | null, moduleKey: string): boolean {
+  if (user?.license_id) {
+    return canAccessModule(user, moduleKey);
+  }
   const mapped = MODULE_PERMISSION_MAP[moduleKey];
   if (!mapped) return true;
   const moduleName = mapped.split(".")[0];
@@ -43,4 +90,19 @@ export function canViewModule(user: AuthUser | null, moduleKey: string): boolean
 
 export function canOpenModule(user: AuthUser | null, moduleKey: string): boolean {
   return canAccessModule(user, moduleKey);
+}
+
+export function hasEntityAccess(user: AuthUser | null, moduleKey: string, entityKey: string): boolean {
+  if (!user) return false;
+  if ((user.role || "").toUpperCase() === "MASTER_ADMIN") return true;
+
+  const normalizedModule = normalizeModuleKey(moduleKey);
+  const normalizedEntity = normalizeModuleKey(entityKey);
+  const modules = (user.effective_access?.modules || []).map(normalizeModuleKey);
+  if (!modules.includes(normalizedModule)) return false;
+
+  const entitiesMap = user.effective_access?.entities || {};
+  const rawEntities = entitiesMap[normalizedModule] || entitiesMap[moduleKey] || [];
+  const entities = rawEntities.map(normalizeModuleKey);
+  return entities.includes(normalizedEntity);
 }

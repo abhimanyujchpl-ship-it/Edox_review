@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 
 import ModuleShell, { PrimaryNavItem } from "../../../components/ModuleShell";
+import { useAuth } from "../../../contexts/AuthContext";
+import { hasEntityAccess } from "../../../lib/permissions";
 import { MODULE_OPTIONS } from "../../../pages/module/moduleOptions";
 
 const PRIMARY_ITEMS: PrimaryNavItem[] = [
@@ -91,8 +93,10 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
 ];
 
 export default function ComplianceModuleLayout() {
+  const { user } = useAuth();
   const complianceIcon =
     MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "compliance")?.icon || MODULE_OPTIONS[0].icon;
+  const visiblePrimaryItems = PRIMARY_ITEMS.filter((item) => hasEntityAccess(user, "compliance", item.key));
 
   return (
     <ModuleShell
@@ -100,7 +104,7 @@ export default function ComplianceModuleLayout() {
       appSubtitle="Compliance"
       moduleLabel="Compliance"
       appIcon={complianceIcon}
-      primaryItems={PRIMARY_ITEMS}
+      primaryItems={visiblePrimaryItems}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
     />

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from app.api import admin, auth, companies, external_connectors, master_admin, reports, sync_api
+from app.api import admin, auth, companies, external_connectors, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
 from app.modules.compliance.api import tds_bridge
 from app.modules.gst_portal.api import gst_proxy
@@ -28,6 +28,7 @@ protected = [Depends(require_route_permission)]
 
 api_router.include_router(companies.router, dependencies=protected)
 api_router.include_router(auth.router)
+api_router.include_router(me.router, dependencies=protected)
 api_router.include_router(admin.router, dependencies=protected)
 api_router.include_router(master_admin.router, dependencies=protected)
 api_router.include_router(external_connectors.router, dependencies=protected)

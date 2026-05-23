@@ -4,6 +4,7 @@ import { CircleUserRound, LogOut, Mail, Menu, Phone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import api from "../lib/api";
+import LicenseStatusBanner from "./LicenseStatusBanner";
 import { type AccessibleLicense, useAuth } from "../contexts/AuthContext";
 import { canAccessModule } from "../lib/permissions";
 import { cn } from "../lib/utils";
@@ -735,6 +736,7 @@ export default function ModuleShell({
         </header>
 
         <main className="flex-1 overflow-auto p-4 scrollbar-light">
+          <LicenseStatusBanner />
           <div className="animate-fade-up">
             <Outlet />
           </div>

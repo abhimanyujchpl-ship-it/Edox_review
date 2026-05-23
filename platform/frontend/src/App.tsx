@@ -148,7 +148,7 @@ import MasterAdminOrganizationsPage from "./pages/master-admin/MasterAdminOrgani
 import MasterAdminSettingsPage from "./pages/master-admin/MasterAdminSettingsPage";
 import MasterAdminUsersPage from "./pages/master-admin/MasterAdminUsersPage";
 import GstPortalPage from "./modules/external-connectors/pages/GstPortalPage";
-import { hasPermission } from "./lib/permissions";
+import { hasEntityAccess, hasPermission } from "./lib/permissions";
 import ExternalConnectorsLayout from "./modules/external-connectors/components/layout/ExternalConnectorsLayout";
 import { TracesModuleProvider } from "./modules/external-connectors/components/traces/TracesModuleContext";
 import TracesDashboardPage from "./modules/external-connectors/pages/traces/DashboardPage";
@@ -187,6 +187,28 @@ function PermissionRoute({ children, permission }: { children: React.ReactNode; 
   return <>{children}</>;
 }
 
+function EntityRoute({ children, moduleKey, entityKey }: { children: React.ReactNode; moduleKey: string; entityKey: string }) {
+  const { user } = useAuth();
+  if (!hasEntityAccess(user, moduleKey, entityKey)) {
+    return <AccessDeniedPage />;
+  }
+  return <>{children}</>;
+}
+
+function ComplianceIndexRedirect() {
+  const { user } = useAuth();
+  if (hasEntityAccess(user, "compliance", "tds")) {
+    return <Navigate to="tds/landing" replace />;
+  }
+  if (hasEntityAccess(user, "compliance", "26as")) {
+    return <Navigate to="26as/tax-hub" replace />;
+  }
+  if (hasEntityAccess(user, "compliance", "gst_returns")) {
+    return <Navigate to="gst/dashboard" replace />;
+  }
+  return <AccessDeniedPage />;
+}
+
 function FinanceLegacyRedirect() {
   const location = useLocation();
   const next = `/module/finance-reporting${location.pathname}${location.search}${location.hash}`;
@@ -217,6 +239,7 @@ function AppRoutes() {
   const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
   const closureIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books-closure")?.icon || connectorsIcon;
   const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
+  const builderToPortalIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "builder-to-portal")?.icon || connectorsIcon;
 
   return (
     <Routes>
@@ -300,10 +323,23 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="traces/dashboard" replace />} />
-        <Route path="traces" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
-        <Route path="traces/dashboard" element={<TracesDashboardPage />} />
-        <Route path="traces/deductor" element={<TracesDeductorPage />}>
+        <Route
+          index
+          element={
+            hasEntityAccess(user, "external_connectors", "traces") ? (
+              <Navigate to="traces/dashboard" replace />
+            ) : hasEntityAccess(user, "external_connectors", "income_tax") ? (
+              <Navigate to="income-tax/session-manager" replace />
+            ) : hasEntityAccess(user, "external_connectors", "gst") ? (
+              <Navigate to="gst" replace />
+            ) : (
+              <AccessDeniedPage />
+            )
+          }
+        />
+        <Route path="traces" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/dashboard" replace /></EntityRoute>} />
+        <Route path="traces/dashboard" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><TracesDashboardPage /></EntityRoute>} />
+        <Route path="traces/deductor" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><TracesDeductorPage /></EntityRoute>}>
           <Route index element={<Navigate to="downloads" replace />} />
           <Route path="downloads" element={<TracesDownloadsPage />} />
           <Route path="compliance" element={<TracesCompliancePage />} />
@@ -312,31 +348,31 @@ function AppRoutes() {
           <Route path="defaults" element={<TracesDefaultsPage />} />
           <Route path="statements-payments" element={<TracesStatementsPaymentsPage />} />
         </Route>
-        <Route path="traces/tax-payers" element={<TracesTaxPayersPage />}>
+        <Route path="traces/tax-payers" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><TracesTaxPayersPage /></EntityRoute>}>
           <Route index element={<Navigate to="downloads-pan" replace />} />
           <Route path="downloads-pan" element={<TracesDownloadsPanPage />} />
           <Route path="view-verify-taxcredit" element={<ViewVerifyTaxCreditPage />} />
           <Route path="view-verify-tax-credit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
         </Route>
-        <Route path="traces/downloads" element={<Navigate to="/module/external-connectors/traces/deductor/downloads" replace />} />
-        <Route path="traces/downloads-pan" element={<Navigate to="/module/external-connectors/traces/tax-payers/downloads-pan" replace />} />
-        <Route path="traces/compliance" element={<Navigate to="/module/external-connectors/traces/deductor/compliance" replace />} />
-        <Route path="traces/forms" element={<Navigate to="/module/external-connectors/traces/deductor/forms" replace />} />
-        <Route path="traces/communications" element={<Navigate to="/module/external-connectors/traces/deductor/communications" replace />} />
-        <Route path="traces/defaults" element={<Navigate to="/module/external-connectors/traces/deductor/defaults" replace />} />
-        <Route path="traces/view-verify-tax-credit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
-        <Route path="traces/view-verify-taxcredit" element={<Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace />} />
-        <Route path="traces/statements-payments" element={<Navigate to="/module/external-connectors/traces/deductor/statements-payments" replace />} />
-        <Route path="income-tax" element={<Navigate to="/module/external-connectors/income-tax/session-manager" replace />} />
-        <Route path="income-tax/session-manager" element={<IncomeTaxSessionManagerPage />} />
-        <Route path="income-tax/deductor" element={<IncomeTaxPage workflowType="deductor" />} />
-        <Route path="income-tax/tax-payers" element={<IncomeTaxPage workflowType="tax_payer" />} />
-        <Route path="gst" element={<GstPortalPage />} />
-        <Route path="client-intranet" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
+        <Route path="traces/downloads" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/downloads" replace /></EntityRoute>} />
+        <Route path="traces/downloads-pan" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/tax-payers/downloads-pan" replace /></EntityRoute>} />
+        <Route path="traces/compliance" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/compliance" replace /></EntityRoute>} />
+        <Route path="traces/forms" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/forms" replace /></EntityRoute>} />
+        <Route path="traces/communications" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/communications" replace /></EntityRoute>} />
+        <Route path="traces/defaults" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/defaults" replace /></EntityRoute>} />
+        <Route path="traces/view-verify-tax-credit" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace /></EntityRoute>} />
+        <Route path="traces/view-verify-taxcredit" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/tax-payers/view-verify-taxcredit" replace /></EntityRoute>} />
+        <Route path="traces/statements-payments" element={<EntityRoute moduleKey="external_connectors" entityKey="traces"><Navigate to="/module/external-connectors/traces/deductor/statements-payments" replace /></EntityRoute>} />
+        <Route path="income-tax" element={<EntityRoute moduleKey="external_connectors" entityKey="income_tax"><Navigate to="/module/external-connectors/income-tax/session-manager" replace /></EntityRoute>} />
+        <Route path="income-tax/session-manager" element={<EntityRoute moduleKey="external_connectors" entityKey="income_tax"><IncomeTaxSessionManagerPage /></EntityRoute>} />
+        <Route path="income-tax/deductor" element={<EntityRoute moduleKey="external_connectors" entityKey="income_tax"><IncomeTaxPage workflowType="deductor" /></EntityRoute>} />
+        <Route path="income-tax/tax-payers" element={<EntityRoute moduleKey="external_connectors" entityKey="income_tax"><IncomeTaxPage workflowType="tax_payer" /></EntityRoute>} />
+        <Route path="gst" element={<EntityRoute moduleKey="external_connectors" entityKey="gst"><GstPortalPage /></EntityRoute>} />
+        <Route path="client-intranet" element={<Navigate to="/module/external-connectors" replace />} />
       </Route>
 
-      <Route path="/external-connectors" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
-      <Route path="/external-connectors/traces" element={<Navigate to="/module/external-connectors/traces/dashboard" replace />} />
+      <Route path="/external-connectors" element={<Navigate to="/module/external-connectors" replace />} />
+      <Route path="/external-connectors/traces" element={<Navigate to="/module/external-connectors/traces" replace />} />
 
       <Route
         path="/module/connectors"
@@ -381,14 +417,14 @@ function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route path="tds" element={<Navigate to="landing" replace />} />
-        <Route path="tds/workbench" element={<Navigate to="/module/compliance/tds/landing" replace />} />
-        <Route path="tds/*" element={<TdsModulePage />} />
+        <Route index element={<ComplianceIndexRedirect />} />
+        <Route path="tds" element={<EntityRoute moduleKey="compliance" entityKey="tds"><Navigate to="landing" replace /></EntityRoute>} />
+        <Route path="tds/workbench" element={<EntityRoute moduleKey="compliance" entityKey="tds"><Navigate to="/module/compliance/tds/landing" replace /></EntityRoute>} />
+        <Route path="tds/*" element={<EntityRoute moduleKey="compliance" entityKey="tds"><TdsModulePage /></EntityRoute>} />
         <Route path="master" element={<Navigate to="vendor" replace />} />
         <Route path="master/vendor" element={<VendorMasterPage />} />
         <Route path="master/customer" element={<CustomerMasterPage />} />
         <Route path="master/*" element={<Navigate to="/module/compliance/master/vendor" replace />} />
-        <Route index element={<Navigate to="tds/landing" replace />} />
         <Route path="gst/dashboard" element={<GstDashboardPage />} />
         <Route path="gst/clients" element={<GstClientsPage />} />
         <Route path="gst/gstr1" element={<GstGstr1Page />} />
@@ -409,8 +445,8 @@ function AppRoutes() {
         <Route path="gst/ledgers" element={<GstLedgersPage />} />
         <Route path="gst/settings" element={<GstSettingsPage />} />
         <Route path="gst/26as" element={<GstTab26asPage />} />
-        <Route path="26as" element={<Navigate to="tax-hub" replace />} />
-        <Route path="26as/*" element={<TaxLens26ASBridgePage />} />
+        <Route path="26as" element={<EntityRoute moduleKey="compliance" entityKey="26as"><Navigate to="tax-hub" replace /></EntityRoute>} />
+        <Route path="26as/*" element={<EntityRoute moduleKey="compliance" entityKey="26as"><TaxLens26ASBridgePage /></EntityRoute>} />
       </Route>
 
       <Route
@@ -668,6 +704,19 @@ function AppRoutes() {
         }
       >
         <Route index element={<ModuleComingSoonPage moduleLabel="Books" />} />
+      </Route>
+
+      <Route
+        path="/module/builder-to-portal"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="builder_to_portal.open">
+              <PlaceholderModuleLayout moduleLabel="Builder to Portal" moduleTo="/module/builder-to-portal" appIcon={builderToPortalIcon} />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<ModuleComingSoonPage moduleLabel="Builder to Portal" />} />
       </Route>
 
       <Route path="*" element={<NotFoundPage />} />

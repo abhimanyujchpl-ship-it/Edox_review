@@ -44,9 +44,7 @@ function writeFile(res, filePath) {
   const ext = path.extname(filePath).toLowerCase();
   res.statusCode = 200;
   res.setHeader("Content-Type", mime[ext] || "application/octet-stream");
-  if (ext === ".html") {
-    res.setHeader("Cache-Control", "no-store");
-  }
+  res.setHeader("Cache-Control", "no-store");
   fs.createReadStream(filePath).pipe(res);
 }
 

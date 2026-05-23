@@ -30,6 +30,8 @@ modules/compliance_tds/.npm-cache/
 
 # General local caches and logs
 **/.npm-cache/
+**/.vite-cache/
+**/.edge-profile/
 **/.pip-tmp/
 **/.playwright-browsers/
 **/.pw-browsers-*/

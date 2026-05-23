@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.core.license_access import list_user_workspaces, resolve_requested_workspace_id
 from app.core.permissions import get_user_permissions
 from app.core.security import LocalAuthUser, get_current_user
+from app.core.user_access import activate_assignments_for_user, load_user_access_profile, normalize_email
 from app.models.user import GlobalUser, ROLE_MASTER_ADMIN, ROLE_USER, UserSession
 from app.schemas.auth import (
     AccessibleLicenseOut,
@@ -54,17 +55,21 @@ def _raise_db_unavailable(exc: Exception) -> None:
 
 def _serialize_user(db: Session, user: GlobalUser, request: Request | None = None) -> AuthUserOut:
     try:
+        activate_assignments_for_user(db, user_id=user.id, user_email=user.email)
         workspaces = list_user_workspaces(db, user.id)
+    except OperationalError:
+        raise
     except Exception as error:
         logger.warning("License lookup failed while serializing auth user %s: %s", user.id, error)
         workspaces = []
+
     workspace_ids = {workspace.id for workspace in workspaces}
     requested_workspace_id = resolve_requested_workspace_id(request) if request else None
     active_license_id = requested_workspace_id if requested_workspace_id in workspace_ids else None
     if active_license_id is None and workspaces:
         active_license_id = workspaces[0].id
 
-    accessible_licenses = []
+    accessible_licenses: list[AccessibleLicenseOut] = []
     for workspace in workspaces:
         license_name = (workspace.license_name or "").strip() or f"License {workspace.id}"
         accessible_licenses.append(
@@ -76,8 +81,18 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
         )
 
     permission_codes = sorted(get_user_permissions(db, user.id))
-    modules = sorted({code.split(".", 1)[0] for code in permission_codes if "." in code})
+    access_profile = load_user_access_profile(
+        db,
+        user.id,
+        workspace_id_hint=active_license_id,
+        user_email=user.email,
+    )
+    modules = access_profile.get("effective_features") or sorted(
+        {code.split(".", 1)[0] for code in permission_codes if "." in code}
+    )
+    has_access = bool(workspaces) or bool(access_profile.get("license_id")) or bool(access_profile.get("assignment_id"))
     primary_license_name = accessible_licenses[0].license_name if accessible_licenses else None
+
     return AuthUserOut(
         id=user.id,
         username=(user.username or "").strip(),
@@ -86,13 +101,49 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
         full_name=(user.full_name or user.username or user.email or "User").strip(),
         role=(user.role or "admin").strip(),
         is_active=bool(user.is_active),
-        has_license_access=bool(workspaces),
+        has_license_access=has_access,
         license_count=len(workspaces),
         primary_license_name=primary_license_name,
         active_license_id=active_license_id,
         accessible_licenses=accessible_licenses,
         permissions=permission_codes,
         modules=modules,
+        allowed_features=access_profile.get("allowed_features") or [],
+        allowed_access=access_profile.get("allowed_access") or {"modules": [], "entities": {}},
+        effective_features=access_profile.get("effective_features") or [],
+        effective_access=access_profile.get("effective_access") or {"modules": [], "entities": {}},
+        license_id=access_profile.get("license_id"),
+        workspace_id=access_profile.get("workspace_id"),
+        is_business_owner=bool(access_profile.get("is_business_owner")),
+        license_status=access_profile.get("license_status"),
+        license_expiry=access_profile.get("license_expiry"),
+        license_updated_at=access_profile.get("license_updated_at"),
+        license_permission_version=access_profile.get("license_permission_version"),
+        license_allowed_features=access_profile.get("license_allowed_features") or [],
+        license_allowed_access=access_profile.get("license_allowed_access") or {"modules": [], "entities": {}},
+        assignable_features=access_profile.get("assignable_features") or [],
+        assignable_access=access_profile.get("assignable_access") or {"modules": [], "entities": {}},
+        license_is_active=bool(access_profile.get("license_is_active")),
+        license_is_expired=bool(access_profile.get("license_is_expired")),
+        license_is_read_only=bool(access_profile.get("license_is_read_only")),
+        workspace_role=str(access_profile.get("workspace_role") or "viewer"),
+        has_user_access_override=bool(access_profile.get("has_user_access_override")),
+        is_assigned_user=bool(access_profile.get("is_assigned_user")),
+        license_owner_id=access_profile.get("license_owner_id"),
+        assignment_id=access_profile.get("assignment_id"),
+        assignment_status=access_profile.get("assignment_status"),
+        assigned_group_ids=list(access_profile.get("assigned_group_ids") or []),
+        assigned_entity_ids=list(access_profile.get("assigned_entity_ids") or []),
+        assignment_permissions=dict(access_profile.get("assignment_permissions") or {}),
+        assignment_updated_at=access_profile.get("assignment_updated_at"),
+        permission_version=access_profile.get("permission_version"),
+        updated_at=access_profile.get("updated_at"),
+        owner_included=bool(access_profile.get("owner_included", True)),
+        max_additional_users=int(access_profile.get("max_additional_users") or 0),
+        total_allowed_users=int(access_profile.get("total_allowed_users") or 0),
+        assigned_users_used=int(access_profile.get("assigned_users_used") or 0),
+        current_active_users=int(access_profile.get("current_active_users") or 0),
+        available_slots=int(access_profile.get("available_slots") or 0),
         created_at=user.created_at,
     )
 
@@ -132,6 +183,30 @@ def _find_user_for_login(db: Session, identifier: str) -> GlobalUser | None:
     )
 
 
+def _enforce_account_access_policy(db: Session, user: GlobalUser, *, require_license: bool = True) -> None:
+    access_profile = load_user_access_profile(db, user.id, user_email=user.email)
+    assignment_status = str(access_profile.get("assignment_status") or "").strip().lower()
+    if assignment_status in {"disabled", "removed"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your access has been disabled by your administrator.",
+        )
+    if require_license and not access_profile.get("license_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No license or access assignment found for this email. Please contact your administrator.",
+        )
+    if (
+        bool(access_profile.get("is_assigned_user"))
+        and not bool(access_profile.get("license_is_active"))
+        and not bool(access_profile.get("license_is_read_only"))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your organization license is inactive. Please contact your administrator.",
+        )
+
+
 @router.post("/login", response_model=LoginResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     try:
@@ -150,14 +225,16 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse
         )
 
     try:
+        activate_assignments_for_user(db, user_id=user.id, user_email=user.email)
+        _enforce_account_access_policy(db, user, require_license=False)
+        db.commit()
         token, expires_at = _create_session(db, user)
         db.refresh(user)
-    except OperationalError as exc:
-        _raise_db_unavailable(exc)
-    try:
         serialized_user = _serialize_user(db, user)
     except OperationalError as exc:
+        db.rollback()
         _raise_db_unavailable(exc)
+
     return LoginResponse(
         access_token=token,
         token_type="bearer",
@@ -180,8 +257,10 @@ def master_admin_login(
     if not password:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password is required.")
 
-    # Placeholder application-level rate limit. Back with Redis or gateway rules in production.
-    user = _find_user_for_login(db, email)
+    try:
+        user = _find_user_for_login(db, email)
+    except OperationalError as exc:
+        _raise_db_unavailable(exc)
     if not user or not verify_password(password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -198,13 +277,18 @@ def master_admin_login(
             detail="You do not have Master Admin access.",
         )
 
-    token, expires_at = _create_session(db, user)
-    db.refresh(user)
+    try:
+        token, expires_at = _create_session(db, user)
+        db.refresh(user)
+        serialized_user = _serialize_user(db, user)
+    except OperationalError as exc:
+        db.rollback()
+        _raise_db_unavailable(exc)
     return LoginResponse(
         access_token=token,
         token_type="bearer",
         expires_at=expires_at,
-        user=_serialize_user(db, user),
+        user=serialized_user,
     )
 
 
@@ -229,7 +313,7 @@ def me(
 @router.post("/register", response_model=LoginResponse)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginResponse:
     username = _normalize_username(payload.username)
-    email = _normalize_identifier(payload.email)
+    email = normalize_email(payload.email)
     full_name = (payload.full_name or "").strip()
     password = payload.password or ""
     phone = (payload.phone or "").strip() or None
@@ -240,34 +324,44 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
 
     try:
-        duplicate = (
-            db.query(GlobalUser)
-            .filter(
-                or_(
-                    func.lower(GlobalUser.username) == username.lower(),
-                    func.lower(GlobalUser.email) == email,
-                )
-            )
-            .first()
-        )
+        existing_by_email = db.query(GlobalUser).filter(func.lower(GlobalUser.email) == email).first()
+        existing_by_username = db.query(GlobalUser).filter(func.lower(GlobalUser.username) == username.lower()).first()
     except OperationalError as exc:
         _raise_db_unavailable(exc)
-    if duplicate:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username or email already exists.")
 
-    user = GlobalUser(
-        username=username,
-        email=email,
-        phone=phone,
-        full_name=full_name,
-        role=ROLE_USER,
-        is_active=True,
-        password_hash=hash_password(password),
-    )
+    if existing_by_username and (not existing_by_email or int(existing_by_username.id) != int(existing_by_email.id)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already exists.")
+
     try:
-        db.add(user)
+        if existing_by_email:
+            user = existing_by_email
+            user.username = username
+            user.email = email
+            user.phone = phone
+            user.full_name = full_name
+            user.role = user.role or ROLE_USER
+            user.is_active = True
+            user.password_hash = hash_password(password)
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        else:
+            user = GlobalUser(
+                username=username,
+                email=email,
+                phone=phone,
+                full_name=full_name,
+                role=ROLE_USER,
+                is_active=True,
+                password_hash=hash_password(password),
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+        activate_assignments_for_user(db, user_id=user.id, user_email=user.email)
+        _enforce_account_access_policy(db, user, require_license=False)
         db.commit()
-        db.refresh(user)
 
         token, expires_at = _create_session(db, user)
         db.refresh(user)
@@ -275,6 +369,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> LoginRe
     except OperationalError as exc:
         db.rollback()
         _raise_db_unavailable(exc)
+
     return LoginResponse(
         access_token=token,
         token_type="bearer",

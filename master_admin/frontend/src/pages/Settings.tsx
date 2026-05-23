@@ -1,27 +1,61 @@
+import { MaCard, MaChip, MaInfoGrid, MaInfoItem } from "../components/master-admin/MaUi";
+import { useMasterAdminData } from "../context/MasterAdminDataContext";
+import { MASTER_ADMIN_API_BASE } from "../lib/api";
+
+const getStoredIdentifier = () => {
+  try {
+    return localStorage.getItem("master_admin_identifier") || "Master Admin";
+  } catch {
+    return "Master Admin";
+  }
+};
+
 export function Settings() {
+  const { features, backendOnline, refreshHealth } = useMasterAdminData();
+
   return (
     <section className="page">
-      <h1 className="page-title">Settings / Admin Profile</h1>
-      <p className="page-subtitle">Configuration view for master admin identity and security defaults.</p>
-
-      <section className="card form-card">
-        <h2 className="section-title">Profile</h2>
-        <div className="grid-form">
-          <div className="form-field">
-            <label className="field-label">Display Name</label>
-            <input value="Master Admin" disabled />
-          </div>
-          <div className="form-field">
-            <label className="field-label">Role</label>
-            <input value="MASTER_ADMIN" disabled />
-          </div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Settings</h1>
+          <p className="page-subtitle">Operational profile, backend connectivity, and platform reference data for Master Admin.</p>
         </div>
-      </section>
+        <div className="ma-actions-row">
+          <button className="btn-secondary" type="button" onClick={() => refreshHealth()}>
+            Refresh Health
+          </button>
+        </div>
+      </div>
 
-      <section className="card form-card">
-        <h2 className="section-title">Security</h2>
-        <p className="page-subtitle">Password reset and OTP controls are managed from the auth screens.</p>
-      </section>
+      <MaCard title="Admin Profile">
+        <MaInfoGrid>
+          <MaInfoItem label="Display Name" value={getStoredIdentifier()} />
+          <MaInfoItem label="Role" value="MASTER_ADMIN" />
+          <MaInfoItem label="Session Status" value={backendOnline ? "Connected" : backendOnline === false ? "Backend unavailable" : "Checking"} />
+        </MaInfoGrid>
+      </MaCard>
+
+      <MaCard title="Environment Status">
+        <MaInfoGrid>
+          <MaInfoItem label="Backend API URL" value={MASTER_ADMIN_API_BASE} />
+          <MaInfoItem label="Backend Port" value="8017" />
+          <MaInfoItem label="Frontend Port" value="5014" />
+          <MaInfoItem
+            label="Backend Health"
+            value={backendOnline ? <span className="badge active">Online</span> : backendOnline === false ? <span className="badge revoked">Offline</span> : <span className="badge inactive">Checking</span>}
+          />
+        </MaInfoGrid>
+      </MaCard>
+
+      <MaCard title="Feature Registry" subtitle="Current feature catalog cached in the frontend.">
+        <div className="ma-chip-row">
+          {features.map((feature) => (
+            <MaChip key={feature.key} tone="brand">
+              {feature.label}
+            </MaChip>
+          ))}
+        </div>
+      </MaCard>
     </section>
   );
 }

@@ -12,6 +12,10 @@ def _looks_like_email(value: str | None) -> bool:
 
 
 class LicenseCreate(BaseModel):
+    license_name: str | None = Field(default=None, min_length=2, max_length=255, validation_alias=AliasChoices("license_name", "licenseName"))
+    plan_name: str | None = Field(default=None, min_length=1, max_length=255, validation_alias=AliasChoices("plan_name", "planName"))
+    plan_type: str | None = Field(default=None, min_length=1, max_length=120, validation_alias=AliasChoices("plan_type", "planType"))
+    owner_role: str | None = Field(default="business_owner", validation_alias=AliasChoices("owner_role", "ownerRole"))
     user_id: int | None = Field(default=None, validation_alias=AliasChoices("user_id", "userId"))
     user_name: str | None = Field(default=None, min_length=2, max_length=255, validation_alias=AliasChoices("user_name", "userName"))
     user_email: str | None = Field(default=None, min_length=3, max_length=255, validation_alias=AliasChoices("user_email", "userEmail"))
@@ -20,9 +24,31 @@ class LicenseCreate(BaseModel):
     confirm_password: str | None = Field(default=None, min_length=8, max_length=128, validation_alias=AliasChoices("confirm_password", "confirmPassword"))
     workspace_id: int | None = Field(default=None, validation_alias=AliasChoices("workspace_id", "workspaceId"))
     workspace_name: str | None = Field(default=None, min_length=2, max_length=255, validation_alias=AliasChoices("workspace_name", "workspaceName"))
-    max_collaborators: int = Field(ge=1, le=500, validation_alias=AliasChoices("max_collaborators", "maxCollaborators"))
+    max_collaborators: int | None = Field(
+        default=None,
+        ge=1,
+        le=500,
+        validation_alias=AliasChoices(
+            "max_collaborators",
+            "maxCollaborators",
+            "total_allowed_users",
+            "totalAllowedUsers",
+            "max_users",
+            "maxUsers",
+        ),
+    )
+    max_additional_users: int | None = Field(
+        default=None,
+        ge=0,
+        le=499,
+        validation_alias=AliasChoices("max_additional_users", "maxAdditionalUsers"),
+    )
+    owner_included: bool = Field(default=True, validation_alias=AliasChoices("owner_included", "ownerIncluded"))
     allowed_features: list[str] | dict[str, Any] = Field(default_factory=list, validation_alias=AliasChoices("allowed_features", "allowedFeatures"))
+    allowed_access: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_access", "allowedAccess"))
+    start_date: datetime | None = Field(default=None, validation_alias=AliasChoices("start_date", "startDate"))
     expires_at: datetime = Field(validation_alias=AliasChoices("expires_at", "expiry_date", "expiryDate"))
+    renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
     notes: str | None = None
     status: str = "active"
 
@@ -44,14 +70,47 @@ class LicenseCreate(BaseModel):
 
 
 class LicenseUpdate(BaseModel):
+    license_name: str | None = Field(default=None, min_length=2, max_length=255, validation_alias=AliasChoices("license_name", "licenseName"))
+    plan_name: str | None = Field(default=None, min_length=1, max_length=255, validation_alias=AliasChoices("plan_name", "planName"))
+    plan_type: str | None = Field(default=None, min_length=1, max_length=120, validation_alias=AliasChoices("plan_type", "planType"))
+    owner_role: str | None = Field(default=None, validation_alias=AliasChoices("owner_role", "ownerRole"))
     user_id: int | None = Field(default=None, validation_alias=AliasChoices("user_id", "userId"))
     workspace_id: int | None = Field(default=None, validation_alias=AliasChoices("workspace_id", "workspaceId"))
     status: str | None = None
-    max_collaborators: int | None = Field(default=None, ge=1, le=500, validation_alias=AliasChoices("max_collaborators", "maxCollaborators"))
+    max_collaborators: int | None = Field(
+        default=None,
+        ge=1,
+        le=500,
+        validation_alias=AliasChoices(
+            "max_collaborators",
+            "maxCollaborators",
+            "total_allowed_users",
+            "totalAllowedUsers",
+            "max_users",
+            "maxUsers",
+        ),
+    )
+    max_additional_users: int | None = Field(
+        default=None,
+        ge=0,
+        le=499,
+        validation_alias=AliasChoices("max_additional_users", "maxAdditionalUsers"),
+    )
+    owner_included: bool | None = Field(default=None, validation_alias=AliasChoices("owner_included", "ownerIncluded"))
     allowed_features: list[str] | dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_features", "allowedFeatures"))
+    allowed_access: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_access", "allowedAccess"))
+    start_date: datetime | None = Field(default=None, validation_alias=AliasChoices("start_date", "startDate"))
     expires_at: datetime | None = Field(default=None, validation_alias=AliasChoices("expires_at", "expiry_date", "expiryDate"))
+    renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
     notes: str | None = None
     initial_password_changed: bool | None = Field(default=None, validation_alias=AliasChoices("initial_password_changed", "initialPasswordChanged"))
+
+
+class LicenseRenew(BaseModel):
+    expires_at: datetime = Field(validation_alias=AliasChoices("expires_at", "expiry_date", "expiryDate"))
+    renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
+    notes: str | None = None
+    activate: bool = True
 
 
 class LicenseOut(BaseModel):
@@ -60,18 +119,36 @@ class LicenseOut(BaseModel):
     user_id: int
     user_email: str
     user_name: str
+    owner_role: str = "business_owner"
     workspace_id: int
     workspace_name: str
+    license_name: str | None = None
+    plan_name: str | None = None
+    plan_type: str | None = None
     status: str
     max_collaborators: int
+    max_users: int
+    owner_included: bool = True
+    max_additional_users: int = 0
+    total_allowed_users: int = 0
+    active_user_count: int
+    current_active_users: int = 0
+    available_slots: int = 0
     allowed_features: list[str]
+    allowed_access: dict[str, Any] = Field(default_factory=dict)
     issued_at: datetime
+    start_date: datetime | None = None
     expires_at: datetime
+    renewal_date: datetime | None = None
+    permission_version: int = 1
     created_by: str
     updated_by: str | None
     initial_password_changed: bool
     notes: str | None
     is_active: bool
+    access_mapping_status: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 class UserCreate(BaseModel):
@@ -86,6 +163,7 @@ class UserCreate(BaseModel):
     workspace_id: int | None = Field(default=None, validation_alias=AliasChoices("workspace_id", "workspaceId"))
     license_id: int | None = Field(default=None, validation_alias=AliasChoices("license_id", "licenseId"))
     allowed_features: list[str] | dict[str, Any] = Field(default_factory=list, validation_alias=AliasChoices("allowed_features", "allowedFeatures"))
+    allowed_access: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_access", "allowedAccess"))
 
     @model_validator(mode="after")
     def validate_password_match(self):
@@ -108,6 +186,7 @@ class UserUpdate(BaseModel):
     workspace_id: int | None = Field(default=None, validation_alias=AliasChoices("workspace_id", "workspaceId"))
     license_id: int | None = Field(default=None, validation_alias=AliasChoices("license_id", "licenseId"))
     allowed_features: list[str] | dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_features", "allowedFeatures"))
+    allowed_access: dict[str, Any] | None = Field(default=None, validation_alias=AliasChoices("allowed_access", "allowedAccess"))
 
     @model_validator(mode="after")
     def validate_password_match(self):
@@ -121,12 +200,16 @@ class UserUpdate(BaseModel):
 class WorkspaceCreate(BaseModel):
     workspace_name: str = Field(min_length=2, max_length=255, validation_alias=AliasChoices("workspace_name", "workspaceName"))
     owner_user_id: int | None = Field(default=None, validation_alias=AliasChoices("owner_user_id", "ownerUserId"))
+    linked_license_id: int | None = Field(default=None, validation_alias=AliasChoices("linked_license_id", "linkedLicenseId", "license_id", "licenseId"))
+    notes: str | None = None
     is_active: bool = True
 
 
 class WorkspaceUpdate(BaseModel):
     workspace_name: str | None = Field(default=None, min_length=2, max_length=255, validation_alias=AliasChoices("workspace_name", "workspaceName"))
     owner_user_id: int | None = Field(default=None, validation_alias=AliasChoices("owner_user_id", "ownerUserId"))
+    linked_license_id: int | None = Field(default=None, validation_alias=AliasChoices("linked_license_id", "linkedLicenseId", "license_id", "licenseId"))
+    notes: str | None = None
     is_active: bool | None = None
 
 

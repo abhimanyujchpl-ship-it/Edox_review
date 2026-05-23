@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
+import { useNavigate } from "react-router-dom";
 
 import { api } from "../lib/api";
-import { MaCard, MaEmpty, MaSkeletonTable } from "../components/master-admin/MaUi";
+import { MaCard, MaChip, MaEmpty, MaSkeletonTable } from "../components/master-admin/MaUi";
 import { useMaToast } from "../components/master-admin/MaToast";
+
+const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 
 export function Dashboard() {
   const { show } = useMaToast();
+  const navigate = useNavigate();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -17,6 +21,7 @@ export function Dashboard() {
     try {
       const r = await api.get("/master-admin/dashboard/stats");
       const payload = r.data?.data || r.data || {};
+      const recentActivity = asArray<any>(payload.recentActivity ?? payload.recent_license_activity);
       setData({
         totalLicenses: payload.totalLicenses ?? payload.cards?.total_licenses ?? 0,
         activeLicenses: payload.activeLicenses ?? payload.cards?.active_licenses ?? 0,
@@ -27,7 +32,11 @@ export function Dashboard() {
         activeUsers: payload.activeUsers ?? 0,
         inactiveUsers: payload.inactiveUsers ?? 0,
         totalWorkspaces: payload.totalWorkspaces ?? payload.cards?.total_workspaces ?? 0,
-        recentActivity: payload.recentActivity ?? payload.recent_license_activity ?? [],
+        licensesAtUserLimit: payload.licensesAtUserLimit ?? 0,
+        usersNearingLicenseLimit: payload.usersNearingLicenseLimit ?? 0,
+        licensesWithRestrictedEntities: payload.licensesWithRestrictedEntities ?? 0,
+        usersWithRestrictedEntities: payload.usersWithRestrictedEntities ?? 0,
+        recentActivity,
       });
     } catch (err) {
       const msg = axios.isAxiosError(err)
@@ -59,8 +68,18 @@ export function Dashboard() {
 
   return (
     <section className="page">
-      <h1 className="page-title">Dashboard</h1>
-      <p className="page-subtitle">Overview of licenses, workspaces, and user access activity.</p>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Dashboard</h1>
+          <p className="page-subtitle">Fast visibility into license capacity, workspace health, and restricted access across the platform.</p>
+        </div>
+      </div>
+
+      <div className="quick-actions">
+        <button type="button" onClick={() => navigate("/master-admin/users")}>Create User</button>
+        <button type="button" onClick={() => navigate("/master-admin/licenses")}>Create License</button>
+        <button type="button" onClick={() => navigate("/master-admin/workspaces")}>Create Workspace</button>
+      </div>
 
       <div className="stats-grid">
         <MaCard title="Total Users"><p className="stat-value">{data.totalUsers}</p></MaCard>
@@ -72,6 +91,19 @@ export function Dashboard() {
         <MaCard title="Expired Licenses"><p className="stat-value">{data.expiredLicenses}</p></MaCard>
         <MaCard title="Expiring Soon"><p className="stat-value">{data.expiringSoon}</p></MaCard>
         <MaCard title="Total Workspaces"><p className="stat-value">{data.totalWorkspaces}</p></MaCard>
+        <MaCard title="Licenses At User Limit"><p className="stat-value">{data.licensesAtUserLimit}</p></MaCard>
+        <MaCard title="Licenses With Restricted Entities"><p className="stat-value">{data.licensesWithRestrictedEntities}</p></MaCard>
+        <MaCard title="Users With Restricted Entities"><p className="stat-value">{data.usersWithRestrictedEntities}</p></MaCard>
+      </div>
+
+      <div className="stats-grid">
+        <MaCard title="Operational Focus" subtitle="The most important constraints to resolve first.">
+          <div className="ma-chip-row">
+            <MaChip tone={data.expiringSoon > 0 ? "danger" : "success"}>{data.expiringSoon} expiring soon</MaChip>
+            <MaChip tone={data.licensesAtUserLimit > 0 ? "danger" : "success"}>{data.licensesAtUserLimit} at user limit</MaChip>
+            <MaChip tone={data.usersWithRestrictedEntities > 0 ? "brand" : "muted"}>{data.usersWithRestrictedEntities} restricted users</MaChip>
+          </div>
+        </MaCard>
       </div>
 
       <section className="table-section">

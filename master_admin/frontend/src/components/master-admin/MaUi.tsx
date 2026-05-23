@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
-import { ReactNode } from "react";
+import { ReactNode, useEffect } from "react";
+import { createPortal } from "react-dom";
 
 export function MaCard({ title, subtitle, children, actions }: { title?: string; subtitle?: string; children: ReactNode; actions?: ReactNode }) {
   return (
@@ -23,18 +24,41 @@ export function MaModal({
   title,
   onClose,
   children,
+  size = "lg",
+  closeOnBackdrop = true,
+  closeOnEscape = true,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
+  size?: "sm" | "md" | "lg" | "xl";
+  closeOnBackdrop?: boolean;
+  closeOnEscape?: boolean;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && closeOnEscape) {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [closeOnEscape, onClose, open]);
+
   if (!open) return null;
-  return (
-    <div className="ma-modal-overlay" onClick={onClose}>
-      <div className="ma-modal" onClick={(e) => e.stopPropagation()}>
+
+  const modalNode = (
+    <div className="ma-modal-overlay" onClick={closeOnBackdrop ? onClose : undefined} role="presentation">
+      <div className={`ma-modal ma-modal-${size}`} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="ma-modal-title">
         <div className="ma-modal-head">
-          <h3>{title}</h3>
+          <h3 id="ma-modal-title">{title}</h3>
           <button className="ghost-icon" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
@@ -43,6 +67,35 @@ export function MaModal({
       </div>
     </div>
   );
+
+  if (typeof document === "undefined") return modalNode;
+  return createPortal(modalNode, document.body);
+}
+
+export function MaFormSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="ma-form-section">
+      <legend>{title}</legend>
+      <div className="grid-form">{children}</div>
+    </fieldset>
+  );
+}
+
+export function MaInfoGrid({ children }: { children: ReactNode }) {
+  return <div className="ma-info-grid">{children}</div>;
+}
+
+export function MaInfoItem({ label, value, tone = "default" }: { label: string; value: ReactNode; tone?: "default" | "muted" }) {
+  return (
+    <div className={`ma-info-item ${tone === "muted" ? "muted" : ""}`}>
+      <span className="ma-info-label">{label}</span>
+      <div className="ma-info-value">{value}</div>
+    </div>
+  );
+}
+
+export function MaChip({ children, tone = "default" }: { children: ReactNode; tone?: "default" | "success" | "danger" | "muted" | "brand" }) {
+  return <span className={`ma-chip ${tone}`}>{children}</span>;
 }
 
 export function MaEmpty({ title, description }: { title: string; description: string }) {

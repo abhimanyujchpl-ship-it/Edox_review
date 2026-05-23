@@ -1,9 +1,10 @@
-import { CircleUserRound, LayoutDashboard, KeyRound, Users, Building2, Settings, LogOut, type LucideIcon } from "lucide-react";
-import { useMemo } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { CircleUserRound, LayoutDashboard, KeyRound, Users, Building2, Settings, LogOut, Sparkles, ShieldCheck, Menu, X, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { useMasterAdminData } from "../context/MasterAdminDataContext";
 
 type NavItem = {
   key: string;
@@ -14,20 +15,37 @@ type NavItem = {
 
 const NAV_ITEMS: NavItem[] = [
   { key: "dashboard", label: "Dashboard", to: "/master-admin/dashboard", icon: LayoutDashboard },
-  { key: "licenses", label: "License Management", to: "/master-admin/licenses", icon: KeyRound },
-  { key: "users", label: "User Management", to: "/master-admin/users", icon: Users },
-  { key: "workspaces", label: "Workspace Management", to: "/master-admin/workspaces", icon: Building2 },
+  { key: "users", label: "Users", to: "/master-admin/users", icon: Users },
+  { key: "licenses", label: "Licenses", to: "/master-admin/licenses", icon: KeyRound },
+  { key: "workspaces", label: "Workspaces", to: "/master-admin/workspaces", icon: Building2 },
+  { key: "features", label: "Features", to: "/master-admin/features", icon: Sparkles },
   { key: "settings", label: "Settings", to: "/master-admin/settings", icon: Settings },
 ];
 
 export function MasterAdminLayout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { setToken } = useAuth();
+  const { token, setToken } = useAuth();
+  const { backendOnline } = useMasterAdminData();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [adminIdentifier, setAdminIdentifier] = useState("");
 
   const active = useMemo(() => {
     return NAV_ITEMS.find((item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`)) || NAV_ITEMS[0];
   }, [location.pathname]);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    try {
+      setAdminIdentifier(localStorage.getItem("master_admin_identifier") || "");
+    } catch {
+      setAdminIdentifier("");
+    }
+  }, []);
 
   const onLogout = async () => {
     try {
@@ -41,26 +59,30 @@ export function MasterAdminLayout() {
   };
 
   return (
-    <div className="ma-shell">
-      <aside className="ma-primary-rail">
+    <div className={`ma-shell ${sidebarOpen ? "" : "ma-shell-collapsed"}`}>
+      <div className={`ma-mobile-backdrop ${mobileOpen ? "show" : ""}`} onClick={() => setMobileOpen(false)} />
+      <aside className={`ma-primary-rail ${mobileOpen ? "mobile-open" : ""}`}>
         <div className="ma-primary-head">
-          <div className="ma-topbar-title">EDOX</div>
+          <div className="ma-brand-mark"><ShieldCheck size={18} /></div>
+          <div>
+            <div className="ma-brand-title">EDOX</div>
+            <div className="ma-brand-subtitle">Master Admin</div>
+          </div>
         </div>
 
         <nav className="ma-primary-nav">
           {NAV_ITEMS.map((item) => {
-            const isActive = active.key === item.key;
             const Icon = item.icon;
             return (
-              <button
+              <NavLink
                 key={item.key}
-                className={`ma-primary-item ${isActive ? "active" : ""}`}
-                onClick={() => navigate(item.to)}
+                className={({ isActive }) => `ma-primary-item ${isActive ? "active" : ""}`}
+                to={item.to}
                 title={item.label}
               >
                 <Icon size={14} />
-                <span>{item.label.split(" ")[0]}</span>
-              </button>
+                <span>{item.label}</span>
+              </NavLink>
             );
           })}
         </nav>
@@ -68,23 +90,36 @@ export function MasterAdminLayout() {
         <div className="ma-primary-foot">
           <button onClick={onLogout} className="ma-primary-item ma-logout" title="Sign Out">
             <LogOut size={14} />
-            <span>Out</span>
+            <span>Logout</span>
           </button>
         </div>
       </aside>
 
       <div className="ma-main-column">
         <header className="ma-topbar">
-          <div className="ma-topbar-title">EDOX SaaS</div>
+          <button type="button" className="ma-icon-btn ma-desktop-toggle" onClick={() => setSidebarOpen((value) => !value)} aria-label="Toggle sidebar">
+            {sidebarOpen ? <X size={16} /> : <Menu size={16} />}
+          </button>
+          <button type="button" className="ma-icon-btn ma-mobile-toggle" onClick={() => setMobileOpen(true)} aria-label="Open sidebar">
+            <Menu size={16} />
+          </button>
+          <div>
+            <div className="ma-topbar-title">{active.label}</div>
+            <div className="ma-topbar-subtitle">Control users, licenses, workspaces, and exact Edox module access.</div>
+          </div>
           <div className="ma-topbar-right">
+            <span className={`ma-status-dot ${backendOnline ? "online" : backendOnline === false ? "offline" : ""}`} />
+            <span className="ma-status-text">{backendOnline ? "Backend online" : backendOnline === false ? "Backend offline" : "Checking backend"}</span>
             <div className="ma-profile-btn">
               <CircleUserRound size={16} />
             </div>
+            <span className="ma-status-text">{adminIdentifier || (token ? "Signed in" : "Guest")}</span>
+            <button type="button" className="ma-topbar-logout" onClick={onLogout}>Logout</button>
           </div>
         </header>
 
         <main className="content">
-          <div className="animate-fade-up">
+          <div className="ma-page-frame animate-fade-up">
             <Outlet />
           </div>
         </main>

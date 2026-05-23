@@ -35,6 +35,13 @@ class Document(Base):
     tags = Column(JSON, nullable=True)
     # Metadata
     uploaded_by = Column(String(100), nullable=True)
+    workflow_status = Column(String(40), nullable=False, default="draft")  # draft/submitted_for_review/rejected/reviewed/verified/locked
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    reviewed_by = Column(String(120), nullable=True)
+    review_comments = Column(Text, nullable=True)
+    locked_at = Column(DateTime(timezone=True), nullable=True)
+    locked_by = Column(String(120), nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
