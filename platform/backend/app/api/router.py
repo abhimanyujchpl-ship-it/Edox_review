@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 
 from app.api import admin, auth, automation_agent, companies, external_connectors, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
-from app.modules.compliance.api import gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
+from app.modules.compliance.api import form26as_proxy, gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
 from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
 from app.modules.finance_reporting.api import (
     adjustments,
@@ -72,6 +72,7 @@ api_router.include_router(retail_mis.router, dependencies=protected)
 api_router.include_router(metalco_mis.router, dependencies=protected)
 # tds_bridge falls back to the sidecar proxy when the Python TDS module is not available.
 api_router.include_router(compliance_gst_proxy.router, dependencies=protected)
+api_router.include_router(form26as_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)
 api_router.include_router(traces_session_proxy.router, dependencies=protected)
 api_router.include_router(gst_portal_proxy.router, dependencies=protected)
