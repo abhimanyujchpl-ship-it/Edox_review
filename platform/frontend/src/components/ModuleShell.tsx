@@ -160,6 +160,7 @@ export default function ModuleShell({
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(getStoredCompanyId());
   const [selectedBookId, setSelectedBookId] = useState<number | null>(getStoredBookId());
   const isGstComplianceRoute = location.pathname.startsWith("/module/compliance/gst");
+  const isTdsComplianceRoute = location.pathname.startsWith("/module/compliance/tds");
   const shouldShowBookSelector = showCompanySelector && showBookSelector;
 
   const moduleMenuRef = useRef<HTMLDivElement | null>(null);
@@ -735,7 +736,14 @@ export default function ModuleShell({
           </div>
         </header>
 
-        <main className="flex-1 overflow-auto p-4 scrollbar-light">
+        <main
+          className={cn(
+            "flex-1 overflow-auto p-4 scrollbar-light",
+            isTdsComplianceRoute
+              ? "bg-[linear-gradient(270deg,#ecfdf5_0%,#eff6ff_45%,#fff7ed_100%)]"
+              : ""
+          )}
+        >
           <LicenseStatusBanner />
           <div className="animate-fade-up">
             <Outlet />

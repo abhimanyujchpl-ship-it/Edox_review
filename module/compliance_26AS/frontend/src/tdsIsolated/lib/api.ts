@@ -12,6 +12,61 @@ import type {
   TdsSystemValidationIssue,
 } from "./types";
 
+const TDS_INGESTION_API_TIMEOUTS_MS: Record<
+  "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+  number
+> = {
+  transactions: 180_000,
+  tds_working: 180_000,
+  ledger: 300_000,
+  chart_of_accounts: 300_000,
+  traces: 240_000,
+};
+
+export type IngestionValidationProgress = {
+  phase: "upload" | "download";
+  percent: number;
+  loaded: number;
+  total?: number;
+};
+
+export type IngestionValidationJobStatus = {
+  job_id: string;
+  company_id: number;
+  ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
+  file_name: string;
+  status: "queued" | "processing" | "completed" | "failed";
+  stage: string;
+  progress_percent: number;
+  message: string;
+  processed_rows: number;
+  total_rows: number;
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+  result?: Record<string, unknown>;
+};
+
+export type IngestionValidationRowsResponse = {
+  job_id: string;
+  ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  rows: Record<string, unknown>[];
+};
+
+export type IngestionSaveSummaryRowsResponse = {
+  ingestion_type: "transactions" | "ledger" | "tds_working";
+  total: number;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  items: Record<string, unknown>[];
+  summary: Record<string, number>;
+};
+
 export const tdsApi = {
   landing: async () => (await api.get<TdsLanding>("/compliance/tds/landing")).data,
   bootstrap: async () => (await api.get<TdsBootstrap>("/compliance/tds/bootstrap")).data,
@@ -292,26 +347,120 @@ export const tdsApi = {
     ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
     file: File,
     options?: Record<string, string | boolean>,
-    onUploadProgress?: (percent: number) => void,
+    onProgress?: (event: IngestionValidationProgress) => void,
+    params?: { company_id?: number },
   ) => {
     const form = new FormData();
     form.append("file", file);
     if (options) {
       Object.entries(options).forEach(([key, value]) => form.append(key, String(value)));
     }
+    const baseTimeout = TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type];
+    const sizeMb = file.size / (1024 * 1024);
+    const extraTimeout = Math.min(900_000, Math.max(0, Math.ceil(sizeMb / 5) * 30_000));
+    const timeout = baseTimeout + extraTimeout;
     const response = await api.post(`/compliance/tds/ingestion/${ingestion_type}/validate`, form, {
       headers: { "Content-Type": "multipart/form-data" },
+      params,
+      timeout,
       onUploadProgress: (event) => {
-        if (!onUploadProgress) {
+        if (!onProgress) {
           return;
         }
-        const total = event.total || 0;
-        const percent = total > 0 ? Math.round((event.loaded / total) * 100) : 0;
-        onUploadProgress(percent);
+        const loaded = Number(event?.loaded || 0);
+        const totalRaw = Number(event?.total || 0);
+        const total = totalRaw > 0 ? totalRaw : undefined;
+        const uploadPercent = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        const mappedPercent = Math.min(90, Math.max(1, Math.round(uploadPercent * 0.9)));
+        onProgress({ phase: "upload", percent: mappedPercent, loaded, total });
+      },
+      onDownloadProgress: (event) => {
+        if (!onProgress) {
+          return;
+        }
+        const loaded = Number(event?.loaded || 0);
+        const totalRaw = Number(event?.total || 0);
+        const total = totalRaw > 0 ? totalRaw : undefined;
+        if (!total) {
+          onProgress({ phase: "download", percent: 95, loaded, total });
+          return;
+        }
+        const downloadPercent = Math.min(100, Math.round((loaded / total) * 100));
+        const mappedPercent = Math.max(91, Math.min(99, 90 + Math.round(downloadPercent * 0.09)));
+        onProgress({ phase: "download", percent: mappedPercent, loaded, total });
       },
     });
     return response.data;
   },
+  startValidateIngestion: async (
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+    file: File,
+    options?: Record<string, string | boolean>,
+    onUploadProgress?: (event: IngestionValidationProgress) => void,
+    params?: { company_id?: number },
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (options) {
+      Object.entries(options).forEach(([key, value]) => form.append(key, String(value)));
+    }
+    const baseTimeout = TDS_INGESTION_API_TIMEOUTS_MS[ingestion_type];
+    const sizeMb = file.size / (1024 * 1024);
+    const extraTimeout = Math.min(900_000, Math.max(0, Math.ceil(sizeMb / 5) * 30_000));
+    const timeout = baseTimeout + extraTimeout;
+    const response = await api.post(`/compliance/tds/ingestion/${ingestion_type}/validate/start`, form, {
+      headers: { "Content-Type": "multipart/form-data" },
+      params,
+      timeout,
+      onUploadProgress: (event) => {
+        if (!onUploadProgress) return;
+        const loaded = Number(event?.loaded || 0);
+        const totalRaw = Number(event?.total || 0);
+        const total = totalRaw > 0 ? totalRaw : undefined;
+        const uploadPercent = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        const mappedPercent = Math.min(90, Math.max(1, Math.round(uploadPercent * 0.9)));
+        onUploadProgress({ phase: "upload", percent: mappedPercent, loaded, total });
+      },
+    });
+    return response.data as { job_id: string; status: string; progress_percent: number };
+  },
+  getValidateIngestionStatus: async (
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+    job_id: string,
+    params?: { company_id?: number },
+  ) =>
+    (
+      await api.get<IngestionValidationJobStatus>(`/compliance/tds/ingestion/${ingestion_type}/validate/status`, {
+        params: { job_id, ...(params || {}) },
+      })
+    ).data,
+  getValidateIngestionRows: async (
+    ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
+    job_id: string,
+    params?: {
+      company_id?: number;
+      page?: number;
+      page_size?: number;
+      q?: string;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+      filters?: Record<string, string[]>;
+    },
+  ) =>
+    (
+      await api.get<IngestionValidationRowsResponse>(`/compliance/tds/ingestion/${ingestion_type}/validate/rows`, {
+        params: {
+          job_id,
+          page: params?.page,
+          page_size: params?.page_size,
+          q: params?.q,
+          sort_by: params?.sort_by,
+          sort_dir: params?.sort_dir,
+          filters: params?.filters ? JSON.stringify(params.filters) : "",
+          ...(params?.company_id ? { company_id: params.company_id } : {}),
+        },
+      })
+    ).data,
   parseTracesFile: async (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -348,9 +497,9 @@ export const tdsApi = {
     meta: { fy?: string; ay?: string; quarter?: string; return_type?: string; tan?: string };
     mode?: "prompt" | "overwrite" | "append";
   }) => (await api.post("/compliance/tds/traces/save", payload)).data,
-  getLatestSavedTraces: async (params?: { fy?: string; ay?: string; quarter?: string; type?: string }) =>
+  getLatestSavedTraces: async (params?: { fy?: string; ay?: string; quarter?: string; type?: string; company_id?: number }) =>
     (await api.get("/compliance/tds/traces/saved/latest", { params })).data,
-  getSavedTracesOptions: async () => (await api.get("/compliance/tds/traces/saved/options")).data,
+  getSavedTracesOptions: async (params?: { company_id?: number }) => (await api.get("/compliance/tds/traces/saved/options", { params })).data,
   exportTracesFromSaved: async (payload: {
     structured_data?: Record<string, unknown>;
     format: "xlsx" | "csv" | "pdf";
@@ -366,22 +515,85 @@ export const tdsApi = {
     ).data,
   deleteSavedTraces: async (params: { fy?: string; ay?: string; quarter?: string; return_type?: string; company_id?: number }) =>
     (await api.delete("/compliance/tds/traces/saved", { params })).data,
-  getSavedTransactionOptions: async (ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions") =>
-    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved/options`)).data,
+  getSavedTransactionOptions: async (
+    ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
+    params?: { company_id?: number },
+  ) =>
+    (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved/options`, { params })).data,
   loadSavedTransactions: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
-    params?: { fy?: string; basis?: "accounting" | "invoice" },
+    params?: { fy?: string; basis?: "accounting" | "invoice"; company_id?: number },
   ) => (await api.get(`/compliance/tds/ingestion/${ingestion_type}/saved`, { params })).data,
   loadSavedChartOfAccounts: async (params?: { search?: string; company_id?: number; view?: "all" | "preview" | "mapping" }) =>
     (await api.get("/compliance/tds/ingestion/chart_of_accounts/saved", { params })).data,
   getTransactionSaveSummary: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
     rows: Record<string, unknown>[],
-  ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/save-summary`, { rows })).data,
+    options?: { validation_job_id?: string; preview_limit?: number; company_id?: number },
+  ) => {
+    const timeout = options?.validation_job_id ? 600_000 : 180_000;
+    return (
+      await api.post(
+        `/compliance/tds/ingestion/${ingestion_type}/save-summary`,
+        {
+          rows,
+          validation_job_id: options?.validation_job_id || "",
+          preview_limit: Number(options?.preview_limit || 0),
+        },
+        {
+          timeout,
+          params: options?.company_id ? { company_id: options.company_id } : undefined,
+        },
+      )
+    ).data;
+  },
+  getTransactionSaveSummaryRows: async (
+    ingestion_type: "transactions" | "tds_working" | "ledger" = "transactions",
+    options: {
+      validation_job_id: string;
+      page?: number;
+      page_size?: number;
+      q?: string;
+      sort_by?: string;
+      sort_dir?: "asc" | "desc";
+      company_id?: number;
+    },
+  ) =>
+    (
+      await api.get<IngestionSaveSummaryRowsResponse>(
+        `/compliance/tds/ingestion/${ingestion_type}/save-summary/rows`,
+        {
+          params: {
+            validation_job_id: options.validation_job_id,
+            page: options.page,
+            page_size: options.page_size,
+            q: options.q,
+            sort_by: options.sort_by,
+            sort_dir: options.sort_dir,
+            ...(options.company_id ? { company_id: options.company_id } : {}),
+          },
+          timeout: 600_000,
+        },
+      )
+    ).data,
   getChartOfAccountsSaveSummary: async (
     rows: Record<string, unknown>[],
     params?: { company_id?: number },
-  ) => (await api.post("/compliance/tds/ingestion/chart_of_accounts/save-summary", { rows }, { params })).data,
+    options?: { validation_job_id?: string; preview_limit?: number },
+  ) => {
+    const timeout = options?.validation_job_id ? 600_000 : 180_000;
+    return (
+      await api.post(
+        "/compliance/tds/ingestion/chart_of_accounts/save-summary",
+        {
+          rows,
+          validation_job_id: options?.validation_job_id || "",
+          preview_limit: Number(options?.preview_limit || 0),
+        },
+        { params, timeout },
+      )
+    ).data;
+  },
   listChartOfAccountsMappings: async (params?: { company_id?: number }) =>
     (await api.get("/compliance/tds/ingestion/chart_of_accounts/mappings", { params })).data,
   saveChartOfAccountsMappings: async (
@@ -425,32 +637,42 @@ export const tdsApi = {
     }>,
     params?: { company_id?: number },
   ) => (await api.post("/compliance/tds/ingestion/chart_of_accounts/tds-ledger-mappings/save", { rows }, { params })).data,
-  listLedgerVoucherMappings: async (params?: { company_id?: number }) =>
+  listLedgerVoucherMappings: async (params?: { company_id?: number; fy?: string }) =>
     (await api.get("/compliance/tds/ingestion/ledger/voucher-mappings", { params })).data,
   saveLedgerVoucherMappings: async (
     rows: Array<{
+      financial_year?: string;
       branch?: string;
       voucher_type: string;
       tds_computation_status: "include" | "exclude";
       mapping_update: "auto" | "manual";
     }>,
-    params?: { company_id?: number },
+    params?: { company_id?: number; fy?: string },
   ) => (await api.post("/compliance/tds/ingestion/ledger/voucher-mappings/save", { rows }, { params })).data,
   deleteSavedTransactions: async (
     ingestion_type: "transactions" | "tds_working" | "ledger" | "chart_of_accounts" = "transactions",
     record_keys: string[],
+    params?: { company_id?: number },
   ) =>
-    (await api.delete(`/compliance/tds/ingestion/${ingestion_type}/saved`, { data: { record_keys } })).data,
+    (await api.delete(`/compliance/tds/ingestion/${ingestion_type}/saved`, { data: { record_keys }, params })).data,
   commitIngestion: async (
     ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts",
     upload_id: string,
     rows: Record<string, unknown>[],
     mode: "prompt" | "overwrite" | "append" = "prompt",
     params?: { company_id?: number },
-  ) => (await api.post(`/compliance/tds/ingestion/${ingestion_type}/commit`, { upload_id, rows, mode }, { params })).data,
+    options?: { validation_job_id?: string },
+  ) =>
+    (
+      await api.post(
+        `/compliance/tds/ingestion/${ingestion_type}/commit`,
+        { upload_id, rows, mode, validation_job_id: options?.validation_job_id || "" },
+        { params },
+      )
+    ).data,
   downloadTemplate: async (ingestion_type: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts") =>
     (await api.get(`/compliance/tds/ingestion/${ingestion_type}/template`, { responseType: "blob" })).data,
-  listIgnoredLedger: async () => (await api.get("/compliance/tds/ingestion/ledger/ignored")).data,
+  listIgnoredLedger: async (params?: { company_id?: number }) => (await api.get("/compliance/tds/ingestion/ledger/ignored", { params })).data,
   listMaster: async (
     area: "deductor" | "upload_config" | "vendor" | "customer" | "deductee" | "applicability" | "lower_deduction" | "exclusion" | "no_deduction" | "person" | "keyword",
     params?: { q?: string; status?: string; entity_id?: number },

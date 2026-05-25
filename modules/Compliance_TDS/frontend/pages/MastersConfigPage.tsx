@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import LowerNoDeductionPage from "./LowerNoDeductionPage";
+import DeducteePanTracesLoginModal from "../components/DeducteePanTracesLoginModal";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import * as XLSX from "xlsx";
@@ -106,6 +107,13 @@ type DeducteeUploadPreviewGridRow = {
   lastPanValidationDate: string;
   errorText: string;
 };
+type DeducteePanValidationUpdate = {
+  pan: string;
+  panValidityStatus: "validated" | "invalid" | "pending";
+  validationDate: string;
+  portalStatus?: string;
+  tokenNumber?: string;
+};
 
 type SaveSummaryCategory = "new" | "modified" | "deleted" | "duplicate" | "invalid";
 type SaveSummarySortBy = "category" | "name" | "pan" | "status";
@@ -156,6 +164,11 @@ type ApplicabilityRule = {
   singleThreshold: string;
   aggregateThreshold: string;
   tdsRate: string;
+  higherTdsRate: string;
+  computationType: "from_zero" | "after_threshold";
+  effectiveFrom: string;
+  effectiveTo: string;
+  expenseCategoriesCsv: string;
   timeOfDeduction: string;
   paymentMode: string;
   status: string;
@@ -201,11 +214,13 @@ type KeywordEditableRow = {
 };
 
 type UploadConfigSource = "edox_connector" | "edox_books" | "tally" | "zoho";
+type UploadConfigMode = "books_template" | "ledger_upload";
 type UploadConfigMultiBranch = "Yes" | "No";
 type UploadConfigBranchMode = "single_tally_multiple_branches" | "multiple_tally_per_branch";
 type UploadConfigEditableRow = {
   local_id: string;
   record_key: string;
+  upload_mode: UploadConfigMode;
   source: UploadConfigSource;
   has_multiple_branches: UploadConfigMultiBranch;
   tally_branch_mode: UploadConfigBranchMode | "";
@@ -215,6 +230,7 @@ type UploadConfigEditableRow = {
   is_new: boolean;
   is_editing: boolean;
   edit_snapshot?: {
+    upload_mode: UploadConfigMode;
     source: UploadConfigSource;
     has_multiple_branches: UploadConfigMultiBranch;
     tally_branch_mode: UploadConfigBranchMode | "";
@@ -298,11 +314,32 @@ function normalizePersonType(value: string): string {
 }
 
 const defaultApplicabilityNatures = ["Work Contract", "Commission", "Profession fees"];
+const applicabilityResidentialOptions = ["Resident", "Non-Resident", "Any"];
+const applicabilityCompanyTypeOptions = ["Domestic", "Foreign", "Any", "Not Applicable"];
+const applicabilityBusinessProfessionOptions = personConfig.businessProfession as unknown as string[];
+const applicabilityTurnoverOptions = personConfig.turnover as unknown as string[];
+const applicabilityPoemOptions = ["Yes", "No", "Not Applicable"];
+const applicabilityComputationTypeOptions: Array<{ value: "from_zero" | "after_threshold"; label: string }> = [
+  { value: "after_threshold", label: "After threshold" },
+  { value: "from_zero", label: "From zero" },
+];
+const applicabilityTimeOfDeductionOptions = [
+  "Time of payment",
+  "Time of payment or any",
+  "Time of credit",
+  "Time of credit or payment",
+  "Any",
+];
+const applicabilityPaymentModeOptions = ["Bank", "Cash", "Cheque", "Online", "Any"];
 const uploadConfigSourceOptions: Array<{ key: UploadConfigSource; label: string }> = [
   { key: "edox_connector", label: "Edox Connector" },
   { key: "edox_books", label: "Edox Books" },
   { key: "tally", label: "Tally" },
   { key: "zoho", label: "Zoho" },
+];
+const uploadConfigModeOptions: Array<{ key: UploadConfigMode; label: string }> = [
+  { key: "books_template", label: "Books Template" },
+  { key: "ledger_upload", label: "Ledger Upload" },
 ];
 const uploadConfigBranchModeOptions: Array<{ key: UploadConfigBranchMode; label: string }> = [
   { key: "single_tally_multiple_branches", label: "Multiple branches in single tally" },
@@ -476,6 +513,16 @@ function isSameFinancialYear(a: unknown, b: unknown): boolean {
   return left === right;
 }
 
+function getFinancialYearDateRange(value: unknown): { start: string; end: string } {
+  const startYear = financialYearStartYear(value);
+  if (startYear !== null) {
+    return { start: `${startYear}-04-01`, end: `${startYear + 1}-03-31` };
+  }
+  const now = new Date();
+  const fallbackStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return { start: `${fallbackStart}-04-01`, end: `${fallbackStart + 1}-03-31` };
+}
+
 function slugifyKey(value: string): string {
   return String(value || "")
     .trim()
@@ -497,6 +544,12 @@ function normalizeUploadConfigMultiBranch(value: unknown): UploadConfigMultiBran
   const raw = String(value || "").trim().toLowerCase();
   if (["yes", "y", "true", "1"].includes(raw)) return "Yes";
   return "No";
+}
+
+function normalizeUploadConfigMode(value: unknown): UploadConfigMode {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "ledger_upload" || raw === "ledger upload" || raw === "ledger") return "ledger_upload";
+  return "books_template";
 }
 
 function normalizeUploadConfigBranchMode(value: unknown): UploadConfigBranchMode | "" {
@@ -600,6 +653,7 @@ export default function MastersConfigPage() {
   const [keywordInputDrafts, setKeywordInputDrafts] = useState<Record<string, string>>({});
   const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigEditableRow[]>([]);
   const [uploadConfigSaving, setUploadConfigSaving] = useState(false);
+  const [applicabilitySaving, setApplicabilitySaving] = useState(false);
   const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
 
   async function loadData() {
@@ -687,35 +741,52 @@ export default function MastersConfigPage() {
   }, [rows, selectedYear, currentFinancialYear]);
 
   const applicabilityBaseRows = useMemo<ApplicabilityRule[]>(() => {
+    const fyDateRange = getFinancialYearDateRange(selectedYear);
     const mapped = rows
       .filter((row) => {
         const fy = String(row.payload?.financial_year || row.payload?.financialYear || "").trim();
         return !selectedYear || isSameFinancialYear(fy, selectedYear);
       })
-      .map((row) => ({
-        recordKey: row.record_key,
-        sectionNumber: pick(row.payload, ["section_code", "section_number", "sectionNumber"]),
-        sectionName: pick(row.payload, ["section_name", "sectionName"]),
-        deductorType: pick(row.payload, ["deductor_type", "deductorType"]),
-        deductorResidentialStatus: pick(row.payload, ["deductor_residential_status", "deductorResidentialStatus"], "Resident"),
-        deductorCompanyType: pick(row.payload, ["deductor_company_type", "deductorCompanyType"], "Any"),
-        deductorBusinessProfession: pick(row.payload, ["deductor_business_profession", "deductorBusinessProfession"], "Any"),
-        deductorTurnover: pick(row.payload, ["deductor_turnover", "deductorTurnover"], "Any"),
-        deducteeType: pick(row.payload, ["deductee_type", "deducteeType"]),
-        deducteeResidentialStatus: pick(row.payload, ["deductee_residential_status", "deducteeResidentialStatus"], "Resident"),
-        deducteeCompanyType: pick(row.payload, ["deductee_company_type", "deducteeCompanyType"], "Any"),
-        deducteePoem: pick(row.payload, ["deductee_poem", "deducteePoem", "poem", "poem_status"], "Not Applicable"),
-        deducteeBusinessProfession: pick(row.payload, ["deductee_business_profession", "deducteeBusinessProfession"], "Any"),
-        deducteeTurnover: pick(row.payload, ["deductee_turnover", "deducteeTurnover"], "Any"),
-        natureOfTransaction: pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"]),
-        singleThreshold: pick(row.payload, ["threshold_single_transaction", "single_transaction_threshold", "transaction_threshold"], "0"),
-        aggregateThreshold: pick(row.payload, ["threshold_aggregate_transaction", "aggregate_transaction_threshold", "aggregate_threshold"], "0"),
-        tdsRate: pick(row.payload, ["tds_rate", "default_rate", "tdsRate"], "0"),
-        timeOfDeduction: pick(row.payload, ["time_of_deduction", "timeOfDeduction"], ""),
-        paymentMode: pick(row.payload, ["payment_mode", "paymentMode"], ""),
-        status: row.status || "active",
-      }))
-      .map((rule) => {
+      .map<ApplicabilityRule>((row) => {
+        const expenseCategoryValue =
+          row.payload?.expense_categories ??
+          row.payload?.expenseCategories ??
+          row.payload?.ledger_categories ??
+          row.payload?.ledgerCategories ??
+          "";
+        const expenseCategoriesCsv = Array.isArray(expenseCategoryValue)
+          ? expenseCategoryValue.map((item: unknown) => String(item || "").trim()).filter(Boolean).join(", ")
+          : String(expenseCategoryValue || "").trim();
+        return {
+          recordKey: row.record_key,
+          sectionNumber: pick(row.payload, ["section_code", "section_number", "sectionNumber"]),
+          sectionName: pick(row.payload, ["section_name", "sectionName"]),
+          deductorType: pick(row.payload, ["deductor_type", "deductorType"]),
+          deductorResidentialStatus: pick(row.payload, ["deductor_residential_status", "deductorResidentialStatus"], "Resident"),
+          deductorCompanyType: pick(row.payload, ["deductor_company_type", "deductorCompanyType"], "Any"),
+          deductorBusinessProfession: pick(row.payload, ["deductor_business_profession", "deductorBusinessProfession"], "Any"),
+          deductorTurnover: pick(row.payload, ["deductor_turnover", "deductorTurnover"], "Any"),
+          deducteeType: pick(row.payload, ["deductee_type", "deducteeType"]),
+          deducteeResidentialStatus: pick(row.payload, ["deductee_residential_status", "deducteeResidentialStatus"], "Resident"),
+          deducteeCompanyType: pick(row.payload, ["deductee_company_type", "deducteeCompanyType"], "Any"),
+          deducteePoem: pick(row.payload, ["deductee_poem", "deducteePoem", "poem", "poem_status"], "Not Applicable"),
+          deducteeBusinessProfession: pick(row.payload, ["deductee_business_profession", "deducteeBusinessProfession"], "Any"),
+          deducteeTurnover: pick(row.payload, ["deductee_turnover", "deducteeTurnover"], "Any"),
+          natureOfTransaction: pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"]),
+          singleThreshold: pick(row.payload, ["threshold_single_transaction", "single_transaction_threshold", "transaction_threshold"], "0"),
+          aggregateThreshold: pick(row.payload, ["threshold_aggregate_transaction", "aggregate_transaction_threshold", "aggregate_threshold", "pan_threshold"], "0"),
+          tdsRate: pick(row.payload, ["tds_rate", "default_rate", "tdsRate"], "0"),
+          higherTdsRate: pick(row.payload, ["higher_rate", "higherRate", "tds_rate", "default_rate"], "0"),
+          computationType: pick(row.payload, ["computation_type", "computationType"], "after_threshold") === "from_zero" ? "from_zero" : "after_threshold",
+          effectiveFrom: pick(row.payload, ["effective_from", "effectiveFrom"], fyDateRange.start),
+          effectiveTo: pick(row.payload, ["effective_to", "effectiveTo"], fyDateRange.end),
+          expenseCategoriesCsv,
+          timeOfDeduction: pick(row.payload, ["time_of_deduction", "timeOfDeduction"], ""),
+          paymentMode: pick(row.payload, ["payment_mode", "paymentMode"], ""),
+          status: row.status || "active",
+        };
+      })
+      .map<ApplicabilityRule>((rule) => {
         const resolvedDeductorType = normalizePersonType(rule.deductorType);
         const resolvedDeducteeType = normalizePersonType(rule.deducteeType);
 
@@ -756,6 +827,11 @@ export default function MastersConfigPage() {
         singleThreshold: "30000",
         aggregateThreshold: "100000",
         tdsRate: "2",
+        higherTdsRate: "2",
+        computationType: "after_threshold",
+        effectiveFrom: fyDateRange.start,
+        effectiveTo: fyDateRange.end,
+        expenseCategoriesCsv: "",
         timeOfDeduction: "Time of payment",
         paymentMode: "Bank",
         status: "active",
@@ -781,6 +857,11 @@ export default function MastersConfigPage() {
         singleThreshold: "30000",
         aggregateThreshold: "100000",
         tdsRate: "1",
+        higherTdsRate: "1",
+        computationType: "after_threshold",
+        effectiveFrom: fyDateRange.start,
+        effectiveTo: fyDateRange.end,
+        expenseCategoriesCsv: "",
         timeOfDeduction: "Time of payment",
         paymentMode: "Bank",
         status: "active",
@@ -806,6 +887,11 @@ export default function MastersConfigPage() {
         singleThreshold: "20000",
         aggregateThreshold: "20000",
         tdsRate: "2",
+        higherTdsRate: "2",
+        computationType: "after_threshold",
+        effectiveFrom: fyDateRange.start,
+        effectiveTo: fyDateRange.end,
+        expenseCategoriesCsv: "",
         timeOfDeduction: "Time of payment or any",
         paymentMode: "Bank",
         status: "active",
@@ -831,6 +917,11 @@ export default function MastersConfigPage() {
         singleThreshold: "50000",
         aggregateThreshold: "50000",
         tdsRate: "10",
+        higherTdsRate: "10",
+        computationType: "after_threshold",
+        effectiveFrom: fyDateRange.start,
+        effectiveTo: fyDateRange.end,
+        expenseCategoriesCsv: "",
         timeOfDeduction: "Time of payment or any",
         paymentMode: "Bank",
         status: "active",
@@ -879,8 +970,10 @@ export default function MastersConfigPage() {
 
   function addApplicabilityUiRow() {
     const now = Date.now();
+    const fyDateRange = getFinancialYearDateRange(selectedYear);
+    const normalizedYearKey = normalizeFinancialYearLabel(selectedYear).replace(/[^a-zA-Z0-9-]/g, "-") || "fy";
     const newRow: ApplicabilityRule = {
-      recordKey: `ui-${selectedYear}-${now}`,
+      recordKey: `ui-${normalizedYearKey}-${now}`,
       sectionNumber: "",
       sectionName: "",
       deductorType: "Company",
@@ -898,6 +991,11 @@ export default function MastersConfigPage() {
       singleThreshold: "0",
       aggregateThreshold: "0",
       tdsRate: "0",
+      higherTdsRate: "0",
+      computationType: "after_threshold",
+      effectiveFrom: fyDateRange.start,
+      effectiveTo: fyDateRange.end,
+      expenseCategoriesCsv: "",
       timeOfDeduction: "",
       paymentMode: "",
       status: "active",
@@ -905,6 +1003,187 @@ export default function MastersConfigPage() {
     setManualApplicabilityRows((prev) => [newRow, ...prev]);
     setExpandedRowKey(newRow.recordKey);
     setMessage("Added one row to UI table.");
+  }
+
+  function isApplicabilityUiRow(recordKey: string): boolean {
+    return String(recordKey || "").startsWith("ui-");
+  }
+
+  function updateApplicabilityUiRow(recordKey: string, patch: Partial<ApplicabilityRule>) {
+    setManualApplicabilityRows((prev) => prev.map((row) => (row.recordKey === recordKey ? { ...row, ...patch } : row)));
+  }
+
+  function removeApplicabilityUiRow(recordKey: string) {
+    setManualApplicabilityRows((prev) => prev.filter((row) => row.recordKey !== recordKey));
+    setExpandedRowKey((prev) => (prev === recordKey ? "" : prev));
+    setMessage("Removed unsaved applicability row.");
+  }
+
+  function parseApplicabilityNumber(value: string): number | null {
+    const normalized = String(value || "").trim();
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return null;
+    return parsed;
+  }
+
+  function validateApplicabilityRule(rule: ApplicabilityRule): string[] {
+    const issues: string[] = [];
+    if (!rule.sectionNumber.trim()) issues.push("Section Number is required.");
+    if (!rule.sectionName.trim()) issues.push("Section Name is required.");
+    if (!rule.deductorType.trim()) issues.push("Deductor Type is required.");
+    if (!rule.deducteeType.trim()) issues.push("Deductee Type is required.");
+    if (!rule.natureOfTransaction.trim()) issues.push("Nature of Transaction is required.");
+    if (!rule.timeOfDeduction.trim()) issues.push("Time of Deduction is required.");
+    if (!rule.paymentMode.trim()) issues.push("Payment Mode is required.");
+
+    const singleThreshold = parseApplicabilityNumber(rule.singleThreshold);
+    const aggregateThreshold = parseApplicabilityNumber(rule.aggregateThreshold);
+    const defaultRate = parseApplicabilityNumber(rule.tdsRate);
+    const higherRate = parseApplicabilityNumber(rule.higherTdsRate);
+
+    if (singleThreshold === null || singleThreshold < 0) issues.push("Threshold (Single) must be a non-negative number.");
+    if (aggregateThreshold === null || aggregateThreshold < 0) issues.push("Threshold (Aggregate) must be a non-negative number.");
+    if (defaultRate === null || defaultRate < 0 || defaultRate > 100) issues.push("TDS Rate must be between 0 and 100.");
+    if (higherRate === null || higherRate < 0 || higherRate > 100) issues.push("Higher TDS Rate must be between 0 and 100.");
+    if (defaultRate !== null && higherRate !== null && higherRate < defaultRate) {
+      issues.push("Higher TDS Rate must be greater than or equal to TDS Rate.");
+    }
+
+    const isValidDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || "").trim()) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+    if (!isValidDate(rule.effectiveFrom)) issues.push("Effective From must be in YYYY-MM-DD format.");
+    if (!isValidDate(rule.effectiveTo)) issues.push("Effective To must be in YYYY-MM-DD format.");
+    if (isValidDate(rule.effectiveFrom) && isValidDate(rule.effectiveTo)) {
+      const startTime = Date.parse(`${rule.effectiveFrom}T00:00:00Z`);
+      const endTime = Date.parse(`${rule.effectiveTo}T00:00:00Z`);
+      if (endTime < startTime) issues.push("Effective To cannot be earlier than Effective From.");
+    }
+    if (!["from_zero", "after_threshold"].includes(rule.computationType)) {
+      issues.push("Computation Type must be either from_zero or after_threshold.");
+    }
+
+    return issues;
+  }
+
+  function buildApplicabilityPayload(rule: ApplicabilityRule): Record<string, unknown> {
+    const defaultRate = Number(rule.tdsRate);
+    const higherRate = Number(rule.higherTdsRate);
+    const transactionThreshold = Number(rule.singleThreshold);
+    const panThreshold = Number(rule.aggregateThreshold);
+    const normalizedFinancialYear = normalizeFinancialYearLabel(selectedYear);
+    const expenseCategories = csvToList(rule.expenseCategoriesCsv);
+    const deducteePoem = shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
+      ? String(rule.deducteePoem || "Not Applicable")
+      : "Not Applicable";
+
+    return {
+      financial_year: normalizedFinancialYear,
+      section_code: String(rule.sectionNumber || "").trim().toUpperCase(),
+      section_number: String(rule.sectionNumber || "").trim().toUpperCase(),
+      section_name: String(rule.sectionName || "").trim(),
+      deductor_type: String(rule.deductorType || "").trim(),
+      deductor_residential_status: String(rule.deductorResidentialStatus || "Resident").trim(),
+      deductor_company_type: String(rule.deductorCompanyType || "Any").trim(),
+      deductor_business_profession: String(rule.deductorBusinessProfession || "Any").trim(),
+      deductor_turnover: String(rule.deductorTurnover || "Any").trim(),
+      deductee_type: String(rule.deducteeType || "").trim(),
+      deductee_residential_status: String(rule.deducteeResidentialStatus || "Resident").trim(),
+      deductee_company_type: String(rule.deducteeCompanyType || "Any").trim(),
+      deductee_poem: deducteePoem,
+      deductee_business_profession: String(rule.deducteeBusinessProfession || "Any").trim(),
+      deductee_turnover: String(rule.deducteeTurnover || "Any").trim(),
+      nature_of_transaction: String(rule.natureOfTransaction || "").trim(),
+      threshold_single_transaction: transactionThreshold,
+      threshold_aggregate_transaction: panThreshold,
+      tds_rate: defaultRate,
+      time_of_deduction: String(rule.timeOfDeduction || "").trim(),
+      payment_mode: String(rule.paymentMode || "").trim(),
+      default_rate: defaultRate,
+      higher_rate: higherRate,
+      transaction_threshold: transactionThreshold,
+      pan_threshold: panThreshold,
+      computation_type: rule.computationType,
+      effective_from: rule.effectiveFrom,
+      effective_to: rule.effectiveTo,
+      expense_categories: expenseCategories,
+      ledger_categories: expenseCategories,
+    };
+  }
+
+  async function saveApplicabilityRule(rule: ApplicabilityRule) {
+    const payload = buildApplicabilityPayload(rule);
+    const scopeEntityId = entity.entityId > 0 ? entity.entityId : undefined;
+    await tdsApi.saveMaster("applicability", rule.recordKey, payload, rule.status || "active", scopeEntityId);
+  }
+
+  async function saveApplicabilityUiRow(recordKey: string) {
+    const target = manualApplicabilityRows.find((row) => row.recordKey === recordKey);
+    if (!target) return;
+    const issues = validateApplicabilityRule(target);
+    if (issues.length) {
+      setExpandedRowKey(recordKey);
+      setError(issues.join(" "));
+      return;
+    }
+
+    setError("");
+    setMessage("");
+    setApplicabilitySaving(true);
+    try {
+      await saveApplicabilityRule(target);
+      setManualApplicabilityRows((prev) => prev.filter((row) => row.recordKey !== recordKey));
+      await loadData();
+      setMessage("Applicability rule saved.");
+      setExpandedRowKey("");
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e?.message || "Unable to save applicability rule");
+    } finally {
+      setApplicabilitySaving(false);
+    }
+  }
+
+  async function saveAddedApplicabilityRows() {
+    setError("");
+    setMessage("");
+    if (!manualApplicabilityRows.length) {
+      setError("No added applicability rows available to save.");
+      return;
+    }
+
+    for (const rule of manualApplicabilityRows) {
+      const issues = validateApplicabilityRule(rule);
+      if (issues.length) {
+        setExpandedRowKey(rule.recordKey);
+        setError(`Row ${rule.sectionNumber || "new"}: ${issues.join(" ")}`);
+        return;
+      }
+    }
+
+    setApplicabilitySaving(true);
+    try {
+      const savedKeys: string[] = [];
+      const failedMessages: string[] = [];
+      for (const rule of manualApplicabilityRows) {
+        try {
+          await saveApplicabilityRule(rule);
+          savedKeys.push(rule.recordKey);
+        } catch (e: any) {
+          const detail = e?.response?.data?.detail || e?.message || "Unable to save";
+          failedMessages.push(`${rule.sectionNumber || rule.recordKey}: ${detail}`);
+        }
+      }
+
+      if (savedKeys.length) {
+        setManualApplicabilityRows((prev) => prev.filter((row) => !savedKeys.includes(row.recordKey)));
+        await loadData();
+        setMessage(`Saved ${savedKeys.length} applicability rule(s).`);
+      }
+      if (failedMessages.length) {
+        setError(`Failed to save ${failedMessages.length} row(s): ${failedMessages.join(" | ")}`);
+      }
+    } finally {
+      setApplicabilitySaving(false);
+    }
   }
 
   useEffect(() => {
@@ -939,6 +1218,9 @@ export default function MastersConfigPage() {
   useEffect(() => {
     if (active !== "upload_config") return;
     const mapped = (rows || []).map((row, idx) => {
+      const uploadMode = normalizeUploadConfigMode(
+        pick(row.payload, ["upload_mode", "upload_type", "books_template_or_ledger_upload"], "books_template"),
+      );
       const source = normalizeUploadConfigSource(pick(row.payload, ["source", "data_source"], "tally"));
       const hasMultipleBranches = normalizeUploadConfigMultiBranch(
         row.payload?.has_multiple_branches ?? row.payload?.multiple_branches ?? row.payload?.is_multiple_branch ?? false,
@@ -949,6 +1231,7 @@ export default function MastersConfigPage() {
       const nextRow: UploadConfigEditableRow = {
         local_id: `uc-${row.id || row.record_key || idx}`,
         record_key: String(row.record_key || ""),
+        upload_mode: uploadMode,
         source,
         has_multiple_branches: hasMultipleBranches,
         tally_branch_mode: branchMode,
@@ -970,6 +1253,7 @@ export default function MastersConfigPage() {
       {
         local_id: `uc-default-${Date.now()}`,
         record_key: "",
+        upload_mode: "books_template",
         source: "tally",
         has_multiple_branches: "No",
         tally_branch_mode: "",
@@ -1162,6 +1446,7 @@ export default function MastersConfigPage() {
 
       return prev.map((row, idx) => {
         const globalPatch: Partial<UploadConfigEditableRow> = {};
+        if (patch.upload_mode !== undefined) globalPatch.upload_mode = patch.upload_mode;
         if (patch.source !== undefined) globalPatch.source = patch.source;
         if (patch.has_multiple_branches !== undefined) globalPatch.has_multiple_branches = patch.has_multiple_branches;
         if (patch.tally_branch_mode !== undefined) globalPatch.tally_branch_mode = patch.tally_branch_mode;
@@ -1332,6 +1617,7 @@ export default function MastersConfigPage() {
     setError("");
     setUploadConfigRows((prev) => {
       const base = prev.find((row) => row.status !== "deleted") || prev[0];
+      const uploadMode = base?.upload_mode || "books_template";
       const source = base?.source || "tally";
       const hasMultiple = base?.has_multiple_branches || "No";
       const branchMode = base?.tally_branch_mode || "";
@@ -1339,6 +1625,7 @@ export default function MastersConfigPage() {
         {
           local_id: `uc-new-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
           record_key: "",
+          upload_mode: uploadMode,
           source,
           has_multiple_branches: hasMultiple,
           tally_branch_mode: branchMode,
@@ -1372,6 +1659,7 @@ export default function MastersConfigPage() {
           ...row,
           is_editing: true,
           edit_snapshot: {
+            upload_mode: row.upload_mode,
             source: row.source,
             has_multiple_branches: row.has_multiple_branches,
             tally_branch_mode: row.tally_branch_mode,
@@ -1391,6 +1679,7 @@ export default function MastersConfigPage() {
         if (!row.edit_snapshot) return { ...row, is_editing: false };
         return applyUploadConfigDependencies({
           ...row,
+          upload_mode: row.edit_snapshot.upload_mode,
           source: row.edit_snapshot.source,
           has_multiple_branches: row.edit_snapshot.has_multiple_branches,
           tally_branch_mode: row.edit_snapshot.tally_branch_mode,
@@ -1505,7 +1794,7 @@ export default function MastersConfigPage() {
       const usedKeys = new Set<string>();
       for (let idx = 0; idx < queue.length; idx += 1) {
         const row = applyUploadConfigDependencies(queue[idx]);
-        const slugSeed = [row.source, row.branch_name, row.tally_name, row.has_multiple_branches, row.tally_branch_mode].join("-");
+        const slugSeed = [row.upload_mode, row.source, row.branch_name, row.tally_name, row.has_multiple_branches, row.tally_branch_mode].join("-");
         const fallback = slugifyKey(slugSeed) || `row_${idx + 1}`;
         const baseKey = row.record_key.trim() || `upload-config-${fallback}`;
         let key = baseKey;
@@ -1520,6 +1809,8 @@ export default function MastersConfigPage() {
           "upload_config",
           key,
           {
+            upload_mode: normalizedPrimary.upload_mode,
+            upload_type: normalizedPrimary.upload_mode,
             source: normalizedPrimary.source,
             data_source: normalizedPrimary.source,
             has_multiple_branches: normalizedPrimary.has_multiple_branches === "Yes",
@@ -1868,6 +2159,13 @@ export default function MastersConfigPage() {
               </select>
               <button onClick={loadData} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50">Apply</button>
               <button onClick={addApplicabilityUiRow} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800">Add Row</button>
+              <button
+                onClick={saveAddedApplicabilityRows}
+                disabled={applicabilitySaving || !manualApplicabilityRows.length}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {applicabilitySaving ? "Saving..." : `Save Added Rows (${manualApplicabilityRows.length})`}
+              </button>
             </div>
           ) : null}
 
@@ -1981,8 +2279,31 @@ export default function MastersConfigPage() {
               </div>
 
               <p className="mb-3 text-[11px] text-slate-600">
-                Choose source. For Tally, select branch handling: multiple branches in single tally or multiple tally for each branch.
+                Choose upload mode and source. For Tally, select branch handling: multiple branches in single tally or multiple tally for each branch.
               </p>
+
+              <div className="mb-3">
+                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Upload Mode</p>
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+                  {uploadConfigModeOptions.map((mode) => {
+                    const activeMode = (primaryUploadConfigRow?.upload_mode || "books_template") === mode.key;
+                    return (
+                      <button
+                        key={mode.key}
+                        type="button"
+                        onClick={() => updatePrimaryUploadConfig({ upload_mode: mode.key })}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          activeMode
+                            ? "bg-cyan-600 text-white shadow-sm"
+                            : "bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="grid gap-3 md:grid-cols-3">
                 <div>
@@ -2505,7 +2826,12 @@ export default function MastersConfigPage() {
                         <tr className="border-b border-slate-200 bg-white">
                           <td colSpan={applicabilityColumns.length + 1} className="px-3 py-3">
                             <div className="rounded-xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-slate-50 p-3">
-                              <p className="mb-2 text-xs font-semibold text-slate-700">Rule Details</p>
+                              <div className="mb-2 flex flex-wrap items-center gap-2">
+                                <p className="text-xs font-semibold text-slate-700">Rule Details</p>
+                                {isApplicabilityUiRow(rule.recordKey) ? (
+                                  <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Unsaved row</span>
+                                ) : null}
+                              </div>
                               <div className="grid gap-3 md:grid-cols-2">
                                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2">
                                   <p className="mb-1 text-[11px] font-semibold text-emerald-800">Deductor Tags</p>
@@ -2527,6 +2853,372 @@ export default function MastersConfigPage() {
                                   </div>
                                 </div>
                               </div>
+                              {isApplicabilityUiRow(rule.recordKey) ? (
+                                <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
+                                  <p className="mb-3 text-[11px] text-slate-600">
+                                    Fill all required fields before saving this applicability rule.
+                                  </p>
+                                  <div className="grid gap-3 md:grid-cols-3">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Section Number *</p>
+                                      <input
+                                        value={rule.sectionNumber}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { sectionNumber: e.target.value.toUpperCase() })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                        placeholder="194C"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Section Name *</p>
+                                      <input
+                                        value={rule.sectionName}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { sectionName: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                        placeholder="Payments to Contractors"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Nature Of Transaction *</p>
+                                      <input
+                                        value={rule.natureOfTransaction}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { natureOfTransaction: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                        placeholder="Work Contract"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductor Type *</p>
+                                      <select
+                                        value={rule.deductorType}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deductorType: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {personMaster.map((item) => (
+                                          <option key={`deductor-type-${item}`} value={item}>
+                                            {item}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee Type *</p>
+                                      <select
+                                        value={rule.deducteeType}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deducteeType: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {personMaster.map((item) => (
+                                          <option key={`deductee-type-${item}`} value={item}>
+                                            {item}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Status</p>
+                                      <select
+                                        value={rule.status}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { status: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        <option value="active">active</option>
+                                        <option value="inactive">inactive</option>
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3 grid gap-3 md:grid-cols-4">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Threshold (Single) *</p>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={rule.singleThreshold}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { singleThreshold: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Threshold (Aggregate) *</p>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={rule.aggregateThreshold}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { aggregateThreshold: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">TDS Rate (%) *</p>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.01"
+                                        value={rule.tdsRate}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { tdsRate: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Higher TDS Rate (%) *</p>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.01"
+                                        value={rule.higherTdsRate}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { higherTdsRate: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3 grid gap-3 md:grid-cols-3">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Time Of Deduction *</p>
+                                      <select
+                                        value={rule.timeOfDeduction}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { timeOfDeduction: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        <option value="">Select</option>
+                                        {applicabilityTimeOfDeductionOptions.map((value) => (
+                                          <option key={`tod-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payment Mode *</p>
+                                      <select
+                                        value={rule.paymentMode}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { paymentMode: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        <option value="">Select</option>
+                                        {applicabilityPaymentModeOptions.map((value) => (
+                                          <option key={`payment-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Computation Type *</p>
+                                      <select
+                                        value={rule.computationType}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { computationType: e.target.value as "from_zero" | "after_threshold" })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityComputationTypeOptions.map((option) => (
+                                          <option key={option.value} value={option.value}>
+                                            {option.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3 grid gap-3 md:grid-cols-2">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Effective From *</p>
+                                      <input
+                                        type="date"
+                                        value={rule.effectiveFrom}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { effectiveFrom: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Effective To *</p>
+                                      <input
+                                        type="date"
+                                        value={rule.effectiveTo}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { effectiveTo: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3 grid gap-3 md:grid-cols-2">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductor Residential</p>
+                                      <select
+                                        value={rule.deductorResidentialStatus}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deductorResidentialStatus: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityResidentialOptions.map((value) => (
+                                          <option key={`deductor-res-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductor Company Type</p>
+                                      <select
+                                        value={rule.deductorCompanyType}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deductorCompanyType: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityCompanyTypeOptions.map((value) => (
+                                          <option key={`deductor-company-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductor Business/Profession</p>
+                                      <select
+                                        value={rule.deductorBusinessProfession}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deductorBusinessProfession: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityBusinessProfessionOptions.map((value) => (
+                                          <option key={`deductor-business-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductor Turnover</p>
+                                      <select
+                                        value={rule.deductorTurnover}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deductorTurnover: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityTurnoverOptions.map((value) => (
+                                          <option key={`deductor-turnover-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3 grid gap-3 md:grid-cols-2">
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee Residential</p>
+                                      <select
+                                        value={rule.deducteeResidentialStatus}
+                                        onChange={(e) => {
+                                          const nextResidential = e.target.value;
+                                          const poemVisible = shouldShowPoem(rule.deducteeCompanyType, nextResidential);
+                                          updateApplicabilityUiRow(rule.recordKey, {
+                                            deducteeResidentialStatus: nextResidential,
+                                            deducteePoem: poemVisible ? rule.deducteePoem : "Not Applicable",
+                                          });
+                                        }}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityResidentialOptions.map((value) => (
+                                          <option key={`deductee-res-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee Company Type</p>
+                                      <select
+                                        value={rule.deducteeCompanyType}
+                                        onChange={(e) => {
+                                          const nextCompanyType = e.target.value;
+                                          const poemVisible = shouldShowPoem(nextCompanyType, rule.deducteeResidentialStatus);
+                                          updateApplicabilityUiRow(rule.recordKey, {
+                                            deducteeCompanyType: nextCompanyType,
+                                            deducteePoem: poemVisible ? rule.deducteePoem : "Not Applicable",
+                                          });
+                                        }}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityCompanyTypeOptions.map((value) => (
+                                          <option key={`deductee-company-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee POEM</p>
+                                      <select
+                                        value={shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus) ? rule.deducteePoem : "Not Applicable"}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deducteePoem: e.target.value })}
+                                        disabled={!shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)}
+                                        className="w-full rounded border border-slate-300 px-2 py-2 disabled:bg-slate-100 disabled:text-slate-500"
+                                      >
+                                        {applicabilityPoemOptions.map((value) => (
+                                          <option key={`poem-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee Business/Profession</p>
+                                      <select
+                                        value={rule.deducteeBusinessProfession}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deducteeBusinessProfession: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityBusinessProfessionOptions.map((value) => (
+                                          <option key={`deductee-business-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div className="md:col-span-2">
+                                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Deductee Turnover</p>
+                                      <select
+                                        value={rule.deducteeTurnover}
+                                        onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { deducteeTurnover: e.target.value })}
+                                        className="w-full rounded border border-slate-300 px-2 py-2"
+                                      >
+                                        {applicabilityTurnoverOptions.map((value) => (
+                                          <option key={`deductee-turnover-${value}`} value={value}>
+                                            {value}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="mt-3">
+                                    <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Expense Categories (comma separated)</p>
+                                    <input
+                                      value={rule.expenseCategoriesCsv}
+                                      onChange={(e) => updateApplicabilityUiRow(rule.recordKey, { expenseCategoriesCsv: e.target.value })}
+                                      className="w-full rounded border border-slate-300 px-2 py-2"
+                                      placeholder="Contractor, Commission, Professional"
+                                    />
+                                  </div>
+
+                                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                                    <button
+                                      onClick={() => void saveApplicabilityUiRow(rule.recordKey)}
+                                      disabled={applicabilitySaving}
+                                      className="rounded border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                      {applicabilitySaving ? "Saving..." : "Save Rule"}
+                                    </button>
+                                    <button
+                                      onClick={() => removeApplicabilityUiRow(rule.recordKey)}
+                                      disabled={applicabilitySaving}
+                                      className="rounded border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                      Remove Row
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : null}
                             </div>
                           </td>
                         </tr>
@@ -2648,6 +3340,62 @@ function normalizeEmployeeValue(value: unknown): "Yes" | "No" {
   return "No";
 }
 
+function normalizeDeducteePanValidityStatus(value: unknown): "validated" | "invalid" | "pending" {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (raw === "validated" || raw === "invalid" || raw === "pending") return raw;
+  if (
+    raw.includes("invalid")
+    || raw.includes("inoperative")
+    || raw.includes("deactivated")
+    || raw.includes("inactive")
+    || raw.includes("fake")
+    || raw.includes("not valid")
+    || raw.includes("mismatch")
+    || raw.includes("rejected")
+  ) {
+    return "invalid";
+  }
+  if (
+    raw.includes("valid")
+    || raw.includes("operative")
+    || raw.includes("active")
+    || raw.includes("matched")
+    || raw.includes("success")
+  ) {
+    return "validated";
+  }
+  return "pending";
+}
+
+function normalizeDeducteeDateOnly(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const fromNative = new Date(raw);
+  if (!Number.isNaN(fromNative.getTime())) {
+    const yyyy = fromNative.getFullYear();
+    const mm = String(fromNative.getMonth() + 1).padStart(2, "0");
+    const dd = String(fromNative.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  const normalized = raw.replace(/\./g, "/").replace(/-/g, "/");
+  const parts = normalized.split("/").map((part) => part.trim()).filter(Boolean);
+  if (parts.length !== 3) return "";
+  const [first, second, third] = parts;
+  if (first.length === 4) {
+    const yyyy = first;
+    const mm = second.padStart(2, "0");
+    const dd = third.padStart(2, "0");
+    if (/^\d{4}$/.test(yyyy) && /^\d{2}$/.test(mm) && /^\d{2}$/.test(dd)) return `${yyyy}-${mm}-${dd}`;
+  }
+  const dd = first.padStart(2, "0");
+  const mm = second.padStart(2, "0");
+  let yyyy = third;
+  if (yyyy.length === 2) yyyy = `20${yyyy}`;
+  if (/^\d{4}$/.test(yyyy) && /^\d{2}$/.test(mm) && /^\d{2}$/.test(dd)) return `${yyyy}-${mm}-${dd}`;
+  return "";
+}
+
 function mapServerDeducteeToWorking(row: any): DeducteeWorkingRow {
   return {
     local_id: `db-${row.id}`,
@@ -2657,8 +3405,8 @@ function mapServerDeducteeToWorking(row: any): DeducteeWorkingRow {
     residential_status: String(row.residential_status || "Resident"),
     person_status: String(row.person_status || "Individual"),
     employee: normalizeEmployeeValue(row.employee ?? row.is_employee),
-    pan_validity_status: (String(row.pan_validity_status || "pending").toLowerCase() as "validated" | "invalid" | "pending"),
-    last_pan_validation_date: String(row.last_pan_validation_date || ""),
+    pan_validity_status: normalizeDeducteePanValidityStatus(row.pan_validity_status || "pending"),
+    last_pan_validation_date: normalizeDeducteeDateOnly(row.last_pan_validation_date || ""),
     marked_deleted: false,
     created_at: row.created_at || null,
     updated_at: row.updated_at || null,
@@ -3209,6 +3957,7 @@ function DeducteeManagementPanel() {
   const [panCheckTargetRows, setPanCheckTargetRows] = useState<DeducteeWorkingRow[]>([]);
   const [panCheckPassword, setPanCheckPassword] = useState("");
   const [deductorTan, setDeductorTan] = useState("");
+  const [panLoginEnabled, setPanLoginEnabled] = useState(false);
   const [panAuthStage, setPanAuthStage] = useState<"credentials" | "captcha" | "authenticated">("credentials");
   const [panCaptchaImage, setPanCaptchaImage] = useState("");
   const [panCaptchaInput, setPanCaptchaInput] = useState("");
@@ -3858,6 +4607,7 @@ function DeducteeManagementPanel() {
 
   function resetTracesSessionState() {
     captchaAutoSubmitKeyRef.current = "";
+    setPanLoginEnabled(false);
     setTracesSessionId("");
     setTracesSessionState("");
     setTracesSessionMessage("");
@@ -3876,7 +4626,11 @@ function DeducteeManagementPanel() {
 
   function applyTracesSessionState(session: any) {
     const next = session || {};
-    setTracesSessionId(String(next.sessionId || next.session_id || ""));
+    const nextSessionId = String(next.sessionId || next.session_id || "").trim();
+    setTracesSessionId(nextSessionId);
+    if (nextSessionId) {
+      setPanLoginEnabled(true);
+    }
     setTracesSessionState(String(next.state || ""));
     setTracesSessionMessage(String(next.message || ""));
     setTracesSessionUrl(String(next.currentUrl || next.current_url || ""));
@@ -3905,23 +4659,34 @@ function DeducteeManagementPanel() {
 
     const tanFromMaster = await loadDeductorTan();
     const resolvedTan = String(tanFromMaster || deductorTan || "").trim().toUpperCase();
-    const savedPassword = String(panCheckPassword || "").trim();
 
     setPanCheckTargetRows(validPanRows);
     resetTracesSessionState();
     setShowPanCheckModal(true);
-    setPanAuthStage("captcha");
-    setToast("Opening TRACES portal and loading CAPTCHA preview...");
+    setPanAuthStage("credentials");
+    setToast("Enter password and click Enable Portal Login to start TRACES authentication.");
     setError("");
+    setDeductorTan(resolvedTan);
 
     if (!resolvedTan) {
       setPanAuthStage("credentials");
       setToast("");
       setError("User ID (TAN) is required. Configure deductor TAN first.");
+    }
+  }
+
+  async function enablePanPortalLogin() {
+    const resolvedTan = String(deductorTan || "").trim().toUpperCase();
+    if (!resolvedTan) {
+      setPanAuthStage("credentials");
+      setError("User ID (TAN) is required. Configure deductor TAN first.");
       return;
     }
-
-    void startTracesAuthentication({ userId: resolvedTan, password: savedPassword, autoOpened: true });
+    setDeductorTan(resolvedTan);
+    await startTracesAuthentication({
+      userId: resolvedTan,
+      password: String(panCheckPassword || ""),
+    });
   }
 
   async function stopTracesSession(silent = false) {
@@ -3950,15 +4715,12 @@ function DeducteeManagementPanel() {
   }
 
   async function closePanCheckModal() {
-    if (tracesSessionId && !isTerminalTracesState(tracesSessionState)) {
-      await stopTracesSession(true);
-    }
     setShowPanCheckModal(false);
     setPanCheckTargetRows([]);
     resetTracesSessionState();
   }
 
-  async function startTracesAuthentication(options?: { userId?: string; password?: string; autoOpened?: boolean }) {
+  async function startTracesAuthentication(options?: { userId?: string; password?: string }) {
     const userId = String(options?.userId ?? deductorTan ?? "").trim();
     const passwordValue = String(options?.password ?? panCheckPassword ?? "");
     if (!userId) {
@@ -3967,6 +4729,7 @@ function DeducteeManagementPanel() {
       return;
     }
 
+    setPanLoginEnabled(true);
     setLoadingPanStart(true);
     setError("");
     setToast("");
@@ -3981,11 +4744,18 @@ function DeducteeManagementPanel() {
       const stayOnCredentials =
         nextState === "invalid_credentials"
         || nextState === "permission_denied"
+        || nextState === "start_failed"
         || nextState === "stopped";
       const shouldMoveToCaptcha =
         Boolean(nextSessionId)
         && !stayOnCredentials
         && nextState !== "authenticated_session_ready";
+
+      if (!res?.success || nextState === "start_failed") {
+        setPanAuthStage("credentials");
+        setError(sessionMessage || "Failed to start TRACES session");
+        return;
+      }
 
       if (res?.alreadyAuthenticated || nextState === "authenticated_session_ready") {
         setPanAuthStage("authenticated");
@@ -4000,19 +4770,11 @@ function DeducteeManagementPanel() {
       if (shouldMoveToCaptcha) {
         setPanCaptchaInput("");
         setPanAuthStage("captcha");
-        if (res?.success === false) {
-          setError(sessionMessage || "TRACES session is active, but CAPTCHA preview is still loading. Click Refresh CAPTCHA.");
-        } else if (sessionMessage) {
+        if (sessionMessage) {
           setToast(sessionMessage);
         } else {
           setToast("TRACES login opened. Enter CAPTCHA and click Login.");
         }
-        return;
-      }
-
-      if (res?.success === false) {
-        setPanAuthStage("credentials");
-        setError(sessionMessage || "Failed to start TRACES session");
         return;
       }
 
@@ -4143,7 +4905,13 @@ function DeducteeManagementPanel() {
         return;
       }
       const nextSessionId = String(res?.sessionId || res?.session_id || sessionId).trim();
-      if (nextSessionId && nextState !== "invalid_credentials" && nextState !== "permission_denied" && nextState !== "stopped") {
+      if (
+        nextSessionId
+        && nextState !== "invalid_credentials"
+        && nextState !== "permission_denied"
+        && nextState !== "start_failed"
+        && nextState !== "stopped"
+      ) {
         setPanAuthStage("captcha");
       }
     } catch (e: any) {
@@ -4153,6 +4921,109 @@ function DeducteeManagementPanel() {
         return;
       }
       setError(detail || "Unable to fetch TRACES session status");
+    }
+  }
+
+  async function applyPanValidationFromPortal(updates: DeducteePanValidationUpdate[]) {
+    const normalizedUpdates = (updates || [])
+      .map((item) => ({
+        pan: String(item?.pan || "").trim().toUpperCase(),
+        panValidityStatus: normalizeDeducteePanValidityStatus(item?.panValidityStatus || item?.portalStatus || "pending"),
+        validationDate: normalizeDeducteeDateOnly(item?.validationDate || ""),
+      }))
+      .filter((item) => Boolean(item.pan && PAN_REGEX.test(item.pan)));
+    if (!normalizedUpdates.length) {
+      return;
+    }
+
+    const byPan = new Map<string, { panValidityStatus: "validated" | "invalid" | "pending"; validationDate: string }>();
+    normalizedUpdates.forEach((item) => {
+      const existing = byPan.get(item.pan);
+      if (!existing) {
+        byPan.set(item.pan, item);
+        return;
+      }
+      if (existing.panValidityStatus !== "validated" && item.panValidityStatus === "validated") {
+        byPan.set(item.pan, item);
+        return;
+      }
+      if (item.validationDate && item.validationDate > existing.validationDate) {
+        byPan.set(item.pan, item);
+      }
+    });
+
+    if (!byPan.size) return;
+
+    const changedRows: DeducteeWorkingRow[] = [];
+    const nextRows = gridRows.map((row) => {
+      if (row.marked_deleted) return row;
+      const pan = String(row.pan || "").trim().toUpperCase();
+      const update = byPan.get(pan);
+      if (!update) return row;
+      const nextStatus = update.panValidityStatus;
+      const nextDate = update.validationDate || row.last_pan_validation_date || "";
+      if (row.pan_validity_status === nextStatus && (row.last_pan_validation_date || "") === nextDate) {
+        return row;
+      }
+      const nextRow: DeducteeWorkingRow = {
+        ...row,
+        pan_validity_status: nextStatus,
+        last_pan_validation_date: nextDate,
+      };
+      changedRows.push(nextRow);
+      return nextRow;
+    });
+
+    if (!changedRows.length) {
+      return;
+    }
+
+    setGridRows(nextRows);
+    setToast(`PAN status synced from portal for ${changedRows.length} row(s).`);
+    setError("");
+
+    const persistable = changedRows.filter((row) => Number(row.id || 0) > 0);
+    if (!persistable.length) {
+      return;
+    }
+    if (unsavedCount > 0) {
+      setToast(`PAN status synced for ${changedRows.length} row(s). Unsaved edits exist, click Save Records to persist.`);
+      return;
+    }
+
+    const payload = {
+      create: [] as Array<Record<string, unknown>>,
+      update: persistable.map((row) => ({
+        id: row.id,
+        name: row.name,
+        pan: row.pan,
+        residential_status: row.residential_status,
+        person_status: row.person_status,
+        employee: row.employee,
+        pan_validity_status: row.pan_validity_status,
+        last_pan_validation_date: row.last_pan_validation_date || "",
+      })),
+      delete: [] as Array<Record<string, unknown>>,
+      client_version: snapshotVersion,
+    };
+
+    try {
+      setLoading(true);
+      const res = await tdsApi.batchSaveDeductees(entity.entityId, payload);
+      if (!res?.ok) {
+        const reasons = Array.isArray(res?.failed) ? res.failed.map((entry: any) => String(entry?.reason || "")).filter(Boolean) : [];
+        setError(`PAN status sync could not be persisted. ${reasons.join("; ")}`.trim());
+        return;
+      }
+      const normalized = (res.rows || []).map(mapServerDeducteeToWorking);
+      setSnapshotRows(normalized);
+      setGridRows(normalized);
+      setSnapshotVersion(String(res.snapshot_version || ""));
+      setToast(`PAN status synced and saved for ${persistable.length} row(s).`);
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || e?.message || "PAN status sync save failed");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -4707,192 +5578,28 @@ function DeducteeManagementPanel() {
       )
         : null}
 
-      {showPanCheckModal && typeof document !== "undefined"
-        ? createPortal(
-            <div className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/50 p-4 sm:p-6">
-              <div className="mt-6 w-full max-w-xl rounded-2xl border border-slate-200 bg-white shadow-2xl sm:mt-10">
-                <div className="border-b border-slate-200 bg-gradient-to-r from-blue-50 to-cyan-50 px-5 py-4 sm:px-6">
-                  <h3 className="text-lg font-semibold text-slate-900">Enter TRACES CAPTCHA</h3>
-                  <p className="mt-1 text-xs text-slate-600">
-                    Controlled TRACES login is active. Enter CAPTCHA and click Login to auto-fill portal fields and sign in.
-                  </p>
-                </div>
-
-                <div className="space-y-4 p-5 sm:p-6">
-                  {error ? (
-                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                      {typeof error === "string" ? error : JSON.stringify(error)}
-                    </div>
-                  ) : null}
-                  {toast ? (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
-                      {toast}
-                    </div>
-                  ) : null}
-
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                    <p className="text-xs font-semibold text-amber-900">CAPTCHA Preview</p>
-                    <div className="mt-2 flex min-h-20 items-center justify-center rounded-lg border border-amber-200 bg-white px-2 py-2">
-                      {panCaptchaImage ? (
-                        <img src={panCaptchaImage} alt="TRACES captcha" className="h-16 rounded" />
-                      ) : (
-                        <p className="text-xs text-amber-700">
-                          {loadingPanStart ? "Opening TRACES and capturing CAPTCHA..." : "Loading CAPTCHA image..."}
-                        </p>
-                      )}
-                    </div>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto]">
-                      <input
-                        value={panCaptchaInput}
-                        onChange={(e) => setPanCaptchaInput(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter" && panAuthStage === "captcha") void continueTracesAuthentication(); }}
-                        disabled={panAuthStage !== "captcha" || loadingPanContinue}
-                        placeholder="Enter CAPTCHA (auto-login)"
-                        className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-100"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => { void refreshTracesCaptcha(); }}
-                        disabled={loadingPanRefreshCaptcha || panAuthStage === "authenticated" || !tracesSessionId}
-                        className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {loadingPanRefreshCaptcha ? "Refreshing..." : "Refresh CAPTCHA"}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">User ID (TAN)</label>
-                      <input
-                        type="text"
-                        value={deductorTan}
-                        onChange={(e) => setDeductorTan(e.target.value.toUpperCase())}
-                        disabled={loadingPanStart || loadingPanContinue || loadingPanStop}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                        placeholder="TRACES User ID from deductor TAN"
-                        autoFocus
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
-                      <input
-                        type="password"
-                        value={panCheckPassword}
-                        onChange={(e) => setPanCheckPassword(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter" && panAuthStage === "credentials") void startTracesAuthentication(); }}
-                        disabled={loadingPanStart || loadingPanContinue || loadingPanStop}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                        placeholder="Used for TRACES auto-fill and login"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
-                    Expected flow: Open TRACES portal, enter password and CAPTCHA here, click Login below, and system auto-fills User ID/password/CAPTCHA then submits Login in portal.
-                    {panCheckTargetRows.length ? (
-                      <span className="ml-1 font-semibold">Selected PAN rows: {panCheckTargetRows.length}</span>
-                    ) : null}
-                  </div>
-
-                  {tracesSessionId ? (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tracesStateBadgeClasses(tracesSessionState)}`}>
-                          {formatTracesState(tracesSessionState)}
-                        </span>
-                        <span className="text-[11px] text-slate-500">Updated: {formatDateTime(tracesSessionUpdatedAt)}</span>
-                      </div>
-                      <p className="mt-2 text-xs text-slate-700">{tracesSessionMessage || "TRACES session started."}</p>
-                      {tracesSessionUrl ? (
-                        <p className="mt-1 break-all text-[11px] text-slate-500">{tracesSessionUrl}</p>
-                      ) : null}
-                      {tracesSessionBuild ? (
-                        <p className="mt-1 text-[11px] text-slate-500">Backend build: {tracesSessionBuild}</p>
-                      ) : null}
-                      {tracesSessionEvents.length ? (
-                        <div className="mt-2 max-h-32 overflow-auto rounded border border-slate-200 bg-white p-2">
-                          {tracesSessionEvents.slice(-6).map((ev, index) => (
-                            <div key={`${ev.at || "evt"}-${index}`} className="mb-1 border-b border-slate-100 pb-1 text-[11px] text-slate-700 last:mb-0 last:border-b-0 last:pb-0">
-                              <div className="font-semibold text-slate-800">
-                                {formatDateTime(ev.at || "")} - {formatTracesState(ev.state)}
-                              </div>
-                              <div>{ev.message || "-"}</div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                        <button
-                          type="button"
-                          onClick={() => { void refreshTracesSessionStatus(); }}
-                          disabled={!tracesSessionId}
-                          className="rounded-lg border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          Refresh Status
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { void stopTracesSession(); }}
-                          disabled={loadingPanStop || !tracesSessionId}
-                          className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          {loadingPanStop ? "Stopping..." : "Stop Session"}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {panAuthStage === "authenticated" ? (
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-                      TRACES login successful. Session is active and ready for PAN status verification.
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:px-6">
-                  <button
-                    onClick={() => { void closePanCheckModal(); }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 sm:w-auto sm:min-w-[120px]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (panAuthStage === "captcha") {
-                        void continueTracesAuthentication();
-                        return;
-                      }
-                      if (panAuthStage === "credentials") {
-                        void startTracesAuthentication();
-                      }
-                    }}
-                    disabled={
-                      panAuthStage === "authenticated"
-                      || loadingPanStart
-                      || loadingPanContinue
-                      || loadingPanStop
-                      || loadingPanRefreshCaptcha
-                      || (panAuthStage === "credentials" && !deductorTan.trim())
-                      || (panAuthStage === "captcha" && !String(panCheckPassword || "").trim())
-                      || (panAuthStage === "captcha" && !panCaptchaInput.trim())
-                    }
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border-2 border-blue-600 bg-gradient-to-r from-cyan-500 to-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md transition hover:from-cyan-600 hover:to-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:flex-1"
-                  >
-                    {loadingPanContinue ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/80 border-t-transparent" /> : null}
-                    {panAuthStage === "authenticated"
-                      ? "Logged In"
-                      : panAuthStage === "captcha"
-                        ? (loadingPanContinue ? "Logging In..." : "Login")
-                        : (loadingPanStart ? "Opening TRACES..." : "Open TRACES")}
-                  </button>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      <DeducteePanTracesLoginModal
+        open={showPanCheckModal}
+        entityId={entity.entityId}
+        selectedPanCount={panCheckTargetRows.length}
+        panRows={panCheckTargetRows.map((row) => ({
+          pan: String(row.pan || "").trim().toUpperCase(),
+          name: String(row.name || "").trim(),
+          person_status: String(row.person_status || "").trim(),
+        }))}
+        initialTan={deductorTan}
+        initialPassword={panCheckPassword}
+        onTanResolved={(tan) => setDeductorTan(String(tan || "").trim().toUpperCase())}
+        onPasswordChange={(nextPassword) => setPanCheckPassword(nextPassword)}
+        onAuthenticated={() => {
+          setError("");
+          setToast(`TRACES login successful. Session is active for ${panCheckTargetRows.length} selected PAN row(s).`);
+        }}
+        onPanValidationResolved={applyPanValidationFromPortal}
+        onClose={() => {
+          void closePanCheckModal();
+        }}
+      />
     </div>
   );
 }

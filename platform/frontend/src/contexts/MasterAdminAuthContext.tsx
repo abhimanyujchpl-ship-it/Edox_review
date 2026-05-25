@@ -48,6 +48,7 @@ export function MasterAdminAuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     const token = localStorage.getItem(MASTER_ADMIN_AUTH_TOKEN_KEY);
     const storedUser = parseUser(localStorage.getItem(MASTER_ADMIN_AUTH_USER_KEY));
+    const hasStoredUser = Boolean(storedUser);
 
     if (!token || !storedUser) {
       setLoading(false);
@@ -70,11 +71,15 @@ export function MasterAdminAuthProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem(MASTER_ADMIN_AUTH_USER_KEY);
         setUser(null);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !hasStoredUser) {
+          setLoading(false);
+        }
       }
     }
 
     setUser(storedUser);
+    // Avoid blocking the full master-admin shell while /auth/me revalidates.
+    setLoading(false);
     bootstrap();
     return () => {
       cancelled = true;
