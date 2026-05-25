@@ -8,7 +8,7 @@ from typing import Callable
 from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session
 
 from app.core.auth_utils import hash_session_token
@@ -18,7 +18,7 @@ from app.core.permissions import get_user_permissions
 from app.core.user_access import load_user_access_profile
 from app.models.user import ROLE_MASTER_ADMIN, UserSession
 
-_AUTH_CACHE_TTL_SECONDS = 0
+_AUTH_CACHE_TTL_SECONDS = 15
 _AUTH_CACHE_MAX_ITEMS = 2048
 _AUTH_CACHE_LOCK = threading.Lock()
 _AUTH_CACHE: dict[str, tuple[datetime, "LocalAuthUser"]] = {}
@@ -128,7 +128,13 @@ def _set_cached_user(token_hash: str, user: LocalAuthUser, session_expires_at: d
 
 def _raise_db_unavailable(exc: Exception) -> None:
     message = str(exc).lower()
-    if "max clients reached" in message or "emaxconnsession" in message:
+    if (
+        isinstance(exc, SQLAlchemyTimeoutError)
+        or "queuepool" in message
+        or "connection timed out" in message
+    ):
+        detail = "Database connection pool is busy. Please retry in a few seconds."
+    elif "max clients reached" in message or "emaxconnsession" in message:
         detail = "Database session limit reached. Please retry in a few seconds."
     else:
         detail = "Database temporarily unavailable. Please retry."
@@ -158,10 +164,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
             .filter(UserSession.expires_at > now_utc)
             .first()
         )
-    except OperationalError as exc:
-        _raise_db_unavailable(exc)
 
-    try:
         if not session or not session.user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -174,64 +177,69 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="User account is inactive",
             )
-    except OperationalError as exc:
-        _raise_db_unavailable(exc)
 
-    requested_workspace_id = resolve_requested_workspace_id(request)
-    access_profile = load_user_access_profile(
-        db,
-        user.id,
-        workspace_id_hint=requested_workspace_id,
-        user_email=user.email,
-    )
-    auth_user = LocalAuthUser(
-        id=user.id,
-        username=user.username,
-        email=user.email,
-        full_name=user.full_name,
-        role=_normalize_role(user.role),
-        is_active=user.is_active,
-        phone=user.phone,
-        permissions=sorted(get_user_permissions(db, user.id)),
-        allowed_features=access_profile["allowed_features"],
-        allowed_access=access_profile["allowed_access"],
-        effective_features=access_profile["effective_features"],
-        effective_access=access_profile["effective_access"],
-        license_id=access_profile.get("license_id"),
-        workspace_id=access_profile.get("workspace_id"),
-        is_business_owner=bool(access_profile.get("is_business_owner")),
-        license_status=access_profile.get("license_status"),
-        license_expiry=access_profile.get("license_expiry"),
-        license_allowed_features=access_profile.get("license_allowed_features") or [],
-        license_allowed_access=access_profile.get("license_allowed_access") or {"modules": [], "entities": {}},
-        assignable_features=access_profile.get("assignable_features") or [],
-        assignable_access=access_profile.get("assignable_access") or {"modules": [], "entities": {}},
-        license_updated_at=access_profile.get("license_updated_at"),
-        license_permission_version=access_profile.get("license_permission_version"),
-        license_is_active=bool(access_profile.get("license_is_active")),
-        license_is_expired=bool(access_profile.get("license_is_expired")),
-        license_is_read_only=bool(access_profile.get("license_is_read_only")),
-        workspace_role=str(access_profile.get("workspace_role") or "viewer"),
-        has_user_access_override=bool(access_profile.get("has_user_access_override")),
-        is_assigned_user=bool(access_profile.get("is_assigned_user")),
-        license_owner_id=access_profile.get("license_owner_id"),
-        assignment_id=access_profile.get("assignment_id"),
-        assignment_status=access_profile.get("assignment_status"),
-        assigned_group_ids=list(access_profile.get("assigned_group_ids") or []),
-        assigned_entity_ids=list(access_profile.get("assigned_entity_ids") or []),
-        assignment_permissions=dict(access_profile.get("assignment_permissions") or {}),
-        assignment_updated_at=access_profile.get("assignment_updated_at"),
-        permission_version=access_profile.get("permission_version"),
-        updated_at=access_profile.get("updated_at"),
-        license_resolution_error=access_profile.get("license_resolution_error"),
-        owner_included=bool(access_profile.get("owner_included", True)),
-        max_additional_users=int(access_profile.get("max_additional_users") or 0),
-        total_allowed_users=int(access_profile.get("total_allowed_users") or 0),
-        assigned_users_used=int(access_profile.get("assigned_users_used") or 0),
-        current_active_users=int(access_profile.get("current_active_users") or 0),
-        available_slots=int(access_profile.get("available_slots") or 0),
-    )
-    _set_cached_user(token_hash, auth_user, session.expires_at, now_utc)
+        requested_workspace_id = resolve_requested_workspace_id(request)
+        access_profile = load_user_access_profile(
+            db,
+            user.id,
+            workspace_id_hint=requested_workspace_id,
+            user_email=user.email,
+        )
+        permissions = sorted(get_user_permissions(db, user.id))
+        session_expires_at = session.expires_at
+        auth_user = LocalAuthUser(
+            id=user.id,
+            username=user.username,
+            email=user.email,
+            full_name=user.full_name,
+            role=_normalize_role(user.role),
+            is_active=user.is_active,
+            phone=user.phone,
+            permissions=permissions,
+            allowed_features=access_profile["allowed_features"],
+            allowed_access=access_profile["allowed_access"],
+            effective_features=access_profile["effective_features"],
+            effective_access=access_profile["effective_access"],
+            license_id=access_profile.get("license_id"),
+            workspace_id=access_profile.get("workspace_id"),
+            is_business_owner=bool(access_profile.get("is_business_owner")),
+            license_status=access_profile.get("license_status"),
+            license_expiry=access_profile.get("license_expiry"),
+            license_allowed_features=access_profile.get("license_allowed_features") or [],
+            license_allowed_access=access_profile.get("license_allowed_access") or {"modules": [], "entities": {}},
+            assignable_features=access_profile.get("assignable_features") or [],
+            assignable_access=access_profile.get("assignable_access") or {"modules": [], "entities": {}},
+            license_updated_at=access_profile.get("license_updated_at"),
+            license_permission_version=access_profile.get("license_permission_version"),
+            license_is_active=bool(access_profile.get("license_is_active")),
+            license_is_expired=bool(access_profile.get("license_is_expired")),
+            license_is_read_only=bool(access_profile.get("license_is_read_only")),
+            workspace_role=str(access_profile.get("workspace_role") or "viewer"),
+            has_user_access_override=bool(access_profile.get("has_user_access_override")),
+            is_assigned_user=bool(access_profile.get("is_assigned_user")),
+            license_owner_id=access_profile.get("license_owner_id"),
+            assignment_id=access_profile.get("assignment_id"),
+            assignment_status=access_profile.get("assignment_status"),
+            assigned_group_ids=list(access_profile.get("assigned_group_ids") or []),
+            assigned_entity_ids=list(access_profile.get("assigned_entity_ids") or []),
+            assignment_permissions=dict(access_profile.get("assignment_permissions") or {}),
+            assignment_updated_at=access_profile.get("assignment_updated_at"),
+            permission_version=access_profile.get("permission_version"),
+            updated_at=access_profile.get("updated_at"),
+            license_resolution_error=access_profile.get("license_resolution_error"),
+            owner_included=bool(access_profile.get("owner_included", True)),
+            max_additional_users=int(access_profile.get("max_additional_users") or 0),
+            total_allowed_users=int(access_profile.get("total_allowed_users") or 0),
+            assigned_users_used=int(access_profile.get("assigned_users_used") or 0),
+            current_active_users=int(access_profile.get("current_active_users") or 0),
+            available_slots=int(access_profile.get("available_slots") or 0),
+        )
+    except (OperationalError, SQLAlchemyTimeoutError) as exc:
+        _raise_db_unavailable(exc)
+    finally:
+        db.close()
+
+    _set_cached_user(token_hash, auth_user, session_expires_at, now_utc)
     return auth_user
 
 

@@ -158,7 +158,7 @@ export default function StockValuationExplainPage() {
   const showClosingLayers = (meta?.section || "") === "closing" && closingLayers.length > 0;
 
   return (
-    <div className="max-w-[1800px] mx-auto p-4 space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       <div className="bg-white rounded-xl border border-slate-200 p-4">
         <h1 className="text-xl font-bold text-slate-900">
           {meta?.item_name || "Stock Valuation"} {meta ? `- ${meta.method_label}` : ""}

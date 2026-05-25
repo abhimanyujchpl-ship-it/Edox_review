@@ -17,8 +17,14 @@ async function resolvePlaywrightModule() {
     try {
       return await import("playwright");
     } catch {
+      const packageRoot = path.resolve(PATHS.moduleRoot, "..");
       const fallbacks = [
+        path.resolve(packageRoot, "node_modules", "playwright", "index.mjs"),
         path.resolve(PATHS.moduleRoot, "node_modules", "playwright", "index.mjs"),
+        path.resolve(PATHS.repoRoot, "node_modules", "playwright", "index.mjs"),
+        path.resolve(PATHS.repoRoot, "platform", "frontend", "node_modules", "playwright", "index.mjs"),
+        path.resolve(PATHS.repoRoot, "modules", "builder-to-portal", "backend", "node_modules", "playwright", "index.mjs"),
+        path.resolve(PATHS.repoRoot, "modules", "compliance_tds", "node_modules", "playwright", "index.mjs"),
         path.resolve(PATHS.repoRoot, "modules", "External_Connectors", "Traces", "backend", "node_modules", "playwright", "index.mjs"),
       ];
 
@@ -27,7 +33,10 @@ async function resolvePlaywrightModule() {
         return import(pathToFileURL(candidate).href);
       }
 
-      throw new Error("Playwright module not found. Install playwright in Income_Tax module or reuse shared backend dependency.");
+      throw new Error(
+        `Playwright module not found. Checked: ${fallbacks.join("; ")}. ` +
+          "Install playwright in Income_Tax module or provide a shared repo node_modules dependency."
+      );
     }
   })();
 

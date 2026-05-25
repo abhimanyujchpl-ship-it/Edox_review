@@ -78,7 +78,7 @@ GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT = "payment/challan/updateutr"
 GST_PORTAL_LIABILITY_REGISTER_URL = "https://return.gst.gov.in/returns/auth/ledger/taxledger"
 GST_PORTAL_LIABILITY_PART1_URL = "https://return.gst.gov.in/returns/auth/ledger/taxdetailedledger"
 AUTOMATION_HISTORY_MAX_ITEMS = 50
-GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111"
+GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111__gst-login-angular-home-handoff-fix-112__einvoice-action-validation-exempt-fix-113"
 ALL_GSTR_RETURN_TYPES: tuple[str, ...] = ("GSTR1", "GSTR2A", "GSTR2B", "GSTR3B")
 DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
     "GSTR1": ("JSON", "Excel", "PDF"),
@@ -5514,8 +5514,11 @@ async def _is_authenticated_gst_home(page) -> bool:
                         .map((node) => normalize(node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || ''));
                     const hasDashboard = visibleLinks.some((text) => text === 'dashboard' || text.startsWith('dashboard '));
                     const hasServices = visibleLinks.some((text) => text === 'services' || text.startsWith('services '));
+                    const hasProfile = visibleLinks.some((text) => text === 'myprofile' || text === 'my profile' || text.includes('myprofile'));
+                    const hasLogout = visibleLinks.some((text) => text === 'logout' || text.startsWith('logout '));
+                    const hasAuthenticatedMarker = hasDashboard || hasProfile || hasLogout;
                     const hasPublicLogin = body.includes('register login') || visibleLinks.some((text) => text === 'login' || text === 'register');
-                    return hasDashboard && hasServices && !hasPublicLogin;
+                    return hasServices && hasAuthenticatedMarker && !hasPublicLogin;
                 }"""
             )
         )
@@ -6560,9 +6563,29 @@ async def _fill_login_input_from_dom(page, field: Literal["username", "password"
                 target.focus();
                 const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                 setter.call(target, value);
-                target.dispatchEvent(new Event('input', { bubbles: true }));
-                target.dispatchEvent(new Event('change', { bubbles: true }));
-                target.dispatchEvent(new Event('blur', { bubbles: true }));
+                try {
+                    const ng = window.angular;
+                    if (ng) {
+                        const element = ng.element(target);
+                        const controller = element && element.controller && element.controller('ngModel');
+                        if (controller && controller.$setViewValue) {
+                            controller.$setViewValue(value);
+                            if (controller.$render) controller.$render();
+                        }
+                        const scope = element && element.scope && element.scope();
+                        if (scope && scope.$evalAsync) scope.$evalAsync();
+                    }
+                } catch (e) {}
+                for (const eventName of ['keydown', 'keypress', 'input', 'keyup', 'change', 'blur']) {
+                    try {
+                        const event = eventName === 'input' && typeof InputEvent === 'function'
+                            ? new InputEvent(eventName, { bubbles: true, cancelable: true, data: value })
+                            : new Event(eventName, { bubbles: true, cancelable: true });
+                        target.dispatchEvent(event);
+                    } catch (e) {
+                        try { target.dispatchEvent(new Event(eventName, { bubbles: true })); } catch (ignored) {}
+                    }
+                }
                 return true;
             }""",
             [field, value],
@@ -9398,7 +9421,9 @@ async def _login_transition_detected(page) -> bool:
     current_url = page.url.lower()
     if "/auth/" in current_url or "dashboard" in current_url or _is_gst_welcome_url(current_url):
         return True
-    return await _has_visible_text(page, ["logout", "dashboard", "return dashboard"], timeout=300)
+    if current_url.rstrip("/") == "https://www.gst.gov.in" and await _is_authenticated_gst_home(page):
+        return True
+    return await _has_visible_text(page, ["logout", "myprofile", "my profile", "dashboard", "return dashboard"], timeout=300)
 
 
 async def _wait_for_manual_captcha_and_submit(
@@ -9553,6 +9578,13 @@ async def _wait_for_login_result(run_id: str, page) -> None:
         if "services/auth/dashboard" in current_url:
             _update_automation_run(run_id, message="GST services dashboard detected.")
             return
+        if current_url.rstrip("/") == "https://www.gst.gov.in" and await _is_authenticated_gst_home(page):
+            _update_automation_run(run_id, message="GST authenticated home detected.")
+            try:
+                await page.wait_for_load_state("networkidle", timeout=10000)
+            except Exception:
+                pass
+            return
         if await _has_visible_text(page, ["invalid username", "invalid password", "incorrect username", "incorrect password"], timeout=300):
             raise RuntimeError("Invalid GST Credentials")
         if await _has_visible_text(page, ["invalid captcha", "captcha.*incorrect", "captcha.*invalid"], timeout=300):
@@ -9565,6 +9597,7 @@ async def _wait_for_login_result(run_id: str, page) -> None:
                 "create challan",
                 "view notice",
                 "logout",
+                "myprofile",
                 "my profile",
                 "file returns",
                 "financial year",
@@ -9591,6 +9624,8 @@ async def _wait_for_dashboard_or_view_filed(page, timeout_ms: int = 30000) -> Li
         if "returns/auth/dashboard" in current_url:
             return "dashboard"
         if "services/auth/dashboard" in current_url or _is_gst_welcome_url(current_url):
+            return "services_dashboard"
+        if current_url.rstrip("/") == "https://www.gst.gov.in" and await _is_authenticated_gst_home(page):
             return "services_dashboard"
         if "error/accessdenied" in current_url:
             return "access_denied"
@@ -21963,7 +21998,11 @@ async def start_gst_portal_fetch(
             detail="Select at least one valid Month in the Returns tab before fetching from GST Portal.",
         )
     requested_action = payload.action
-    if selected_return_types in (["GSTR1"], ["GSTR2A"]) and requested_action not in {"generate", "download"}:
+    if (
+        selected_return_types in (["GSTR1"], ["GSTR2A"])
+        and not _is_einvoice_fetch(payload)
+        and requested_action not in {"generate", "download"}
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Select Generate or Download before fetching GSTR1/GSTR2A from GST Portal.",

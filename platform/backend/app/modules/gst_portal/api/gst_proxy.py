@@ -26,8 +26,7 @@ def _load_gst_proxy_module() -> ModuleType:
 
 _gst_proxy_module = _load_gst_proxy_module()
 router = APIRouter()
-router.include_router(_gst_proxy_module.router, prefix="/api/compliance/gst", tags=["Compatibility - GST Portal"])
 router.include_router(_gst_proxy_module.router, prefix="/api/gst-portal", tags=["GST Portal"])
 
 # Touch marker to ensure dev reload picks this module when source automation changes.
-GST_PORTAL_PROXY_BRIDGE_VERSION = "2026-05-21-gst-liability-balance-columns-fix-120"
+GST_PORTAL_PROXY_BRIDGE_VERSION = "2026-05-25-einvoice-action-validation-exempt-fix-122"

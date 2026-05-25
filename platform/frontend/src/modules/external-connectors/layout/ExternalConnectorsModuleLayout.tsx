@@ -1,5 +1,6 @@
 import { Link2, ShieldCheck } from "lucide-react";
 
+import BrowserAutomationAgentDownload from "../../../components/BrowserAutomationAgentDownload";
 import ModuleShell, { PrimaryNavItem } from "../../../components/ModuleShell";
 import { useAuth } from "../../../contexts/AuthContext";
 import { hasEntityAccess } from "../../../lib/permissions";
@@ -38,6 +39,7 @@ export default function ExternalConnectorsModuleLayout() {
       primaryItems={visiblePrimaryItems}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
+      headerAddon={<BrowserAutomationAgentDownload compact />}
       secondaryNavMode="hidden"
     />
   );

@@ -1489,7 +1489,7 @@ class TracesAutomationService:
         try:
             playwright = await async_playwright().start()
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Unable to initialize Playwright runtime: {exc}") from exc
+            raise HTTPException(status_code=500, detail=self._format_playwright_startup_error(exc)) from exc
 
         try:
             headless_mode = self._headless if session.headless is None else bool(session.headless)
@@ -1616,6 +1616,17 @@ class TracesAutomationService:
             or "playwright install" in message
             or "failed to launch browser process" in message
         )
+
+    def _format_playwright_startup_error(self, exc: Exception) -> str:
+        error_text = str(exc or "").strip() or exc.__class__.__name__
+        detail = f"Unable to initialize Playwright runtime: {error_text}"
+        if os.name == "nt" and isinstance(exc, NotImplementedError):
+            detail = (
+                f"{detail}. Windows uvicorn reload mode uses an event loop that cannot start "
+                "Playwright's driver subprocess. Restart the backend without --reload "
+                "(leave EDOX_BACKEND_RELOAD unset, or set EDOX_BACKEND_RELOAD=0) and retry."
+            )
+        return detail
 
     async def _install_playwright_chromium(self, session: TracesBrowserSession | None = None) -> tuple[bool, str]:
         command = [sys.executable, "-m", "playwright", "install", "chromium"]

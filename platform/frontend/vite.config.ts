@@ -27,6 +27,7 @@ export default defineConfig(({ mode }) => {
       include: ["react-router", "react-router-dom", "cookie", "xlsx"],
     },
     build: {
+      chunkSizeWarningLimit: 1000,
       commonjsOptions: {
         include: [/node_modules/],
       },

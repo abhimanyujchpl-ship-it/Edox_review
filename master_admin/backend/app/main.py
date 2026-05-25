@@ -21,6 +21,23 @@ logging.basicConfig(level=logging.INFO)
 Base.metadata.create_all(bind=engine)
 
 
+def _split_csv(value: str) -> list[str]:
+    return [item.strip().rstrip("/") for item in (value or "").split(",") if item.strip()]
+
+
+def _cors_origins() -> list[str]:
+    origins = [
+        f"http://127.0.0.1:{settings.MASTER_ADMIN_FRONTEND_PORT}",
+        f"http://localhost:{settings.MASTER_ADMIN_FRONTEND_PORT}",
+        *(_split_csv(settings.MASTER_ADMIN_ALLOWED_ORIGINS)),
+    ]
+    if settings.MASTER_ADMIN_FRONTEND_URL.strip():
+        origins.append(settings.MASTER_ADMIN_FRONTEND_URL.strip().rstrip("/"))
+    if settings.EDOX_FRONTEND_URL.strip():
+        origins.append(settings.EDOX_FRONTEND_URL.strip().rstrip("/"))
+    return list(dict.fromkeys(origin for origin in origins if origin))
+
+
 def _column_exists(columns: list[dict], name: str) -> bool:
     normalized = name.strip().lower()
     return any(str(row.get("name", "")).strip().lower() == normalized for row in columns)
@@ -83,11 +100,8 @@ app.add_middleware(SlowAPIMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        f"http://127.0.0.1:{settings.MASTER_ADMIN_FRONTEND_PORT}",
-        f"http://localhost:{settings.MASTER_ADMIN_FRONTEND_PORT}",
-    ],
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=_cors_origins(),
+    allow_origin_regex=settings.MASTER_ADMIN_ALLOWED_ORIGIN_REGEX.strip() or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],

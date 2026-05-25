@@ -5,8 +5,8 @@ import csv
 
 from fastapi import HTTPException
 
-from modules.Compliance_TDS.backend.models.session_store import TracesSessionStore
-from modules.Compliance_TDS.backend.services.traces_service import (
+from modules.compliance_tds.backend.models.session_store import TracesSessionStore
+from modules.compliance_tds.backend.services.traces_service import (
     TRACES_PASSWORD_FOCUS_X,
     TRACES_PASSWORD_FOCUS_Y,
     TRACES_USER_FOCUS_X,

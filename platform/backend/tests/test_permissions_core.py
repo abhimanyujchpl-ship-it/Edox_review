@@ -85,9 +85,15 @@ class PermissionCoreTests(unittest.TestCase):
         )
         self.assertTrue(has_permission(user, "finance_reporting.open"))
 
-    def test_gst_routes_map_to_gst_portal_module(self):
+    def test_compliance_gst_routes_map_to_compliance_module(self):
         self.assertEqual(
             _required_permission_for_request("/api/compliance/gst/returns/list", "GET"),
+            "compliance.view",
+        )
+
+    def test_gst_portal_routes_map_to_gst_portal_module(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/gst-portal/returns/list", "GET"),
             "gst_portal.view",
         )
 
@@ -183,6 +189,18 @@ class PermissionCoreTests(unittest.TestCase):
             "finance_reporting.export",
         )
 
+    def test_financial_mapping_read_routes_use_view_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/financials/ledger-mapping", "GET"),
+            "finance_reporting.view",
+        )
+
+    def test_financial_mapping_write_routes_use_configure_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/financials/ledger-mapping/42", "PUT"),
+            "finance_reporting.configure",
+        )
+
     def test_sync_connection_probe_maps_to_view_permission(self):
         self.assertEqual(
             _required_permission_for_request("/api/sync/test-connection", "POST"),
@@ -194,6 +212,44 @@ class PermissionCoreTests(unittest.TestCase):
             _required_permission_for_request("/api/sync/trigger", "POST"),
             "connectors.create",
         )
+
+    def test_explicit_permission_can_authorize_action_beyond_workspace_role(self):
+        user = LocalAuthUser(
+            id=4,
+            username="creator",
+            email="creator@example.com",
+            full_name="Creator User",
+            role="USER",
+            is_active=True,
+            permissions=["finance_reporting.create"],
+            license_id=101,
+            license_is_active=True,
+            workspace_role="viewer",
+            effective_access={"modules": ["finance_reporting"], "entities": {}},
+        )
+
+        evaluate_access(user, "finance_reporting", "create")
+        self.assertTrue(has_permission(user, "finance_reporting.create"))
+
+    def test_workspace_role_denies_action_without_explicit_permission(self):
+        user = LocalAuthUser(
+            id=5,
+            username="viewer",
+            email="viewer@example.com",
+            full_name="Viewer User",
+            role="USER",
+            is_active=True,
+            permissions=[],
+            license_id=101,
+            license_is_active=True,
+            workspace_role="viewer",
+            effective_access={"modules": ["finance_reporting"], "entities": {}},
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            evaluate_access(user, "finance_reporting", "create")
+        self.assertEqual(context.exception.status_code, 403)
+        self.assertEqual(context.exception.detail, "Role does not allow this action.")
 
     def test_entity_scope_denial_returns_precise_message(self):
         user = LocalAuthUser(

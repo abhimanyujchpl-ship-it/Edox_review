@@ -1027,7 +1027,7 @@ export default function TrackerModulePage() {
       return;
     }
     try {
-      const payload = { ...form, entity_id: selectedEntityId };
+      const payload: Record<string, unknown> & { entity_id: string; attachment?: File | null } = { ...form, entity_id: selectedEntityId };
       const attachment = payload.attachment as File | null | undefined;
       delete payload.attachment;
       let saved: ModuleRecord | null = null;

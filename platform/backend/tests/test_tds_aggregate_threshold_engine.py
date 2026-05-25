@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from modules.Compliance_TDS.backend.threshold_engine import (
+from modules.compliance_tds.backend.threshold_engine import (
     AggregateThresholdState,
     build_aggregate_threshold_key,
     evaluate_threshold_decision,
@@ -14,7 +14,7 @@ from modules.Compliance_TDS.backend.threshold_engine import (
     resolve_taxable_base_amount,
     sync_taxable_to_amount_fields,
 )
-from modules.Compliance_TDS.backend.filing.validators import compute_26q_tds
+from modules.compliance_tds.backend.filing.validators import compute_26q_tds
 
 
 def _decide(

@@ -8,7 +8,7 @@ for root in (str(BACKEND_ROOT), str(REPO_ROOT)):
     if root not in sys.path:
         sys.path.insert(0, root)
 
-from modules.Compliance_TDS.backend import tds_module
+from modules.compliance_tds.backend import tds_module
 
 
 def test_resolve_payload_financial_year_prefers_explicit_value() -> None:

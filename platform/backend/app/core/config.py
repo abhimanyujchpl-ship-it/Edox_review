@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     TALLY_DEFAULT_PORT: int = 9000
     RAW_XML_STORAGE: str = "db"
     ALLOWED_ORIGINS: str = "http://localhost:5013,http://127.0.0.1:5013"
-    ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    ALLOWED_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(:\d+)?$"
     ENVIRONMENT: str = "development"
     BACKEND_AUTO_RELOAD: bool = False
     LOG_LEVEL: str = "INFO"

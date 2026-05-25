@@ -29,8 +29,12 @@ type ReportFilters = {
   tds_section: string;
 };
 
+type LatestVoucherItem = {
+  voucher_date?: string | null;
+};
+
 type LatestVoucherResponse = {
-  items?: Array<{ voucher_date?: string | null }>;
+  items?: LatestVoucherItem[];
 };
 
 type TableColumn = {
@@ -403,16 +407,32 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
 
     async function initialiseDateRange() {
       let nextRange: Pick<ReportFilters, "date_from" | "date_to"> = { date_from: fyStartIso(), date_to: todayIso() };
-      try {
+      const loadLatestVoucher = async (companyId?: number | null, bookId?: number | null) => {
         const response = await api.get<LatestVoucherResponse>("/reports/vouchers", {
           params: {
-            company_id: selectedCompanyId,
-            entity_book_id: selectedBookId || undefined,
+            company_id: companyId || 0,
+            entity_book_id: bookId || undefined,
             page: 1,
             page_size: 1,
           },
         });
-        const latestVoucherDate = response.data.items?.find((item) => item.voucher_date)?.voucher_date;
+        return response.data.items?.find((item) => item.voucher_date) || null;
+      };
+
+      try {
+        let latestVoucherDate = "";
+        try {
+          latestVoucherDate = (await loadLatestVoucher(selectedCompanyId, selectedBookId))?.voucher_date || "";
+        } catch {
+          latestVoucherDate = "";
+        }
+        if (!latestVoucherDate && selectedBookId) {
+          try {
+            latestVoucherDate = (await loadLatestVoucher(selectedCompanyId, null))?.voucher_date || "";
+          } catch {
+            latestVoucherDate = "";
+          }
+        }
         if (latestVoucherDate) {
           nextRange = financialYearRangeFor(latestVoucherDate);
         }
@@ -493,7 +513,7 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
     exportExcel(`${mode}_${String(activeReport)}_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
   }
 
-  const summaryEntries = Object.entries(summary).slice(0, mode === "gst" ? 6 : 7);
+  const summaryEntries = (Object.entries(summary) as Array<[string, string | number | null]>).slice(0, mode === "gst" ? 6 : 7);
 
   return (
     <div className="space-y-4 max-w-[1800px]">

@@ -269,6 +269,10 @@ function asText(value: unknown, fallback = ""): string {
   return fallback;
 }
 
+function normalizeRunStatus(value: unknown, fallback = "failed"): string {
+  return asText(value, fallback).trim().toLowerCase();
+}
+
 function asNumber(value: unknown, fallback = 0): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -315,7 +319,7 @@ function normalizeAutomationRun(raw: unknown): AutomationRun {
 
   return {
     id: asText(data.id, ""),
-    status: asText(data.status, "failed"),
+    status: normalizeRunStatus(data.status, "failed"),
     progress: Math.max(0, Math.min(100, asNumber(data.progress, 0))),
     messages,
     downloaded_files: downloadedFiles,

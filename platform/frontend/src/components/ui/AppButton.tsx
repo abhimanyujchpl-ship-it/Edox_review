@@ -247,6 +247,7 @@ export const AppButton = forwardRef<HTMLButtonElement, AppButtonProps>(function 
   const shouldPulseOnLoad = actionKey ? isPulseLoadingAction(actionKey) : false;
   const gradientSlideTone = animation === "gradientSlide" ? gradientSlideVariantClasses[variant] : "";
   const iconTypeStyle = iconTypeClasses[iconType];
+  const buttonType = type as "button" | "submit" | "reset";
 
   const buttonAriaLabel = ariaLabel || label;
 
@@ -294,7 +295,7 @@ export const AppButton = forwardRef<HTMLButtonElement, AppButtonProps>(function 
     <button
       {...rest}
       ref={ref}
-      type={type}
+      type={buttonType}
       disabled={isDisabled}
       aria-label={buttonAriaLabel}
       data-loading={loading ? "true" : "false"}

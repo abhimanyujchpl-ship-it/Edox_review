@@ -156,6 +156,7 @@ class FinancialScopeApiTests(unittest.TestCase):
             branch_id=None,
             entity_gstin_id=None,
             entity_book_id=None,
+            trial_balance_id=None,
         ):
             total_lines = 2 if branch_id is None else 1
             return {

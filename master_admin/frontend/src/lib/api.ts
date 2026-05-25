@@ -1,9 +1,16 @@
 import axios from "axios";
 
+const resolveDefaultApiBase = () => {
+  if (typeof window === "undefined") return "http://127.0.0.1:8017";
+  const protocol = window.location.protocol === "https:" ? "https:" : "http:";
+  const hostname = window.location.hostname || "127.0.0.1";
+  return `${protocol}//${hostname}:8017`;
+};
+
 const API_BASE =
   import.meta.env.VITE_MASTER_ADMIN_API_URL ||
   import.meta.env.VITE_MASTER_ADMIN_API_BASE ||
-  "http://127.0.0.1:8017";
+  resolveDefaultApiBase();
 
 export const api = axios.create({
   baseURL: API_BASE,

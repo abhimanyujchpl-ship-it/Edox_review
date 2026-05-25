@@ -6,8 +6,18 @@ export default defineConfig({
   plugins: [react()],
   esbuild: false,
   optimizeDeps: {
-    noDiscovery: true,
-    include: [],
+    include: [
+      "axios",
+      "cookie",
+      "lucide-react",
+      "react",
+      "react-dom",
+      "react/jsx-dev-runtime",
+      "react/jsx-runtime",
+      "react-router",
+      "react-router-dom",
+      "set-cookie-parser",
+    ],
   },
   resolve: {
     preserveSymlinks: true,

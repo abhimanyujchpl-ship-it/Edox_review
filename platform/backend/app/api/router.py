@@ -1,9 +1,12 @@
+import importlib.util
+from pathlib import Path
+
 from fastapi import APIRouter, Depends
 
-from app.api import admin, auth, companies, external_connectors, master_admin, me, reports, sync_api
+from app.api import admin, auth, automation_agent, companies, external_connectors, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
-from app.modules.compliance.api import tds_bridge, traces_session_proxy
-from app.modules.gst_portal.api import gst_proxy
+from app.modules.compliance.api import gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
+from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
 from app.modules.finance_reporting.api import (
     adjustments,
     analytics_api,
@@ -26,13 +29,31 @@ api_router = APIRouter()
 
 protected = [Depends(require_route_permission)]
 
+
+def _load_external_connectors_module_router() -> APIRouter:
+    module_router_path = Path(__file__).resolve().parents[1] / "modules" / "external-connectors" / "api" / "router.py"
+    spec = importlib.util.spec_from_file_location("app_modules_external_connectors_api_router", module_router_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load external connectors module router from {module_router_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    router = getattr(module, "router", None)
+    if not isinstance(router, APIRouter):
+        raise RuntimeError(f"External connectors module router missing APIRouter at {module_router_path}")
+    return router
+
+
+external_connectors_module_router = _load_external_connectors_module_router()
+
 api_router.include_router(companies.router, dependencies=protected)
 api_router.include_router(auth.router)
 api_router.include_router(me.router, dependencies=protected)
 api_router.include_router(admin.router, dependencies=protected)
 api_router.include_router(master_admin.router, dependencies=protected)
 api_router.include_router(external_connectors.router, dependencies=protected)
+api_router.include_router(external_connectors_module_router, dependencies=protected)
 api_router.include_router(sync_api.router, dependencies=protected)
+api_router.include_router(automation_agent.router, dependencies=protected)
 api_router.include_router(reports.router, dependencies=protected)
 api_router.include_router(financials.router, dependencies=protected)
 api_router.include_router(books_review.router, dependencies=protected)
@@ -50,6 +71,7 @@ api_router.include_router(cost_centres.router, dependencies=protected)
 api_router.include_router(retail_mis.router, dependencies=protected)
 api_router.include_router(metalco_mis.router, dependencies=protected)
 # tds_bridge falls back to the sidecar proxy when the Python TDS module is not available.
+api_router.include_router(compliance_gst_proxy.router, dependencies=protected)
 api_router.include_router(tds_bridge.router, dependencies=protected)
 api_router.include_router(traces_session_proxy.router, dependencies=protected)
-api_router.include_router(gst_proxy.router, dependencies=protected)
+api_router.include_router(gst_portal_proxy.router, dependencies=protected)

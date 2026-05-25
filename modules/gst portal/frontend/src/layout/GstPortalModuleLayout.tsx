@@ -1,5 +1,6 @@
 import { Bell, Building2, CalendarRange, FileText, History, Landmark, NotebookPen, SwatchBook, Wallet } from "lucide-react";
 
+import BrowserAutomationAgentDownload from "../../../../../platform/frontend/src/components/BrowserAutomationAgentDownload";
 import ModuleShell, { PrimaryNavItem } from "../../../../../platform/frontend/src/components/ModuleShell";
 import { MODULE_OPTIONS } from "../../../../../platform/frontend/src/pages/module/moduleOptions";
 
@@ -52,6 +53,7 @@ export default function GstPortalModuleLayout() {
       primaryItems={PRIMARY_ITEMS}
       moduleOptions={MODULE_OPTIONS}
       showCompanySelector
+      headerAddon={<BrowserAutomationAgentDownload compact />}
     />
   );
 }

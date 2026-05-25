@@ -10,7 +10,7 @@ for root in (str(BACKEND_ROOT), str(REPO_ROOT)):
     if root not in sys.path:
         sys.path.insert(0, root)
 
-from modules.Compliance_TDS.backend.tds_module import _transaction_cumulative_sort_key
+from modules.compliance_tds.backend.tds_module import _transaction_cumulative_sort_key
 
 
 def _tx_row(record_key: str, payload: dict[str, str]) -> SimpleNamespace:

@@ -1,3 +1,4 @@
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
@@ -9,167 +10,170 @@ import NotFoundPage from "./pages/NotFoundPage";
 import NoLicenseAccessPage from "./pages/NoLicenseAccessPage";
 import AccessDeniedPage from "./pages/AccessDeniedPage";
 import SignupPage from "./pages/SignupPage";
-import AdminModuleLayout from "./pages/module/AdminModuleLayout";
-import ModuleComingSoonPage from "./pages/module/ModuleComingSoonPage";
-import ModuleHomePage from "./pages/module/ModuleHomePage";
-import PlaceholderModuleLayout from "./pages/module/PlaceholderModuleLayout";
-import TrackerModuleLayout from "./pages/module/TrackerModuleLayout";
-import TrackerRentPage from "./modules/tracker/TrackerRentPage";
-import TrackerDashboardPage from "./modules/tracker/TrackerDashboardPage";
-import TrackerInsurancePage from "./modules/tracker/TrackerInsurancePage";
-import TrackerPrepaidExpensesPage from "./modules/tracker/TrackerPrepaidExpensesPage";
-import TrackerLoansPage from "./modules/tracker/TrackerLoansPage";
-import TrackerInvestmentsPage from "./modules/tracker/TrackerInvestmentsPage";
-import TrackerDepositsPage from "./modules/tracker/TrackerDepositsPage";
-import TrackerShareCapitalPage from "./modules/tracker/TrackerShareCapitalPage";
-import TrackerProvisionsPage from "./modules/tracker/TrackerProvisionsPage";
-import TrackerFixedAssetsDashboardPage from "./modules/tracker/TrackerFixedAssetsDashboardPage";
-import TrackerFixedAssetRegisterPage from "./modules/tracker/TrackerFixedAssetRegisterPage";
-import TrackerDepreciationSchedulePage from "./modules/tracker/TrackerDepreciationSchedulePage";
-import TrackerMonthlyFarPage from "./modules/tracker/TrackerMonthlyFarPage";
-import TrackerScheduleIIIPage from "./modules/tracker/TrackerScheduleIIIPage";
-import TrackerFixedAssetsMasterPage from "./modules/tracker/TrackerFixedAssetsMasterPage";
-import TrackerAssetTrackerStatusPage from "./modules/tracker/TrackerAssetTrackerStatusPage";
 import { MODULE_OPTIONS } from "./pages/module/moduleOptions";
-import ComplianceModuleLayout from "./modules/compliance/layout/ComplianceModuleLayout";
-import AdminFinancialYearsPage from "./modules/admin/pages/AdminFinancialYearsPage";
-import AdminLicenseAccessPage from "./modules/admin/pages/AdminLicenseAccessPage";
-import ConnectorsModuleLayout from "./modules/connectors/layout/ConnectorsModuleLayout";
-import TdsModulePage from "./modules/compliance/pages/TdsModulePage";
-import TaxLens26ASBridgePage from "./modules/compliance/pages/TaxLens26ASBridgePage";
-import GstPortalModuleLayout from "./modules/gst-portal/layout/GstPortalModuleLayout";
-import GstPortalCompaniesBranchesPage from "./modules/gst-portal/pages/GstPortalCompaniesBranchesPage";
-import GstPortalFinancialYearsPage from "./modules/gst-portal/pages/GstPortalFinancialYearsPage";
-import GstPortalNoticesPage from "./modules/gst-portal/pages/GstPortalNoticesPage";
-import GstPortalPaymentsChallanHistoryPage from "./modules/gst-portal/pages/GstPortalPaymentsChallanHistoryPage";
-import GstPortalPaymentsPage from "./modules/gst-portal/pages/GstPortalPaymentsPage";
-import GstPortalReturnsPage from "./modules/gst-portal/pages/GstPortalReturnsPage";
-import GstPortalStylesPage from "./modules/gst-portal/pages/GstPortalStylesPage";
-import {
-  GstBooksPurchasesPage,
-  GstBooksSalesPage,
-  GstClientsPage,
-  GstDashboardPage,
-  GstEinvoicePage,
-  GstGstr1Page,
-  GstGstr2bPage,
-  GstGstr3bPage,
-  GstImsPage,
-  GstLedgersPage,
-  GstReconciliationPage,
-  GstReconciliationEinvoicePage,
-  GstReconciliationGstr3bPage,
-  GstReconciliationPurchasesPage,
-  GstReconciliationSalesPage,
-  GstReportsPage,
-  GstSettingsPage,
-  GstTab26asPage,
-  GstTaggingPage,
-  GstUploadsPage,
-} from "./modules/gst-portal/pages/GstPages";
-import {
-  GstBooksPurchasesPage as PortalGstBooksPurchasesPage,
-  GstBooksSalesPage as PortalGstBooksSalesPage,
-  GstClientsPage as PortalGstClientsPage,
-  GstDashboardPage as PortalGstDashboardPage,
-  GstEinvoicePage as PortalGstEinvoicePage,
-  GstGstr1Page as PortalGstGstr1Page,
-  GstGstr2bPage as PortalGstGstr2bPage,
-  GstLedgersPage as PortalGstLedgersPage,
-  GstReconciliationPage as PortalGstReconciliationPage,
-  GstReportsPage as PortalGstReportsPage,
-  GstSettingsPage as PortalGstSettingsPage,
-  GstTab26asPage as PortalGstTab26asPage,
-  GstTaggingPage as PortalGstTaggingPage,
-  GstUploadsPage as PortalGstUploadsPage,
-} from "./modules/gst-portal/pages/GstPagesGouthami";
-import GstPortalDownloadHistoryPage from "./modules/gst-portal/pages/GstPortalDownloadHistoryPage";
-import { VendorMasterPage } from "./modules/compliance/pages/MasterPages";
-import { CustomerMasterPage } from "./modules/compliance/pages/CustomerMasterPage";
-import FinanceReportingModuleLayout from "./modules/finance-reporting/layout/FinanceReportingModuleLayout";
-import AdjustmentsPage from "./modules/finance-reporting/app/pages/AdjustmentsPage";
-import AnalyticsDashboardPage from "./modules/finance-reporting/app/pages/AnalyticsDashboardPage";
-import AnnexuresPage from "./modules/finance-reporting/app/pages/AnnexuresPage";
-import BalanceSheetPage from "./modules/finance-reporting/app/pages/BalanceSheetPage";
-import BooksReviewPage from "./modules/finance-reporting/app/pages/BooksReviewPage";
-import BooksReviewSectionPage from "./modules/finance-reporting/app/pages/BooksReviewSectionPage";
-import CashFlowPage from "./modules/finance-reporting/app/pages/CashFlowPage";
-import ChangesInEquityPage from "./modules/finance-reporting/app/pages/ChangesInEquityPage";
-import FinanceCostCentresPage from "./modules/finance-reporting/app/pages/CostCentresPage";
-import DisclosureChecklistPage from "./modules/finance-reporting/app/pages/DisclosureChecklistPage";
-import DocumentsPage from "./modules/finance-reporting/app/pages/DocumentsPage";
-import FinancialsLandingPage from "./modules/finance-reporting/app/pages/FinancialsLandingPage";
-import GlobalSearchPage from "./modules/finance-reporting/app/pages/GlobalSearchPage";
-import MappingEnginePage from "./modules/finance-reporting/app/pages/MappingEnginePage";
-import NotesToAccountsPage from "./modules/finance-reporting/app/pages/NotesToAccountsPage";
-import ProfitLossPage from "./modules/finance-reporting/app/pages/ProfitLossPage";
-import RetailMisMappingPage from "./modules/finance-reporting/app/pages/RetailMisMappingPage";
-import RetailMisMastersPage from "./modules/finance-reporting/app/pages/RetailMisMastersPage";
-import RetailMisReportsPage from "./modules/finance-reporting/app/pages/RetailMisReportsPage";
-import RetailMisStructurePage from "./modules/finance-reporting/app/pages/RetailMisStructurePage";
-import MetalcoMisMastersPage from "./modules/finance-reporting/app/pages/MetalcoMisMastersPage";
-import MetalcoMisTransactionsPage from "./modules/finance-reporting/app/pages/MetalcoMisTransactionsPage";
-import MetalcoMisMappingPage from "./modules/finance-reporting/app/pages/MetalcoMisMappingPage";
-import MetalcoMisReportsPage from "./modules/finance-reporting/app/pages/MetalcoMisReportsPage";
-import SchedulesPage from "./modules/finance-reporting/app/pages/SchedulesPage";
-import SignificantAccountingPoliciesPage from "./modules/finance-reporting/app/pages/SignificantAccountingPoliciesPage";
-import TrialBalancePage from "./modules/finance-reporting/app/pages/TrialBalancePage";
-import ValidationDashboardPage from "./modules/finance-reporting/app/pages/ValidationDashboardPage";
-import CompaniesPage from "./modules/connectors/pages/CompaniesPage";
-import ConnectorsCostCentresPage from "./modules/connectors/pages/CostCentresPage";
-import DataBookPage from "./modules/connectors/pages/DataBookPage";
-import DayBookPage from "./modules/connectors/pages/DayBookPage";
-import LedgerTaxMappingPage from "./modules/connectors/pages/LedgerTaxMappingPage";
-import LedgersPage from "./modules/connectors/pages/LedgersPage";
-import RegistersPage from "./modules/connectors/pages/RegistersPage";
-import ReportsPage from "./modules/connectors/pages/ReportsPage";
-import StockItemsPage from "./modules/connectors/pages/StockItemsPage";
-import StockReconciliationPage from "./modules/connectors/pages/StockReconciliationPage";
-import StockValuationExplainPage from "./modules/connectors/pages/StockValuationExplainPage";
-import StockValuationAdjustedPage from "./modules/connectors/pages/StockValuationAdjustedPage";
-import StockValuationAdjustedGodownPage from "./modules/connectors/pages/StockValuationAdjustedGodownPage";
-import TaxComplianceReportsPage from "./modules/connectors/pages/TaxComplianceReportsPage";
-import MetalcoAdjStockValuationPage from "./modules/connectors/pages/MetalcoAdjStockValuationPage";
-import StockValuationPage from "./modules/connectors/pages/StockValuationPage";
-import SyncPage from "./modules/connectors/pages/SyncPage";
-import VoucherWiseStockMovementPage from "./modules/connectors/pages/VoucherWiseStockMovementPage";
-import VoucherTypeMappingPage from "./modules/connectors/pages/VoucherTypeMappingPage";
-import BuilderToPortalModuleLayout from "./modules/builder-to-portal/BuilderToPortalModuleLayout";
-import BuilderDashboardPage from "./modules/builder-to-portal/pages/BuilderDashboardPage";
-import PortalSetupPage from "./modules/builder-to-portal/pages/PortalSetupPage";
-import SelectorBuilderPage from "./modules/builder-to-portal/pages/SelectorBuilderPage";
-import WorkflowBuilderPage from "./modules/builder-to-portal/pages/WorkflowBuilderPage";
-import TestRunPage from "./modules/builder-to-portal/pages/TestRunPage";
-import SessionsPage from "./modules/builder-to-portal/pages/SessionsPage";
-import ExecutionHistoryPage from "./modules/builder-to-portal/pages/ExecutionHistoryPage";
-import DownloadsPage from "./modules/builder-to-portal/pages/DownloadsPage";
-import BuilderSettingsPage from "./modules/builder-to-portal/pages/BuilderSettingsPage";
-import MasterAdminDashboardPage from "./pages/master-admin/MasterAdminDashboardPage";
-import MasterAdminLayout from "./pages/master-admin/MasterAdminLayout";
-import MasterAdminLicensesPage from "./pages/master-admin/MasterAdminLicensesPage";
-import MasterAdminLoginPage from "./pages/master-admin/MasterAdminLoginPage";
-import MasterAdminOrganizationsPage from "./pages/master-admin/MasterAdminOrganizationsPage";
-import MasterAdminSettingsPage from "./pages/master-admin/MasterAdminSettingsPage";
-import MasterAdminUsersPage from "./pages/master-admin/MasterAdminUsersPage";
-import GstPortalPage from "./modules/external-connectors/pages/GstPortalPage";
 import { hasEntityAccess, hasPermission } from "./lib/permissions";
-import ExternalConnectorsLayout from "./modules/external-connectors/components/layout/ExternalConnectorsLayout";
 import { TracesModuleProvider } from "./modules/external-connectors/components/traces/TracesModuleContext";
-import TracesDashboardPage from "./modules/external-connectors/pages/traces/DashboardPage";
-import TracesDeductorPage from "./modules/external-connectors/pages/traces/DeductorPage";
-import TracesDownloadsPage from "./modules/external-connectors/pages/traces/DownloadsPage";
-import TracesDownloadsPanPage from "./modules/external-connectors/pages/traces/DownloadsPanPage";
-import TracesCompliancePage from "./modules/external-connectors/pages/traces/CompliancePage";
-import TracesFormsPage from "./modules/external-connectors/pages/traces/FormsPage";
-import TracesCommunicationsPage from "./modules/external-connectors/pages/traces/CommunicationsPage";
-import TracesDefaultsPage from "./modules/external-connectors/pages/traces/DefaultsPage";
-import TracesStatementsPaymentsPage from "./modules/external-connectors/pages/traces/StatementsPaymentsPage";
-import TracesTaxPayersPage from "./modules/external-connectors/pages/traces/TaxPayersPage";
-import ViewVerifyTaxCreditPage from "./modules/external-connectors/pages/traces/ViewVerifyTaxCreditPage";
-import IncomeTaxPage from "./modules/external-connectors/pages/income-tax/IncomeTaxPage";
-import IncomeTaxSessionManagerPage from "./modules/external-connectors/pages/income-tax/IncomeTaxSessionManagerPage";
 
-function ProtectedRoute({ children, allowWithoutLicense = false }: { children: React.ReactNode; allowWithoutLicense?: boolean }) {
+function lazyNamed<TModule, TKey extends keyof TModule>(loader: () => Promise<TModule>, exportName: TKey) {
+  return lazy(async () => ({ default: (await loader())[exportName] as ComponentType<any> }));
+}
+
+const AdminModuleLayout = lazy(() => import("./pages/module/AdminModuleLayout"));
+const ModuleComingSoonPage = lazy(() => import("./pages/module/ModuleComingSoonPage"));
+const ModuleHomePage = lazy(() => import("./pages/module/ModuleHomePage"));
+const PlaceholderModuleLayout = lazy(() => import("./pages/module/PlaceholderModuleLayout"));
+const TrackerModuleLayout = lazy(() => import("./pages/module/TrackerModuleLayout"));
+const TrackerRentPage = lazy(() => import("./modules/tracker/TrackerRentPage"));
+const TrackerDashboardPage = lazy(() => import("./modules/tracker/TrackerDashboardPage"));
+const TrackerInsurancePage = lazy(() => import("./modules/tracker/TrackerInsurancePage"));
+const TrackerPrepaidExpensesPage = lazy(() => import("./modules/tracker/TrackerPrepaidExpensesPage"));
+const TrackerLoansPage = lazy(() => import("./modules/tracker/TrackerLoansPage"));
+const TrackerInvestmentsPage = lazy(() => import("./modules/tracker/TrackerInvestmentsPage"));
+const TrackerDepositsPage = lazy(() => import("./modules/tracker/TrackerDepositsPage"));
+const TrackerShareCapitalPage = lazy(() => import("./modules/tracker/TrackerShareCapitalPage"));
+const TrackerProvisionsPage = lazy(() => import("./modules/tracker/TrackerProvisionsPage"));
+const TrackerFixedAssetsDashboardPage = lazy(() => import("./modules/tracker/TrackerFixedAssetsDashboardPage"));
+const TrackerFixedAssetRegisterPage = lazy(() => import("./modules/tracker/TrackerFixedAssetRegisterPage"));
+const TrackerDepreciationSchedulePage = lazy(() => import("./modules/tracker/TrackerDepreciationSchedulePage"));
+const TrackerMonthlyFarPage = lazy(() => import("./modules/tracker/TrackerMonthlyFarPage"));
+const TrackerScheduleIIIPage = lazy(() => import("./modules/tracker/TrackerScheduleIIIPage"));
+const TrackerFixedAssetsMasterPage = lazy(() => import("./modules/tracker/TrackerFixedAssetsMasterPage"));
+const TrackerAssetTrackerStatusPage = lazy(() => import("./modules/tracker/TrackerAssetTrackerStatusPage"));
+const ComplianceModuleLayout = lazy(() => import("./modules/compliance/layout/ComplianceModuleLayout"));
+const AdminFinancialYearsPage = lazy(() => import("./modules/admin/pages/AdminFinancialYearsPage"));
+const AdminLicenseAccessPage = lazy(() => import("./modules/admin/pages/AdminLicenseAccessPage"));
+const ConnectorsModuleLayout = lazy(() => import("./modules/connectors/layout/ConnectorsModuleLayout"));
+const TdsModulePage = lazy(() => import("./modules/compliance/pages/TdsModulePage"));
+const TaxLens26ASBridgePage = lazy(() => import("./modules/compliance/pages/TaxLens26ASBridgePage"));
+const GstPortalModuleLayout = lazy(() => import("./modules/gst-portal/layout/GstPortalModuleLayout"));
+const GstPortalCompaniesBranchesPage = lazy(() => import("./modules/gst-portal/pages/GstPortalCompaniesBranchesPage"));
+const GstPortalFinancialYearsPage = lazy(() => import("./modules/gst-portal/pages/GstPortalFinancialYearsPage"));
+const GstPortalNoticesPage = lazy(() => import("./modules/gst-portal/pages/GstPortalNoticesPage"));
+const GstPortalPaymentsChallanHistoryPage = lazy(() => import("./modules/gst-portal/pages/GstPortalPaymentsChallanHistoryPage"));
+const GstPortalPaymentsPage = lazy(() => import("./modules/gst-portal/pages/GstPortalPaymentsPage"));
+const GstPortalReturnsPage = lazy(() => import("./modules/gst-portal/pages/GstPortalReturnsPage"));
+const GstPortalStylesPage = lazy(() => import("./modules/gst-portal/pages/GstPortalStylesPage"));
+const GstPortalDownloadHistoryPage = lazy(() => import("./modules/gst-portal/pages/GstPortalDownloadHistoryPage"));
+const GstBooksPurchasesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstBooksPurchasesPage");
+const GstBooksSalesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstBooksSalesPage");
+const GstClientsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstClientsPage");
+const GstDashboardPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstDashboardPage");
+const GstEinvoicePage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstEinvoicePage");
+const GstGstr1Page = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstGstr1Page");
+const GstGstr2bPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstGstr2bPage");
+const GstGstr3bPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstGstr3bPage");
+const GstImsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstImsPage");
+const GstLedgersPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstLedgersPage");
+const GstReconciliationEinvoicePage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstReconciliationEinvoicePage");
+const GstReconciliationGstr3bPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstReconciliationGstr3bPage");
+const GstReconciliationPurchasesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstReconciliationPurchasesPage");
+const GstReconciliationSalesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstReconciliationSalesPage");
+const GstReportsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstReportsPage");
+const GstSettingsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstSettingsPage");
+const GstTab26asPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstTab26asPage");
+const GstUploadsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPages"), "GstUploadsPage");
+const PortalGstBooksPurchasesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstBooksPurchasesPage");
+const PortalGstBooksSalesPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstBooksSalesPage");
+const PortalGstClientsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstClientsPage");
+const PortalGstDashboardPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstDashboardPage");
+const PortalGstEinvoicePage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstEinvoicePage");
+const PortalGstGstr1Page = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstGstr1Page");
+const PortalGstGstr2bPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstGstr2bPage");
+const PortalGstLedgersPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstLedgersPage");
+const PortalGstReconciliationPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstReconciliationPage");
+const PortalGstReportsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstReportsPage");
+const PortalGstSettingsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstSettingsPage");
+const PortalGstTab26asPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstTab26asPage");
+const PortalGstTaggingPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstTaggingPage");
+const PortalGstUploadsPage = lazyNamed(() => import("./modules/gst-portal/pages/GstPagesGouthami"), "GstUploadsPage");
+const VendorMasterPage = lazyNamed(() => import("./modules/compliance/pages/MasterPages"), "VendorMasterPage");
+const CustomerMasterPage = lazyNamed(() => import("./modules/compliance/pages/CustomerMasterPage"), "CustomerMasterPage");
+const FinanceReportingModuleLayout = lazy(() => import("./modules/finance-reporting/layout/FinanceReportingModuleLayout"));
+const AdjustmentsPage = lazy(() => import("./modules/finance-reporting/app/pages/AdjustmentsPage"));
+const AnalyticsDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/AnalyticsDashboardPage"));
+const AnnexuresPage = lazy(() => import("./modules/finance-reporting/app/pages/AnnexuresPage"));
+const BalanceSheetPage = lazy(() => import("./modules/finance-reporting/app/pages/BalanceSheetPage"));
+const BooksReviewPage = lazy(() => import("./modules/finance-reporting/app/pages/BooksReviewPage"));
+const BooksReviewSectionPage = lazy(() => import("./modules/finance-reporting/app/pages/BooksReviewSectionPage"));
+const CashFlowPage = lazy(() => import("./modules/finance-reporting/app/pages/CashFlowPage"));
+const ChangesInEquityPage = lazy(() => import("./modules/finance-reporting/app/pages/ChangesInEquityPage"));
+const FinanceCostCentresPage = lazy(() => import("./modules/finance-reporting/app/pages/CostCentresPage"));
+const DisclosureChecklistPage = lazy(() => import("./modules/finance-reporting/app/pages/DisclosureChecklistPage"));
+const DocumentsPage = lazy(() => import("./modules/finance-reporting/app/pages/DocumentsPage"));
+const FinancialsLandingPage = lazy(() => import("./modules/finance-reporting/app/pages/FinancialsLandingPage"));
+const GlobalSearchPage = lazy(() => import("./modules/finance-reporting/app/pages/GlobalSearchPage"));
+const MappingEnginePage = lazy(() => import("./modules/finance-reporting/app/pages/MappingEnginePage"));
+const NotesToAccountsPage = lazy(() => import("./modules/finance-reporting/app/pages/NotesToAccountsPage"));
+const ProfitLossPage = lazy(() => import("./modules/finance-reporting/app/pages/ProfitLossPage"));
+const RetailMisMappingPage = lazy(() => import("./modules/finance-reporting/app/pages/RetailMisMappingPage"));
+const RetailMisMastersPage = lazy(() => import("./modules/finance-reporting/app/pages/RetailMisMastersPage"));
+const RetailMisReportsPage = lazy(() => import("./modules/finance-reporting/app/pages/RetailMisReportsPage"));
+const RetailMisStructurePage = lazy(() => import("./modules/finance-reporting/app/pages/RetailMisStructurePage"));
+const MetalcoMisMastersPage = lazy(() => import("./modules/finance-reporting/app/pages/MetalcoMisMastersPage"));
+const MetalcoMisTransactionsPage = lazy(() => import("./modules/finance-reporting/app/pages/MetalcoMisTransactionsPage"));
+const MetalcoMisMappingPage = lazy(() => import("./modules/finance-reporting/app/pages/MetalcoMisMappingPage"));
+const MetalcoMisReportsPage = lazy(() => import("./modules/finance-reporting/app/pages/MetalcoMisReportsPage"));
+const SchedulesPage = lazy(() => import("./modules/finance-reporting/app/pages/SchedulesPage"));
+const SignificantAccountingPoliciesPage = lazy(() => import("./modules/finance-reporting/app/pages/SignificantAccountingPoliciesPage"));
+const TrialBalancePage = lazy(() => import("./modules/finance-reporting/app/pages/TrialBalancePage"));
+const ValidationDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/ValidationDashboardPage"));
+const CompaniesPage = lazy(() => import("./modules/connectors/pages/CompaniesPage"));
+const ConnectorsCostCentresPage = lazy(() => import("./modules/connectors/pages/CostCentresPage"));
+const DataBookPage = lazy(() => import("./modules/connectors/pages/DataBookPage"));
+const DayBookPage = lazy(() => import("./modules/connectors/pages/DayBookPage"));
+const LedgerTaxMappingPage = lazy(() => import("./modules/connectors/pages/LedgerTaxMappingPage"));
+const LedgersPage = lazy(() => import("./modules/connectors/pages/LedgersPage"));
+const RegistersPage = lazy(() => import("./modules/connectors/pages/RegistersPage"));
+const ReportsPage = lazy(() => import("./modules/connectors/pages/ReportsPage"));
+const StockItemsPage = lazy(() => import("./modules/connectors/pages/StockItemsPage"));
+const StockReconciliationPage = lazy(() => import("./modules/connectors/pages/StockReconciliationPage"));
+const StockValuationExplainPage = lazy(() => import("./modules/connectors/pages/StockValuationExplainPage"));
+const StockValuationAdjustedPage = lazy(() => import("./modules/connectors/pages/StockValuationAdjustedPage"));
+const StockValuationAdjustedGodownPage = lazy(() => import("./modules/connectors/pages/StockValuationAdjustedGodownPage"));
+const TaxComplianceReportsPage = lazy(() => import("./modules/connectors/pages/TaxComplianceReportsPage"));
+const MetalcoAdjStockValuationPage = lazy(() => import("./modules/connectors/pages/MetalcoAdjStockValuationPage"));
+const StockValuationPage = lazy(() => import("./modules/connectors/pages/StockValuationPage"));
+const SyncPage = lazy(() => import("./modules/connectors/pages/SyncPage"));
+const VoucherWiseStockMovementPage = lazy(() => import("./modules/connectors/pages/VoucherWiseStockMovementPage"));
+const VoucherTypeMappingPage = lazy(() => import("./modules/connectors/pages/VoucherTypeMappingPage"));
+const BuilderToPortalModuleLayout = lazy(() => import("./modules/builder-to-portal/BuilderToPortalModuleLayout"));
+const BuilderDashboardPage = lazy(() => import("./modules/builder-to-portal/pages/BuilderDashboardPage"));
+const PortalSetupPage = lazy(() => import("./modules/builder-to-portal/pages/PortalSetupPage"));
+const SelectorBuilderPage = lazy(() => import("./modules/builder-to-portal/pages/SelectorBuilderPage"));
+const WorkflowBuilderPage = lazy(() => import("./modules/builder-to-portal/pages/WorkflowBuilderPage"));
+const TestRunPage = lazy(() => import("./modules/builder-to-portal/pages/TestRunPage"));
+const SessionsPage = lazy(() => import("./modules/builder-to-portal/pages/SessionsPage"));
+const ExecutionHistoryPage = lazy(() => import("./modules/builder-to-portal/pages/ExecutionHistoryPage"));
+const DownloadsPage = lazy(() => import("./modules/builder-to-portal/pages/DownloadsPage"));
+const BuilderSettingsPage = lazy(() => import("./modules/builder-to-portal/pages/BuilderSettingsPage"));
+const MasterAdminDashboardPage = lazy(() => import("./pages/master-admin/MasterAdminDashboardPage"));
+const MasterAdminLayout = lazy(() => import("./pages/master-admin/MasterAdminLayout"));
+const MasterAdminLicensesPage = lazy(() => import("./pages/master-admin/MasterAdminLicensesPage"));
+const MasterAdminLoginPage = lazy(() => import("./pages/master-admin/MasterAdminLoginPage"));
+const MasterAdminOrganizationsPage = lazy(() => import("./pages/master-admin/MasterAdminOrganizationsPage"));
+const MasterAdminSettingsPage = lazy(() => import("./pages/master-admin/MasterAdminSettingsPage"));
+const MasterAdminUsersPage = lazy(() => import("./pages/master-admin/MasterAdminUsersPage"));
+const GstPortalPage = lazy(() => import("./modules/external-connectors/pages/GstPortalPage"));
+const ExternalConnectorsLayout = lazy(() => import("./modules/external-connectors/components/layout/ExternalConnectorsLayout"));
+const TracesDashboardPage = lazy(() => import("./modules/external-connectors/pages/traces/DashboardPage"));
+const TracesDeductorPage = lazy(() => import("./modules/external-connectors/pages/traces/DeductorPage"));
+const TracesDownloadsPage = lazy(() => import("./modules/external-connectors/pages/traces/DownloadsPage"));
+const TracesDownloadsPanPage = lazy(() => import("./modules/external-connectors/pages/traces/DownloadsPanPage"));
+const TracesCompliancePage = lazy(() => import("./modules/external-connectors/pages/traces/CompliancePage"));
+const TracesFormsPage = lazy(() => import("./modules/external-connectors/pages/traces/FormsPage"));
+const TracesCommunicationsPage = lazy(() => import("./modules/external-connectors/pages/traces/CommunicationsPage"));
+const TracesDefaultsPage = lazy(() => import("./modules/external-connectors/pages/traces/DefaultsPage"));
+const TracesStatementsPaymentsPage = lazy(() => import("./modules/external-connectors/pages/traces/StatementsPaymentsPage"));
+const TracesTaxPayersPage = lazy(() => import("./modules/external-connectors/pages/traces/TaxPayersPage"));
+const ViewVerifyTaxCreditPage = lazy(() => import("./modules/external-connectors/pages/traces/ViewVerifyTaxCreditPage"));
+const IncomeTaxPage = lazy(() => import("./modules/external-connectors/pages/income-tax/IncomeTaxPage"));
+const IncomeTaxSessionManagerPage = lazy(() => import("./modules/external-connectors/pages/income-tax/IncomeTaxSessionManagerPage"));
+
+function RouteLoading() {
+  return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
+}
+
+function ProtectedRoute({ children, allowWithoutLicense = false }: { children: ReactNode; allowWithoutLicense?: boolean }) {
   const { user, loading } = useAuth();
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
@@ -183,7 +187,7 @@ function ProtectedRoute({ children, allowWithoutLicense = false }: { children: R
   return <>{children}</>;
 }
 
-function PermissionRoute({ children, permission }: { children: React.ReactNode; permission: string }) {
+function PermissionRoute({ children, permission }: { children: ReactNode; permission: string }) {
   const { user } = useAuth();
   if (!hasPermission(user, permission)) {
     return <AccessDeniedPage />;
@@ -191,7 +195,7 @@ function PermissionRoute({ children, permission }: { children: React.ReactNode; 
   return <>{children}</>;
 }
 
-function EntityRoute({ children, moduleKey, entityKey }: { children: React.ReactNode; moduleKey: string; entityKey: string }) {
+function EntityRoute({ children, moduleKey, entityKey }: { children: ReactNode; moduleKey: string; entityKey: string }) {
   const { user } = useAuth();
   if (!hasEntityAccess(user, moduleKey, entityKey)) {
     return <AccessDeniedPage />;
@@ -219,7 +223,7 @@ function FinanceLegacyRedirect() {
   return <Navigate to={next} replace />;
 }
 
-function MasterAdminProtectedRoute({ children }: { children: React.ReactNode }) {
+function MasterAdminProtectedRoute({ children }: { children: ReactNode }) {
   const { user, loading } = useMasterAdminAuth();
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-500">Loading...</div>;
@@ -738,7 +742,9 @@ export default function App() {
       <AuthProvider>
         <MasterAdminAuthProvider>
           <ToastProvider>
-            <AppRoutes />
+            <Suspense fallback={<RouteLoading />}>
+              <AppRoutes />
+            </Suspense>
           </ToastProvider>
         </MasterAdminAuthProvider>
       </AuthProvider>

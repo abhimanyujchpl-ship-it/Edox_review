@@ -1,4 +1,4 @@
-import axios from "axios";
+import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from "axios";
 import { AUTH_TOKEN_KEY, SELECTED_LICENSE_KEY } from "./authStorage";
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
@@ -6,6 +6,7 @@ const SELECTED_WORKSPACE_KEY = "selected_workspace_id";
 const GST_AUTOMATION_TIMEOUT_MS = 25 * 60 * 1000;
 const DEFAULT_EDOX_API_BASE_URL = "/api";
 const MASTER_ADMIN_LOCAL_BASE_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1):8017(\/|$)/i;
+const SHARED_GET_CACHE_TTL_MS = 5000;
 
 function normalizeBaseUrl(rawValue: unknown): string {
   const raw = String(rawValue || "").trim();
@@ -85,6 +86,93 @@ function shouldAttachCompany(url: string): boolean {
   );
 }
 
+function routeGstPortalApiUrl(url: string): string {
+  if (typeof window === "undefined") return url;
+  if (!window.location.pathname.startsWith("/module/gst-portal")) return url;
+  const clean = url.replace(/^\//, "");
+  if (!clean.startsWith("compliance/gst/")) return url;
+  const rewritten = clean.replace(/^compliance\/gst/, "gst-portal");
+  return url.startsWith("/") ? `/${rewritten}` : rewritten;
+}
+
+type SharedGetCacheEntry = {
+  expiresAt: number;
+  response: AxiosResponse;
+};
+
+const sharedGetInflight = new Map<string, Promise<AxiosResponse>>();
+const sharedGetCache = new Map<string, SharedGetCacheEntry>();
+
+function stripApiPrefix(value: string): string {
+  return String(value || "")
+    .replace(/^https?:\/\/[^/]+/i, "")
+    .replace(/^\//, "")
+    .replace(/^api\//, "")
+    .split("?")[0]
+    .replace(/\/+$/, "");
+}
+
+function shouldShareGet(url: string): boolean {
+  const clean = stripApiPrefix(url);
+  return (
+    clean === "companies" ||
+    clean === "companies/license" ||
+    clean === "companies/groups" ||
+    /^companies\/\d+\/(branches|gstins|books|branch-gstin-maps|branch-book-maps)$/.test(clean) ||
+    clean === "financials/periods" ||
+    clean === "financials/note-row-catalog" ||
+    clean === "admin/financial-years" ||
+    clean === "trial-balance/list" ||
+    clean === "compliance/gst/automation/history" ||
+    clean === "gst-portal/automation/history"
+  );
+}
+
+function shouldInvalidateSharedGetCache(url: string): boolean {
+  const clean = stripApiPrefix(url);
+  return (
+    clean.startsWith("companies") ||
+    clean.startsWith("financials/periods") ||
+    clean.startsWith("admin/financial-years") ||
+    clean.startsWith("trial-balance") ||
+    clean.startsWith("compliance/gst/automation") ||
+    clean.startsWith("gst-portal/automation")
+  );
+}
+
+function paramsKey(params: unknown): string {
+  if (!params) return "";
+  if (params instanceof URLSearchParams) return params.toString();
+  if (typeof params !== "object") return String(params);
+  const record = params as Record<string, unknown>;
+  return Object.keys(record)
+    .sort()
+    .map((key) => `${key}=${String(record[key] ?? "")}`)
+    .join("&");
+}
+
+function sharedGetKey(url: string, config?: AxiosRequestConfig): string {
+  return [
+    stripApiPrefix(routeGstPortalApiUrl(url)),
+    paramsKey(config?.params),
+    `license=${getSelectedLicenseId() ?? ""}`,
+    `workspace=${getSelectedWorkspaceId() ?? ""}`,
+    `company=${getSelectedCompanyId() ?? ""}`,
+  ].join("|");
+}
+
+function clearSharedGetCache(url?: string) {
+  if (!url) {
+    sharedGetCache.clear();
+    sharedGetInflight.clear();
+    return;
+  }
+  if (shouldInvalidateSharedGetCache(url)) {
+    sharedGetCache.clear();
+    sharedGetInflight.clear();
+  }
+}
+
 function resolveApiBaseUrl(): string {
   return EDOX_API_BASE_URL;
 }
@@ -93,6 +181,42 @@ const api = axios.create({
   baseURL: resolveApiBaseUrl(),
   timeout: 60_000
 });
+
+const rawGet = api.get.bind(api);
+(api as AxiosInstance).get = function sharedGet<T = unknown, R = AxiosResponse<T>, D = unknown>(
+  url: string,
+  config?: AxiosRequestConfig<D>,
+): Promise<R> {
+  if (!shouldShareGet(url)) {
+    return rawGet<T, R, D>(url, config);
+  }
+
+  const key = sharedGetKey(url, config);
+  const now = Date.now();
+  const cached = sharedGetCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return Promise.resolve(cached.response as R);
+  }
+
+  const existing = sharedGetInflight.get(key);
+  if (existing) {
+    return existing as Promise<R>;
+  }
+
+  const request = rawGet<T, AxiosResponse<T>, D>(url, config)
+    .then((response) => {
+      sharedGetCache.set(key, {
+        expiresAt: Date.now() + SHARED_GET_CACHE_TTL_MS,
+        response,
+      });
+      return response;
+    })
+    .finally(() => {
+      sharedGetInflight.delete(key);
+    });
+  sharedGetInflight.set(key, request as Promise<AxiosResponse>);
+  return request as Promise<R>;
+};
 
 api.interceptors.request.use((config) => {
   const authToken = getAuthToken();
@@ -106,7 +230,8 @@ api.interceptors.request.use((config) => {
 
   const selectedCompanyId = getSelectedCompanyId();
   const selectedWorkspaceId = getSelectedWorkspaceId();
-  const url = config.url || "";
+  const url = routeGstPortalApiUrl(config.url || "");
+  config.url = url;
   const method = (config.method || "get").toLowerCase();
   const clean = url.replace(/^\//, "");
 
@@ -144,6 +269,23 @@ api.interceptors.request.use((config) => {
 
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => {
+    const method = (response.config.method || "get").toLowerCase();
+    if (method !== "get") {
+      clearSharedGetCache(response.config.url || "");
+    }
+    return response;
+  },
+  (error) => {
+    const method = (error?.config?.method || "get").toLowerCase();
+    if (method !== "get") {
+      clearSharedGetCache(error?.config?.url || "");
+    }
+    return Promise.reject(error);
+  },
+);
 
 export default api;
 

@@ -1709,7 +1709,7 @@ export default function GstPortalPaymentsPage() {
           {closingActionModal.open && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={() => setClosingActionModal({ open: false, action: "", row: null, confirmed: false, file: null, form: {} })}>
               <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-xl" onMouseDown={(e) => e.stopPropagation()}>
-                <h3 className="text-sm font-semibold text-slate-900">Closing Action: {closingActionModal.action.replaceAll("_", " ").toUpperCase()}</h3>
+                <h3 className="text-sm font-semibold text-slate-900">Closing Action: {closingActionModal.action.replace(/_/g, " ").toUpperCase()}</h3>
                 <p className="mt-1 text-xs text-slate-600">Request ID: {asText(closingActionModal.row?.request_id)}</p>
                 <div className="mt-3 grid gap-2 md:grid-cols-2 text-xs">
                   {(closingActionModal.action === "schedule" || closingActionModal.action === "defer") && <input type="date" value={asText(closingActionModal.action === "schedule" ? closingActionModal.form.value_date : closingActionModal.form.deferred_date)} onChange={(e) => setClosingActionModal((prev) => ({ ...prev, form: { ...prev.form, ...(prev.action === "schedule" ? { value_date: e.target.value } : { deferred_date: e.target.value }) } }))} className="h-9 rounded border border-slate-300 px-2" />}

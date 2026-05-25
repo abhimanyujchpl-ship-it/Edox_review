@@ -101,6 +101,10 @@ function toText(value: unknown, fallback = ""): string {
   return fallback;
 }
 
+function normalizeRunStatus(value: unknown, fallback = "queued"): string {
+  return toText(value, fallback).trim().toLowerCase();
+}
+
 function normalizeCell(value: unknown): Primitive {
   if (value === null) return null;
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
@@ -3349,7 +3353,7 @@ function normalizeEinvoiceRun(raw: unknown): EinvoiceAutomationRun {
   const trackerRow = isRecord(row.tracker) ? row.tracker : {};
   return {
     id: toText(row.id, ""),
-    status: toText(row.status, "queued"),
+    status: normalizeRunStatus(row.status, "queued"),
     progress: Math.max(0, Math.min(100, toInteger(row.progress) ?? 0)),
     messages,
     log_entries: runtimeLogs.length
@@ -6940,7 +6944,7 @@ export function GstLedgersPage() {
     const messages = Array.isArray(row.messages) ? row.messages.map((item) => toText(item, "")).filter(Boolean) : [];
     return {
       id: toText(row.id, ""),
-      status: toText(row.status, "queued"),
+      status: normalizeRunStatus(row.status, "queued"),
       progress: Math.max(0, Math.min(100, toNumber(row.progress) ?? 0)),
       messages,
       error: toText(row.error, ""),
@@ -7875,7 +7879,31 @@ export function GstLedgersPage() {
   const liabilityExcelPath = toText(latestSavedReport?.excelFile ?? null, "").trim() || toText(run?.ledger_excel_file ?? null, "").trim();
   const liabilityTotals = useMemo(() => {
     const parseAmount = (value: Primitive) => toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
-    return sortedRows.reduce(
+    const initialTotals: Record<
+      | "integrated"
+      | "central"
+      | "state"
+      | "cess"
+      | "total"
+      | "balanceIntegrated"
+      | "balanceCentral"
+      | "balanceState"
+      | "balanceCess"
+      | "balanceTotal",
+      number
+    > = {
+      integrated: 0,
+      central: 0,
+      state: 0,
+      cess: 0,
+      total: 0,
+      balanceIntegrated: 0,
+      balanceCentral: 0,
+      balanceState: 0,
+      balanceCess: 0,
+      balanceTotal: 0,
+    };
+    return sortedRows.reduce<typeof initialTotals>(
       (acc, row) => {
         acc.integrated += parseAmount(row["Integrated tax (₹)"] ?? null);
         acc.central += parseAmount(row["Central tax"] ?? null);
@@ -7889,18 +7917,7 @@ export function GstLedgersPage() {
         acc.balanceTotal += parseAmount(row["Balance Total"] ?? null);
         return acc;
       },
-      {
-        integrated: 0,
-        central: 0,
-        state: 0,
-        cess: 0,
-        total: 0,
-        balanceIntegrated: 0,
-        balanceCentral: 0,
-        balanceState: 0,
-        balanceCess: 0,
-        balanceTotal: 0,
-      },
+      initialTotals,
     );
   }, [sortedRows]);
 

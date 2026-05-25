@@ -2102,8 +2102,12 @@ function TaggingModal({
   );
 
   const autoTaggedRows = useMemo(() => {
-    const sourceByHash = new Map((data?.value_without_qty_rows || []).map((row) => [row.signature_hash, row]));
-    const targetByHash = new Map((data?.purchase_rows || []).map((row) => [row.signature_hash, row]));
+    const sourceByHash = new Map<string, CandidateRow>(
+      (data?.value_without_qty_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+    );
+    const targetByHash = new Map<string, CandidateRow>(
+      (data?.purchase_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+    );
     return (data?.allocations || [])
       .filter((row) => row.mode === automaticMode)
       .map((row) => ({
@@ -2304,14 +2308,18 @@ function TaggingModal({
   }
 
   const taggingSummaryRows = useMemo(() => {
-    const sourceByHash = new Map((data?.value_without_qty_rows || []).map((row) => [row.signature_hash, row]));
-    const targetByHash = new Map((data?.purchase_rows || []).map((row) => [row.signature_hash, row]));
+    const sourceByHash = new Map<string, CandidateRow>(
+      (data?.value_without_qty_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+    );
+    const targetByHash = new Map<string, CandidateRow>(
+      (data?.purchase_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+    );
     return (data?.allocations || [])
       .map((allocation) => {
         const source = sourceByHash.get(allocation.source_signature_hash);
         const target = targetByHash.get(allocation.target_signature_hash);
-        const sourceSignature = allocation.source_signature || {};
-        const targetSignature = allocation.target_signature || {};
+        const sourceSignature = allocation.source_signature || ({} as SignaturePayload);
+        const targetSignature = allocation.target_signature || ({} as SignaturePayload);
         const itemName =
           source?.item_name ||
           target?.item_name ||
@@ -2463,8 +2471,12 @@ function TaggingModal({
       const rawRows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false }) as Record<string, unknown>[];
       if (!rawRows.length) throw new Error("Upload template is empty.");
 
-      const sourceByHash = new Map((data?.value_without_qty_rows || []).map((row) => [row.signature_hash, row]));
-      const targetByHash = new Map((data?.purchase_rows || []).map((row) => [row.signature_hash, row]));
+      const sourceByHash = new Map<string, CandidateRow>(
+        (data?.value_without_qty_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+      );
+      const targetByHash = new Map<string, CandidateRow>(
+        (data?.purchase_rows || []).map((row): [string, CandidateRow] => [row.signature_hash, row])
+      );
       const sourceByVoucher = new Map<string, CandidateRow[]>();
       const targetByVoucher = new Map<string, CandidateRow[]>();
       (data?.value_without_qty_rows || []).forEach((row) => {

@@ -181,6 +181,10 @@ export default function ModuleShell({
     () => companies.find((company) => company.id === selectedCompanyId) || null,
     [companies, selectedCompanyId]
   );
+  const selectedCompanyIsAvailable = useMemo(
+    () => !selectedCompanyId || companies.some((company) => company.id === selectedCompanyId),
+    [companies, selectedCompanyId]
+  );
   const selectedBook = useMemo(
     () => books.find((book) => book.id === selectedBookId) || null,
     [books, selectedBookId]
@@ -412,9 +416,15 @@ export default function ModuleShell({
 
   useEffect(() => {
     if (!shouldShowBookSelector) return;
+    if (loadingCompanies) return;
+    if (!selectedCompanyIsAvailable) {
+      setBooks([]);
+      setSelectedBookId(null);
+      return;
+    }
     loadBooks(selectedCompanyId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCompanyId, shouldShowBookSelector]);
+  }, [selectedCompanyId, shouldShowBookSelector, loadingCompanies, selectedCompanyIsAvailable]);
 
   useEffect(() => {
     if (!shouldShowBookSelector) return;
@@ -738,14 +748,14 @@ export default function ModuleShell({
 
         <main
           className={cn(
-            "flex-1 overflow-auto p-4 scrollbar-light",
+            "flex-1 min-w-0 overflow-auto p-4 scrollbar-light",
             isTdsComplianceRoute
               ? "bg-[linear-gradient(270deg,#ecfdf5_0%,#eff6ff_45%,#fff7ed_100%)]"
               : ""
           )}
         >
           <LicenseStatusBanner />
-          <div className="animate-fade-up">
+          <div className="module-page-outlet w-full min-w-0 animate-fade-up">
             <Outlet />
           </div>
         </main>

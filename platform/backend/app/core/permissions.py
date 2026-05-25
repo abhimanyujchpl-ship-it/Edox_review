@@ -50,6 +50,7 @@ MODULE_KEY_ALIASES = {
 }
 
 PUBLIC_SYNC_PATHS = {
+    "/api/automation-agent/download",
     "/api/sync/collector/download",
     "/api/sync/collector/bootstrap",
     "/api/sync/collector/pair/start",
@@ -131,6 +132,14 @@ def role_allows_action(user: "LocalAuthUser", action: str) -> bool:
     return normalized_action in allowed
 
 
+def _has_explicit_permission(user: "LocalAuthUser", module: str, action: str) -> bool:
+    if _is_master_admin(user):
+        return True
+    wanted = normalize_permission(f"{normalize_module_key(module)}.{normalize_permission(action)}")
+    owned = {normalize_permission(code) for code in (getattr(user, "permissions", None) or [])}
+    return wanted in owned
+
+
 def evaluate_access(
     user: "LocalAuthUser",
     module: str,
@@ -191,7 +200,7 @@ def evaluate_access(
                 detail=f"Access denied for {normalized_module} > {normalized_entity}",
             )
 
-    if not role_allows_action(user, normalized_action):
+    if not _has_explicit_permission(user, normalized_module, normalized_action) and not role_allows_action(user, normalized_action):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Role does not allow this action.",
@@ -359,7 +368,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/sync", module="connectors"),
     PermissionRouteRule(prefix="/api/reports", module="connectors"),
     PermissionRouteRule(prefix="/api/traces/session", module="compliance"),
-    PermissionRouteRule(prefix="/api/compliance/gst", module="gst_portal"),
+    PermissionRouteRule(prefix="/api/compliance/gst", module="compliance"),
     PermissionRouteRule(prefix="/api/compliance/tds", module="compliance"),
     PermissionRouteRule(prefix="/api/compliance", module="compliance"),
     PermissionRouteRule(prefix="/api/gst-portal", module="gst_portal"),
@@ -384,6 +393,7 @@ ROUTE_MODULE_RULES = [
 ROUTE_ENTITY_RULES = [
     PermissionEntityRule(prefix="/api/external-connectors/gst", module="external_connectors", entity="gst"),
     PermissionEntityRule(prefix="/api/external-connectors/traces", module="external_connectors", entity="traces"),
+    PermissionEntityRule(prefix="/api/compliance/gst", module="compliance", entity="gst"),
     PermissionEntityRule(prefix="/api/compliance/tds", module="compliance", entity="tds"),
 ]
 
@@ -478,12 +488,12 @@ def _action_from_request(module: str, method: str, path: str) -> str:
         return "approve"
     if "reject" in p:
         return "reject"
+    if m in {"GET", "HEAD", "OPTIONS"}:
+        return "view"
     if "config" in p or "setting" in p or "mapping" in p:
         return "configure"
     if module in {"external_connectors", "gst_portal", "compliance"} and m == "POST":
         return "run_workflow"
-    if m in {"GET", "HEAD", "OPTIONS"}:
-        return "view"
     if m == "POST":
         return "create"
     if m in {"PUT", "PATCH"}:

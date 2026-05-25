@@ -73,8 +73,10 @@ async function waitForApiRequest(
 async function loginIfNeeded(page: Page) {
   await page.goto("/module/finance-reporting/general-mis-fin/balance-sheet");
 
-  if (new URL(page.url()).pathname === "/login") {
-    await page.getByPlaceholder("Enter Username").fill(LOGIN_USERNAME);
+  const usernameInput = page.getByPlaceholder("Enter Username");
+  const loginVisible = await usernameInput.isVisible({ timeout: 5000 }).catch(() => false);
+  if (new URL(page.url()).pathname === "/login" || loginVisible) {
+    await usernameInput.fill(LOGIN_USERNAME);
     await page.getByPlaceholder("Enter Password").fill(LOGIN_PASSWORD);
 
     await Promise.all([

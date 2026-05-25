@@ -652,10 +652,6 @@ export function PortalSync() {
   }, [clients]);
 
   useEffect(() => {
-    setBooksShowDecimals(getShowAmountDecimals());
-    return onAmountDecimalPreferenceChange((show) => setBooksShowDecimals(show));
-  }, []);
-  useEffect(() => {
     const y = years.find((x) => x.clientId === clientId && x.financialYear === financialYear) || years.find((x) => x.clientId === clientId);
     if (y) {
       setClientYearId(y.id);

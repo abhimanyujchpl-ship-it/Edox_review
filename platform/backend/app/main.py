@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, TimeoutError as SQLAlchemyTimeoutError
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -81,9 +81,24 @@ async def operational_error_handler(request: Request, exc: OperationalError) -> 
         content={"detail": detail},
     )
 
+
+@app.exception_handler(SQLAlchemyTimeoutError)
+async def sqlalchemy_timeout_error_handler(request: Request, exc: SQLAlchemyTimeoutError) -> JSONResponse:
+    logging.getLogger(__name__).warning(
+        "Database pool timeout on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database connection pool is busy. Please retry in a few seconds."},
+    )
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins_list,
+    allow_origin_regex=settings.allowed_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

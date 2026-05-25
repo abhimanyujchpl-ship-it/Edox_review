@@ -41,9 +41,11 @@ if (-not $SkipDocker -and $dockerCmd -and (Test-Path $composeFile)) {
 Push-Location $root
 try {
     $reloadArgs = @()
-    if (($env:EDOX_BACKEND_RELOAD -ne "0") -and ($env:EDOX_BACKEND_RELOAD -ne "false")) {
+    if (($env:EDOX_BACKEND_RELOAD -eq "1") -or ($env:EDOX_BACKEND_RELOAD -eq "true")) {
         $reloadArgs += "--reload"
-        Write-Host "Backend auto-reload enabled. Set EDOX_BACKEND_RELOAD=0 to disable."
+        Write-Host "Backend auto-reload enabled by EDOX_BACKEND_RELOAD. TRACES Playwright may fail on Windows reload mode."
+    } else {
+        Write-Host "Backend auto-reload disabled. Set EDOX_BACKEND_RELOAD=1 to enable it."
     }
     & $venvPython -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8016
 } finally {

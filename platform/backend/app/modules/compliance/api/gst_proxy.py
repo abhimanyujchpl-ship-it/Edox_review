@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import gzip
+import json
+import re
 import threading
 import time
-from typing import Dict
+from typing import Any, Dict
 import zlib
 
 import httpx
@@ -16,6 +18,7 @@ from app.core.database import get_db
 from app.core.gstn_credentials import decrypt_gstn_password
 from app.core.license_access import resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
+from app.models.admin import AdminFinancialYear
 from app.models.company import Company
 from app.models.tenancy import EntityGstin
 
@@ -411,6 +414,127 @@ def _decode_upstream_content(content: bytes, encoding: str | None) -> bytes:
     return content
 
 
+def _financial_year_token(value: str | None) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    match = re.search(r"(\d{4})\D+(\d{2,4})", raw)
+    if not match:
+        return ""
+    start = match.group(1)
+    end = match.group(2)
+    if len(end) == 4:
+        end = end[-2:]
+    return f"{start}-{end}"
+
+
+def _admin_financial_year_token(row: AdminFinancialYear) -> str:
+    candidates = [
+        str(getattr(row, "fy_year", "") or ""),
+        str(getattr(row, "name", "") or ""),
+    ]
+    start_date = getattr(row, "start_date", None)
+    end_date = getattr(row, "end_date", None)
+    if start_date and end_date:
+        candidates.append(f"{start_date.year}-{end_date.year}")
+    for candidate in candidates:
+        token = _financial_year_token(candidate)
+        if token:
+            return token
+    return ""
+
+
+def _sidecar_financial_year_token(row: dict[str, Any]) -> str:
+    for key in ("name", "fy_year"):
+        token = _financial_year_token(str(row.get(key) or ""))
+        if token:
+            return token
+    start = str(row.get("year_start") or row.get("start_date") or "")
+    end = str(row.get("year_end") or row.get("end_date") or "")
+    if len(start) >= 4 and len(end) >= 4 and start[:4].isdigit() and end[:4].isdigit():
+        return f"{start[:4]}-{end[:4][-2:]}"
+    return ""
+
+
+def _sidecar_financial_year_id(row: dict[str, Any]) -> int:
+    try:
+        value = int(row.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def _filter_platform_context_financial_years(
+    *,
+    db: Session,
+    scope: ScopeSnapshot,
+    content: bytes,
+) -> bytes:
+    try:
+        payload = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return content
+    if not isinstance(payload, dict):
+        return content
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return content
+    sidecar_years = data.get("financialYears")
+    if not isinstance(sidecar_years, list):
+        return content
+
+    admin_years = (
+        db.query(AdminFinancialYear)
+        .filter(AdminFinancialYear.workspace_id == scope.workspace_id)
+        .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
+        .all()
+    )
+    if not admin_years:
+        return content
+
+    sidecar_by_token: dict[str, dict[str, Any]] = {}
+    for raw_year in sidecar_years:
+        if not isinstance(raw_year, dict):
+            continue
+        token = _sidecar_financial_year_token(raw_year)
+        if not token:
+            continue
+        existing = sidecar_by_token.get(token)
+        if existing is None:
+            sidecar_by_token[token] = raw_year
+            continue
+        existing_id = _sidecar_financial_year_id(existing)
+        candidate_id = _sidecar_financial_year_id(raw_year)
+        if candidate_id and (not existing_id or candidate_id < existing_id):
+            sidecar_by_token[token] = raw_year
+
+    filtered_years: list[dict[str, Any]] = []
+    for admin_year in admin_years:
+        token = _admin_financial_year_token(admin_year)
+        sidecar_year = sidecar_by_token.get(token)
+        if not token or not sidecar_year:
+            continue
+        normalized_year = dict(sidecar_year)
+        normalized_year["name"] = token
+        normalized_year["fy_year"] = str(getattr(admin_year, "fy_year", "") or "")
+        normalized_year["is_active"] = bool(getattr(admin_year, "is_active", False))
+        if getattr(admin_year, "start_date", None):
+            normalized_year["year_start"] = admin_year.start_date.isoformat()
+            normalized_year["start_date"] = admin_year.start_date.isoformat()
+        if getattr(admin_year, "end_date", None):
+            normalized_year["year_end"] = admin_year.end_date.isoformat()
+            normalized_year["end_date"] = admin_year.end_date.isoformat()
+        filtered_years.append(normalized_year)
+
+    if not filtered_years:
+        return content
+
+    active_year = next((year for year in filtered_years if year.get("is_active")), None) or filtered_years[0]
+    data["financialYears"] = filtered_years
+    data["activeFinancialYearId"] = active_year.get("id")
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
 async def _forward_request(
     request: Request,
     target_path: str,
@@ -471,6 +595,16 @@ async def _forward_request(
         upstream.content,
         upstream.headers.get("content-encoding"),
     )
+    if (
+        upstream.status_code < 400
+        and request.method.upper() == "GET"
+        and target_path.strip("/").lower() == "platform/context"
+    ):
+        decoded_content = _filter_platform_context_financial_years(
+            db=db,
+            scope=scope,
+            content=decoded_content,
+        )
     response_headers["content-encoding"] = "identity"
     response = Response(
         content=decoded_content,

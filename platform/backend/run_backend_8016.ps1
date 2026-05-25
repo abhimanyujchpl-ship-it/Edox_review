@@ -27,5 +27,12 @@ foreach ($pidValue in $listenerPids) {
 }
 
 Start-Sleep -Milliseconds 800
-Write-Host "Starting backend on http://127.0.0.1:8016"
-python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8016
+Write-Host "Starting backend on http://0.0.0.0:8016"
+$reloadArgs = @()
+if (($env:EDOX_BACKEND_RELOAD -eq "1") -or ($env:EDOX_BACKEND_RELOAD -eq "true")) {
+    $reloadArgs += "--reload"
+    Write-Host "Backend auto-reload enabled by EDOX_BACKEND_RELOAD. TRACES Playwright may fail on Windows reload mode."
+} else {
+    Write-Host "Backend auto-reload disabled. Set EDOX_BACKEND_RELOAD=1 to enable it."
+}
+python -m uvicorn app.main:app @reloadArgs --host 0.0.0.0 --port 8016

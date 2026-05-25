@@ -48,6 +48,27 @@ modules/compliance_tds/.npm-cache/
 **/.tmp-uv.*
 **/.vite-dev*.log
 **/.vite-dev*.err
+*.tmp
+
+# Local automation/test artifacts
+.playwright-mcp/
+GSTDownloads/
+data/
+downloads/
+platform/frontend/test-results/
+platform/frontend/tmp-*/
+platform/frontend/tmp-*.*
+platform/frontend/tmp_*.py
+qa-*.png
+sales-tagging-untagged-check.png
+tmp_*.js
+tmp_*.ps1
+tmp_*.txt
+tmp_stock_report/
+modules/External_Connectors/Traces/backend/downloads/
+modules/External_Connectors/Traces/backend/src/storage/entities/**/temp/
+modules/connectors/collector_agent/dotnet/*.lscache
+modules/compliance_gst/Finance Tool/server/tmp_*
 
 # GST sidecar runtime/cache
 modules/compliance_gst/**/.git/

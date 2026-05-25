@@ -2,8 +2,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Building2, ChevronDown, Download, Pencil, Plus, Save, Trash2, Upload, X } from "lucide-react";
-import ExcelJS from "exceljs";
-import * as XLSX from "xlsx";
 
 import { useCompany } from "../contexts/CompanyContext";
 import {
@@ -430,6 +428,7 @@ export default function RetailMisMastersPage() {
     }));
 
     try {
+      const ExcelJS = (await import("exceljs")).default;
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet("Retail MIS Masters");
       const listSheet = wb.addWorksheet("TemplateLists");
@@ -527,6 +526,7 @@ export default function RetailMisMastersPage() {
     setError("");
     setMessage("");
     try {
+      const XLSX = await import("xlsx");
       const arrayBuffer = await file.arrayBuffer();
       const wb = XLSX.read(arrayBuffer, { type: "array" });
       const preferredSheet = wb.SheetNames.find((sheet) => String(sheet || "").trim().toLowerCase() === "retail mis masters");
