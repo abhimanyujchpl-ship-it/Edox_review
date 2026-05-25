@@ -37,6 +37,7 @@ Required environment variables:
 
 ```text
 DATABASE_URL=<supabase-pooler-url>
+PYTHON_VERSION=3.11.11
 DATABASE_POOL_SIZE=3
 DATABASE_MAX_OVERFLOW=2
 SECRET_KEY=<strong-secret>
@@ -93,6 +94,7 @@ Required backend environment variables:
 
 ```text
 DATABASE_URL=<same-supabase-url-or-dedicated-admin-db-url>
+PYTHON_VERSION=3.11.11
 MASTER_ADMIN_JWT_SECRET=<strong-secret>
 MASTER_ADMIN_EMAIL=<admin-email>
 MASTER_ADMIN_USERNAME=<admin-username>
@@ -123,4 +125,3 @@ VITE_MASTER_ADMIN_API_URL=https://your-master-admin-api.onrender.com
 - Builder-to-Portal backend needs its own Render Node service and production routing for `/api/builder`.
 - 26AS sidecar needs its own Render Node service and platform proxy inclusion before the 26AS UI is enabled.
 - GST compliance sidecar needs its own Render Node service if those legacy GST compliance routes remain enabled.
-
