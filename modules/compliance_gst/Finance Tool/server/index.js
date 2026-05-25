@@ -49,11 +49,11 @@ if (!sessionSecret) {
 // Run after app is created but before routes are loaded
 const initializeSchemas = async () => {
   try {
+    await ensureAuthSchema();
     await ensureUploadsSchema();
     await ensureBooksSchema();
     await ensureTaggingSchema();
     await ensureGstinsSchema();
-    await ensureAuthSchema();
     await ensureLedgersSchema();
     await createBooksImportSchema();
     await runSchemaMigrations();
