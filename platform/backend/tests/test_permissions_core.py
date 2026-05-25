@@ -76,6 +76,24 @@ class PermissionCoreTests(unittest.TestCase):
             _required_permission_for_request("/api/compliance/tds/masters/deductee/upload-file", "POST"),
             "compliance.import",
         )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/filing/entities/employees/import/preview", "POST"),
+            "compliance.import",
+        )
+
+    def test_tds_filing_history_routes_do_not_require_import_or_export(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/filing/history/imports", "GET"),
+            "compliance.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/filing/history/exports", "GET"),
+            "compliance.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/filing/reports/42/export", "GET"),
+            "compliance.export",
+        )
 
     def test_tds_section_mapping_routes_do_not_require_configure(self):
         self.assertEqual(
@@ -88,6 +106,30 @@ class PermissionCoreTests(unittest.TestCase):
         )
         self.assertEqual(
             _required_permission_for_request("/api/compliance/tds/mapping/assign-bulk", "POST"),
+            "compliance.run_workflow",
+        )
+
+    def test_tds_ingestion_chart_of_accounts_commit_requires_run_workflow(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/ingestion/chart_of_accounts/commit", "POST"),
+            "compliance.run_workflow",
+        )
+
+    def test_tds_ingestion_mapping_routes_stay_in_ingestion_workflow(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/ingestion/chart_of_accounts/mappings", "GET"),
+            "compliance.view",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/ingestion/chart_of_accounts/mappings/save", "POST"),
+            "compliance.run_workflow",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/ingestion/chart_of_accounts/tds-ledger-mappings/save", "POST"),
+            "compliance.run_workflow",
+        )
+        self.assertEqual(
+            _required_permission_for_request("/api/compliance/tds/ingestion/ledger/voucher-mappings/save", "POST"),
             "compliance.run_workflow",
         )
 

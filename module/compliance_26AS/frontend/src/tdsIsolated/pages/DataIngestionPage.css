@@ -1,0 +1,30 @@
+.tds-data-ingest-page .overflow-auto table thead,
+.tds-data-ingest-page .overflow-x-auto table thead,
+.tds-data-ingest-page .overflow-y-auto table thead,
+.tds-data-ingest-page .overflow-scroll table thead,
+.tds-data-ingest-page .overscroll-contain table thead,
+.tds-data-ingest-page .overflow-auto table thead th,
+.tds-data-ingest-page .overflow-x-auto table thead th,
+.tds-data-ingest-page .overflow-y-auto table thead th,
+.tds-data-ingest-page .overflow-scroll table thead th,
+.tds-data-ingest-page .overscroll-contain table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.tds-data-ingest-page .tds-sticky-table thead,
+.tds-data-ingest-page .tds-sticky-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.tds-data-ingest-page table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  font-size: 0.9rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+}

@@ -45,12 +45,46 @@ class TracesSessionSubmitCaptchaRequest(BaseModel):
     captcha: str = Field(min_length=1, max_length=64)
     password: str = Field(default="", max_length=256)
     auto_login: bool = Field(default=True, alias="autoLogin")
+    navigation_target: str = Field(default="", alias="navigationTarget", max_length=64)
 
 
 class TracesSessionOnlyRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
+
+
+class TracesPanVerificationUploadSubmitRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
+    entity_id: int = Field(alias="entityId", ge=1)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class TracesPanVerificationTokenDetailsRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
+    entity_id: int = Field(alias="entityId", ge=1)
+    token_number: str = Field(default="", alias="tokenNumber", max_length=128)
+    status: str = Field(default="", max_length=32)
+
+
+class TracesPanVerificationDownloadRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
+    entity_id: int = Field(alias="entityId", ge=1)
+    token_number: str = Field(default="", alias="tokenNumber", max_length=128)
+
+
+class TracesPanVerificationStoredTokenDetailsRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    entity_id: int = Field(alias="entityId", ge=1)
+    token_number: str = Field(default="", alias="tokenNumber", max_length=128)
+    status: str = Field(default="", max_length=32)
 
 
 @router.post("/start")
@@ -76,6 +110,7 @@ async def submit_traces_session_captcha(
         captcha=req.captcha,
         password=req.password,
         auto_login=req.auto_login,
+        navigation_target=req.navigation_target,
         actor=_user_actor(user),
     )
 
@@ -109,5 +144,58 @@ async def stop_traces_session(
 ) -> dict[str, Any]:
     return await _traces_service.stop_session(
         session_id=req.session_id,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/upload-submit")
+async def upload_and_submit_pan_verification(
+    req: TracesPanVerificationUploadSubmitRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.upload_and_submit_pan_verification_csv(
+        session_id=req.session_id,
+        entity_id=req.entity_id,
+        rows=req.rows,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/token-details")
+async def fetch_pan_verification_token_details(
+    req: TracesPanVerificationTokenDetailsRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.fetch_pan_verification_token_details(
+        session_id=req.session_id,
+        entity_id=req.entity_id,
+        token_number=req.token_number,
+        status=req.status,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/download-file")
+async def download_pan_verification_file(
+    req: TracesPanVerificationDownloadRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.download_pan_verification_file(
+        session_id=req.session_id,
+        entity_id=req.entity_id,
+        token_number=req.token_number,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/token-details/stored")
+async def fetch_stored_pan_verification_token_details(
+    req: TracesPanVerificationStoredTokenDetailsRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.list_pan_verification_token_details(
+        entity_id=req.entity_id,
+        token_number=req.token_number,
+        status=req.status,
         actor=_user_actor(user),
     )

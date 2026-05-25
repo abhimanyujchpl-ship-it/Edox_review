@@ -143,6 +143,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/companies", module="connectors"),
     PermissionRouteRule(prefix="/api/sync", module="connectors"),
     PermissionRouteRule(prefix="/api/reports", module="connectors"),
+    PermissionRouteRule(prefix="/api/traces/session", module="compliance"),
     PermissionRouteRule(prefix="/api/compliance/gst", module="gst_portal"),
     PermissionRouteRule(prefix="/api/compliance/tds", module="compliance"),
     PermissionRouteRule(prefix="/api/compliance", module="compliance"),
@@ -177,8 +178,29 @@ def _is_tds_section_mapping_path(path: str) -> bool:
     return (path or "").lower().startswith("/api/compliance/tds/mapping/")
 
 
+def _is_tds_ingestion_path(path: str) -> bool:
+    return (path or "").lower().startswith("/api/compliance/tds/ingestion/")
+
+
+def _path_segments(path: str) -> list[str]:
+    return [segment for segment in (path or "").lower().split("/") if segment]
+
+
+def _path_action_tokens(path: str) -> set[str]:
+    tokens: set[str] = set()
+    for segment in _path_segments(path):
+        split_tokens = [segment]
+        for separator in ("-", "_"):
+            next_tokens: list[str] = []
+            for token in split_tokens:
+                next_tokens.extend(token.split(separator))
+            split_tokens = next_tokens
+        tokens.update(token for token in split_tokens if token)
+    return tokens
+
+
 def _is_actual_upload_operation(path: str) -> bool:
-    segments = [segment for segment in (path or "").lower().split("/") if segment]
+    segments = _path_segments(path)
     upload_actions = {
         "upload",
         "upload-file",
@@ -191,6 +213,14 @@ def _is_actual_upload_operation(path: str) -> bool:
         "manual_upload",
     }
     return any(segment in upload_actions for segment in segments)
+
+
+def _is_actual_import_operation(path: str) -> bool:
+    return "import" in _path_action_tokens(path) or _is_actual_upload_operation(path)
+
+
+def _is_actual_export_operation(path: str) -> bool:
+    return "export" in _path_action_tokens(path)
 
 
 def _action_from_request(module: str, method: str, path: str) -> str:
@@ -206,9 +236,20 @@ def _action_from_request(module: str, method: str, path: str) -> str:
             return "view"
         if m == "POST":
             return "run_workflow"
-    if "export" in p:
+    if module == "compliance" and _is_tds_ingestion_path(p):
+        if m in {"GET", "HEAD", "OPTIONS"}:
+            return "view"
+        if m == "DELETE":
+            return "delete"
+        if _is_actual_export_operation(p):
+            return "export"
+        if _is_actual_import_operation(p):
+            return "import"
+        if m == "POST":
+            return "run_workflow"
+    if _is_actual_export_operation(p):
         return "export"
-    if "import" in p or _is_actual_upload_operation(p):
+    if _is_actual_import_operation(p):
         return "import"
     if "approve" in p:
         return "approve"

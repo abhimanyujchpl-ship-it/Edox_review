@@ -2,17 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import csv
+import io
+import math
+import mimetypes
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
-from datetime import timedelta
+import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
+from app.core.database import SessionLocal
+from ..models.pan_verification_tokens import PanVerificationTokenRecord
 from ..models.session_store import TracesBrowserSession, TracesSessionStore, utcnow
 
 TRACES_LOGIN_URL = "https://traces.tdscpc.gov.in/auth/login/loginScreen"
@@ -30,6 +40,17 @@ INVALID_CREDENTIAL_PATTERNS = (
     "invalid password",
     "user id or password is invalid",
 )
+EXISTING_SESSION_PROMPT_PATTERNS = (
+    "already logged",
+    "already login",
+    "existing session",
+    "active session",
+    "another session",
+    "continue to login",
+    "do you want to continue",
+    "previous session",
+    "concurrent session",
+)
 CAPTCHA_SELECTORS = (
     "img[src*='captcha' i]",
     "img[id*='captcha' i]",
@@ -45,20 +66,92 @@ CAPTCHA_PAGE_SETTLE_MS = 1400
 CAPTCHA_NETWORK_IDLE_TIMEOUT_MS = 3500
 CAPTCHA_SELECTOR_VISIBLE_TIMEOUT_MS = 1200
 CAPTCHA_SEARCH_TIMEOUT_MS = 20000
-CAPTCHA_FAST_DOM_READY_TIMEOUT_MS = 2200
-CAPTCHA_FAST_NETWORK_IDLE_TIMEOUT_MS = 900
+CAPTCHA_FAST_DOM_READY_TIMEOUT_MS = 1200
+CAPTCHA_FAST_NETWORK_IDLE_TIMEOUT_MS = 300
 CAPTCHA_FAST_PAGE_SETTLE_MS = 250
-CAPTCHA_FAST_SEARCH_TIMEOUT_MS = 2500
+CAPTCHA_FAST_SEARCH_TIMEOUT_MS = 1000
 CAPTCHA_FIXED_CLIP_X1 = 174
 CAPTCHA_FIXED_CLIP_Y1 = 687
 CAPTCHA_FIXED_CLIP_X2 = 545
 CAPTCHA_FIXED_CLIP_Y2 = 737
 CAPTCHA_FIXED_CLIP_MIN_BYTES = 1200
+CAPTCHA_SEMANTICS_TARGET_WIDTH = 367.0
+CAPTCHA_SEMANTICS_TARGET_HEIGHT = 52.0
+CAPTCHA_SEMANTICS_MIN_WIDTH = 260.0
+CAPTCHA_SEMANTICS_MAX_WIDTH = 520.0
+CAPTCHA_SEMANTICS_MIN_HEIGHT = 30.0
+CAPTCHA_SEMANTICS_MAX_HEIGHT = 130.0
+CAPTCHA_SEMANTICS_SCAN_LIMIT = 80
+CAPTCHA_CLIP_MIN_TOTAL_BYTES = 1800
+CAPTCHA_CLIP_MIN_IDAT_BYTES = 700
+CAPTCHA_CLIP_MIN_ENTROPY = 4.2
 TRACES_CAPTCHA_ENTRY_FOCUS_X = 199.0
 TRACES_CAPTCHA_ENTRY_FOCUS_Y = 550.0
 TRACES_CAPTCHA_REFRESH_FOCUS_X = 580.0
 TRACES_CAPTCHA_REFRESH_FOCUS_Y = 510.0
-FAST_LOGIN_BOOT_WAIT_MS = 2000
+TRACES_USER_ID_INPUT_SELECTOR = (
+    "input[data-semantics-role='text-field'][type='text'][aria-label*='user id' i], "
+    "input[data-semantics-role='text-field'][type='text'][aria-label*='userid' i], "
+    "input[data-semantics-role='text-field'][type='text'][aria-label*='tan' i], "
+    "input[data-semantics-role='text-field'][type='text'][placeholder*='user id' i], "
+    "input[data-semantics-role='text-field'][type='text'][placeholder*='tan' i], "
+    "input[type='text'][aria-label*='enter your user id' i], "
+    "input[type='text'][aria-label*='tan' i]"
+)
+TRACES_PASSWORD_INPUT_SELECTOR = (
+    "input[data-semantics-role='text-field'][type='password'][aria-label*='password' i], "
+    "input[data-semantics-role='text-field'][type='password'][placeholder*='password' i], "
+    "input[type='password'][aria-label*='password' i]"
+)
+TRACES_CAPTCHA_INPUT_SELECTOR = "input[data-semantics-role='text-field'][type='text'][aria-label*='Enter Verification Code' i]"
+TRACES_CAPTCHA_REFRESH_BUTTON_SELECTOR = "flt-semantics[role='button'][aria-description*='refresh the captcha' i], flt-semantics[role='button']:has-text('Reset captcha')"
+TRACES_LOGIN_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Login')"
+TRACES_LOGIN_BUTTON_SELECTOR = "flt-semantics[role='button'][flt-tappable]:has-text('Login'), flt-semantics[role='button'][tabindex]:has-text('Login'), flt-semantics[role='button']:has-text('Login')"
+TRACES_LOGIN_BUTTON_FLUTTER_NODE_SELECTOR = "flt-semantics[id^='flt-semantic-node-'][role='button'][flt-tappable][tabindex]"
+TRACES_SERVICES_MENU_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex][aria-owns]:has-text('Services')"
+TRACES_SERVICES_MENU_SELECTOR = "flt-semantics[role='button'][flt-tappable]:has-text('Services'), flt-semantics[role='button'][tabindex]:has-text('Services'), flt-semantics[role='button']:has-text('Services')"
+TRACES_PAN_VERIFICATION_MENU_SELECTOR = (
+    "flt-semantics[role='menuitem']:has-text('PAN Verification'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('PAN Verification'), "
+    "flt-semantics[role='button'][tabindex]:has-text('PAN Verification'), "
+    "flt-semantics[role='button']:has-text('PAN Verification'), "
+    "flt-semantics[role='menuitem']:has-text('Bulk PAN Verification'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Bulk PAN Verification'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Bulk PAN Verification'), "
+    "flt-semantics[role='button']:has-text('Bulk PAN Verification')"
+)
+TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS = 4
+TRACES_PAN_UPLOAD_DROPZONE_SELECTOR = (
+    "a[flt-tappable][aria-label*='drag and drop file' i], "
+    "a[flt-tappable][aria-label*='browse files' i], "
+    "a:has-text('Browse Files'), "
+    "a:has-text('Drag & Drop')"
+)
+TRACES_PAN_SUBMIT_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Submit')"
+TRACES_PAN_SUBMIT_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Submit'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Submit'), "
+    "flt-semantics[role='button']:has-text('Submit')"
+)
+TRACES_VIEW_TOKEN_DETAILS_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('View Token Details')"
+TRACES_VIEW_TOKEN_DETAILS_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('View Token Details'), "
+    "flt-semantics[role='button'][tabindex]:has-text('View Token Details'), "
+    "flt-semantics[role='button']:has-text('View Token Details')"
+)
+TRACES_DOWNLOAD_FILE_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Download File')"
+TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Download File'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Download File'), "
+    "flt-semantics[role='button']:has-text('Download File')"
+)
+TRACES_PAN_UPLOAD_MAX_ATTEMPTS = 3
+TRACES_PAN_SUBMIT_MAX_ATTEMPTS = 4
+TRACES_VIEW_TOKEN_MAX_ATTEMPTS = 3
+TRACES_DOWNLOAD_FILE_MAX_ATTEMPTS = 3
+TRACES_DOWNLOAD_TIMEOUT_MS = 45000
+TRACES_DOWNLOAD_BASE64_MAX_BYTES = 20 * 1024 * 1024
+FAST_LOGIN_BOOT_WAIT_MS = 350
 FIELD_SELECTOR_VISIBLE_TIMEOUT_MS = 800
 FIELD_SELECTOR_DISCOVERY_RETRIES = 1
 FLUTTER_FOCUS_TIMEOUT_MS = 500
@@ -72,11 +165,12 @@ TRACES_TAB_NAVIGATION_WAIT_MS = 110
 TRACES_TAB_TO_LOGIN_MAX_STEPS = 14
 TRACES_TABS_AFTER_USER_TO_PASSWORD = 2
 TRACES_TABS_AFTER_CAPTCHA_TO_LOGIN = 2
+TRACES_LOGIN_SUBMIT_MAX_ATTEMPTS = 8
 CAPTCHA_REFRESH_CAPTURE_ATTEMPTS = 2
-CAPTCHA_REFRESH_CAPTURE_TIMEOUT_MS = 3200
-CAPTCHA_REFRESH_CAPTURE_PAUSE_MS = 280
+CAPTCHA_REFRESH_CAPTURE_TIMEOUT_MS = 1500
+CAPTCHA_REFRESH_CAPTURE_PAUSE_MS = 120
 CAPTCHA_REFRESH_QUICK_CLIP_ATTEMPTS = 3
-CAPTCHA_REFRESH_QUICK_CLIP_PAUSE_MS = 180
+CAPTCHA_REFRESH_QUICK_CLIP_PAUSE_MS = 120
 FAST_CLICK_OFFSETS = (
     (0, 0),
     (12, 0),
@@ -96,7 +190,8 @@ TRACES_USER_FOCUS_X = 196.0
 TRACES_USER_FOCUS_Y = 191.0
 TRACES_PASSWORD_FOCUS_X = 193.0
 TRACES_PASSWORD_FOCUS_Y = 393.0
-SERVICE_BUILD = "traces-service-2026-05-12v"
+ACTION_MARKER_DURATION_MS = 2400
+SERVICE_BUILD = "traces-service-2026-05-24v12"
 
 
 class TracesAutomationService:
@@ -112,8 +207,29 @@ class TracesAutomationService:
         self._headless = bool(headless if headless is not None else os.getenv("TRACES_PLAYWRIGHT_HEADLESS", "true").lower() != "false")
         self._default_timeout_ms = int(os.getenv("TRACES_PLAYWRIGHT_TIMEOUT_MS", "30000"))
         self._navigation_timeout_ms = int(os.getenv("TRACES_PLAYWRIGHT_NAV_TIMEOUT_MS", "90000"))
+        retry_attempts_raw = os.getenv("TRACES_LOGIN_SUBMIT_MAX_ATTEMPTS", str(TRACES_LOGIN_SUBMIT_MAX_ATTEMPTS))
+        try:
+            self._login_submit_max_attempts = max(1, int(retry_attempts_raw))
+        except Exception:
+            self._login_submit_max_attempts = TRACES_LOGIN_SUBMIT_MAX_ATTEMPTS
         self._enable_slow_field_scan = os.getenv("TRACES_ENABLE_SLOW_FIELD_SCAN", "false").strip().lower() == "true"
         self._start_captcha_capture_timeout_ms = int(os.getenv("TRACES_START_CAPTCHA_CAPTURE_TIMEOUT_MS", "3500"))
+        self._show_action_markers = os.getenv("TRACES_SHOW_ACTION_MARKERS", "false").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        self._playwright_channel_fallbacks = self._resolve_playwright_channel_fallbacks()
+        self._playwright_auto_install_chromium = os.getenv("TRACES_PLAYWRIGHT_AUTO_INSTALL_CHROMIUM", "true").strip().lower() not in {
+            "0",
+            "false",
+            "no",
+        }
+        install_timeout_raw = os.getenv("TRACES_PLAYWRIGHT_INSTALL_TIMEOUT_MS", "240000")
+        try:
+            self._playwright_install_timeout_ms = max(30000, int(install_timeout_raw))
+        except Exception:
+            self._playwright_install_timeout_ms = 240000
         self._user_data_root = Path(tempfile.gettempdir()) / "edox_traces_browser_profiles"
         self._user_data_root.mkdir(parents=True, exist_ok=True)
         self._cleanup_lock = asyncio.Lock()
@@ -123,6 +239,8 @@ class TracesAutomationService:
         await self.cleanup_expired_sessions()
         session = await self._session_store.get_or_create(actor=actor, tan=tan, user_data_root=self._user_data_root)
         desired_headless = not bool(show_browser)
+        if not desired_headless:
+            self._show_action_markers = True
 
         async with session.lock:
             session.service_build = SERVICE_BUILD
@@ -157,32 +275,30 @@ class TracesAutomationService:
                     session=session,
                     autofill_credentials=False,
                 )
-                self._push_session_event(
-                    session,
-                    state="awaiting_manual_credentials",
-                    message="TRACES opened. Fill User ID and Password manually in portal, then continue with CAPTCHA.",
-                    page=page,
-                )
                 session.captcha_image = ""
 
                 self._push_session_event(session, state="capturing_captcha", message="Capturing captcha from TRACES login page.", page=page)
                 captcha_image: str | None = None
-                quick_clip = await self._capture_fixed_captcha_region(page)
+                quick_capture_source = ""
+                quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
+                if quick_clip:
+                    quick_capture_source = "semantics"
+                if not quick_clip:
+                    quick_clip = await self._capture_fixed_captcha_region(page, session=session)
+                    if quick_clip:
+                        quick_capture_source = "fixed"
                 if quick_clip:
                     captcha_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
+                    quick_capture_message = (
+                        "Captcha preview captured first from Flutter semantics image."
+                        if quick_capture_source == "semantics"
+                        else "Captcha preview captured quickly from fixed region."
+                    )
                     self._push_session_event(
                         session,
                         state="capturing_captcha",
-                        message="Captcha preview captured quickly from fixed region.",
+                        message=quick_capture_message,
                         page=page,
-                    )
-                if not captcha_image:
-                    captcha_image = await self._capture_captcha_image(
-                        page,
-                        allow_missing=True,
-                        session=session,
-                        timeout_ms=max(1200, self._start_captcha_capture_timeout_ms),
-                        fast_mode=True,
                     )
                 if captcha_image:
                     session.captcha_image = captcha_image
@@ -193,6 +309,8 @@ class TracesAutomationService:
                         page=page,
                     )
                 else:
+                    # Do not block the API response on deep captcha scanning.
+                    # Return quickly and let background prefetch fetch/update image.
                     self._push_session_event(
                         session,
                         state="awaiting_captcha",
@@ -239,6 +357,29 @@ class TracesAutomationService:
                     "serviceBuild": session.service_build or SERVICE_BUILD,
                     "events": session.debug_events[-20:],
                 }
+            except Exception as exc:
+                message = f"Unexpected TRACES startup error: {exc}"
+                self._push_session_event(
+                    session,
+                    state="start_failed",
+                    message=message,
+                    page=session.page,
+                )
+                session.authenticated = False
+                await self._session_store.update(session)
+                return {
+                    "success": False,
+                    "sessionId": session.session_id,
+                    "captchaImage": session.captcha_image,
+                    "state": session.state,
+                    "message": session.message,
+                    "currentUrl": session.current_url,
+                    "updatedAt": session.updated_at.isoformat(),
+                    "alreadyAuthenticated": False,
+                    "browserVisible": not bool(session.headless),
+                    "serviceBuild": session.service_build or SERVICE_BUILD,
+                    "events": session.debug_events[-20:],
+                }
 
     async def submit_captcha(
         self,
@@ -247,12 +388,16 @@ class TracesAutomationService:
         actor: str,
         password: str = "",
         auto_login: bool = True,
+        navigation_target: str = "",
     ) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
 
         async with session.lock:
             page = self._require_page(session)
+            if session.headless is False:
+                # Keep selector markers visible in headed sessions during login submit diagnostics.
+                self._show_action_markers = True
             captcha_value = str(captcha or "").strip()
             if not captcha_value:
                 raise HTTPException(status_code=400, detail="Captcha is required")
@@ -262,27 +407,27 @@ class TracesAutomationService:
 
             self._push_session_event(session, state="submitting_captcha", message="Submitting captcha on TRACES.", page=page)
             await self._session_store.update(session)
-            login_submitted = False
+
+            outcome: dict[str, Any]
             if auto_login:
-                login_submitted = await self._submit_login_using_tab_sequence(
+                self._push_session_event(
+                    session,
+                    state="submitting_captcha",
+                    message=(
+                        "Using direct portal element flow for User ID, Password, CAPTCHA, and Login. "
+                        "Skipping tab-sequence coordinate path."
+                    ),
+                    page=page,
+                )
+                outcome = await self._submit_login_with_refill_retries(
                     page=page,
                     tan=session.tan,
                     password=password_value,
                     captcha_value=captcha_value,
                     session=session,
+                    post_login_target=navigation_target,
                 )
-                if not login_submitted:
-                    self._push_session_event(
-                        session,
-                        state="auto_login_tab_fallback",
-                        message=(
-                            "Tab-sequence autofill could not submit login. "
-                            "Retrying with selector/coordinate fallback."
-                        ),
-                        page=page,
-                    )
-
-            if not login_submitted:
+            else:
                 await self._fill_login_credentials_for_manual_submit(
                     page=page,
                     tan=session.tan,
@@ -290,36 +435,30 @@ class TracesAutomationService:
                     session=session,
                 )
                 await self._fill_captcha(page, captcha_value, session=session)
-
-                if not auto_login:
-                    self._push_session_event(
-                        session,
-                        state="ready_for_manual_login",
-                        message=(
-                            "User ID, password, and CAPTCHA are filled in TRACES portal. "
-                            "Click Login in the portal window to continue."
-                        ),
-                        page=page,
-                    )
-                    session.authenticated = False
-                    session.touch()
-                    await self._session_store.update(session)
-                    return {
-                        "success": True,
-                        "sessionId": session.session_id,
-                        "captchaImage": session.captcha_image,
-                        "state": session.state,
-                        "message": session.message,
-                        "currentUrl": session.current_url,
-                        "updatedAt": session.updated_at.isoformat(),
-                        "browserVisible": not bool(session.headless),
-                        "serviceBuild": session.service_build or SERVICE_BUILD,
-                        "events": session.debug_events[-20:],
-                    }
-
-                await self._click_login(page)
-
-            outcome = await self._evaluate_login_outcome(page)
+                self._push_session_event(
+                    session,
+                    state="ready_for_manual_login",
+                    message=(
+                        "User ID, password, and CAPTCHA are filled in TRACES portal. "
+                        "Click Login in the portal window to continue."
+                    ),
+                    page=page,
+                )
+                session.authenticated = False
+                session.touch()
+                await self._session_store.update(session)
+                return {
+                    "success": True,
+                    "sessionId": session.session_id,
+                    "captchaImage": session.captcha_image,
+                    "state": session.state,
+                    "message": session.message,
+                    "currentUrl": session.current_url,
+                    "updatedAt": session.updated_at.isoformat(),
+                    "browserVisible": not bool(session.headless),
+                    "serviceBuild": session.service_build or SERVICE_BUILD,
+                    "events": session.debug_events[-20:],
+                }
             self._push_session_event(
                 session,
                 state=str(outcome.get("state") or "failed"),
@@ -449,7 +588,11 @@ class TracesAutomationService:
     ) -> str | None:
         previous = str(previous_captcha_image or "")
         for attempt in range(1, CAPTCHA_REFRESH_QUICK_CLIP_ATTEMPTS + 1):
-            quick_clip = await self._capture_fixed_captcha_region(page)
+            quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
+            source = "semantics"
+            if not quick_clip:
+                quick_clip = await self._capture_fixed_captcha_region(page, session=session)
+                source = "fixed"
             if quick_clip:
                 quick_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
                 if (not previous) or quick_image != previous:
@@ -457,7 +600,7 @@ class TracesAutomationService:
                         self._push_session_event(
                             session,
                             state="capturing_captcha",
-                            message=f"Quick captcha clip captured after refresh (attempt {attempt}).",
+                            message=f"Quick captcha clip captured from {source} after refresh (attempt {attempt}).",
                             page=page,
                         )
                     return quick_image
@@ -507,6 +650,366 @@ class TracesAutomationService:
             if attempt < CAPTCHA_REFRESH_CAPTURE_ATTEMPTS:
                 await page.wait_for_timeout(CAPTCHA_REFRESH_CAPTURE_PAUSE_MS + (attempt * 180))
         return None
+
+    async def upload_and_submit_pan_verification_csv(
+        self,
+        *,
+        session_id: str,
+        entity_id: int,
+        rows: list[dict[str, Any]],
+        actor: str,
+    ) -> dict[str, Any]:
+        await self.cleanup_expired_sessions()
+        session = await self._get_session_for_actor(session_id=session_id, actor=actor)
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+
+        async with session.lock:
+            page = self._require_page(session)
+            session_rows = self._normalize_pan_verification_rows(rows)
+            if not session_rows:
+                raise HTTPException(status_code=400, detail="No valid PAN rows available for Bulk PAN upload.")
+
+            if session.headless is False:
+                self._show_action_markers = True
+
+            if len(session_rows) > 100:
+                session_rows = session_rows[:100]
+                self._push_session_event(
+                    session,
+                    state="pan_csv_prepare",
+                    message="More than 100 PAN rows selected. Uploading first 100 rows as per portal limit.",
+                    page=page,
+                )
+
+            self._push_session_event(
+                session,
+                state="pan_csv_prepare",
+                message=f"Preparing Bulk PAN CSV for {len(session_rows)} row(s).",
+                page=page,
+            )
+            if not await self._is_bulk_pan_verification_page(page):
+                self._push_session_event(
+                    session,
+                    state="navigating_services",
+                    message="Bulk PAN page not in focus. Re-opening Services > PAN Verification.",
+                    page=page,
+                )
+                nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
+                if not nav_ready:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Could not open Bulk PAN Verification page before upload. Retry login and try again.",
+                    )
+
+            csv_path = self._build_pan_verification_csv_file(session=session, rows=session_rows)
+            try:
+                uploaded = await self._upload_pan_csv_to_portal(page=page, csv_path=csv_path, session=session)
+                if not uploaded:
+                    raise HTTPException(status_code=502, detail="CSV upload control was not detected on Bulk PAN page.")
+
+                submitted = await self._click_pan_submit_button(page=page, session=session)
+                if not submitted:
+                    raise HTTPException(status_code=502, detail="Submit button could not be clicked after CSV upload.")
+
+                self._push_session_event(
+                    session,
+                    state="pan_verification_submitted",
+                    message="Bulk PAN CSV uploaded and Submit clicked successfully.",
+                    page=page,
+                )
+
+                synced_rows: list[dict[str, Any]] = []
+                try:
+                    self._push_session_event(
+                        session,
+                        state="opening_login",
+                        message="Enabling TRACES accessibility layer for View Token Details.",
+                        page=page,
+                    )
+                    await self._ensure_flutter_semantics_enabled(page=page, session=session)
+                    opened = await self._open_pan_verification_token_details_view(page=page, session=session)
+                    if opened:
+                        await page.wait_for_timeout(750)
+                        portal_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+                        synced_rows = self._sync_pan_token_rows_for_entity(
+                            entity_id=resolved_entity_id,
+                            session_id=session.session_id,
+                            actor=actor,
+                            portal_rows=portal_rows,
+                        )
+                except Exception as exc:
+                    self._push_session_event(
+                        session,
+                        state="pan_token_sync_warning",
+                        message=f"Upload completed, but token sync is still pending: {exc}",
+                        page=page,
+                    )
+                if not synced_rows:
+                    synced_rows = self._list_pan_token_rows_for_entity(entity_id=resolved_entity_id)
+
+                pending_count = sum(
+                    1 for row in synced_rows if str(row.get("status") or "").strip().lower() != "available"
+                )
+                available_count = len(synced_rows) - pending_count
+                session.state = "pan_verification_submitted"
+                session.message = "Bulk PAN CSV uploaded and Submit clicked successfully."
+                session.authenticated = True
+                session.touch()
+                await self._session_store.update(session)
+                return {
+                    "success": True,
+                    "entityId": resolved_entity_id,
+                    "sessionId": session.session_id,
+                    "state": session.state,
+                    "message": session.message,
+                    "authenticated": session.authenticated,
+                    "captchaImage": session.captcha_image,
+                    "currentUrl": session.current_url,
+                    "updatedAt": session.updated_at.isoformat(),
+                    "browserVisible": not bool(session.headless),
+                    "serviceBuild": session.service_build or SERVICE_BUILD,
+                    "events": session.debug_events[-20:],
+                    "tokenRows": synced_rows,
+                    "summary": {
+                        "total": len(synced_rows),
+                        "pending": pending_count,
+                        "available": available_count,
+                    },
+                }
+            finally:
+                try:
+                    csv_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+    async def fetch_pan_verification_token_details(
+        self,
+        *,
+        session_id: str,
+        entity_id: int,
+        actor: str,
+        token_number: str = "",
+        status: str = "",
+    ) -> dict[str, Any]:
+        await self.cleanup_expired_sessions()
+        session = await self._get_session_for_actor(session_id=session_id, actor=actor)
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+
+        async with session.lock:
+            page = self._require_page(session)
+            if session.headless is False:
+                self._show_action_markers = True
+
+            if not await self._is_bulk_pan_verification_page(page):
+                self._push_session_event(
+                    session,
+                    state="navigating_services",
+                    message="Bulk PAN page not in focus. Re-opening Services > PAN Verification.",
+                    page=page,
+                )
+                nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
+                if not nav_ready:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Could not open Bulk PAN Verification page before fetching token details.",
+                    )
+
+            self._push_session_event(
+                session,
+                state="opening_login",
+                message="Enabling TRACES accessibility layer for View Token Details.",
+                page=page,
+            )
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
+            opened = await self._open_pan_verification_token_details_view(page=page, session=session)
+            if not opened:
+                raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
+
+            await page.wait_for_timeout(650)
+            portal_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+            if not portal_rows:
+                self._push_session_event(
+                    session,
+                    state="pan_token_details_empty",
+                    message="View Token Details opened, but no token rows were detected yet.",
+                    page=page,
+                )
+
+            synced_rows = self._sync_pan_token_rows_for_entity(
+                entity_id=resolved_entity_id,
+                session_id=session.session_id,
+                actor=actor,
+                portal_rows=portal_rows,
+            )
+            filtered_rows = self._filter_token_rows(
+                synced_rows,
+                token_number=token_number,
+                status=status,
+            )
+
+            pending_count = 0
+            available_count = 0
+            for row in filtered_rows:
+                row_status = str(row.get("status") or "").strip().lower()
+                if row_status == "available":
+                    available_count += 1
+                else:
+                    pending_count += 1
+
+            session.state = "pan_token_details_ready"
+            session.message = (
+                f"Token details fetched. Pending: {pending_count}, Available: {available_count}."
+            )
+            session.authenticated = True
+            session.touch()
+            await self._session_store.update(session)
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "sessionId": session.session_id,
+                "state": session.state,
+                "message": session.message,
+                "authenticated": session.authenticated,
+                "captchaImage": session.captcha_image,
+                "currentUrl": session.current_url,
+                "updatedAt": session.updated_at.isoformat(),
+                "browserVisible": not bool(session.headless),
+                "serviceBuild": session.service_build or SERVICE_BUILD,
+                "events": session.debug_events[-20:],
+                "tokenRows": filtered_rows,
+                "summary": {
+                    "total": len(filtered_rows),
+                    "pending": pending_count,
+                    "available": available_count,
+                },
+            }
+
+    async def download_pan_verification_file(
+        self,
+        *,
+        session_id: str,
+        entity_id: int,
+        actor: str,
+        token_number: str = "",
+    ) -> dict[str, Any]:
+        await self.cleanup_expired_sessions()
+        session = await self._get_session_for_actor(session_id=session_id, actor=actor)
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+
+        async with session.lock:
+            page = self._require_page(session)
+            if session.headless is False:
+                self._show_action_markers = True
+
+            if not await self._is_bulk_pan_verification_page(page):
+                self._push_session_event(
+                    session,
+                    state="navigating_services",
+                    message="Bulk PAN page not in focus. Re-opening Services > PAN Verification.",
+                    page=page,
+                )
+                nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
+                if not nav_ready:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Could not open Bulk PAN Verification page before download.",
+                    )
+
+            self._push_session_event(
+                session,
+                state="opening_login",
+                message="Enabling TRACES accessibility layer for View Token Details.",
+                page=page,
+            )
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
+            opened = await self._open_pan_verification_token_details_view(page=page, session=session)
+            if not opened:
+                raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
+
+            self._push_session_event(
+                session,
+                state="downloading_pan_verification_file",
+                message="Preparing to click Download File in token details view.",
+                page=page,
+            )
+
+            download_result = await self._download_pan_verification_file_from_portal(
+                page=page,
+                session=session,
+                token_number=token_number,
+            )
+            rows = await self._extract_pan_verification_token_rows(page=page, session=session)
+            query_token = str(token_number or "").strip().upper()
+            if query_token and not any(str(row.get("tokenNumber") or "").strip().upper() == query_token for row in rows):
+                iso_now = utcnow().isoformat()
+                rows.append(
+                    {
+                        "tokenNumber": query_token,
+                        "status": "available",
+                        "submittedAt": iso_now,
+                        "availableAt": iso_now,
+                        "canDownload": True,
+                        "context": "Download completed in portal.",
+                    }
+                )
+            synced_rows = self._sync_pan_token_rows_for_entity(
+                entity_id=resolved_entity_id,
+                session_id=session.session_id,
+                actor=actor,
+                portal_rows=rows,
+            )
+
+            session.state = "pan_download_ready"
+            session.message = f"Download completed: {download_result['fileName']}"
+            session.authenticated = True
+            session.touch()
+            await self._session_store.update(session)
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "sessionId": session.session_id,
+                "state": session.state,
+                "message": session.message,
+                "authenticated": session.authenticated,
+                "captchaImage": session.captcha_image,
+                "currentUrl": session.current_url,
+                "updatedAt": session.updated_at.isoformat(),
+                "browserVisible": not bool(session.headless),
+                "serviceBuild": session.service_build or SERVICE_BUILD,
+                "events": session.debug_events[-20:],
+                "tokenRows": synced_rows,
+                "download": download_result,
+            }
+
+    async def list_pan_verification_token_details(
+        self,
+        *,
+        entity_id: int,
+        actor: str,
+        token_number: str = "",
+        status: str = "",
+    ) -> dict[str, Any]:
+        _ = actor  # Reserved for future entity-level access checks/auditing.
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+        rows = self._list_pan_token_rows_for_entity(entity_id=resolved_entity_id)
+        filtered_rows = self._filter_token_rows(rows, token_number=token_number, status=status)
+        pending_count = sum(1 for row in filtered_rows if str(row.get("status") or "").strip().lower() != "available")
+        available_count = len(filtered_rows) - pending_count
+        return {
+            "success": True,
+            "entityId": resolved_entity_id,
+            "state": "pan_token_details_cached",
+            "message": (
+                f"Loaded {len(filtered_rows)} saved token row(s) for entity {resolved_entity_id}. "
+                f"Pending: {pending_count}, Available: {available_count}."
+            ),
+            "tokenRows": filtered_rows,
+            "summary": {
+                "total": len(filtered_rows),
+                "pending": pending_count,
+                "available": available_count,
+            },
+        }
 
     async def get_status(self, session_id: str, actor: str) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
@@ -563,6 +1066,398 @@ class TracesAutomationService:
                         remove_from_store=True,
                     )
 
+    @staticmethod
+    def _normalize_entity_id(entity_id: int | None) -> int:
+        try:
+            value = int(entity_id or 0)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="entityId must be a valid integer.") from exc
+        if value <= 0:
+            raise HTTPException(status_code=400, detail="entityId is required for PAN token tracking.")
+        return value
+
+    @staticmethod
+    def _normalize_token_row(row: dict[str, Any]) -> dict[str, Any] | None:
+        token = str(row.get("tokenNumber") or "").strip().upper()
+        if not token:
+            return None
+        raw_status = str(row.get("status") or "").strip().lower()
+        status = "available" if raw_status == "available" else "pending"
+        submitted_at = str(row.get("submittedAt") or "").strip()
+        available_at = str(row.get("availableAt") or "").strip() or submitted_at
+        can_download = bool(row.get("canDownload")) or status == "available"
+        return {
+            "tokenNumber": token,
+            "status": status,
+            "submittedAt": submitted_at,
+            "availableAt": available_at,
+            "canDownload": can_download,
+            "context": str(row.get("context") or "").strip()[:500],
+        }
+
+    @staticmethod
+    def _serialize_pan_token_record(record: PanVerificationTokenRecord) -> dict[str, Any]:
+        last_updated = record.last_updated_at or record.updated_at or record.created_at
+        return {
+            "id": int(record.id),
+            "entityId": int(record.entity_id),
+            "sessionId": str(record.session_id or ""),
+            "tokenNumber": str(record.token_number or "").strip().upper(),
+            "status": "available" if str(record.status or "").strip().lower() == "available" else "pending",
+            "submittedAt": str(record.submitted_at or ""),
+            "availableAt": str(record.available_at or record.submitted_at or ""),
+            "canDownload": bool(record.can_download) or str(record.status or "").strip().lower() == "available",
+            "context": str(record.context or ""),
+            "lastUpdatedAt": last_updated.isoformat() if last_updated else "",
+            "updatedAt": record.updated_at.isoformat() if record.updated_at else "",
+            "createdAt": record.created_at.isoformat() if record.created_at else "",
+        }
+
+    def _fetch_pan_token_rows_from_db(self, *, db: Session, entity_id: int) -> list[dict[str, Any]]:
+        records = (
+            db.query(PanVerificationTokenRecord)
+            .filter(PanVerificationTokenRecord.entity_id == entity_id)
+            .order_by(
+                PanVerificationTokenRecord.last_updated_at.desc(),
+                PanVerificationTokenRecord.updated_at.desc(),
+                PanVerificationTokenRecord.id.desc(),
+            )
+            .all()
+        )
+        return [self._serialize_pan_token_record(record) for record in records]
+
+    def _upsert_pan_token_rows(
+        self,
+        *,
+        db: Session,
+        entity_id: int,
+        session_id: str,
+        actor: str,
+        rows: list[dict[str, Any]],
+    ) -> None:
+        if not rows:
+            return
+        now = datetime.utcnow()
+        for raw_row in rows:
+            normalized = self._normalize_token_row(raw_row)
+            if not normalized:
+                continue
+            token_number = str(normalized["tokenNumber"])
+            existing = (
+                db.query(PanVerificationTokenRecord)
+                .filter(
+                    PanVerificationTokenRecord.entity_id == entity_id,
+                    PanVerificationTokenRecord.token_number == token_number,
+                )
+                .first()
+            )
+            if existing:
+                existing.session_id = session_id
+                existing.status = str(normalized["status"])
+                existing.submitted_at = str(normalized["submittedAt"])
+                existing.available_at = str(normalized["availableAt"])
+                existing.can_download = bool(normalized["canDownload"])
+                existing.context = str(normalized["context"])
+                existing.updated_by = str(actor or "system")
+                existing.updated_at = now
+                existing.last_updated_at = now
+                db.add(existing)
+                continue
+
+            db.add(
+                PanVerificationTokenRecord(
+                    entity_id=entity_id,
+                    session_id=session_id,
+                    token_number=token_number,
+                    status=str(normalized["status"]),
+                    submitted_at=str(normalized["submittedAt"]),
+                    available_at=str(normalized["availableAt"]),
+                    can_download=bool(normalized["canDownload"]),
+                    context=str(normalized["context"]),
+                    created_by=str(actor or "system"),
+                    updated_by=str(actor or "system"),
+                    created_at=now,
+                    updated_at=now,
+                    last_updated_at=now,
+                )
+            )
+
+    def _sync_pan_token_rows_for_entity(
+        self,
+        *,
+        entity_id: int,
+        session_id: str,
+        actor: str,
+        portal_rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            self._upsert_pan_token_rows(
+                db=db,
+                entity_id=entity_id,
+                session_id=session_id,
+                actor=actor,
+                rows=portal_rows,
+            )
+            db.commit()
+            return self._fetch_pan_token_rows_from_db(db=db, entity_id=entity_id)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Failed to persist PAN token rows: {exc}") from exc
+        finally:
+            db.close()
+
+    def _list_pan_token_rows_for_entity(self, *, entity_id: int) -> list[dict[str, Any]]:
+        db = SessionLocal()
+        try:
+            return self._fetch_pan_token_rows_from_db(db=db, entity_id=entity_id)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to load PAN token rows: {exc}") from exc
+        finally:
+            db.close()
+
+    @staticmethod
+    def _filter_token_rows(
+        rows: list[dict[str, Any]],
+        *,
+        token_number: str = "",
+        status: str = "",
+    ) -> list[dict[str, Any]]:
+        query_token = str(token_number or "").strip().upper()
+        query_status = str(status or "").strip().lower()
+        filtered_rows: list[dict[str, Any]] = []
+        for row in rows:
+            token = str(row.get("tokenNumber") or "").strip().upper()
+            row_status = str(row.get("status") or "").strip().lower()
+            if query_token and query_token not in token:
+                continue
+            if query_status in {"pending", "available"} and row_status != query_status:
+                continue
+            filtered_rows.append(row)
+        return filtered_rows
+
+    @staticmethod
+    def _normalize_pan_validity_status(raw_status: str) -> str:
+        text = str(raw_status or "").strip().lower()
+        if not text:
+            return "pending"
+        invalid_markers = (
+            "invalid",
+            "inoperative",
+            "deactivated",
+            "deactive",
+            "fake",
+            "not valid",
+            "mismatch",
+            "rejected",
+            "inactive",
+        )
+        if any(marker in text for marker in invalid_markers):
+            return "invalid"
+        valid_markers = (
+            "valid",
+            "operative",
+            "active",
+            "matched",
+            "success",
+        )
+        if any(marker in text for marker in valid_markers):
+            return "validated"
+        return "pending"
+
+    @staticmethod
+    def _normalize_portal_date(value: str) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        for fmt in (
+            "%Y-%m-%d",
+            "%d-%m-%Y",
+            "%d/%m/%Y",
+            "%d.%m.%Y",
+            "%d-%m-%y",
+            "%d/%m/%y",
+            "%d.%m.%y",
+            "%Y/%m/%d",
+            "%Y.%m.%d",
+        ):
+            try:
+                parsed = datetime.strptime(raw, fmt)
+                return parsed.strftime("%Y-%m-%d")
+            except Exception:
+                continue
+        parsed_iso = None
+        try:
+            parsed_iso = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except Exception:
+            parsed_iso = None
+        if parsed_iso:
+            return parsed_iso.strftime("%Y-%m-%d")
+        match = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})", raw)
+        if not match:
+            return ""
+        day = int(match.group(1))
+        month = int(match.group(2))
+        year = int(match.group(3))
+        if year < 100:
+            year += 2000
+        try:
+            parsed = datetime(year, month, day)
+            return parsed.strftime("%Y-%m-%d")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _detect_delimiter(sample_line: str) -> str:
+        text = str(sample_line or "")
+        candidates = [",", "|", "\t", ";"]
+        score: dict[str, int] = {}
+        for delimiter in candidates:
+            score[delimiter] = text.count(delimiter)
+        return max(score, key=score.get) if score else ","
+
+    @classmethod
+    def _extract_pan_status_rows_from_text(
+        cls,
+        *,
+        text: str,
+        token_number: str = "",
+    ) -> list[dict[str, Any]]:
+        content = str(text or "").replace("\ufeff", "").strip()
+        if not content:
+            return []
+        lines = [line for line in content.splitlines() if str(line or "").strip()]
+        if not lines:
+            return []
+        delimiter = cls._detect_delimiter(lines[0])
+        reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
+        if not reader.fieldnames:
+            return []
+
+        def key_of(value: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+        normalized_headers = {name: key_of(name) for name in reader.fieldnames if name}
+        header_lookup = {normalized: original for original, normalized in normalized_headers.items()}
+
+        pan_key = next(
+            (
+                header_lookup[candidate]
+                for candidate in ("pan", "panno", "pannumber", "pannoorname")
+                if candidate in header_lookup
+            ),
+            None,
+        )
+        status_key = next(
+            (
+                header_lookup[candidate]
+                for candidate in ("panstatus", "status", "panvalidity", "panvaliditystatus", "remarks", "response")
+                if candidate in header_lookup
+            ),
+            None,
+        )
+        date_key = next(
+            (
+                header_lookup[candidate]
+                for candidate in ("validationdate", "dateofvalidation", "validatedon", "date", "validationdt")
+                if candidate in header_lookup
+            ),
+            None,
+        )
+        if not pan_key:
+            return []
+
+        deduped: dict[str, dict[str, Any]] = {}
+        for row in reader:
+            if not isinstance(row, dict):
+                continue
+            pan = str(row.get(pan_key) or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan):
+                continue
+            raw_status = str(row.get(status_key) or "").strip() if status_key else ""
+            normalized_status = cls._normalize_pan_validity_status(raw_status)
+            validation_date = cls._normalize_portal_date(str(row.get(date_key) or "")) if date_key else ""
+            existing = deduped.get(pan)
+            candidate = {
+                "pan": pan,
+                "panValidityStatus": normalized_status,
+                "portalStatus": raw_status or normalized_status,
+                "validationDate": validation_date,
+                "tokenNumber": str(token_number or "").strip().upper(),
+            }
+            if not existing:
+                deduped[pan] = candidate
+                continue
+            if existing.get("panValidityStatus") != "validated" and normalized_status == "validated":
+                deduped[pan] = candidate
+                continue
+            if validation_date and (not existing.get("validationDate")):
+                deduped[pan] = candidate
+
+        return list(deduped.values())
+
+    @classmethod
+    def _extract_pan_status_rows_from_download_bytes(
+        cls,
+        *,
+        content: bytes,
+        suggested_name: str = "",
+        token_number: str = "",
+    ) -> list[dict[str, Any]]:
+        payload = content or b""
+        if not payload:
+            return []
+
+        candidates: list[tuple[str, bytes]] = []
+        lower_name = str(suggested_name or "").strip().lower()
+        if lower_name.endswith(".zip") or zipfile.is_zipfile(io.BytesIO(payload)):
+            try:
+                with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                    names = [
+                        entry
+                        for entry in archive.namelist()
+                        if str(entry or "").lower().endswith((".csv", ".txt"))
+                    ]
+                    for name in names[:8]:
+                        try:
+                            candidates.append((name, archive.read(name)))
+                        except Exception:
+                            continue
+            except Exception:
+                candidates = []
+        if not candidates:
+            candidates.append((suggested_name or "download.csv", payload))
+
+        merged: dict[str, dict[str, Any]] = {}
+        for _, blob in candidates:
+            text = ""
+            for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+                try:
+                    text = blob.decode(encoding)
+                    break
+                except Exception:
+                    continue
+            if not text:
+                continue
+            rows = cls._extract_pan_status_rows_from_text(text=text, token_number=token_number)
+            for row in rows:
+                pan = str(row.get("pan") or "").strip().upper()
+                if not pan:
+                    continue
+                existing = merged.get(pan)
+                if not existing:
+                    merged[pan] = row
+                    continue
+                if existing.get("panValidityStatus") != "validated" and row.get("panValidityStatus") == "validated":
+                    merged[pan] = row
+                    continue
+                if row.get("validationDate") and not existing.get("validationDate"):
+                    merged[pan] = row
+        return list(merged.values())
+
     async def _get_session_for_actor(self, session_id: str, actor: str) -> TracesBrowserSession:
         clean_id = str(session_id or "").strip()
         if not clean_id:
@@ -574,11 +1469,21 @@ class TracesAutomationService:
 
     async def _ensure_browser_session(self, session: TracesBrowserSession) -> None:
         if session.page and session.context and session.playwright:
-            try:
-                _ = session.page.url
+            page_alive = await self._is_page_alive(session.page)
+            context_alive = False
+            if page_alive:
+                try:
+                    _ = len(list(getattr(session.context, "pages", []) or []))
+                    context_alive = True
+                except Exception:
+                    context_alive = False
+            if page_alive and context_alive:
                 return
-            except Exception:
-                await self._close_session_resources(session=session, reason="Resetting stale browser session", remove_from_store=False)
+            await self._close_session_resources(
+                session=session,
+                reason="Resetting stale or closed browser session.",
+                remove_from_store=False,
+            )
 
         async_playwright = self._get_async_playwright()
         try:
@@ -607,7 +1512,17 @@ class TracesAutomationService:
                 launch_options["no_viewport"] = True
                 launch_args.append("--start-maximized")
 
-            context = await playwright.chromium.launch_persistent_context(**launch_options)
+            context = await self._launch_chromium_context_with_recovery(
+                playwright=playwright,
+                launch_options=launch_options,
+                session=session,
+            )
+        except HTTPException:
+            try:
+                await playwright.stop()
+            except Exception:
+                pass
+            raise
         except Exception as exc:
             try:
                 await playwright.stop()
@@ -651,6 +1566,151 @@ class TracesAutomationService:
         session.page = page
         self._push_session_event(session, state="browser_ready", message="Browser session ready.", page=page)
         session.touch()
+
+    async def _is_page_alive(self, page: Any) -> bool:
+        if not page:
+            return False
+        try:
+            is_closed = getattr(page, "is_closed", None)
+            if callable(is_closed) and bool(is_closed()):
+                return False
+        except Exception:
+            return False
+        try:
+            _ = str(page.url or "")
+        except Exception:
+            return False
+        try:
+            await page.wait_for_timeout(1)
+        except Exception:
+            return False
+        return True
+
+    def _resolve_playwright_channel_fallbacks(self) -> list[str]:
+        configured = str(os.getenv("TRACES_PLAYWRIGHT_CHANNEL_FALLBACKS", "") or "").strip()
+        channels: list[str] = []
+        if configured:
+            seen: set[str] = set()
+            for token in configured.split(","):
+                channel = token.strip()
+                if not channel:
+                    continue
+                lowered = channel.lower()
+                if lowered in seen:
+                    continue
+                seen.add(lowered)
+                channels.append(channel)
+            if channels:
+                return channels
+        if os.name == "nt":
+            return ["msedge", "chrome"]
+        if sys.platform == "darwin":
+            return ["chrome"]
+        return []
+
+    def _is_missing_browser_runtime_error(self, exc: Exception) -> bool:
+        message = str(exc or "").lower()
+        return (
+            "executable doesn't exist" in message
+            or "browser executable" in message
+            or "playwright install" in message
+            or "failed to launch browser process" in message
+        )
+
+    async def _install_playwright_chromium(self, session: TracesBrowserSession | None = None) -> tuple[bool, str]:
+        command = [sys.executable, "-m", "playwright", "install", "chromium"]
+        if session:
+            self._push_session_event(
+                session,
+                state="starting",
+                message="Playwright Chromium runtime missing. Installing Chromium binaries automatically.",
+                page=session.page,
+            )
+
+        def _run_install() -> tuple[bool, str]:
+            try:
+                completed = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(30, int(self._playwright_install_timeout_ms / 1000)),
+                    check=False,
+                )
+            except Exception as run_exc:
+                return False, str(run_exc)
+
+            output = (completed.stdout or "").strip()
+            error_output = (completed.stderr or "").strip()
+            combined = "\n".join(part for part in [output, error_output] if part).strip()
+            if completed.returncode == 0:
+                return True, combined or "Chromium installed successfully."
+            detail = combined or f"Playwright install exited with code {completed.returncode}."
+            return False, detail
+
+        return await asyncio.to_thread(_run_install)
+
+    async def _launch_chromium_context_with_recovery(
+        self,
+        *,
+        playwright: Any,
+        launch_options: dict[str, Any],
+        session: TracesBrowserSession | None = None,
+    ) -> Any:
+        try:
+            return await playwright.chromium.launch_persistent_context(**launch_options)
+        except Exception as exc:
+            if not self._is_missing_browser_runtime_error(exc):
+                raise
+
+            launch_errors: list[str] = [f"default launch failed: {exc}"]
+
+            for channel in self._playwright_channel_fallbacks:
+                channel_options = dict(launch_options)
+                channel_options["channel"] = channel
+                try:
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="starting",
+                            message=f"Bundled Chromium unavailable. Trying installed browser channel '{channel}'.",
+                            page=session.page,
+                        )
+                    return await playwright.chromium.launch_persistent_context(**channel_options)
+                except Exception as channel_exc:
+                    launch_errors.append(f"{channel} launch failed: {channel_exc}")
+
+            if self._playwright_auto_install_chromium:
+                install_ok, install_detail = await self._install_playwright_chromium(session=session)
+                if install_ok:
+                    try:
+                        if session:
+                            self._push_session_event(
+                                session,
+                                state="starting",
+                                message="Chromium installed. Retrying bundled Playwright Chromium launch.",
+                                page=session.page,
+                            )
+                        return await playwright.chromium.launch_persistent_context(**launch_options)
+                    except Exception as retry_exc:
+                        launch_errors.append(f"launch after install failed: {retry_exc}")
+                else:
+                    launch_errors.append(f"automatic install failed: {install_detail}")
+
+            recent_errors = " | ".join(launch_errors[-3:])
+            if len(recent_errors) > 500:
+                recent_errors = f"{recent_errors[:500]}..."
+            detail = (
+                "Unable to launch Playwright Chromium context. "
+                "Playwright could not find a usable browser runtime. "
+                "Install dependencies with `pip install playwright` and run "
+                "`python -m playwright install chromium` on the backend host."
+            )
+            if recent_errors:
+                detail = f"{detail} Last launch errors: {recent_errors}"
+            raise HTTPException(
+                status_code=500,
+                detail=detail,
+            )
 
     def _get_async_playwright(self):  # type: ignore[no-untyped-def]
         try:
@@ -699,7 +1759,27 @@ class TracesAutomationService:
             )
 
         await self._guard_traces_page(page)
+
+        # Fast path for PAN-check modal startup: open portal and move directly to CAPTCHA capture.
+        # Avoid extra pre-actions (tab toggles/probing) that delay first render in the UI.
+        if not autofill_credentials:
+            await self._enforce_browser_zoom_100(page)
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
+            resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
+            if resolved_prompt:
+                await page.wait_for_timeout(200)
+            if session:
+                self._push_session_event(
+                    session,
+                    state="opening_login",
+                    message="Portal loaded with accessibility enabled. Capturing CAPTCHA preview now.",
+                    page=page,
+                )
+            await page.wait_for_timeout(FAST_INTERACTION_WAIT_MS)
+            return
+
         await self._enforce_browser_zoom_100(page)
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
 
         deductor_clicked = await self._click_first(
             page,
@@ -728,17 +1808,6 @@ class TracesAutomationService:
                 page=page,
             )
         await self._set_sub_user_no(page, contexts=contexts)
-        if not autofill_credentials:
-            if session:
-                self._push_session_event(
-                    session,
-                    state="opening_login",
-                    message="Skipping TAN/password autofill. Manual entry mode is enabled.",
-                    page=page,
-                )
-            await page.wait_for_timeout(FAST_INTERACTION_WAIT_MS)
-            return
-
         if session:
             self._push_session_event(session, state="filling_user_id", message="Locating TAN/User ID field.", page=page)
         tan_start = time.perf_counter()
@@ -888,22 +1957,98 @@ class TracesAutomationService:
         page: Any,
         session: TracesBrowserSession | None,
     ) -> None:
-        async def _has_interactive_nodes() -> bool:
+        async def _probe_semantics_state() -> dict[str, bool]:
             try:
                 result = await page.evaluate(
                     """
                     () => {
-                      const inputCount = document.querySelectorAll("input, textarea, [contenteditable='true']").length;
-                      const semanticsCount = document.querySelectorAll("flt-semantics[aria-label], flt-semantics[role]").length;
-                      return inputCount > 0 || semanticsCount > 0;
+                      const LOGIN_HINT = /user\\s*id|tan|password|captcha|verification\\s*code/i;
+                      const roots = [];
+                      const seen = new Set();
+                      const stack = [];
+
+                      if (document) {
+                        roots.push(document);
+                        if (document.documentElement) stack.push(document.documentElement);
+                      }
+
+                      while (stack.length) {
+                        const node = stack.pop();
+                        if (!node || seen.has(node)) continue;
+                        seen.add(node);
+
+                        const children = node.children ? Array.from(node.children) : [];
+                        for (const child of children) stack.push(child);
+
+                        const shadowRoot = node.shadowRoot || null;
+                        if (shadowRoot && !seen.has(shadowRoot)) {
+                          roots.push(shadowRoot);
+                          const shadowChildren = shadowRoot.children ? Array.from(shadowRoot.children) : [];
+                          for (const child of shadowChildren) stack.push(child);
+                        }
+                      }
+
+                      const findFirstAcrossRoots = (selectors) => {
+                        for (const selector of selectors) {
+                          for (const root of roots) {
+                            const node = root.querySelector(selector);
+                            if (node) return node;
+                          }
+                        }
+                        return null;
+                      };
+
+                      const enableNode = findFirstAcrossRoots([
+                        "flt-semantics-placeholder[aria-label*='Enable accessibility' i]",
+                        "flt-semantics-placeholder[aria-label*='accessibility' i]",
+                        "[aria-label*='Enable accessibility' i]",
+                      ]);
+
+                      const isVisible = (node) => {
+                        if (!(node instanceof Element)) return false;
+                        const rect = node.getBoundingClientRect();
+                        if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+                        const style = window.getComputedStyle(node);
+                        return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+                      };
+
+                      const hasVisibleLoginInput = roots.some((root) =>
+                        Array.from(root.querySelectorAll("input, textarea, [contenteditable='true']")).some((node) => {
+                          const attrs = `${node.getAttribute("aria-label") || ""} ${node.getAttribute("placeholder") || ""}`;
+                          return isVisible(node) && LOGIN_HINT.test(attrs);
+                        }),
+                      );
+
+                      const hasSemanticsLoginHints = roots.some((root) =>
+                        Array.from(root.querySelectorAll("flt-semantics[aria-label], [aria-label], [aria-description], label"))
+                          .some((node) => {
+                            const txt = [
+                              node.textContent || "",
+                              node.getAttribute("aria-label") || "",
+                              node.getAttribute("aria-description") || "",
+                            ].join(" ");
+                            return LOGIN_HINT.test(txt);
+                          }),
+                      );
+
+                      return {
+                        enableNodePresent: Boolean(enableNode),
+                        interactiveReady: Boolean(hasVisibleLoginInput || hasSemanticsLoginHints),
+                      };
                     }
                     """
                 )
-                return bool(result)
+                if isinstance(result, dict):
+                    return {
+                        "enableNodePresent": bool(result.get("enableNodePresent")),
+                        "interactiveReady": bool(result.get("interactiveReady")),
+                    }
             except Exception:
-                return False
+                pass
+            return {"enableNodePresent": False, "interactiveReady": False}
 
-        if await _has_interactive_nodes():
+        state = await _probe_semantics_state()
+        if state["interactiveReady"] and not state["enableNodePresent"]:
             return
 
         if session:
@@ -916,26 +2061,75 @@ class TracesAutomationService:
 
         for _ in range(3):
             try:
-                await page.evaluate(
+                clicked = await page.evaluate(
                     """
                     () => {
-                      const placeholder = document.querySelector("flt-semantics-placeholder[aria-label*='Enable accessibility' i]")
-                        || document.querySelector("flt-semantics-placeholder");
+                      const roots = [];
+                      const seen = new Set();
+                      const stack = [];
+                      if (document) {
+                        roots.push(document);
+                        if (document.documentElement) stack.push(document.documentElement);
+                      }
+                      while (stack.length) {
+                        const node = stack.pop();
+                        if (!node || seen.has(node)) continue;
+                        seen.add(node);
+                        const children = node.children ? Array.from(node.children) : [];
+                        for (const child of children) stack.push(child);
+                        const shadowRoot = node.shadowRoot || null;
+                        if (shadowRoot && !seen.has(shadowRoot)) {
+                          roots.push(shadowRoot);
+                          const shadowChildren = shadowRoot.children ? Array.from(shadowRoot.children) : [];
+                          for (const child of shadowChildren) stack.push(child);
+                        }
+                      }
+
+                      const selectors = [
+                        "flt-semantics-placeholder[aria-label*='Enable accessibility' i]",
+                        "flt-semantics-placeholder[aria-label*='accessibility' i]",
+                        "[aria-label*='Enable accessibility' i]",
+                        "flt-semantics-placeholder",
+                      ];
+
+                      let placeholder = null;
+                      for (const selector of selectors) {
+                        for (const root of roots) {
+                          const node = root.querySelector(selector);
+                          if (node) {
+                            placeholder = node;
+                            break;
+                          }
+                        }
+                        if (placeholder) break;
+                      }
+
                       if (!placeholder) return false;
-                      const trigger = (type, init) => placeholder.dispatchEvent(new Event(type, { bubbles: true, cancelable: true, ...(init || {}) }));
-                      placeholder.click();
-                      placeholder.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+                      const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                      placeholder.dispatchEvent(new MouseEvent("pointerdown", opts));
+                      placeholder.dispatchEvent(new MouseEvent("mousedown", opts));
+                      placeholder.dispatchEvent(new MouseEvent("mouseup", opts));
+                      placeholder.dispatchEvent(new MouseEvent("click", opts));
+                      if (typeof placeholder.focus === "function") placeholder.focus();
                       placeholder.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
                       placeholder.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
-                      trigger("focus");
+                      try { placeholder.click(); } catch (_) {}
                       return true;
                     }
                     """
                 )
+                if clicked and session:
+                    self._push_session_event(
+                        session,
+                        state="opening_login",
+                        message="Clicked Flutter accessibility toggle on TRACES portal.",
+                        page=page,
+                    )
             except Exception:
                 pass
             await page.wait_for_timeout(80)
-            if await _has_interactive_nodes():
+            state = await _probe_semantics_state()
+            if state["interactiveReady"]:
                 return
 
         # TRACES Flutter shell sometimes takes additional time to mount editable nodes
@@ -945,7 +2139,8 @@ class TracesAutomationService:
         while waited_ms < bootstrap_deadline:
             await page.wait_for_timeout(80)
             waited_ms += 80
-            if await _has_interactive_nodes():
+            state = await _probe_semantics_state()
+            if state["interactiveReady"]:
                 return
 
     async def _set_sub_user_no(self, page: Any, *, contexts: list[Any] | None = None) -> None:
@@ -1032,7 +2227,232 @@ class TracesAutomationService:
         except Exception:
             pass
 
-    async def _capture_fixed_captcha_region(self, page: Any) -> bytes | None:
+    async def _capture_flutter_semantics_captcha_region(
+        self,
+        page: Any,
+        *,
+        session: TracesBrowserSession | None = None,
+    ) -> bytes | None:
+        try:
+            await page.wait_for_timeout(60)
+        except Exception:
+            pass
+
+        try:
+            clip = await page.evaluate(
+                """
+                ({
+                  targetWidth,
+                  targetHeight,
+                  minWidth,
+                  maxWidth,
+                  minHeight,
+                  maxHeight,
+                  scanLimit,
+                }) => {
+                  const roots = [];
+                  const seen = new Set();
+                  const stack = [];
+
+                  if (document) {
+                    roots.push(document);
+                    if (document.documentElement) stack.push(document.documentElement);
+                  }
+
+                  while (stack.length) {
+                    const node = stack.pop();
+                    if (!node || seen.has(node)) continue;
+                    seen.add(node);
+
+                    const children = node.children ? Array.from(node.children) : [];
+                    for (const child of children) stack.push(child);
+
+                    const shadowRoot = node.shadowRoot || null;
+                    if (shadowRoot && !seen.has(shadowRoot)) {
+                      roots.push(shadowRoot);
+                      const shadowChildren = shadowRoot.children ? Array.from(shadowRoot.children) : [];
+                      for (const child of shadowChildren) stack.push(child);
+                    }
+                  }
+
+                  const isVisible = (node) => {
+                    if (!(node instanceof Element)) return false;
+                    const style = window.getComputedStyle(node);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = node.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 0 && rect.height > 0);
+                  };
+
+                  const candidates = [];
+                  for (const root of roots) {
+                    const nodes = root.querySelectorAll("flt-semantics[role='img']");
+                    for (const node of nodes) {
+                      if (candidates.length >= scanLimit) break;
+                      if (!isVisible(node)) continue;
+                      const rect = node.getBoundingClientRect();
+                      if (!rect) continue;
+                      const width = Number(rect.width || 0);
+                      const height = Number(rect.height || 0);
+                      if (width < minWidth || width > maxWidth || height < minHeight || height > maxHeight) {
+                        continue;
+                      }
+                      const aria = String(node.getAttribute("aria-label") || "").toLowerCase();
+                      const text = String(node.textContent || "").toLowerCase();
+                      const id = String(node.id || "").toLowerCase();
+                      const styleText = String(node.getAttribute("style") || "").toLowerCase();
+                      let score = Math.abs(width - targetWidth) * 2.2 + Math.abs(height - targetHeight) * 4.5;
+                      if (aria.includes("captcha") || aria.includes("verification")) score -= 90;
+                      if (text.includes("captcha") || text.includes("verification")) score -= 40;
+                      if (styleText.includes("width: 367px")) score -= 16;
+                      if (styleText.includes("height: 52px")) score -= 16;
+                      if (id.startsWith("flt-semantic-node-")) score -= 3;
+                      candidates.push({
+                        x: Number(rect.x || rect.left || 0),
+                        y: Number(rect.y || rect.top || 0),
+                        width,
+                        height,
+                        score,
+                      });
+                    }
+                    if (candidates.length >= scanLimit) break;
+                  }
+
+                  if (!candidates.length) return null;
+                  candidates.sort((a, b) => a.score - b.score);
+                  const best = candidates[0];
+
+                  const viewportWidth = Math.max(window.innerWidth || 0, document.documentElement?.clientWidth || 0);
+                  const viewportHeight = Math.max(window.innerHeight || 0, document.documentElement?.clientHeight || 0);
+                  if (viewportWidth <= 0 || viewportHeight <= 0) return null;
+
+                  const x = Math.max(0, Math.min(best.x, viewportWidth - 2));
+                  const y = Math.max(0, Math.min(best.y, viewportHeight - 2));
+                  const width = Math.max(2, Math.min(best.width, viewportWidth - x));
+                  const height = Math.max(2, Math.min(best.height, viewportHeight - y));
+                  if (width < 2 || height < 2) return null;
+
+                  return { x, y, width, height };
+                }
+                """,
+                {
+                    "targetWidth": CAPTCHA_SEMANTICS_TARGET_WIDTH,
+                    "targetHeight": CAPTCHA_SEMANTICS_TARGET_HEIGHT,
+                    "minWidth": CAPTCHA_SEMANTICS_MIN_WIDTH,
+                    "maxWidth": CAPTCHA_SEMANTICS_MAX_WIDTH,
+                    "minHeight": CAPTCHA_SEMANTICS_MIN_HEIGHT,
+                    "maxHeight": CAPTCHA_SEMANTICS_MAX_HEIGHT,
+                    "scanLimit": CAPTCHA_SEMANTICS_SCAN_LIMIT,
+                },
+            )
+        except Exception:
+            return None
+
+        if not isinstance(clip, dict):
+            return None
+
+        try:
+            clip_x = max(0.0, float(clip.get("x") or 0.0))
+            clip_y = max(0.0, float(clip.get("y") or 0.0))
+            clip_width = max(2.0, float(clip.get("width") or 0.0))
+            clip_height = max(2.0, float(clip.get("height") or 0.0))
+        except Exception:
+            return None
+
+        if clip_width < 2 or clip_height < 2:
+            return None
+
+        for attempt in range(1, 4):
+            try:
+                clipped = await page.screenshot(
+                    type="png",
+                    clip={
+                        "x": clip_x,
+                        "y": clip_y,
+                        "width": clip_width,
+                        "height": clip_height,
+                    },
+                )
+            except Exception:
+                return None
+
+            if self._is_captcha_clip_rendered(clipped):
+                return clipped
+
+            if attempt < 3:
+                try:
+                    await page.wait_for_timeout(120)
+                except Exception:
+                    return None
+
+        return None
+
+    def _png_idat_payload_bytes(self, image_bytes: bytes) -> int:
+        data = bytes(image_bytes or b"")
+        if len(data) < 12:
+            return 0
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return 0
+
+        index = 8
+        total_idat = 0
+        data_len = len(data)
+        while index + 8 <= data_len:
+            try:
+                chunk_size = int.from_bytes(data[index : index + 4], "big")
+                chunk_type = data[index + 4 : index + 8]
+            except Exception:
+                break
+
+            chunk_data_start = index + 8
+            chunk_data_end = chunk_data_start + chunk_size
+            chunk_crc_end = chunk_data_end + 4
+            if chunk_data_end > data_len or chunk_crc_end > data_len:
+                break
+
+            if chunk_type == b"IDAT":
+                total_idat += max(0, chunk_size)
+            if chunk_type == b"IEND":
+                break
+            index = chunk_crc_end
+
+        return total_idat
+
+    def _byte_entropy(self, data: bytes) -> float:
+        raw = bytes(data or b"")
+        if not raw:
+            return 0.0
+        counts = [0] * 256
+        for value in raw:
+            counts[value] += 1
+        total = float(len(raw))
+        entropy = 0.0
+        for count in counts:
+            if count <= 0:
+                continue
+            p = count / total
+            entropy -= p * math.log2(p)
+        return entropy
+
+    def _is_captcha_clip_rendered(self, image_bytes: bytes | None) -> bool:
+        data = bytes(image_bytes or b"")
+        if len(data) < max(CAPTCHA_FIXED_CLIP_MIN_BYTES, CAPTCHA_CLIP_MIN_TOTAL_BYTES):
+            return False
+        idat_payload = self._png_idat_payload_bytes(data)
+        if idat_payload < CAPTCHA_CLIP_MIN_IDAT_BYTES:
+            return False
+        entropy = self._byte_entropy(data)
+        if entropy < CAPTCHA_CLIP_MIN_ENTROPY:
+            return False
+        return True
+
+    async def _capture_fixed_captcha_region(
+        self,
+        page: Any,
+        *,
+        session: TracesBrowserSession | None = None,
+    ) -> bytes | None:
         try:
             await page.evaluate("() => window.scrollTo(0, 0)")
         except Exception:
@@ -1081,24 +2501,40 @@ class TracesAutomationService:
         if clip_width < 2 or clip_height < 2:
             return None
 
-        try:
-            clipped = await page.screenshot(
-                type="png",
-                clip={
-                    "x": clip_x,
-                    "y": clip_y,
-                    "width": clip_width,
-                    "height": clip_height,
-                },
+        for attempt in range(1, 4):
+            try:
+                clipped = await page.screenshot(
+                    type="png",
+                    clip={
+                        "x": clip_x,
+                        "y": clip_y,
+                        "width": clip_width,
+                        "height": clip_height,
+                    },
+                )
+            except Exception:
+                return None
+
+            if self._is_captcha_clip_rendered(clipped):
+                return clipped
+
+            if attempt < 3:
+                try:
+                    await page.wait_for_timeout(120)
+                except Exception:
+                    return None
+
+        if session:
+            self._push_session_event(
+                session,
+                state="capturing_captcha",
+                message=(
+                    "Fixed captcha region screenshot looked unrendered/blank. "
+                    "Waiting for a proper captcha image."
+                ),
+                page=page,
             )
-            if not clipped:
-                return None
-            # Reject obviously invalid crops (usually blank/empty region).
-            if len(clipped) < CAPTCHA_FIXED_CLIP_MIN_BYTES:
-                return None
-            return clipped
-        except Exception:
-            return None
+        return None
 
     async def _capture_captcha_image(
         self,
@@ -1228,7 +2664,19 @@ class TracesAutomationService:
             await page.wait_for_timeout(page_settle_ms)
 
         await self._enforce_browser_zoom_100(page)
-        clipped = await self._capture_fixed_captcha_region(page)
+        semantics_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
+        if semantics_clip:
+            if session:
+                capture_elapsed_ms = int((time.perf_counter() - capture_start) * 1000)
+                self._push_session_event(
+                    session,
+                    state="capturing_captcha",
+                    message=f"Captcha captured from Flutter semantics image in {capture_elapsed_ms}ms.",
+                    page=page,
+                )
+            return semantics_clip
+
+        clipped = await self._capture_fixed_captcha_region(page, session=session)
         if clipped:
             if session:
                 capture_elapsed_ms = int((time.perf_counter() - capture_start) * 1000)
@@ -1244,19 +2692,26 @@ class TracesAutomationService:
                 )
             return clipped
 
-        locator = await self._find_visible_captcha_locator(page, search_timeout_ms=search_timeout_ms)
+        locator = await self._find_visible_captcha_locator(page, search_timeout_ms=search_timeout_ms, session=session)
         if locator:
             try:
-                locator_image = await locator.screenshot(type="png")
-                if session:
-                    capture_elapsed_ms = int((time.perf_counter() - capture_start) * 1000)
-                    self._push_session_event(
-                        session,
-                        state="capturing_captcha",
-                        message=f"Captcha captured from selector fallback in {capture_elapsed_ms}ms.",
-                        page=page,
-                    )
-                return locator_image
+                for attempt in range(1, 4):
+                    locator_image = await locator.screenshot(type="png")
+                    if self._is_captcha_clip_rendered(locator_image):
+                        if session:
+                            capture_elapsed_ms = int((time.perf_counter() - capture_start) * 1000)
+                            self._push_session_event(
+                                session,
+                                state="capturing_captcha",
+                                message=(
+                                    "Captcha captured from selector fallback "
+                                    f"in {capture_elapsed_ms}ms (attempt {attempt})."
+                                ),
+                                page=page,
+                            )
+                        return locator_image
+                    if attempt < 3:
+                        await page.wait_for_timeout(120)
             except Exception:
                 # Continue to debug screenshot fallback for better diagnostics.
                 pass
@@ -1272,11 +2727,17 @@ class TracesAutomationService:
             self._push_session_event(session, state="captcha_not_found", message=debug_note, page=page)
         raise HTTPException(status_code=502, detail="Captcha not loaded. Please retry.")
 
-    async def _find_visible_captcha_locator(self, page: Any, *, search_timeout_ms: int = CAPTCHA_SEARCH_TIMEOUT_MS) -> Any | None:
+    async def _find_visible_captcha_locator(
+        self,
+        page: Any,
+        *,
+        search_timeout_ms: int = CAPTCHA_SEARCH_TIMEOUT_MS,
+        session: TracesBrowserSession | None = None,
+    ) -> Any | None:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + (max(200, int(search_timeout_ms)) / 1000)
 
-        main_locator = await self._find_visible_captcha_locator_in_context(page, deadline=deadline)
+        main_locator = await self._find_visible_captcha_locator_in_context(page, deadline=deadline, session=session)
         if main_locator:
             return main_locator
 
@@ -1285,18 +2746,32 @@ class TracesAutomationService:
         for frame in frames:
             if frame == main_frame:
                 continue
-            frame_locator = await self._find_visible_captcha_locator_in_context(frame, deadline=deadline)
+            frame_locator = await self._find_visible_captcha_locator_in_context(frame, deadline=deadline, session=session)
             if frame_locator:
                 return frame_locator
         return None
 
-    async def _find_visible_captcha_locator_in_context(self, context: Any, *, deadline: float) -> Any | None:
+    async def _find_visible_captcha_locator_in_context(
+        self,
+        context: Any,
+        *,
+        deadline: float,
+        session: TracesBrowserSession | None = None,
+    ) -> Any | None:
         loop = asyncio.get_running_loop()
+        page_for_event = context if hasattr(context, "url") else getattr(context, "page", None)
         for selector in CAPTCHA_SELECTORS:
             remaining_ms = int((deadline - loop.time()) * 1000)
             if remaining_ms <= 0:
                 return None
 
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Checking selector [Captcha field]: {selector}",
+                    page=page_for_event,
+                )
             locator = context.locator(selector).first
             try:
                 count = await locator.count()
@@ -1309,6 +2784,13 @@ class TracesAutomationService:
                 if await locator.is_visible():
                     if "canvas" in selector and not await self._looks_like_captcha_canvas(locator):
                         continue
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=f"Selector matched [Captcha field]: {selector}",
+                            page=page_for_event,
+                        )
                     return locator
                 await locator.wait_for(
                     state="visible",
@@ -1316,6 +2798,13 @@ class TracesAutomationService:
                 )
                 if "canvas" in selector and not await self._looks_like_captcha_canvas(locator):
                     continue
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=f"Selector matched [Captcha field]: {selector}",
+                        page=page_for_event,
+                    )
                 return locator
             except Exception:
                 continue
@@ -1373,6 +2862,474 @@ class TracesAutomationService:
         except Exception:
             return None
 
+    async def _show_action_marker(
+        self,
+        *,
+        page: Any,
+        label: str,
+        kind: str = "check",
+        locator: Any | None = None,
+        point: tuple[float, float] | None = None,
+    ) -> None:
+        if not self._show_action_markers:
+            return
+
+        x = None
+        y = None
+        w = None
+        h = None
+
+        if locator is not None:
+            try:
+                box = await locator.bounding_box()
+            except Exception:
+                box = None
+            if box:
+                x = float(box.get("x", 0.0)) + (float(box.get("width", 0.0)) / 2.0)
+                y = float(box.get("y", 0.0)) + (float(box.get("height", 0.0)) / 2.0)
+                w = float(box.get("width", 0.0))
+                h = float(box.get("height", 0.0))
+
+        if (x is None or y is None) and point is not None:
+            x = float(point[0])
+            y = float(point[1])
+
+        if x is None or y is None:
+            return
+
+        payload = {
+            "x": max(2.0, x),
+            "y": max(2.0, y),
+            "w": float(w) if w is not None else None,
+            "h": float(h) if h is not None else None,
+            "label": str(label or "action")[:70],
+            "kind": str(kind or "check"),
+            "durationMs": int(ACTION_MARKER_DURATION_MS),
+        }
+
+        try:
+            await page.evaluate(
+                """
+                ({ x, y, w, h, label, kind, durationMs }) => {
+                  const markerId = `traces-marker-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+                  const hue = "#ef4444";
+                  const root = document.body || document.documentElement;
+                  if (!root) return;
+
+                  const pulse = document.createElement("div");
+                  pulse.id = markerId;
+                  pulse.style.position = "fixed";
+                  pulse.style.left = `${x - 10}px`;
+                  pulse.style.top = `${y - 10}px`;
+                  pulse.style.width = "20px";
+                  pulse.style.height = "20px";
+                  pulse.style.border = `3px solid ${hue}`;
+                  pulse.style.borderRadius = "9999px";
+                  pulse.style.background = `${hue}33`;
+                  pulse.style.zIndex = "2147483647";
+                  pulse.style.pointerEvents = "none";
+                  pulse.style.boxShadow = `0 0 0 2px ${hue}44`;
+                  pulse.style.animation = "tracesMarkerPulse 0.9s ease-out";
+                  root.appendChild(pulse);
+
+                  if (Number(w || 0) > 4 && Number(h || 0) > 4) {
+                    const rect = document.createElement("div");
+                    rect.style.position = "fixed";
+                    rect.style.left = `${x - (w / 2)}px`;
+                    rect.style.top = `${y - (h / 2)}px`;
+                    rect.style.width = `${Math.max(8, w)}px`;
+                    rect.style.height = `${Math.max(8, h)}px`;
+                    rect.style.border = `2px solid ${hue}`;
+                    rect.style.borderRadius = "8px";
+                    rect.style.background = `${hue}14`;
+                    rect.style.zIndex = "2147483646";
+                    rect.style.pointerEvents = "none";
+                    root.appendChild(rect);
+                    setTimeout(() => rect.remove(), durationMs);
+                  }
+
+                  const tag = document.createElement("div");
+                  tag.textContent = label;
+                  tag.style.position = "fixed";
+                  tag.style.left = `${x + 14}px`;
+                  tag.style.top = `${y - 12}px`;
+                  tag.style.padding = "2px 6px";
+                  tag.style.borderRadius = "9999px";
+                  tag.style.fontSize = "11px";
+                  tag.style.fontWeight = "700";
+                  tag.style.color = "#fff";
+                  tag.style.background = hue;
+                  tag.style.zIndex = "2147483647";
+                  tag.style.pointerEvents = "none";
+                  tag.style.boxShadow = "0 2px 8px rgba(0,0,0,0.25)";
+                  root.appendChild(tag);
+
+                  const styleId = "traces-marker-style";
+                  if (!document.getElementById(styleId)) {
+                    const style = document.createElement("style");
+                    style.id = styleId;
+                    style.textContent = `
+                      @keyframes tracesMarkerPulse {
+                        0% { transform: scale(0.75); opacity: 0.85; }
+                        100% { transform: scale(1.2); opacity: 0.2; }
+                      }
+                    `;
+                    document.head?.appendChild(style);
+                  }
+
+                  setTimeout(() => {
+                    pulse.remove();
+                    tag.remove();
+                  }, durationMs);
+                }
+                """,
+                payload,
+            )
+            await page.wait_for_timeout(45)
+        except Exception:
+            return
+
+    async def _click_refresh_via_semantics_dom(self, page: Any) -> bool:
+        try:
+            result = await page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 1 && rect.height > 1);
+                  };
+
+                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button']"));
+                  const candidates = [];
+                  for (const node of nodes) {
+                    if (!isVisible(node)) continue;
+                    const text = [
+                      node.getAttribute("aria-description") || "",
+                      node.getAttribute("aria-label") || "",
+                      node.textContent || "",
+                    ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+                    if (!text) continue;
+                    const hasCaptcha = text.includes("captcha");
+                    const hasRefresh = text.includes("refresh") || text.includes("reset") || text.includes("regenerate") || text.includes("new");
+                    if (!(hasCaptcha && hasRefresh)) continue;
+                    const rect = node.getBoundingClientRect();
+                    let score = 0;
+                    if (text.includes("refresh the captcha")) score += 140;
+                    if (text.includes("reset captcha")) score += 70;
+                    if (text.includes("icon button")) score += 12;
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    if (width >= 14 && width <= 40) score += 18;
+                    if (height >= 14 && height <= 40) score += 18;
+                    if (String(node.getAttribute("role") || "").toLowerCase() === "button") score += 8;
+                    candidates.push({ node, score, text, x: rect.x, y: rect.y, w: rect.width, h: rect.height });
+                  }
+
+                  if (!candidates.length) return { clicked: false };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, view: window };
+                  try {
+                    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+                  } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    x: Number(target.x || 0) + (Number(target.w || 0) / 2),
+                    y: Number(target.y || 0) + (Number(target.h || 0) / 2),
+                  };
+                }
+                """
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            return False
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="refresh-dom",
+                    kind="click",
+                    point=(x, y),
+                )
+        except Exception:
+            pass
+        try:
+            await page.wait_for_timeout(140)
+        except Exception:
+            pass
+        return True
+
+    async def _click_login_via_semantics_dom(self, page: Any) -> bool:
+        try:
+            result = await page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+
+                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], [role='button'], button, a"));
+                  const candidates = [];
+                  for (const node of nodes) {
+                    if (!isVisible(node)) continue;
+                    const text = [
+                      node.getAttribute("aria-label") || "",
+                      node.textContent || "",
+                      node.getAttribute("title") || "",
+                    ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+                    if (!/(\\blogin\\b|sign\\s*in)/i.test(text)) continue;
+
+                    const disabledAttr = String(node.getAttribute("aria-disabled") || "").trim().toLowerCase();
+                    const disabled = disabledAttr === "true" || node.hasAttribute("disabled");
+                    if (disabled) continue;
+
+                    const rect = node.getBoundingClientRect();
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    let score = 0;
+                    if (String(node.getAttribute("role") || "").toLowerCase() === "button") score += 40;
+                    if (node.hasAttribute("flt-tappable")) score += 25;
+                    if (node.hasAttribute("tabindex")) score += 12;
+                    if (Math.abs(width - 191.5) <= 48) score += 20;
+                    if (Math.abs(height - 36) <= 16) score += 20;
+                    if (/^\\s*login\\s*$/i.test(text)) score += 12;
+                    if (String(node.tagName || "").toLowerCase() === "flt-semantics") score += 8;
+
+                    candidates.push({
+                      node,
+                      score,
+                      x: rect.x,
+                      y: rect.y,
+                      w: rect.width,
+                      h: rect.height,
+                    });
+                  }
+
+                  if (!candidates.length) return { clicked: false };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, view: window };
+                  try {
+                    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+                  } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    x: Number(target.x || 0) + (Number(target.w || 0) / 2),
+                    y: Number(target.y || 0) + (Number(target.h || 0) / 2),
+                  };
+                }
+                """
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            return False
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="login-dom",
+                    kind="click",
+                    point=(x, y),
+                )
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=16)
+        except Exception:
+            pass
+        try:
+            await page.wait_for_timeout(120)
+        except Exception:
+            pass
+        return True
+
+    async def _click_login_via_exact_flt_semantics_node(
+        self,
+        page: Any,
+        *,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        try:
+            result = await page.evaluate(
+                """
+                ({ selector }) => {
+                  const nodes = Array.from(document.querySelectorAll(selector));
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+
+                  const candidates = [];
+                  for (const node of nodes) {
+                    if (!isVisible(node)) continue;
+                    const txt = String(node.textContent || "").replace(/\\s+/g, " ").trim();
+                    const ariaLabel = String(node.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim();
+                    const ariaDescription = String(node.getAttribute("aria-description") || "").replace(/\\s+/g, " ").trim();
+                    const title = String(node.getAttribute("title") || "").replace(/\\s+/g, " ").trim();
+                    const semanticName = [txt, ariaLabel, ariaDescription, title]
+                      .filter(Boolean)
+                      .join(" ")
+                      .replace(/\\s+/g, " ")
+                      .trim();
+                    const lowerName = semanticName.toLowerCase();
+                    const loginLike = (
+                      /^\\s*login\\s*$/i.test(semanticName)
+                      || /\\blogin\\b/i.test(lowerName)
+                    );
+                    if (!loginLike) continue;
+                    if (lowerName.includes("register")) continue;
+                    const rect = node.getBoundingClientRect();
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    const id = String(node.getAttribute("id") || "");
+                    const role = String(node.getAttribute("role") || "").toLowerCase();
+                    const pointerEvents = String(window.getComputedStyle(node).pointerEvents || "").toLowerCase();
+                    let score = 0;
+                    if (/^flt-semantic-node-\\d+$/i.test(id)) score += 70;
+                    if (role === "button") score += 30;
+                    if (node.hasAttribute("flt-tappable")) score += 25;
+                    if (node.hasAttribute("tabindex")) score += 20;
+                    if (Math.abs(width - 191.5) <= 55) score += 26;
+                    if (Math.abs(height - 36) <= 18) score += 26;
+                    if (pointerEvents === "all") score += 14;
+                    if (/^\\s*login\\s*$/i.test(semanticName)) score += 35;
+                    candidates.push({
+                      node,
+                      id,
+                      score,
+                      text: semanticName.slice(0, 80),
+                      x: Number(rect.x || 0),
+                      y: Number(rect.y || 0),
+                      w: width,
+                      h: height,
+                    });
+                  }
+                  if (!candidates.length) return { clicked: false, checked: nodes.length, reason: "no-login-semantics-candidate" };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    nodeId: String(target.id || ""),
+                    score: Number(target.score || 0),
+                    checked: candidates.length,
+                    x: Number(target.x || 0) + (Number(target.w || 0) / 2),
+                    y: Number(target.y || 0) + (Number(target.h || 0) / 2),
+                    w: Number(target.w || 0),
+                    h: Number(target.h || 0),
+                    text: String(target.text || ""),
+                  };
+                }
+                """,
+                {"selector": TRACES_LOGIN_BUTTON_FLUTTER_NODE_SELECTOR},
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            if session:
+                reason = str(result.get("reason") or "not_matched") if isinstance(result, dict) else "evaluation_failed"
+                checked = int(result.get("checked") or 0) if isinstance(result, dict) else 0
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Selector failed [Portal login button]: exact Flutter semantics node ({reason}, checked={checked})",
+                    page=page,
+                )
+            return False
+
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            w = float(result.get("w") or 0.0)
+            h = float(result.get("h") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="login-exact-node",
+                    kind="click",
+                    point=(x, y),
+                )
+                # Physical click after DOM dispatch improves reliability on Flutter semantics controls.
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=20)
+                if w > 30 and h > 20:
+                    side_x = x + max(8.0, min(18.0, w / 4.0))
+                    await page.mouse.click(side_x, y, delay=20)
+                try:
+                    await page.keyboard.press("Enter")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        if session:
+            node_id = str(result.get("nodeId") or "").strip() or "unknown-id"
+            score = int(result.get("score") or 0)
+            checked = int(result.get("checked") or 0)
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    "Selector matched [Portal login button]: exact flt-semantics Login node "
+                    f"(id={node_id}, score={score}, checked={checked})."
+                ),
+                page=page,
+            )
+        try:
+            await page.wait_for_timeout(180)
+        except Exception:
+            pass
+        return True
+
     async def _click_captcha_refresh(
         self,
         page: Any,
@@ -1382,9 +3339,33 @@ class TracesAutomationService:
     ) -> bool:
         clicked = False
         if not force_coordinate:
+            clicked = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_CAPTCHA_REFRESH_BUTTON_SELECTOR,
+                timeout_ms=900,
+                session=session,
+                action_name="Captcha refresh button",
+            )
+            if clicked:
+                await page.wait_for_timeout(220)
+                return True
+
+            clicked = await self._click_refresh_via_semantics_dom(page)
+            if clicked:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="refreshing_captcha",
+                        message="Captcha refresh clicked via Flutter semantics DOM dispatch.",
+                        page=page,
+                    )
+                await page.wait_for_timeout(240)
+                return True
+
             clicked = await self._click_first(
                 page,
                 [
+                    page.locator(TRACES_CAPTCHA_REFRESH_BUTTON_SELECTOR),
                     page.get_by_role("button", name=re.compile("refresh|new captcha|regenerate", re.IGNORECASE)),
                     page.get_by_role("link", name=re.compile("refresh|new captcha|regenerate", re.IGNORECASE)),
                     page.locator("img[alt*='refresh' i]"),
@@ -1397,7 +3378,7 @@ class TracesAutomationService:
                 required=False,
             )
             if clicked:
-                await page.wait_for_timeout(500)
+                await page.wait_for_timeout(240)
                 selector_path = await self._save_coordinate_debug_screenshot(
                     page=page,
                     session=session,
@@ -1427,8 +3408,14 @@ class TracesAutomationService:
             )
 
         try:
+            await self._show_action_marker(
+                page=page,
+                label="captcha-refresh",
+                kind="click",
+                point=(x, y),
+            )
             await page.mouse.click(x, y, delay=10)
-            await page.wait_for_timeout(1000)
+            await page.wait_for_timeout(380)
         except Exception:
             return False
 
@@ -1457,6 +3444,24 @@ class TracesAutomationService:
         if not desired:
             raise HTTPException(status_code=400, detail="Captcha is required")
 
+        fast_filled = await self._fill_by_exact_selector(
+            page=page,
+            selector=TRACES_CAPTCHA_INPUT_SELECTOR,
+            value=desired,
+            field_name="Verification Code",
+            timeout_ms=1800,
+            session=session,
+        )
+        if fast_filled:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="captcha_autofill_attempt",
+                    message="Verification code filled directly in TRACES captcha input.",
+                    page=page,
+                )
+            return
+
         contexts = self._contexts_for_page(page)
         flutter_filled = await self._try_flutter_field_fill(
             page=page,
@@ -1464,7 +3469,7 @@ class TracesAutomationService:
             value=desired,
             field_name="Verification Code",
             focus_hints=("verification code", "enter verification code", "captcha"),
-            fixed_focus_point=(TRACES_CAPTCHA_ENTRY_FOCUS_X, TRACES_CAPTCHA_ENTRY_FOCUS_Y),
+            fixed_focus_point=None,
             session=session,
             attempt_state="captcha_autofill_attempt",
             success_message="Verification code autofilled via Flutter fallback.",
@@ -1491,22 +3496,32 @@ class TracesAutomationService:
         password: str,
         session: TracesBrowserSession | None = None,
     ) -> None:
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
         contexts = self._contexts_for_page(page)
         tan_value = str(tan or "").strip().upper()
         if tan_value:
-            tan_filled = await self._try_flutter_field_fill(
+            tan_filled = await self._fill_by_exact_selector(
                 page=page,
-                contexts=contexts,
+                selector=TRACES_USER_ID_INPUT_SELECTOR,
                 value=tan_value,
                 field_name="TAN/User ID",
-                focus_hints=("user id", "userid", "tan", "deductor", "collector"),
-                fixed_focus_point=(TRACES_USER_FOCUS_X, TRACES_USER_FOCUS_Y),
+                timeout_ms=1800,
                 session=session,
-                attempt_state="manual_submit_user_fill",
-                success_message="TAN/User ID filled in portal.",
-                failure_message="Could not fill TAN/User ID in portal.",
-                prefer_password_editor=False,
             )
+            if not tan_filled:
+                tan_filled = await self._try_flutter_field_fill(
+                    page=page,
+                    contexts=contexts,
+                    value=tan_value,
+                    field_name="TAN/User ID",
+                    focus_hints=("user id", "userid", "tan", "deductor", "collector"),
+                    fixed_focus_point=(TRACES_USER_FOCUS_X, TRACES_USER_FOCUS_Y),
+                    session=session,
+                    attempt_state="manual_submit_user_fill",
+                    success_message="TAN/User ID filled in portal.",
+                    failure_message="Could not fill TAN/User ID in portal.",
+                    prefer_password_editor=False,
+                )
             if not tan_filled:
                 hint = await self._page_hint(page)
                 raise HTTPException(
@@ -1526,19 +3541,28 @@ class TracesAutomationService:
 
         password_value = str(password or "")
         if password_value.strip():
-            password_filled = await self._try_flutter_field_fill(
+            password_filled = await self._fill_by_exact_selector(
                 page=page,
-                contexts=contexts,
+                selector=TRACES_PASSWORD_INPUT_SELECTOR,
                 value=password_value,
                 field_name="Password",
-                focus_hints=("password", "pass code", "passcode"),
-                fixed_focus_point=(TRACES_PASSWORD_FOCUS_X, TRACES_PASSWORD_FOCUS_Y),
+                timeout_ms=1800,
                 session=session,
-                attempt_state="manual_submit_password_fill",
-                success_message="Password filled in portal.",
-                failure_message="Could not fill password in portal.",
-                prefer_password_editor=True,
             )
+            if not password_filled:
+                password_filled = await self._try_flutter_field_fill(
+                    page=page,
+                    contexts=contexts,
+                    value=password_value,
+                    field_name="Password",
+                    focus_hints=("password", "pass code", "passcode"),
+                    fixed_focus_point=(TRACES_PASSWORD_FOCUS_X, TRACES_PASSWORD_FOCUS_Y),
+                    session=session,
+                    attempt_state="manual_submit_password_fill",
+                    success_message="Password filled in portal.",
+                    failure_message="Could not fill password in portal.",
+                    prefer_password_editor=True,
+                )
             if not password_filled:
                 hint = await self._page_hint(page)
                 raise HTTPException(
@@ -1556,6 +3580,138 @@ class TracesAutomationService:
                 page=page,
             )
 
+    async def _submit_login_with_refill_retries(
+        self,
+        *,
+        page: Any,
+        tan: str,
+        password: str,
+        captcha_value: str,
+        session: TracesBrowserSession | None = None,
+        post_login_target: str = "",
+    ) -> dict[str, Any]:
+        max_attempts = max(1, int(self._login_submit_max_attempts))
+        last_outcome: dict[str, Any] = {
+            "success": False,
+            "state": "still_on_login",
+            "message": "Authentication did not complete. Check captcha and try again.",
+        }
+
+        async def _finalize_success(outcome_payload: dict[str, Any]) -> dict[str, Any]:
+            normalized_target = str(post_login_target or "").strip().lower().replace("-", "_")
+            if normalized_target in {"pan_verification", "bulk_pan_verification"}:
+                nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
+                if nav_ready:
+                    return {
+                        "success": True,
+                        "state": "authenticated_session_ready",
+                        "message": "Logged in successfully. Services > PAN Verification is open.",
+                        "navigationReady": True,
+                    }
+                return {
+                    "success": True,
+                    "state": "post_login_navigation_failed",
+                    "message": (
+                        "Login succeeded, but Services > PAN Verification could not be opened automatically. "
+                        "Keep the visible browser open and navigate manually if needed."
+                    ),
+                    "navigationReady": False,
+                }
+            return outcome_payload
+
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="submitting_captcha",
+                    message=(
+                        f"Login attempt {attempt}/{max_attempts}: clearing existing User ID/Password/CAPTCHA "
+                        "and refilling values before click."
+                    ),
+                    page=page,
+                )
+
+            if await self._resolve_existing_session_continue_prompt(page=page, session=session):
+                await page.wait_for_timeout(240)
+
+            # Always refill on every attempt to avoid stale or partially-updated input state.
+            await self._fill_login_credentials_for_manual_submit(
+                page=page,
+                tan=tan,
+                password=password,
+                session=session,
+            )
+            await self._fill_captcha(page, captcha_value, session=session)
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message="Waiting briefly before Login click so portal can enable the button.",
+                    page=page,
+                )
+            await page.wait_for_timeout(360)
+            await self._click_login(page, session=session)
+
+            # Give portal time to process click and begin auth flow.
+            await page.wait_for_timeout(900 if attempt == 1 else 780)
+            outcome = await self._evaluate_login_outcome(page)
+            last_outcome = outcome
+
+            outcome_state = str(outcome.get("state") or "").strip().lower()
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Login attempt {attempt}/{max_attempts} outcome: "
+                        f"{outcome_state or 'unknown'}."
+                    ),
+                    page=page,
+                )
+
+            if bool(outcome.get("success")):
+                return await _finalize_success(outcome)
+
+            if outcome_state in {"still_on_login", "unknown_login_state", "session_continue_required"}:
+                resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
+                if resolved_prompt:
+                    await page.wait_for_timeout(720)
+                    outcome = await self._evaluate_login_outcome(page)
+                    last_outcome = outcome
+                    outcome_state = str(outcome.get("state") or "").strip().lower()
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=(
+                                f"Post-continue outcome after attempt {attempt}/{max_attempts}: "
+                                f"{outcome_state or 'unknown'}."
+                            ),
+                            page=page,
+                        )
+                    if bool(outcome.get("success")):
+                        return await _finalize_success(outcome)
+
+            # Stop retries for hard failures that require user action.
+            if outcome_state in {"captcha_invalid", "invalid_credentials", "permission_denied"}:
+                return outcome
+
+            # For transient login-page states, retry until attempt budget is exhausted.
+            if outcome_state not in {"still_on_login", "unknown_login_state", "session_continue_required"}:
+                return outcome
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    f"Login was not completed after {max_attempts} attempts. "
+                    "Keep browser open, verify captcha text, and retry."
+                ),
+                page=page,
+            )
+        return last_outcome
+
     async def _submit_login_using_tab_sequence(
         self,
         *,
@@ -1570,6 +3726,44 @@ class TracesAutomationService:
         captcha = str(captcha_value or "").strip()
         if not tan_value or not pass_value.strip() or not captcha:
             return False
+
+        fast_user = await self._fill_by_exact_selector(
+            page=page,
+            selector=TRACES_USER_ID_INPUT_SELECTOR,
+            value=tan_value,
+            field_name="TAN/User ID",
+            timeout_ms=1400,
+            session=session,
+        )
+        fast_password = await self._fill_by_exact_selector(
+            page=page,
+            selector=TRACES_PASSWORD_INPUT_SELECTOR,
+            value=pass_value,
+            field_name="Password",
+            timeout_ms=1400,
+            session=session,
+        )
+        fast_captcha = await self._fill_by_exact_selector(
+            page=page,
+            selector=TRACES_CAPTCHA_INPUT_SELECTOR,
+            value=captcha,
+            field_name="Verification Code",
+            timeout_ms=1400,
+            session=session,
+        )
+        if fast_user and fast_password and fast_captcha:
+            try:
+                await self._click_login(page, session=session)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="tab_sequence_login",
+                        message="Submitted login using direct TRACES field selectors.",
+                        page=page,
+                    )
+                return True
+            except Exception:
+                pass
 
         if session:
             self._push_session_event(
@@ -1672,7 +3866,7 @@ class TracesAutomationService:
                 return True
 
         try:
-            await self._click_login(page)
+            await self._click_login(page, session=session)
             return True
         except Exception:
             return False
@@ -1749,10 +3943,54 @@ class TracesAutomationService:
             except Exception:
                 return False
 
-    async def _click_login(self, page: Any) -> None:
+    async def _click_login(
+        self,
+        page: Any,
+        *,
+        session: TracesBrowserSession | None = None,
+    ) -> None:
+        # Login can stay aria-disabled for a brief moment until fields/captcha are accepted.
+        for _ in range(6):
+            exact_node_clicked = await self._click_login_via_exact_flt_semantics_node(page, session=session)
+            if exact_node_clicked:
+                await page.wait_for_timeout(220)
+                return
+            strict_clicked = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_LOGIN_BUTTON_STRICT_SELECTOR,
+                timeout_ms=900,
+                session=session,
+                action_name="Portal login button",
+                allow_aria_disabled=True,
+            )
+            if strict_clicked:
+                await page.wait_for_timeout(220)
+                return
+            direct_clicked = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_LOGIN_BUTTON_SELECTOR,
+                timeout_ms=900,
+                session=session,
+                action_name="Login button",
+                allow_aria_disabled=True,
+            )
+            if direct_clicked:
+                await page.wait_for_timeout(220)
+                return
+            dom_clicked = await self._click_login_via_semantics_dom(page)
+            if dom_clicked:
+                await page.wait_for_timeout(220)
+                return
+            await page.wait_for_timeout(260)
+
+        if await self._click_login_via_semantics_dom(page):
+            await page.wait_for_timeout(220)
+            return
+
         clicked = await self._click_first(
             page,
             [
+                page.locator(TRACES_LOGIN_BUTTON_SELECTOR),
                 page.get_by_role("button", name=re.compile("login|sign in", re.IGNORECASE)),
                 page.get_by_role("link", name=re.compile("^login$", re.IGNORECASE)),
                 page.locator("button[type='submit']"),
@@ -1764,7 +4002,1193 @@ class TracesAutomationService:
             required=True,
         )
         if clicked:
-            await page.wait_for_timeout(80)
+            await page.wait_for_timeout(220)
+
+    async def _navigate_to_bulk_pan_verification(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS))
+        if session:
+            self._push_session_event(
+                session,
+                state="navigating_services",
+                message="Login succeeded. Navigating to Services > PAN Verification.",
+                page=page,
+            )
+
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Navigation attempt {attempt}/{max_attempts}: opening Services menu.",
+                    page=page,
+                )
+
+            services_clicked = await self._click_services_menu(page=page, session=session)
+            if not services_clicked:
+                await page.wait_for_timeout(220)
+                continue
+
+            await page.wait_for_timeout(260)
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Navigation attempt {attempt}/{max_attempts}: selecting PAN Verification.",
+                    page=page,
+                )
+
+            pan_clicked = await self._click_pan_verification_menu(page=page, session=session)
+            if not pan_clicked:
+                await page.wait_for_timeout(320)
+                continue
+
+            await page.wait_for_timeout(900)
+            if await self._is_bulk_pan_verification_page(page):
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="pan_verification_ready",
+                        message="Bulk PAN Verification page opened successfully.",
+                        page=page,
+                    )
+                return True
+            await page.wait_for_timeout(820)
+            if await self._is_bulk_pan_verification_page(page):
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="pan_verification_ready",
+                        message="Bulk PAN Verification page opened successfully.",
+                        page=page,
+                    )
+                return True
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Navigation attempt {attempt}/{max_attempts} did not reach Bulk PAN page yet. "
+                        "Retrying menu navigation."
+                    ),
+                    page=page,
+                )
+
+        if session:
+            self._push_session_event(
+                session,
+                state="post_login_navigation_failed",
+                message="Could not open Services > PAN Verification automatically after login.",
+                page=page,
+            )
+        return False
+
+    async def _click_services_menu(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        strict_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_SERVICES_MENU_STRICT_SELECTOR,
+            timeout_ms=900,
+            session=session,
+            action_name="Services menu button",
+            allow_aria_disabled=False,
+        )
+        if strict_clicked:
+            await page.wait_for_timeout(120)
+            return True
+
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_SERVICES_MENU_SELECTOR,
+            timeout_ms=900,
+            session=session,
+            action_name="Services menu button",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(120)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("services",),
+            exclude_tokens=("register",),
+            require_aria_owns=True,
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [Services menu button]: semantics DOM dispatch "
+                        f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_SERVICES_MENU_SELECTOR),
+                page.get_by_role("button", name=re.compile(r"\bservices\b", re.IGNORECASE)),
+                page.get_by_role("menuitem", name=re.compile(r"\bservices\b", re.IGNORECASE)),
+                page.locator("a:has-text('Services')"),
+                page.locator("button:has-text('Services')"),
+            ],
+            action_name="Services menu button",
+            required=False,
+        )
+        return bool(clicked)
+
+    async def _click_pan_verification_menu(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_PAN_VERIFICATION_MENU_SELECTOR,
+            timeout_ms=1000,
+            session=session,
+            action_name="PAN Verification menu item",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(130)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("pan", "verification"),
+            exclude_tokens=("register",),
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [PAN Verification menu item]: semantics DOM dispatch "
+                        f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_PAN_VERIFICATION_MENU_SELECTOR),
+                page.get_by_role("menuitem", name=re.compile(r"pan\s*verification|bulk\s*pan\s*verification", re.IGNORECASE)),
+                page.get_by_role("button", name=re.compile(r"pan\s*verification|bulk\s*pan\s*verification", re.IGNORECASE)),
+                page.get_by_text(re.compile(r"bulk\s*pan\s*verification|pan\s*verification", re.IGNORECASE)),
+                page.locator("a:has-text('PAN Verification')"),
+                page.locator("a:has-text('Bulk PAN Verification')"),
+            ],
+            action_name="PAN Verification menu item",
+            required=False,
+        )
+        return bool(clicked)
+
+    async def _click_semantics_control_by_tokens(
+        self,
+        *,
+        page: Any,
+        include_tokens: tuple[str, ...],
+        exclude_tokens: tuple[str, ...] = (),
+        require_aria_owns: bool = False,
+    ) -> dict[str, Any] | None:
+        include = [str(token or "").strip().lower() for token in include_tokens if str(token or "").strip()]
+        exclude = [str(token or "").strip().lower() for token in exclude_tokens if str(token or "").strip()]
+        if not include:
+            return None
+
+        try:
+            result = await page.evaluate(
+                """
+                ({ includeTokens, excludeTokens, requireAriaOwns }) => {
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+
+                  const nodes = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='button'], flt-semantics[role='menuitem'], flt-semantics[flt-tappable], [role='menuitem'], [role='button'], button, a"
+                  ));
+                  const candidates = [];
+                  let checked = 0;
+
+                  for (const node of nodes) {
+                    checked += 1;
+                    if (!isVisible(node)) continue;
+                    if (requireAriaOwns && !node.getAttribute("aria-owns")) continue;
+                    const text = [
+                      node.getAttribute("aria-label") || "",
+                      node.getAttribute("aria-description") || "",
+                      node.getAttribute("title") || "",
+                      node.textContent || "",
+                    ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+                    if (!text) continue;
+
+                    if (excludeTokens.some((token) => token && text.includes(token))) continue;
+                    if (includeTokens.some((token) => !text.includes(token))) continue;
+
+                    const rect = node.getBoundingClientRect();
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    const role = String(node.getAttribute("role") || "").toLowerCase();
+                    let score = 0;
+                    if (role === "button") score += 28;
+                    if (role === "menuitem") score += 22;
+                    if (node.hasAttribute("flt-tappable")) score += 24;
+                    if (node.hasAttribute("tabindex")) score += 10;
+                    if (requireAriaOwns && node.hasAttribute("aria-owns")) score += 20;
+                    if (/^\\s*services\\b/i.test(text)) score += 14;
+                    if (/\\bpan\\s*verification\\b/i.test(text)) score += 18;
+                    if (/\\bbulk\\s*pan\\s*verification\\b/i.test(text)) score += 22;
+                    if (width >= 70 && width <= 260) score += 8;
+                    if (height >= 24 && height <= 56) score += 8;
+                    candidates.push({
+                      node,
+                      score,
+                      text: text.slice(0, 90),
+                      x: Number(rect.x || 0),
+                      y: Number(rect.y || 0),
+                      w: width,
+                      h: height,
+                    });
+                  }
+
+                  if (!candidates.length) return { clicked: false, checked };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    text: String(target.text || ""),
+                    score: Number(target.score || 0),
+                    checked,
+                    x: Number(target.x || 0) + (Number(target.w || 0) / 2),
+                    y: Number(target.y || 0) + (Number(target.h || 0) / 2),
+                    w: Number(target.w || 0),
+                    h: Number(target.h || 0),
+                  };
+                }
+                """,
+                {
+                    "includeTokens": include,
+                    "excludeTokens": exclude,
+                    "requireAriaOwns": bool(require_aria_owns),
+                },
+            )
+        except Exception:
+            return None
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            return None
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="menu-dom",
+                    kind="click",
+                    point=(x, y),
+                )
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=16)
+        except Exception:
+            pass
+        return {
+            "text": str(result.get("text") or "").strip(),
+            "score": int(result.get("score") or 0),
+            "checked": int(result.get("checked") or 0),
+        }
+
+    async def _is_bulk_pan_verification_page(self, page: Any) -> bool:
+        try:
+            outcome = await page.evaluate(
+                """
+                () => {
+                  const body = String(document.body?.innerText || "").toLowerCase();
+                  const title = String(document.title || "").toLowerCase();
+                  const hasBulkHeader = body.includes("bulk pan verification") || title.includes("bulk pan verification");
+                  const hasTokenDetails = body.includes("view token details");
+                  const hasUploadHint = body.includes("download template") && (
+                    body.includes("browse file")
+                    || body.includes("drag & drop")
+                    || body.includes("upload the filled template")
+                  );
+                  return Boolean(hasBulkHeader || (hasTokenDetails && hasUploadHint));
+                }
+                """
+            )
+            return bool(outcome)
+        except Exception:
+            return False
+
+    def _normalize_pan_verification_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+        normalized: list[dict[str, str]] = []
+        seen_pans: set[str] = set()
+        for raw in rows or []:
+            if not isinstance(raw, dict):
+                continue
+            pan = str(raw.get("pan") or raw.get("PAN") or "").strip().upper()
+            if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan):
+                continue
+            if pan in seen_pans:
+                continue
+            seen_pans.add(pan)
+            name = str(
+                raw.get("name")
+                or raw.get("deductee_name")
+                or raw.get("pan_name")
+                or raw.get("full_name")
+                or ""
+            ).strip()
+            person_status = str(raw.get("person_status") or raw.get("type_of_person") or "").strip().lower()
+            normalized.append(
+                {
+                    "pan": pan,
+                    "name": name,
+                    "person_status": person_status,
+                }
+            )
+        return normalized
+
+    def _build_pan_verification_csv_file(
+        self,
+        *,
+        session: TracesBrowserSession,
+        rows: list[dict[str, str]],
+    ) -> Path:
+        target = session.user_data_dir / f"bulk-pan-upload-{int(time.time() * 1000)}.csv"
+        with target.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["PAN"])
+            for item in rows:
+                writer.writerow([str(item.get("pan") or "").strip().upper()])
+        return target
+
+    async def _upload_pan_csv_to_portal(
+        self,
+        *,
+        page: Any,
+        csv_path: Path,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_PAN_UPLOAD_MAX_ATTEMPTS))
+        if session:
+            self._push_session_event(
+                session,
+                state="uploading_pan_csv",
+                message=f"Uploading PAN CSV file ({csv_path.name}) to Bulk PAN portal.",
+                page=page,
+            )
+
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"PAN CSV upload attempt {attempt}/{max_attempts}: probing drop zone controls.",
+                    page=page,
+                )
+
+            uploaded = await self._upload_pan_csv_via_file_chooser(
+                page=page,
+                csv_path=csv_path,
+                session=session,
+            )
+            if not uploaded:
+                uploaded = await self._upload_pan_csv_via_direct_input(
+                    page=page,
+                    csv_path=csv_path,
+                    session=session,
+                )
+            if uploaded:
+                await page.wait_for_timeout(750)
+                if await self._is_pan_submit_enabled(page=page):
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="pan_csv_uploaded",
+                            message="PAN CSV uploaded successfully. Submit button is enabled.",
+                            page=page,
+                        )
+                    return True
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="uploading_pan_csv",
+                        message="File chooser accepted CSV. Waiting for portal to enable Submit.",
+                        page=page,
+                    )
+                await page.wait_for_timeout(1000)
+                if await self._is_pan_submit_enabled(page=page):
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="pan_csv_uploaded",
+                            message="PAN CSV upload detected and Submit is now enabled.",
+                            page=page,
+                        )
+                    return True
+            await page.wait_for_timeout(320)
+        return False
+
+    async def _upload_pan_csv_via_file_chooser(
+        self,
+        *,
+        page: Any,
+        csv_path: Path,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        target = page.locator(TRACES_PAN_UPLOAD_DROPZONE_SELECTOR).first
+        try:
+            await target.wait_for(state="visible", timeout=1100)
+        except Exception:
+            return False
+
+        try:
+            await self._show_action_marker(
+                page=page,
+                label="pan-upload-dropzone",
+                kind="click",
+                locator=target,
+            )
+        except Exception:
+            pass
+
+        try:
+            async with page.expect_file_chooser(timeout=2200) as file_chooser_info:
+                try:
+                    await target.click(timeout=1100)
+                except Exception:
+                    await target.click(timeout=1100, force=True)
+            chooser = await file_chooser_info.value
+            await chooser.set_files(str(csv_path))
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message="PAN CSV attached through file chooser.",
+                    page=page,
+                )
+            return True
+        except Exception:
+            return False
+
+    async def _upload_pan_csv_via_direct_input(
+        self,
+        *,
+        page: Any,
+        csv_path: Path,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        candidates = [
+            page.locator("input[type='file'][accept*='csv' i]").first,
+            page.locator("input[type='file']").first,
+        ]
+        for candidate in candidates:
+            try:
+                await candidate.set_input_files(str(csv_path), timeout=1600)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message="PAN CSV attached through direct file input.",
+                        page=page,
+                    )
+                return True
+            except Exception:
+                continue
+        return False
+
+    async def _is_pan_submit_enabled(self, *, page: Any) -> bool:
+        candidates = [
+            page.locator(TRACES_PAN_SUBMIT_BUTTON_STRICT_SELECTOR),
+            page.locator(TRACES_PAN_SUBMIT_BUTTON_SELECTOR),
+            page.get_by_role("button", name=re.compile(r"^submit$", re.IGNORECASE)),
+        ]
+        for locator in candidates:
+            try:
+                count = int(await locator.count())
+            except Exception:
+                count = 0
+            for idx in range(min(count, 4)):
+                try:
+                    target = locator.nth(idx)
+                    if not await target.is_visible():
+                        continue
+                    aria_disabled = str(await target.get_attribute("aria-disabled") or "").strip().lower()
+                    disabled_attr = str(await target.get_attribute("disabled") or "").strip().lower()
+                    if aria_disabled == "true" or disabled_attr in {"true", "disabled"}:
+                        continue
+                    return True
+                except Exception:
+                    continue
+        return False
+
+    async def _click_pan_submit_button(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_PAN_SUBMIT_MAX_ATTEMPTS))
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Submit attempt {attempt}/{max_attempts}: checking Submit button.",
+                    page=page,
+                )
+
+            clicked = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_PAN_SUBMIT_BUTTON_STRICT_SELECTOR,
+                timeout_ms=1000,
+                session=session,
+                action_name="PAN submit button",
+                allow_aria_disabled=False,
+            )
+            if not clicked:
+                clicked = await self._click_by_exact_selector(
+                    page=page,
+                    selector=TRACES_PAN_SUBMIT_BUTTON_SELECTOR,
+                    timeout_ms=1000,
+                    session=session,
+                    action_name="PAN submit button",
+                    allow_aria_disabled=False,
+                )
+            if not clicked:
+                clicked = await self._click_first(
+                    page,
+                    [
+                        page.locator(TRACES_PAN_SUBMIT_BUTTON_SELECTOR),
+                        page.get_by_role("button", name=re.compile(r"^submit$", re.IGNORECASE)),
+                        page.locator("button:has-text('Submit')"),
+                        page.locator("flt-semantics:has-text('Submit')"),
+                    ],
+                    action_name="PAN submit button",
+                    required=False,
+                )
+            if clicked:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="submitting_pan_verification",
+                        message="Submit button clicked for Bulk PAN verification request.",
+                        page=page,
+                    )
+                await page.wait_for_timeout(850)
+                return True
+            await page.wait_for_timeout(320)
+        return False
+
+    async def _open_pan_verification_token_details_view(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_VIEW_TOKEN_MAX_ATTEMPTS))
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"View Token Details attempt {attempt}/{max_attempts}: checking portal button.",
+                    page=page,
+                )
+
+            clicked = await self._click_by_exact_selector(
+                page=page,
+                selector=TRACES_VIEW_TOKEN_DETAILS_BUTTON_STRICT_SELECTOR,
+                timeout_ms=1000,
+                session=session,
+                action_name="View Token Details button",
+                allow_aria_disabled=False,
+            )
+            if not clicked:
+                clicked = await self._click_by_exact_selector(
+                    page=page,
+                    selector=TRACES_VIEW_TOKEN_DETAILS_BUTTON_SELECTOR,
+                    timeout_ms=1000,
+                    session=session,
+                    action_name="View Token Details button",
+                    allow_aria_disabled=False,
+                )
+            if not clicked:
+                semantics_result = await self._click_semantics_control_by_tokens(
+                    page=page,
+                    include_tokens=("view", "token", "details"),
+                )
+                if semantics_result:
+                    clicked = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=(
+                                "Selector matched [View Token Details button]: semantics DOM dispatch "
+                                f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                            ),
+                            page=page,
+                        )
+            if not clicked:
+                clicked = await self._click_first(
+                    page,
+                    [
+                        page.locator(TRACES_VIEW_TOKEN_DETAILS_BUTTON_SELECTOR),
+                        page.get_by_role("button", name=re.compile(r"view\s*token\s*details", re.IGNORECASE)),
+                        page.locator("button:has-text('View Token Details')"),
+                        page.locator("flt-semantics:has-text('View Token Details')"),
+                    ],
+                    action_name="View Token Details button",
+                    required=False,
+                )
+            if clicked:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="view_token_details_opened",
+                        message="View Token Details opened successfully.",
+                        page=page,
+                    )
+                await page.wait_for_timeout(650)
+                return True
+            await page.wait_for_timeout(260)
+        return False
+
+    async def _extract_pan_verification_token_rows(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> list[dict[str, Any]]:
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        try:
+            raw_rows = await page.evaluate(
+                """
+                () => {
+                  const normalize = (value) => String(value || "").replace(/\\s+/g, " ").trim();
+                  const statusFromText = (value) => {
+                    const text = String(value || "").toLowerCase();
+                    if (!text) return "";
+                    if (text.includes("available")) return "available";
+                    if (text.includes("pending")) return "pending";
+                    if (text.includes("in process") || text.includes("processing")) return "pending";
+                    if (text.includes("submitted")) return "pending";
+                    if (text.includes("failed") || text.includes("rejected")) return "failed";
+                    return "";
+                  };
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+                  const makeIsoDate = (day, month, year, hh, mm, ss, meridian) => {
+                    const d = Number(day || 0);
+                    const m = Number(month || 0);
+                    let y = Number(year || 0);
+                    if (y < 100) y += 2000;
+                    if (d < 1 || d > 31 || m < 1 || m > 12 || y < 2000 || y > 2100) return "";
+                    let hour = Number(hh || 0);
+                    const minute = Number(mm || 0);
+                    const second = Number(ss || 0);
+                    const mer = String(meridian || "").toLowerCase();
+                    if (mer === "pm" && hour < 12) hour += 12;
+                    if (mer === "am" && hour === 12) hour = 0;
+                    const iso = new Date(y, m - 1, d, hour, minute, second, 0);
+                    if (Number.isNaN(iso.getTime())) return "";
+                    return iso.toISOString();
+                  };
+                  const extractDates = (text) => {
+                    const output = [];
+                    const source = String(text || "");
+                    const regex = /(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{2,4})(?:\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*(am|pm)?)?/ig;
+                    let match = regex.exec(source);
+                    while (match) {
+                      const iso = makeIsoDate(match[1], match[2], match[3], match[4], match[5], match[6], match[7]);
+                      if (iso) output.push(iso);
+                      match = regex.exec(source);
+                    }
+                    return output;
+                  };
+                  const tokenRegex = /\\b[A-Z0-9-]{8,}\\b/g;
+                  const tokenIgnore = new Set([
+                    "PENDING",
+                    "AVAILABLE",
+                    "DOWNLOAD",
+                    "DETAILS",
+                    "STATUS",
+                    "BUTTON",
+                    "TOKEN",
+                    "VIEW",
+                    "FILE",
+                    "SUBMIT",
+                    "SERVICES",
+                    "VERIFICATION",
+                  ]);
+                  const extractTokens = (text) => {
+                    const matches = String(text || "").toUpperCase().match(tokenRegex) || [];
+                    return matches.filter((token) => {
+                      if (tokenIgnore.has(token)) return false;
+                      if (!/[0-9]/.test(token)) return false;
+                      return token.length >= 8;
+                    });
+                  };
+                  const rows = [];
+                  const seen = new Set();
+                  const pushRow = (row) => {
+                    const token = normalize(row?.tokenNumber || "").toUpperCase();
+                    if (!token) return;
+                    const status = normalize(row?.status || "").toLowerCase() || "pending";
+                    const submittedAt = normalize(row?.submittedAt || "");
+                    const availableAt = normalize(row?.availableAt || "");
+                    const context = normalize(row?.context || "");
+                    const key = `${token}|${status}|${submittedAt}|${availableAt}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    rows.push({
+                      tokenNumber: token,
+                      status,
+                      submittedAt,
+                      availableAt,
+                      canDownload: Boolean(row?.canDownload || status === "available"),
+                      context: context.slice(0, 260),
+                    });
+                  };
+
+                  const nodeCandidates = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='group'], flt-semantics[role='row'], [role='row'], tr, flt-semantics, div, li"
+                  ));
+                  let scanned = 0;
+                  for (const node of nodeCandidates) {
+                    scanned += 1;
+                    if (scanned > 1600) break;
+                    if (!isVisible(node)) continue;
+                    const text = normalize([
+                      node.getAttribute?.("aria-label") || "",
+                      node.getAttribute?.("aria-description") || "",
+                      node.getAttribute?.("title") || "",
+                      node.textContent || "",
+                    ].join(" "));
+                    if (!text || text.length < 8) continue;
+                    const tokens = extractTokens(text);
+                    if (!tokens.length) continue;
+                    const status = statusFromText(text);
+                    const dates = extractDates(text);
+                    const submittedAt = dates[0] || "";
+                    const availableAt = (status === "available" ? (dates[dates.length - 1] || submittedAt) : "");
+                    const canDownload = /download\\s*file/i.test(text) || status === "available";
+                    for (const token of tokens.slice(0, 3)) {
+                      pushRow({
+                        tokenNumber: token,
+                        status: status || (canDownload ? "available" : "pending"),
+                        submittedAt,
+                        availableAt,
+                        canDownload,
+                        context: text,
+                      });
+                    }
+                  }
+
+                  const downloadButtons = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='button'], button, a, [role='button']"
+                  ));
+                  for (const button of downloadButtons) {
+                    if (!isVisible(button)) continue;
+                    const buttonText = normalize([
+                      button.getAttribute?.("aria-label") || "",
+                      button.getAttribute?.("aria-description") || "",
+                      button.getAttribute?.("title") || "",
+                      button.textContent || "",
+                    ].join(" "));
+                    if (!/download\\s*file/i.test(buttonText)) continue;
+
+                    let scope = button;
+                    let contextText = buttonText;
+                    for (let i = 0; i < 8 && scope?.parentElement; i += 1) {
+                      scope = scope.parentElement;
+                      const scoped = normalize([
+                        scope?.getAttribute?.("aria-label") || "",
+                        scope?.getAttribute?.("aria-description") || "",
+                        scope?.textContent || "",
+                      ].join(" "));
+                      if (scoped && scoped.length > contextText.length) contextText = scoped;
+                    }
+                    const tokens = extractTokens(contextText);
+                    const dates = extractDates(contextText);
+                    const submittedAt = dates[0] || "";
+                    const availableAt = dates[dates.length - 1] || submittedAt;
+                    if (!tokens.length) continue;
+                    for (const token of tokens.slice(0, 3)) {
+                      pushRow({
+                        tokenNumber: token,
+                        status: "available",
+                        submittedAt,
+                        availableAt,
+                        canDownload: true,
+                        context: contextText,
+                      });
+                    }
+                  }
+
+                  rows.sort((left, right) => {
+                    const a = String(left.availableAt || left.submittedAt || "");
+                    const b = String(right.availableAt || right.submittedAt || "");
+                    if (a && b && a !== b) return a > b ? -1 : 1;
+                    const x = String(left.tokenNumber || "");
+                    const y = String(right.tokenNumber || "");
+                    return x < y ? 1 : x > y ? -1 : 0;
+                  });
+                  return rows.slice(0, 150);
+                }
+                """
+            )
+        except Exception:
+            raw_rows = []
+
+        rows: list[dict[str, Any]] = []
+        for item in raw_rows or []:
+            if not isinstance(item, dict):
+                continue
+            token = str(item.get("tokenNumber") or "").strip().upper()
+            if not token:
+                continue
+            raw_status = str(item.get("status") or "").strip().lower()
+            normalized_status = "available" if raw_status == "available" else "pending"
+            submitted_at = str(item.get("submittedAt") or "").strip()
+            available_at = str(item.get("availableAt") or "").strip()
+            can_download = bool(item.get("canDownload")) or normalized_status == "available"
+            rows.append(
+                {
+                    "tokenNumber": token,
+                    "status": normalized_status,
+                    "submittedAt": submitted_at,
+                    "availableAt": available_at or submitted_at,
+                    "canDownload": can_download,
+                    "context": str(item.get("context") or "").strip(),
+                }
+            )
+        if session:
+            available_count = sum(1 for row in rows if str(row.get("status") or "") == "available")
+            self._push_session_event(
+                session,
+                state="token_details_scan",
+                message=f"Token details scan captured {len(rows)} row(s), available={available_count}.",
+                page=page,
+            )
+        return rows
+
+    async def _download_pan_verification_file_from_portal(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession,
+        token_number: str = "",
+    ) -> dict[str, Any]:
+        query_token = str(token_number or "").strip().upper()
+        max_attempts = max(1, int(TRACES_DOWNLOAD_FILE_MAX_ATTEMPTS))
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                token_hint = f" for token {query_token}" if query_token else ""
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Download attempt {attempt}/{max_attempts}{token_hint}: locating Download File button.",
+                    page=page,
+                )
+
+            clicked = False
+            try:
+                async with page.expect_download(timeout=TRACES_DOWNLOAD_TIMEOUT_MS) as download_info:
+                    token_scoped = await self._click_token_scoped_download_button(
+                        page=page,
+                        token_number=query_token,
+                        session=session,
+                    )
+                    clicked = token_scoped
+                    if not clicked:
+                        clicked = await self._click_by_exact_selector(
+                            page=page,
+                            selector=TRACES_DOWNLOAD_FILE_BUTTON_STRICT_SELECTOR,
+                            timeout_ms=1000,
+                            session=session,
+                            action_name="Download File button",
+                            allow_aria_disabled=False,
+                        )
+                    if not clicked:
+                        clicked = await self._click_by_exact_selector(
+                            page=page,
+                            selector=TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR,
+                            timeout_ms=1000,
+                            session=session,
+                            action_name="Download File button",
+                            allow_aria_disabled=False,
+                        )
+                    if not clicked:
+                        clicked = await self._click_first(
+                            page,
+                            [
+                                page.locator(TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR),
+                                page.get_by_role("button", name=re.compile(r"download\s*file", re.IGNORECASE)),
+                                page.locator("button:has-text('Download File')"),
+                                page.locator("flt-semantics:has-text('Download File')"),
+                            ],
+                            action_name="Download File button",
+                            required=False,
+                        )
+                    if not clicked:
+                        raise RuntimeError("Download File button was not clickable.")
+
+                download = await download_info.value
+                suggested_name = str(download.suggested_filename or "").strip() or f"pan-verification-{int(time.time())}.csv"
+                extension = Path(suggested_name).suffix or ".csv"
+                target_path = session.user_data_dir / f"portal-pan-download-{int(time.time() * 1000)}{extension}"
+                await download.save_as(str(target_path))
+                content = target_path.read_bytes()
+                size_bytes = len(content)
+                if size_bytes <= 0:
+                    raise HTTPException(status_code=502, detail="Portal download was empty.")
+                if size_bytes > TRACES_DOWNLOAD_BASE64_MAX_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            "Downloaded file is too large to transfer in-app. "
+                            "Please download directly from the portal browser window."
+                        ),
+                    )
+                mime_type = str(mimetypes.guess_type(suggested_name)[0] or "application/octet-stream")
+                pan_status_rows = self._extract_pan_status_rows_from_download_bytes(
+                    content=content,
+                    suggested_name=suggested_name,
+                    token_number=query_token,
+                )
+                payload_b64 = base64.b64encode(content).decode("ascii")
+                try:
+                    target_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="pan_file_downloaded",
+                        message=f"Downloaded {suggested_name} ({size_bytes} bytes) from portal.",
+                        page=page,
+                    )
+                return {
+                    "fileName": suggested_name,
+                    "mimeType": mime_type,
+                    "sizeBytes": size_bytes,
+                    "base64": payload_b64,
+                    "tokenNumber": query_token,
+                    "panStatusRows": pan_status_rows,
+                }
+            except HTTPException:
+                raise
+            except Exception as exc:
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=f"Download attempt {attempt}/{max_attempts} failed: {exc}",
+                        page=page,
+                    )
+                await page.wait_for_timeout(320)
+                if attempt >= max_attempts:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Download File action did not complete in portal. Retry from View Token Details.",
+                    ) from exc
+        raise HTTPException(status_code=502, detail="Download File action did not complete in portal.")
+
+    async def _click_token_scoped_download_button(
+        self,
+        *,
+        page: Any,
+        token_number: str,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        token = str(token_number or "").strip().upper()
+        try:
+            result = await page.evaluate(
+                """
+                ({ tokenNumber }) => {
+                  const normalize = (value) => String(value || "").replace(/\\s+/g, " ").trim();
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+                      return false;
+                    }
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+                  const targetToken = String(tokenNumber || "").trim().toLowerCase();
+                  const controls = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='button'], button, a, [role='button']"
+                  ));
+                  let checked = 0;
+                  let best = null;
+
+                  for (const control of controls) {
+                    checked += 1;
+                    if (!isVisible(control)) continue;
+                    const baseText = normalize([
+                      control.getAttribute?.("aria-label") || "",
+                      control.getAttribute?.("aria-description") || "",
+                      control.getAttribute?.("title") || "",
+                      control.textContent || "",
+                    ].join(" ")).toLowerCase();
+                    if (!baseText.includes("download file")) continue;
+
+                    let scope = control;
+                    let contextText = baseText;
+                    for (let i = 0; i < 8 && scope?.parentElement; i += 1) {
+                      scope = scope.parentElement;
+                      const scopedText = normalize([
+                        scope?.getAttribute?.("aria-label") || "",
+                        scope?.getAttribute?.("aria-description") || "",
+                        scope?.textContent || "",
+                      ].join(" ")).toLowerCase();
+                      if (scopedText && scopedText.length > contextText.length) {
+                        contextText = scopedText;
+                      }
+                    }
+
+                    const tokenMatch = !targetToken || contextText.includes(targetToken);
+                    let score = 0;
+                    if (tokenMatch) score += 90;
+                    if (control.hasAttribute("flt-tappable")) score += 20;
+                    if (control.getAttribute("role") === "button") score += 18;
+                    if (control.hasAttribute("tabindex")) score += 8;
+                    if (contextText.includes("available")) score += 18;
+                    if (baseText.includes("download file")) score += 12;
+                    const rect = control.getBoundingClientRect();
+                    if (rect.width >= 80 && rect.width <= 260) score += 7;
+                    if (rect.height >= 24 && rect.height <= 56) score += 7;
+                    if (!best || score > best.score) {
+                      best = {
+                        node: control,
+                        score,
+                        checked,
+                        text: contextText.slice(0, 180),
+                        x: Number(rect.x || 0) + (Number(rect.width || 0) / 2),
+                        y: Number(rect.y || 0) + (Number(rect.height || 0) / 2),
+                        w: Number(rect.width || 0),
+                        h: Number(rect.height || 0),
+                        tokenMatch,
+                      };
+                    }
+                  }
+
+                  if (!best) return { clicked: false, checked, reason: "no-download-file-candidate" };
+                  if (targetToken && !best.tokenMatch) {
+                    return { clicked: false, checked, reason: "token-mismatch", text: best.text };
+                  }
+
+                  const el = best.node;
+                  const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerover", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    checked: Number(best.checked || 0),
+                    text: String(best.text || ""),
+                    score: Number(best.score || 0),
+                    x: Number(best.x || 0),
+                    y: Number(best.y || 0),
+                    w: Number(best.w || 0),
+                    h: Number(best.h || 0),
+                  };
+                }
+                """,
+                {"tokenNumber": token},
+            )
+        except Exception:
+            result = None
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            if session:
+                reason = str((result or {}).get("reason") or "not-matched")
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Token-scoped Download File selector skipped ({reason}).",
+                    page=page,
+                )
+            return False
+
+        if session:
+            checked = int(result.get("checked") or 0)
+            text = str(result.get("text") or "").strip()
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Selector matched [Download File button]: token-scoped semantics dispatch (checked={checked}, context='{text}').",
+                page=page,
+            )
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="download-file-dom",
+                    kind="click",
+                    point=(x, y),
+                )
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=18)
+        except Exception:
+            pass
+        return True
 
     async def _evaluate_login_outcome(self, page: Any) -> dict[str, Any]:
         try:
@@ -1784,6 +5208,13 @@ class TracesAutomationService:
                 "success": False,
                 "state": "permission_denied",
                 "message": "TRACES returned permission denied or service is unavailable.",
+            }
+
+        if any(pattern in body_text for pattern in EXISTING_SESSION_PROMPT_PATTERNS):
+            return {
+                "success": False,
+                "state": "session_continue_required",
+                "message": "TRACES requested confirmation to continue an existing login session.",
             }
 
         if any(pattern in body_text for pattern in INVALID_CAPTCHA_PATTERNS):
@@ -1819,6 +5250,45 @@ class TracesAutomationService:
             "state": "unknown_login_state",
             "message": "Could not verify login state on TRACES. Please retry.",
         }
+
+    async def _resolve_existing_session_continue_prompt(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        body_text = (await self._safe_body_text(page)).lower()
+        if not any(pattern in body_text for pattern in EXISTING_SESSION_PROMPT_PATTERNS):
+            return False
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator("flt-semantics[role='button']:has-text('Continue')"),
+                page.locator("flt-semantics[role='button']:has-text('Proceed')"),
+                page.locator("flt-semantics[role='button']:has-text('Yes')"),
+                page.locator("flt-semantics[role='button']:has-text('OK')"),
+                page.get_by_role("button", name=re.compile(r"\bcontinue(?:\s+to\s+login)?\b", re.IGNORECASE)),
+                page.get_by_role("button", name=re.compile(r"\b(proceed|yes|ok)\b", re.IGNORECASE)),
+                page.locator("button:has-text('Continue')"),
+                page.locator("button:has-text('Proceed')"),
+                page.locator("button:has-text('Yes')"),
+                page.locator("button:has-text('OK')"),
+                page.locator("[role='button']:has-text('Continue')"),
+                page.locator("[role='button']:has-text('Proceed')"),
+                page.locator("a:has-text('Continue')"),
+            ],
+            action_name="existing session continue prompt",
+            required=False,
+        )
+        if clicked and session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message="Detected existing-session prompt and clicked Continue in TRACES.",
+                page=page,
+            )
+        return bool(clicked)
 
     def _is_authenticated(self, *, current_url: str, body_text: str) -> bool:
         if "servfeatureexpiry" in current_url:
@@ -1857,9 +5327,503 @@ class TracesAutomationService:
 
     async def _safe_body_text(self, page: Any) -> str:
         try:
-            return await page.locator("body").inner_text(timeout=3000)
+            return await page.locator("body").inner_text(timeout=1200)
         except Exception:
             return ""
+
+    async def _fill_by_exact_selector(
+        self,
+        *,
+        page: Any,
+        selector: str,
+        value: str,
+        field_name: str,
+        timeout_ms: int = 2200,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        clean_selector = str(selector or "").strip()
+        if not clean_selector:
+            return False
+        desired = str(value or "")
+        if desired == "":
+            return False
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Checking selector [{field_name}]: {clean_selector}",
+                page=page,
+            )
+
+        locator = page.locator(clean_selector)
+        try:
+            total = int(await locator.count())
+        except Exception:
+            total = 0
+        if total < 1:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Selector failed [{field_name}]: {clean_selector}",
+                    page=page,
+                )
+            return False
+
+        max_scan = min(max(0, total), 10)
+        for idx in range(max_scan):
+            try:
+                candidate = locator.nth(idx)
+                visible = False
+                try:
+                    visible = bool(await candidate.is_visible())
+                except Exception:
+                    visible = False
+                if not visible:
+                    continue
+                try:
+                    await candidate.click(timeout=900)
+                except Exception:
+                    try:
+                        await candidate.click(timeout=900, force=True)
+                    except Exception:
+                        pass
+                if await self._write_value(candidate, desired):
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=f"Selector matched [{field_name}]: {clean_selector} (candidate {idx + 1})",
+                            page=page,
+                        )
+                    return True
+            except Exception:
+                continue
+
+        # If visible-first scan did not work, probe first attached candidates too.
+        for idx in range(max_scan):
+            try:
+                candidate = locator.nth(idx)
+                if await self._write_value(candidate, desired):
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=f"Selector matched [{field_name}]: {clean_selector} (attached candidate {idx + 1})",
+                            page=page,
+                        )
+                    return True
+            except Exception:
+                continue
+
+        # Final fallback: JS query across document + open shadow roots.
+        filled_from_dom = await self._fill_selector_via_dom_scan(page=page, selector=clean_selector, value=desired)
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    f"Selector matched [{field_name}]: {clean_selector} (DOM scan fallback)"
+                    if filled_from_dom
+                    else f"Selector failed [{field_name}]: {clean_selector}"
+                ),
+                page=page,
+            )
+        return filled_from_dom
+
+    async def _fill_selector_via_dom_scan(
+        self,
+        *,
+        page: Any,
+        selector: str,
+        value: str,
+    ) -> bool:
+        clean_selector = str(selector or "").strip()
+        if not clean_selector:
+            return False
+        desired = str(value or "")
+        if desired == "":
+            return False
+
+        try:
+            result = await page.evaluate(
+                """
+                ({ selector, value }) => {
+                  const roots = [];
+                  const seen = new Set();
+                  const stack = [];
+                  if (document) {
+                    roots.push(document);
+                    if (document.documentElement) stack.push(document.documentElement);
+                  }
+                  while (stack.length) {
+                    const node = stack.pop();
+                    if (!node || seen.has(node)) continue;
+                    seen.add(node);
+
+                    const children = node.children ? Array.from(node.children) : [];
+                    for (const child of children) stack.push(child);
+
+                    const shadowRoot = node.shadowRoot || null;
+                    if (shadowRoot && !seen.has(shadowRoot)) {
+                      roots.push(shadowRoot);
+                      const shadowChildren = shadowRoot.children ? Array.from(shadowRoot.children) : [];
+                      for (const child of shadowChildren) stack.push(child);
+                    }
+                  }
+
+                  const isVisible = (node) => {
+                    if (!(node instanceof Element)) return false;
+                    const style = window.getComputedStyle(node);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                    const rect = node.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 1 && rect.height > 1);
+                  };
+
+                  const matches = [];
+                  for (const root of roots) {
+                    let nodes = [];
+                    try {
+                      nodes = Array.from(root.querySelectorAll(selector));
+                    } catch (_) {
+                      nodes = [];
+                    }
+                    for (const node of nodes) matches.push(node);
+                  }
+
+                  if (!matches.length) return { filled: false };
+
+                  const unique = [];
+                  const uniqSeen = new Set();
+                  for (const node of matches) {
+                    if (uniqSeen.has(node)) continue;
+                    uniqSeen.add(node);
+                    unique.push(node);
+                  }
+
+                  const ranked = unique
+                    .map((node) => {
+                      const rect = node.getBoundingClientRect();
+                      const visible = isVisible(node);
+                      const aria = String(node.getAttribute?.("aria-label") || "").toLowerCase();
+                      const type = String(node.getAttribute?.("type") || "").toLowerCase();
+                      let score = visible ? 80 : 0;
+                      if (aria.includes("user id")) score += 10;
+                      if (aria.includes("tan")) score += 10;
+                      if (aria.includes("password")) score += 10;
+                      if (aria.includes("verification")) score += 10;
+                      if (type === "password") score += 8;
+                      return {
+                        node,
+                        score,
+                        x: Number(rect.x || 0),
+                        y: Number(rect.y || 0),
+                        w: Number(rect.width || 0),
+                        h: Number(rect.height || 0),
+                      };
+                    })
+                    .sort((a, b) => b.score - a.score);
+
+                  const write = (node, v) => {
+                    if (!node) return false;
+                    const direct = (
+                      node instanceof HTMLInputElement ||
+                      node instanceof HTMLTextAreaElement
+                    ) ? node : null;
+                    const nested = (!direct && node && node.querySelector)
+                      ? node.querySelector("input, textarea, [contenteditable='true']")
+                      : null;
+                    const target = direct || nested;
+                    if (!target) return false;
+                    try { target.focus?.(); } catch (_) {}
+                    try { target.click?.(); } catch (_) {}
+
+                    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+                      target.value = "";
+                      target.dispatchEvent(new Event("input", { bubbles: true }));
+                      target.value = String(v ?? "");
+                      target.dispatchEvent(new Event("input", { bubbles: true }));
+                      target.dispatchEvent(new Event("change", { bubbles: true }));
+                      return String(target.value ?? "").trim() === String(v ?? "").trim();
+                    }
+                    if (target.isContentEditable) {
+                      target.textContent = String(v ?? "");
+                      target.dispatchEvent(new Event("input", { bubbles: true }));
+                      target.dispatchEvent(new Event("change", { bubbles: true }));
+                      return String(target.textContent ?? "").trim() === String(v ?? "").trim();
+                    }
+                    return false;
+                  };
+
+                  for (const candidate of ranked) {
+                    if (write(candidate.node, value)) {
+                      return {
+                        filled: true,
+                        x: candidate.x + (candidate.w / 2),
+                        y: candidate.y + (candidate.h / 2),
+                      };
+                    }
+                  }
+                  return { filled: false };
+                }
+                """,
+                {"selector": clean_selector, "value": desired},
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("filled")):
+            return False
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(
+                    page=page,
+                    label="fill-dom",
+                    kind="fill",
+                    point=(x, y),
+                )
+        except Exception:
+            pass
+        return True
+
+    async def _click_by_exact_selector(
+        self,
+        *,
+        page: Any,
+        selector: str,
+        timeout_ms: int = 2200,
+        session: TracesBrowserSession | None = None,
+        action_name: str = "control",
+        allow_aria_disabled: bool = False,
+    ) -> bool:
+        clean_selector = str(selector or "").strip()
+        if not clean_selector:
+            return False
+        is_login_action = "login" in str(action_name or "").lower()
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Checking selector [{action_name}]: {clean_selector}",
+                page=page,
+            )
+        locator = page.locator(clean_selector)
+        try:
+            total = int(await locator.count())
+        except Exception:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Selector failed [{action_name}]: {clean_selector}",
+                    page=page,
+                )
+            return False
+        if total < 1:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Selector failed [{action_name}]: {clean_selector}",
+                    page=page,
+                )
+            return False
+
+        max_scan = min(total, 8)
+        for idx in range(max_scan):
+            try:
+                candidate = locator.nth(idx)
+                visible = await candidate.is_visible()
+                if not visible:
+                    continue
+                await self._show_action_marker(
+                    page=page,
+                    label=f"check:{action_name}"[:70],
+                    kind="check",
+                    locator=candidate,
+                )
+                aria_disabled = str(await candidate.get_attribute("aria-disabled") or "").strip().lower()
+                if aria_disabled == "true" and allow_aria_disabled and is_login_action:
+                    for _ in range(4):
+                        await page.wait_for_timeout(130)
+                        aria_disabled = str(await candidate.get_attribute("aria-disabled") or "").strip().lower()
+                        if aria_disabled != "true":
+                            break
+                if aria_disabled == "true" and not allow_aria_disabled:
+                    continue
+                try:
+                    await candidate.click(timeout=1200)
+                    if is_login_action:
+                        await self._reinforce_login_candidate_activation(page=page, candidate=candidate)
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=f"Selector matched [{action_name}]: {clean_selector} (candidate {idx + 1})",
+                            page=page,
+                        )
+                    return True
+                except Exception:
+                    try:
+                        await candidate.click(timeout=1200, force=True)
+                        if is_login_action:
+                            await self._reinforce_login_candidate_activation(page=page, candidate=candidate)
+                        if session:
+                            self._push_session_event(
+                                session,
+                                state="selector_probe",
+                                message=f"Selector matched [{action_name}]: {clean_selector} (force candidate {idx + 1})",
+                                page=page,
+                            )
+                        return True
+                    except Exception:
+                        pass
+                try:
+                    clicked_via_js = await candidate.evaluate(
+                        """
+                        (el, allowDisabled) => {
+                          if (!el) return false;
+                          const disabled = String(el.getAttribute?.("aria-disabled") || "").toLowerCase() === "true";
+                          if (disabled && !allowDisabled) return false;
+                          el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+                          el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+                          el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+                          try { el.click?.(); } catch (_) {}
+                          return true;
+                        }
+                        """,
+                        allow_aria_disabled,
+                    )
+                    if bool(clicked_via_js):
+                        if is_login_action:
+                            await self._reinforce_login_candidate_activation(page=page, candidate=candidate)
+                        if session:
+                            self._push_session_event(
+                                session,
+                                state="selector_probe",
+                                message=f"Selector matched [{action_name}]: {clean_selector} (JS dispatch {idx + 1})",
+                                page=page,
+                            )
+                        return True
+                except Exception:
+                    pass
+            except Exception:
+                continue
+
+        # Final fallback: click center of first visible enabled candidate by coordinates.
+        for idx in range(max_scan):
+            try:
+                candidate = locator.nth(idx)
+                if not await candidate.is_visible():
+                    continue
+                await self._show_action_marker(
+                    page=page,
+                    label=f"check:{action_name}"[:70],
+                    kind="check",
+                    locator=candidate,
+                )
+                aria_disabled = str(await candidate.get_attribute("aria-disabled") or "").strip().lower()
+                if aria_disabled == "true" and not allow_aria_disabled:
+                    continue
+                box = await candidate.bounding_box()
+                if not box:
+                    continue
+                x = float(box.get("x") or 0.0) + (float(box.get("width") or 0.0) / 2.0)
+                y = float(box.get("y") or 0.0) + (float(box.get("height") or 0.0) / 2.0)
+                if x <= 0 or y <= 0:
+                    continue
+                await page.mouse.click(x, y, delay=10)
+                if is_login_action:
+                    try:
+                        await page.keyboard.press("Enter")
+                    except Exception:
+                        pass
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=f"Selector matched [{action_name}]: {clean_selector} (coordinate fallback {idx + 1})",
+                        page=page,
+                    )
+                return True
+            except Exception:
+                continue
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Selector failed [{action_name}]: {clean_selector}",
+                page=page,
+            )
+        return False
+
+    async def _reinforce_login_candidate_activation(self, *, page: Any, candidate: Any) -> None:
+        try:
+            await candidate.focus(timeout=400)
+        except Exception:
+            pass
+        try:
+            await candidate.evaluate(
+                """
+                (el) => {
+                  if (!el) return;
+                  const opts = {
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                    view: window,
+                    button: 0,
+                    buttons: 1,
+                    pointerId: 1,
+                    pointerType: "mouse",
+                    isPrimary: true,
+                  };
+                  try { el.dispatchEvent(new PointerEvent("pointerover", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                }
+                """
+            )
+        except Exception:
+            pass
+        try:
+            box = await candidate.bounding_box()
+        except Exception:
+            box = None
+        if box:
+            try:
+                x = float(box.get("x") or 0.0) + (float(box.get("width") or 0.0) / 2.0)
+                y = float(box.get("y") or 0.0) + (float(box.get("height") or 0.0) / 2.0)
+                if x > 0 and y > 0:
+                    await self._show_action_marker(
+                        page=page,
+                        label="login-reinforce",
+                        kind="click",
+                        point=(x, y),
+                    )
+                    await page.mouse.move(x, y)
+                    await page.mouse.down()
+                    await page.wait_for_timeout(18)
+                    await page.mouse.up()
+                    await page.mouse.click(x, y, delay=22)
+                    await page.wait_for_timeout(28)
+                    await page.mouse.click(x, y, delay=22)
+            except Exception:
+                pass
+        try:
+            await page.keyboard.press("Enter")
+        except Exception:
+            pass
 
     async def _fill_first(self, page: Any, candidates: list[Any], *, value: str, field_name: str) -> None:
         locator = await self._first_visible(
@@ -2151,6 +6115,12 @@ class TracesAutomationService:
         points = await self._collect_label_proximity_points(contexts=contexts, hints=hints)
         for x, y in points:
             try:
+                await self._show_action_marker(
+                    page=page,
+                    label="probe-near-label",
+                    kind="check",
+                    point=(x, y),
+                )
                 await page.mouse.click(x, y, delay=10)
             except Exception:
                 continue
@@ -2202,11 +6172,106 @@ class TracesAutomationService:
                 page=page,
             )
 
-        base_x = float(focus_point[0] if focus_point else 0.0)
-        base_y = float(focus_point[1] if focus_point else 0.0)
+        base_x_raw = float(focus_point[0] if focus_point else 0.0)
+        base_y_raw = float(focus_point[1] if focus_point else 0.0)
+
+        viewport_width = FIXED_FOCUS_BASE_VIEWPORT_WIDTH
+        viewport_height = FIXED_FOCUS_BASE_VIEWPORT_HEIGHT
+        try:
+            viewport = getattr(page, "viewport_size", None)
+        except Exception:
+            viewport = None
+        if isinstance(viewport, dict):
+            try:
+                viewport_width = float(viewport.get("width") or viewport_width)
+            except Exception:
+                pass
+            try:
+                viewport_height = float(viewport.get("height") or viewport_height)
+            except Exception:
+                pass
+        if viewport_width <= 0 or viewport_height <= 0:
+            try:
+                dims = await page.evaluate(
+                    """
+                    () => ({
+                      width: Number(window.innerWidth || document.documentElement?.clientWidth || 0),
+                      height: Number(window.innerHeight || document.documentElement?.clientHeight || 0),
+                    })
+                    """
+                )
+            except Exception:
+                dims = None
+            if isinstance(dims, dict):
+                try:
+                    width_value = float(dims.get("width") or 0.0)
+                    if width_value > 0:
+                        viewport_width = width_value
+                except Exception:
+                    pass
+                try:
+                    height_value = float(dims.get("height") or 0.0)
+                    if height_value > 0:
+                        viewport_height = height_value
+                except Exception:
+                    pass
+
+        scale_x = max(0.45, min(1.85, viewport_width / FIXED_FOCUS_BASE_VIEWPORT_WIDTH))
+        scale_y = max(0.45, min(1.85, viewport_height / FIXED_FOCUS_BASE_VIEWPORT_HEIGHT))
+        scaled_base_x = base_x_raw * scale_x
+        scaled_base_y = base_y_raw * scale_y
+
+        if session:
+            self._push_session_event(
+                session,
+                state="coordinate_click",
+                message=(
+                    f"Coordinate scaling for {label}: viewport={int(viewport_width)}x{int(viewport_height)}, "
+                    f"scale=({scale_x:.2f},{scale_y:.2f}), base=({int(scaled_base_x)},{int(scaled_base_y)})."
+                ),
+                page=page,
+            )
+
+        candidate_points: list[tuple[float, float]] = []
+        seen_points: set[tuple[int, int]] = set()
+
+        def add_point(px: float, py: float) -> None:
+            x = max(2.0, float(px))
+            y = max(2.0, float(py))
+            key = (int(round(x)), int(round(y)))
+            if key in seen_points:
+                return
+            seen_points.add(key)
+            candidate_points.append((x, y))
+
         for dx, dy in FAST_CLICK_OFFSETS:
-            x = max(2.0, base_x + float(dx))
-            y = max(2.0, base_y + float(dy))
+            add_point(scaled_base_x + (float(dx) * scale_x), scaled_base_y + (float(dy) * scale_y))
+        for dx, dy in FAST_CLICK_OFFSETS:
+            add_point(base_x_raw + float(dx), base_y_raw + float(dy))
+
+        step_x = max(8.0, FIXED_FOCUS_PROBE_STEP_X * scale_x)
+        step_y = max(6.0, FIXED_FOCUS_PROBE_STEP_Y * scale_y)
+        radius_x = max(step_x, FIXED_FOCUS_PROBE_RADIUS_X * scale_x)
+        radius_y = max(step_y, FIXED_FOCUS_PROBE_RADIUS_Y * scale_y)
+        probe_offsets = (
+            (0.0, 0.0),
+            (step_x, 0.0),
+            (-step_x, 0.0),
+            (0.0, step_y),
+            (0.0, -step_y),
+            (step_x, step_y),
+            (step_x, -step_y),
+            (-step_x, step_y),
+            (-step_x, -step_y),
+            (radius_x, 0.0),
+            (-radius_x, 0.0),
+            (0.0, radius_y),
+            (0.0, -radius_y),
+        )
+        for dx, dy in probe_offsets:
+            add_point(scaled_base_x + dx, scaled_base_y + dy)
+
+        for x, y in candidate_points:
             if session:
                 self._push_session_event(
                     session,
@@ -2215,6 +6280,12 @@ class TracesAutomationService:
                     page=page,
                 )
             try:
+                await self._show_action_marker(
+                    page=page,
+                    label=f"coord-{label}",
+                    kind="focus",
+                    point=(x, y),
+                )
                 await page.mouse.click(x, y, delay=10)
             except Exception:
                 continue
@@ -2664,6 +6735,18 @@ class TracesAutomationService:
 
     async def _write_value(self, locator: Any, value: str) -> bool:
         desired = str(value or "")
+        page_for_marker = None
+        try:
+            page_for_marker = getattr(locator, "page", None)
+        except Exception:
+            page_for_marker = None
+        if page_for_marker is not None:
+            await self._show_action_marker(
+                page=page_for_marker,
+                label="fill-field",
+                kind="fill",
+                locator=locator,
+            )
 
         # Strategy 1: standard fill.
         try:
@@ -2788,6 +6871,12 @@ class TracesAutomationService:
                 raise HTTPException(status_code=502, detail=f"Unable to locate {action_name} on TRACES page ({hint}) [{SERVICE_BUILD}]")
             return False
         try:
+            await self._show_action_marker(
+                page=page,
+                label=f"click:{action_name}",
+                kind="click",
+                locator=locator,
+            )
             await locator.click(timeout=2000)
             return True
         except Exception as exc:
@@ -2801,10 +6890,22 @@ class TracesAutomationService:
         if not locator:
             return False
         try:
+            await self._show_action_marker(
+                page=page,
+                label="check-option",
+                kind="check",
+                locator=locator,
+            )
             await locator.check(timeout=1500)
             return True
         except Exception:
             try:
+                await self._show_action_marker(
+                    page=page,
+                    label="click-option",
+                    kind="click",
+                    locator=locator,
+                )
                 await locator.click(timeout=1500)
                 return True
             except Exception:
@@ -2845,6 +6946,18 @@ class TracesAutomationService:
                     attached_targets.append(probe)
                     try:
                         if await probe.is_visible():
+                            page_for_marker = None
+                            try:
+                                page_for_marker = getattr(probe, "page", None)
+                            except Exception:
+                                page_for_marker = None
+                            if page_for_marker is not None:
+                                await self._show_action_marker(
+                                    page=page_for_marker,
+                                    label="visible-match",
+                                    kind="check",
+                                    locator=probe,
+                                )
                             return probe
                     except Exception:
                         continue
@@ -2853,6 +6966,18 @@ class TracesAutomationService:
             for target in attached_targets:
                 try:
                     await target.wait_for(state="visible", timeout=short_wait_ms)
+                    page_for_marker = None
+                    try:
+                        page_for_marker = getattr(target, "page", None)
+                    except Exception:
+                        page_for_marker = None
+                    if page_for_marker is not None:
+                        await self._show_action_marker(
+                            page=page_for_marker,
+                            label="wait-visible",
+                            kind="check",
+                            locator=target,
+                        )
                     return target
                 except Exception:
                     continue

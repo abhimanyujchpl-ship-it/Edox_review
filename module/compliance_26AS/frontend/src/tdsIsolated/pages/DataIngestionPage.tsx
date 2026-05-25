@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { PageCard, StatusPill } from "../components/Ui";
-import { tdsApi } from "../lib/api";
+import { tdsApi, type IngestionValidationProgress, type IngestionValidationRowsResponse } from "../lib/api";
 import { formatInr, getShowAmountDecimals, isAmountLikeKey, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
+import "./DataIngestionPage.css";
 
 type IngestionType = "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
 type IngestionGroup = "books_data" | "traces" | "tds_working";
@@ -46,6 +47,16 @@ type ValidateResponse = {
   valid_rows: number;
   invalid_rows: number;
   error_count: number;
+  validation_job_id?: string;
+  preview_truncated?: boolean;
+  errors_truncated?: boolean;
+  ignored_truncated?: boolean;
+  preview_total_rows?: number;
+  errors_total_rows?: number;
+  ignored_total_rows?: number;
+  preview_returned_rows?: number;
+  errors_returned_rows?: number;
+  ignored_returned_rows?: number;
   preview_rows: Record<string, unknown>[];
   errors: Array<{
     row_number: number;
@@ -100,6 +111,8 @@ type LedgerPreviewColumnKey =
   | "voucher_no"
   | "ref_type"
   | "ref_no"
+  | "party_name"
+  | "party_pan"
   | "narration"
   | "books_ledger_name"
   | "debit_amount"
@@ -194,6 +207,7 @@ type TdsPayableLedgerMappingRow = {
   ledger_mapping_category: LedgerMappingCategory;
   treat_as_tds_payable: boolean;
   mapping_update: CoaMappingUpdate;
+  last_updated_at?: string;
   row_count: number;
 };
 type CoaSaveSummaryCategory = "new" | "modified" | "duplicate" | "invalid";
@@ -257,14 +271,16 @@ const ACTION_BUTTON_TONE_CLASSES: Record<ActionTone, string> = {
   warning: "border-amber-300 bg-amber-50 text-amber-800 hover:border-amber-400 hover:bg-amber-100",
 };
 const getActionButtonClass = (tone: ActionTone, extra = "") => `${ACTION_BUTTON_BASE} ${ACTION_BUTTON_TONE_CLASSES[tone]} ${extra}`.trim();
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const getViewToggleClass = (active: boolean) =>
   `inline-flex items-center gap-1.5 rounded-md border px-3 py-1 text-xs font-semibold transition ${active
     ? "border-cyan-300 bg-gradient-to-r from-cyan-100 via-sky-100 to-indigo-100 text-cyan-900 shadow-sm ring-1 ring-cyan-200"
     : "border-slate-300 bg-white text-slate-700 hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-800"}`;
 const SAVE_PROGRESS_START_PERCENT = 8;
-const SAVE_PROGRESS_CAP_PERCENT = 96;
+const SAVE_PROGRESS_CAP_PERCENT = 99;
 const SAVE_PROGRESS_TICK_MS = 180;
 const SAVE_PROGRESS_HIDE_DELAY_MS = 1300;
+const SAVED_LEDGER_VOUCHER_MAPPING_CACHE_TTL_MS = 180_000;
 
 function TdsIcon({ name, className = "h-4 w-4" }: { name: TdsUiIcon; className?: string }) {
   if (name === "books") {
@@ -620,6 +636,8 @@ const ledgerPreviewColumns: Array<{ key: LedgerPreviewColumnKey; label: string }
   { key: "voucher_no", label: "vch no" },
   { key: "ref_type", label: "Ref type" },
   { key: "ref_no", label: "Ref no" },
+  { key: "party_name", label: "Party name" },
+  { key: "party_pan", label: "PAN" },
   { key: "narration", label: "Narration" },
   { key: "books_ledger_name", label: "Ledger name" },
   { key: "debit_amount", label: "Debit amount" },
@@ -769,7 +787,7 @@ const tdsLedgerMappingColumnLabels: Record<string, string> = {
   branch: "Branch",
   ledger_mapping_category: "Ledger Mapping",
   treat_as_tds_payable: "TDS Payable",
-  mapping_update: "Update",
+  mapping_update: "Last Updated",
   row_count: "Rows",
 };
 const ledgerVoucherMappingColumnLabels: Record<string, string> = {
@@ -892,6 +910,44 @@ function toNumber(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function formatDurationSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+function formatDurationClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function normalizePanValue(value: unknown): string {
+  return String(value ?? "").trim().toUpperCase();
+}
+
+function pickPreferredPan(...values: unknown[]): string {
+  const normalized = values
+    .map((value) => normalizePanValue(value))
+    .filter(Boolean);
+  if (!normalized.length) return "";
+  const validPan = normalized.find((value) => PAN_RE.test(value));
+  return validPan || normalized[0];
+}
+
+function buildBranchLedgerPanKey(branch: unknown, ledgerName: unknown): string {
+  const ledgerKey = canonicalText(ledgerName);
+  if (!ledgerKey) return "";
+  const branchKey = canonicalText(branch);
+  return `${branchKey}||${ledgerKey}`;
+}
+
 function getLedgerValue(
   row: Record<string, unknown>,
   key: LedgerTransactionColumnKey,
@@ -902,6 +958,8 @@ function getLedgerValue(
   if (key === "voucher_no") return row?.voucher_no ?? row?.["vch no"] ?? row?.["vch no."] ?? row?.["Vch no"] ?? row?.["Vch No"] ?? row?.["Vch No."] ?? row?.["Voucher No"] ?? row?.["Voucher no"] ?? row?.["Voucher Number"] ?? row?.vch_no ?? row?.vchno ?? "";
   if (key === "ref_type") return row?.ref_type ?? row?.["Ref Type"] ?? row?.["Ref type"] ?? row?.reference_type ?? "";
   if (key === "ref_no") return row?.ref_no ?? row?.["Ref No"] ?? row?.["Ref no"] ?? row?.["ref no"] ?? row?.reference ?? "";
+  if (key === "party_name") return row?.party_name ?? row?.["Party name"] ?? row?.["A/c name"] ?? row?.against_ledger ?? row?.["Against Ledger"] ?? "";
+  if (key === "party_pan") return row?.party_pan ?? row?.pan ?? row?.["Party PAN"] ?? row?.PAN ?? "";
   if (key === "narration") return row?.narration ?? row?.["Narration"] ?? row?.description ?? row?.remarks ?? "";
   if (key === "books_ledger_name") return row?.books_ledger_name ?? row?.["Ledger name"] ?? row?.["Books Ledger Name"] ?? row?.ledger_name ?? "";
   if (key === "debit_amount") return row?.debit_amount ?? row?.["Debit Amount"] ?? row?.debit ?? 0;
@@ -949,7 +1007,8 @@ function extractGstRateFromText(value: unknown): string {
 
 function deriveLedgerMappingCategoryFromLedger(row: Record<string, unknown>): LedgerMappingCategory | "" {
   const explicit = normalizeLedgerMappingCategory(getLedgerValue(row, "ledger_mapping_category"));
-  if (explicit && explicit !== "unmapped") return explicit;
+  if (explicit === "unmapped") return "";
+  if (explicit) return explicit;
   const ledgerName = String(getLedgerValue(row, "books_ledger_name") || "").toLowerCase();
   if (!ledgerName) return "";
   if (/\b(salary\s*payable)\b/.test(ledgerName)) return "salary_payable_ledger";
@@ -1376,6 +1435,74 @@ function canonicalText(value: unknown): string {
   return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+type LedgerCoaPanLookup = {
+  byBranchLedger: Map<string, string>;
+  byLedger: Map<string, string>;
+};
+
+function resolveLedgerPartyPanFromCoaLookup(
+  row: Record<string, unknown>,
+  lookup: LedgerCoaPanLookup,
+): string {
+  const directPan = pickPreferredPan(
+    row?.party_pan,
+    row?.pan,
+    row?.["Party PAN"],
+    row?.PAN,
+  );
+  if (directPan) return directPan;
+  const branch = String(row?.branch ?? row?.Branch ?? row?.["Branch Name"] ?? "").trim();
+  const candidates = [
+    row?.party_name,
+    row?.against_ledger,
+    row?.["Against Ledger"],
+    row?.["Party name"],
+    row?.["A/c name"],
+  ]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    const branchLedgerKey = buildBranchLedgerPanKey(branch, candidate);
+    if (branchLedgerKey && lookup.byBranchLedger.has(branchLedgerKey)) {
+      return lookup.byBranchLedger.get(branchLedgerKey) || "";
+    }
+    const ledgerKey = canonicalText(candidate);
+    if (ledgerKey && lookup.byLedger.has(ledgerKey)) {
+      return lookup.byLedger.get(ledgerKey) || "";
+    }
+  }
+  return "";
+}
+
+function isTdsDeductedLedgerRow(row: Record<string, unknown>): boolean {
+  const explicit = normalizeLedgerMappingCategory(
+    row?.ledger_mapping_category
+    ?? row?.["Ledger Mapping"]
+    ?? "",
+  );
+  if (explicit === "tds_payable") return true;
+  const derived = deriveLedgerMappingCategoryFromLedger(row);
+  if (derived === "tds_payable") return true;
+  const ledgerName = String(
+    row?.books_ledger_name
+    ?? row?.["Ledger name"]
+    ?? row?.ledger_name
+    ?? "",
+  ).toLowerCase();
+  return /\btds\b/.test(ledgerName);
+}
+
+function isTdsDeductedPanMissingInBooks(row: Record<string, unknown>): boolean {
+  if (!isTdsDeductedLedgerRow(row)) return false;
+  const partyPan = pickPreferredPan(
+    row?.party_pan,
+    row?.pan,
+    row?.["Party PAN"],
+    row?.PAN,
+  );
+  return !partyPan;
+}
+
 function resolveCoaBranch(row: Record<string, unknown>): string {
   return String(
     row.branch
@@ -1389,6 +1516,10 @@ function resolveCoaBranch(row: Record<string, unknown>): string {
 
 function buildTdsLedgerMappingKey(ledgerName: unknown, hierarchy: unknown, branch: unknown): string {
   return [ledgerName, hierarchy, branch].map((value) => String(value ?? "").trim().toLowerCase()).join("||");
+}
+
+function buildTdsLedgerMappingIdentityKey(ledgerName: unknown, branch: unknown): string {
+  return [ledgerName, branch].map((value) => canonicalText(value)).join("||");
 }
 
 function buildLedgerVoucherMappingKey(branch: unknown, voucherType: unknown): string {
@@ -1617,6 +1748,12 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
         : (ledger_mapping_category !== "unmapped" || resolvedTreatAsTdsPayable)
           ? "manual"
           : "auto";
+      const last_updated_at = normalizeDateTimeValue(
+        (row as any)?.last_updated_at
+        ?? (row as any)?.updated_at
+        ?? (row as any)?.last_updated
+        ?? "",
+      );
       return {
         row_key,
         ledger_name,
@@ -1627,10 +1764,30 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
         ledger_mapping_category,
         treat_as_tds_payable: resolvedTreatAsTdsPayable,
         mapping_update,
+        last_updated_at,
         row_count: Number((row as any)?.row_count || 0),
       } as TdsPayableLedgerMappingRow;
     })
     .filter(Boolean) as TdsPayableLedgerMappingRow[];
+}
+
+function preferTdsLedgerMappingOverride(
+  existing: TdsPayableLedgerMappingRow | undefined,
+  candidate: TdsPayableLedgerMappingRow,
+): TdsPayableLedgerMappingRow {
+  if (!existing) return candidate;
+  const existingTs = Date.parse(String(existing.last_updated_at || ""));
+  const candidateTs = Date.parse(String(candidate.last_updated_at || ""));
+  if (!Number.isNaN(candidateTs) && (Number.isNaN(existingTs) || candidateTs > existingTs)) return candidate;
+  if (!Number.isNaN(existingTs) && (Number.isNaN(candidateTs) || existingTs > candidateTs)) return existing;
+  const existingHierarchy = String(existing.hierarchy || "").trim();
+  const candidateHierarchy = String(candidate.hierarchy || "").trim();
+  if (candidateHierarchy && !existingHierarchy) return candidate;
+  if (existingHierarchy && !candidateHierarchy) return existing;
+  const existingCount = Number(existing.row_count || 0);
+  const candidateCount = Number(candidate.row_count || 0);
+  if (candidateCount > existingCount) return candidate;
+  return existing;
 }
 
 function mergeTdsLedgerMappings(
@@ -1638,11 +1795,32 @@ function mergeTdsLedgerMappings(
   existingMappings: TdsPayableLedgerMappingRow[] = [],
   savedMappings: TdsPayableLedgerMappingRow[] = [],
 ): TdsPayableLedgerMappingRow[] {
-  const overrides = new Map<string, TdsPayableLedgerMappingRow>();
+  const overridesByExactKey = new Map<string, TdsPayableLedgerMappingRow>();
+  const overridesByIdentity = new Map<string, TdsPayableLedgerMappingRow>();
   [...savedMappings, ...existingMappings].forEach((row) => {
     const key = row.row_key || buildTdsLedgerMappingKey(row.ledger_name, row.hierarchy, row.branch);
     if (!key) return;
-    overrides.set(key, { ...row, row_key: key });
+    const rowCategory = normalizeLedgerMappingCategory(row.ledger_mapping_category)
+      || (row.treat_as_tds_payable ? "tds_payable" : "unmapped");
+    const normalizedOverride: TdsPayableLedgerMappingRow = {
+      ...row,
+      row_key: key,
+      ledger_mapping_category: rowCategory,
+      treat_as_tds_payable: isTdsPayableLedgerCategory(rowCategory) || Boolean(row.treat_as_tds_payable),
+      mapping_update: row.mapping_update === "manual" ? "manual" : (rowCategory === "unmapped" ? "auto" : "manual"),
+      last_updated_at: normalizeDateTimeValue(
+        (row as any)?.last_updated_at
+        ?? (row as any)?.updated_at
+        ?? (row as any)?.last_updated
+        ?? "",
+      ),
+      row_count: Number(row.row_count || 0),
+    };
+    overridesByExactKey.set(key, normalizedOverride);
+    const identityKey = buildTdsLedgerMappingIdentityKey(normalizedOverride.ledger_name, normalizedOverride.branch);
+    if (!identityKey) return;
+    const preferred = preferTdsLedgerMappingOverride(overridesByIdentity.get(identityKey), normalizedOverride);
+    overridesByIdentity.set(identityKey, preferred);
   });
   const byKey = new Map<string, TdsPayableLedgerMappingRow>();
   rows.forEach((rawRow) => {
@@ -1660,7 +1838,8 @@ function mergeTdsLedgerMappings(
       existing.row_count += 1;
       return;
     }
-    const override = overrides.get(row_key);
+    const identityKey = buildTdsLedgerMappingIdentityKey(ledger_name, branch);
+    const override = overridesByExactKey.get(row_key) || overridesByIdentity.get(identityKey);
     const overrideCategory = normalizeLedgerMappingCategory(override?.ledger_mapping_category)
       || (override?.treat_as_tds_payable ? "tds_payable" : "unmapped");
     const treatAsTdsPayable = isTdsPayableLedgerCategory(overrideCategory) || Boolean(override?.treat_as_tds_payable);
@@ -1668,25 +1847,14 @@ function mergeTdsLedgerMappings(
       row_key,
       ledger_name,
       hierarchy,
-      primary_group: String(override?.primary_group || primary_group || "").trim(),
-      secondary_group: String(override?.secondary_group || secondary_group || "").trim(),
-      branch: String(override?.branch || branch || "").trim(),
+      primary_group: String(primary_group || override?.primary_group || "").trim(),
+      secondary_group: String(secondary_group || override?.secondary_group || "").trim(),
+      branch: String(branch || override?.branch || "").trim(),
       ledger_mapping_category: overrideCategory,
       treat_as_tds_payable: treatAsTdsPayable,
       mapping_update: override?.mapping_update === "manual" ? "manual" : (overrideCategory === "unmapped" ? "auto" : "manual"),
+      last_updated_at: normalizeDateTimeValue(override?.last_updated_at),
       row_count: 1,
-    });
-  });
-  overrides.forEach((row, key) => {
-    if (byKey.has(key) || !String(row.ledger_name || "").trim()) return;
-    const rowCategory = normalizeLedgerMappingCategory(row.ledger_mapping_category)
-      || (row.treat_as_tds_payable ? "tds_payable" : "unmapped");
-    byKey.set(key, {
-      ...row,
-      row_key: key,
-      ledger_mapping_category: rowCategory,
-      treat_as_tds_payable: isTdsPayableLedgerCategory(rowCategory) || Boolean(row.treat_as_tds_payable),
-      row_count: Number(row.row_count || 0),
     });
   });
   return Array.from(byKey.values()).sort((a, b) => {
@@ -2272,10 +2440,28 @@ function extractCompanyNamesFromSheetGrid(grid: unknown[][]): string[] {
   return Array.from(found.values());
 }
 
+const UPLOAD_COMPANY_NAME_SCAN_SHEET_LIMIT = 4;
+const UPLOAD_COMPANY_NAME_SCAN_ROW_LIMIT = 650;
+const uploadCompanyNameCache = new Map<string, string[]>();
+
+function buildUploadCompanyNameCacheKey(file: File): string {
+  return [file.name, file.size, file.lastModified].join("::");
+}
+
 async function extractCompanyNamesFromUploadFile(file: File): Promise<string[]> {
   try {
+    const cacheKey = buildUploadCompanyNameCacheKey(file);
+    const cached = uploadCompanyNameCache.get(cacheKey);
+    if (cached) return [...cached];
+
     const buffer = await file.arrayBuffer();
-    const workbook = XLSX.read(buffer, { type: "array", raw: false, cellText: true });
+    const workbook = XLSX.read(buffer, {
+      type: "array",
+      raw: false,
+      cellText: true,
+      // We only need top rows to detect company/tally name.
+      sheetRows: UPLOAD_COMPANY_NAME_SCAN_ROW_LIMIT,
+    });
     const found = new Map<string, string>();
     const addCandidate = (value: unknown) => {
       const label = String(value || "").replace(/\s+/g, " ").trim();
@@ -2285,32 +2471,16 @@ async function extractCompanyNamesFromUploadFile(file: File): Promise<string[]> 
       if (!found.has(key)) found.set(key, label);
     };
 
-    for (const sheetName of workbook.SheetNames.slice(0, 4)) {
+    for (const sheetName of workbook.SheetNames.slice(0, UPLOAD_COMPANY_NAME_SCAN_SHEET_LIMIT)) {
       const sheet = workbook.Sheets[sheetName];
       if (!sheet) continue;
 
       const gridRows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" }) as unknown[][];
       extractCompanyNamesFromSheetGrid(gridRows).forEach(addCandidate);
-
-      const headerScanLimit = Math.min(gridRows.length, 25);
-      for (let headerRowIndex = 0; headerRowIndex < headerScanLimit; headerRowIndex += 1) {
-        const headerRow = Array.isArray(gridRows[headerRowIndex]) ? gridRows[headerRowIndex] : [];
-        const companyHeaders = headerRow.some((cell) => isUploadCompanyHeaderCell(cell));
-        if (!companyHeaders) continue;
-        const objectRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-          raw: false,
-          defval: "",
-          range: headerRowIndex,
-        });
-        objectRows.forEach((row) => {
-          Object.entries(row || {}).forEach(([header, value]) => {
-            if (isUploadCompanyHeaderCell(header)) addCandidate(value);
-          });
-        });
-      }
     }
-
-    return Array.from(found.values());
+    const result = Array.from(found.values());
+    uploadCompanyNameCache.set(cacheKey, result);
+    return result;
   } catch {
     return [];
   }
@@ -2331,8 +2501,20 @@ export default function DataIngestionPage() {
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [validationProgressText, setValidationProgressText] = useState("");
+  const [validationEtaText, setValidationEtaText] = useState("");
+  const [validationEtaSeconds, setValidationEtaSeconds] = useState<number | null>(null);
   const [validation, setValidation] = useState<ValidateResponse | null>(null);
   const [previewRows, setPreviewRows] = useState<Record<string, unknown>[]>([]);
+  const [serverPagedPreviewRows, setServerPagedPreviewRows] = useState<Record<string, unknown>[]>([]);
+  const [serverPagedPreviewTotal, setServerPagedPreviewTotal] = useState(0);
+  const [serverPagedPreviewLoading, setServerPagedPreviewLoading] = useState(false);
+  const [serverPagedPreviewError, setServerPagedPreviewError] = useState("");
+  const [txSummaryServerMode, setTxSummaryServerMode] = useState(false);
+  const [txSummaryServerJobId, setTxSummaryServerJobId] = useState("");
+  const [txSummaryServerTotal, setTxSummaryServerTotal] = useState(0);
+  const [txSummaryServerLoading, setTxSummaryServerLoading] = useState(false);
+  const [txSummaryServerError, setTxSummaryServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string>("");
   const [, setAmountFormatVersion] = useState(0);
@@ -2361,6 +2543,8 @@ export default function DataIngestionPage() {
   const filterSearchInputRef = useRef<HTMLInputElement | null>(null);
   const challanOptionCache = useRef<Record<string, string[]>>({});
   const deducteeOptionCache = useRef<Record<string, string[]>>({});
+  const serverPagedPreviewRequestIdRef = useRef(0);
+  const txSummaryServerRequestIdRef = useRef(0);
   const [savedOptions, setSavedOptions] = useState<{ fy: string[]; ay: string[]; quarter: string[]; return_type: string[] }>({
     fy: [],
     ay: [],
@@ -2387,6 +2571,8 @@ export default function DataIngestionPage() {
   const [ledgerTransactionMapEditing, setLedgerTransactionMapEditing] = useState<Record<string, boolean>>({});
   const [ledgerTransactionMapDrafts, setLedgerTransactionMapDrafts] = useState<Record<string, string>>({});
   const [ledgerTransactionEffectDrafts, setLedgerTransactionEffectDrafts] = useState<Record<string, string>>({});
+  const [ledgerMissingPanOnly, setLedgerMissingPanOnly] = useState(false);
+  const [ledgerCoaPanRows, setLedgerCoaPanRows] = useState<ChartOfAccountsPreviewRow[]>([]);
   const [keywordSelectedYear, setKeywordSelectedYear] = useState<string>(() => getCurrentFinancialYearLabel());
   const [keywordMasterRows, setKeywordMasterRows] = useState<MasterRecordRow[]>([]);
   const [keywordApplicabilityRows, setKeywordApplicabilityRows] = useState<MasterRecordRow[]>([]);
@@ -2400,6 +2586,14 @@ export default function DataIngestionPage() {
   const [ledgerVoucherMappingRows, setLedgerVoucherMappingRows] = useState<LedgerVoucherMappingRow[]>([]);
   const [ledgerVoucherSavedMappings, setLedgerVoucherSavedMappings] = useState<LedgerVoucherMappingRow[]>([]);
   const [ledgerVoucherSavingMappings, setLedgerVoucherSavingMappings] = useState(false);
+  const ledgerVoucherMappingAutoloadCacheRef = useRef<{
+    key: string;
+    cachedAt: number;
+    result: LedgerVoucherMappingRow[];
+  } | null>(null);
+  const ledgerVoucherMappingInFlightRef = useRef<Map<string, Promise<LedgerVoucherMappingRow[] | null>>>(new Map());
+  const ledgerVoucherMappingRequestSeqRef = useRef(0);
+  const ledgerVoucherMappingLatestRequestByKeyRef = useRef<Map<string, number>>(new Map());
   const [txSummaryOpen, setTxSummaryOpen] = useState(false);
   const [txSummaryItems, setTxSummaryItems] = useState<TxSaveSummaryItem[]>([]);
   const [txSummarySelection, setTxSummarySelection] = useState<Record<string, boolean>>({});
@@ -2423,6 +2617,8 @@ export default function DataIngestionPage() {
   const [ledgerExporting, setLedgerExporting] = useState(false);
   const [txRefreshingSaved, setTxRefreshingSaved] = useState(false);
   const [ledgerRefreshingSaved, setLedgerRefreshingSaved] = useState(false);
+  const ledgerLoadRequestSeqRef = useRef(0);
+  const ledgerLoadLatestRequestByKeyRef = useRef<Map<string, number>>(new Map());
   const [coaSearch, setCoaSearch] = useState("");
   const [coaFilters, setCoaFilters] = useState<Record<string, string[]>>({});
   const [tdsLedgerFilters, setTdsLedgerFilters] = useState<Record<string, string[]>>({});
@@ -2465,6 +2661,9 @@ export default function DataIngestionPage() {
   const isLedgerMode = active === "ledger";
   const isChartOfAccountsMode = active === "chart_of_accounts";
   const isTransactionMode = active === "transactions" || active === "tds_working";
+  const isServerPagedPreview = Boolean((validation as any)?.preview_truncated && String((validation as any)?.validation_job_id || "").trim());
+  const isServerPagedTransactionPreview = Boolean(isServerPagedPreview && isTransactionMode);
+  const isServerPagedLedgerPreview = Boolean(isServerPagedPreview && isLedgerMode);
   const ingestionApiType: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts" = active;
   const transactionIngestionType: "transactions" | "tds_working" = active === "tds_working" ? "tds_working" : "transactions";
   const saveSummaryIngestionType: "transactions" | "tds_working" | "ledger" = isLedgerMode ? "ledger" : transactionIngestionType;
@@ -2484,7 +2683,9 @@ export default function DataIngestionPage() {
   const canUploadActiveBooksTab = isBooksDataGroup ? supportsBooksTabForSource(active, booksDataSource) : true;
   const hideBooksDataUploadActions = isBooksDataGroup && !canUploadActiveBooksTab;
   const showBooksDataWrapperContent = booksDataWrapperExpanded;
-  const previewTableHeightClass = !booksDataWrapperExpanded ? "max-h-[calc(100vh-250px)]" : "max-h-80";
+  const previewTableHeightStyle = {
+    height: booksDataWrapperExpanded ? "20rem" : "clamp(18rem, calc(100vh - 24rem), 38rem)",
+  } as const;
   const activeUploadConfigRows = useMemo(
     () => uploadConfigRows.filter((row) => row.status === "active"),
     [uploadConfigRows],
@@ -2587,6 +2788,18 @@ export default function DataIngestionPage() {
         return { ...prev, percent: Math.min(SAVE_PROGRESS_CAP_PERCENT, prev.percent + bump) };
       });
     }, SAVE_PROGRESS_TICK_MS);
+  };
+
+  const updateSaveProgressPopup = (percent: number, label?: string) => {
+    const safePercent = Math.min(SAVE_PROGRESS_CAP_PERCENT, Math.max(1, Math.round(percent)));
+    setSaveProgressPopup((prev) => {
+      if (!prev.open || prev.stage !== "saving") return prev;
+      return {
+        ...prev,
+        percent: Math.max(prev.percent, safePercent),
+        label: label || prev.label,
+      };
+    });
   };
 
   const completeSaveProgressPopup = () => {
@@ -3068,9 +3281,15 @@ export default function DataIngestionPage() {
     return sorted.sort((a, b) => a.unique_id.localeCompare(b.unique_id, undefined, { sensitivity: "base", numeric: true }));
   }, [ledgerReportSummaryRows, ledgerReportFilters, sortState, ledgerReportDifferenceOnly]);
 
+  const getTdsLedgerUpdateDisplay = (row: TdsPayableLedgerMappingRow): string => {
+    if (!hasValue(row.last_updated_at)) return "-";
+    return formatDateTimeDisplay(row.last_updated_at);
+  };
+
   const getTdsLedgerCellValue = (row: TdsPayableLedgerMappingRow, col: string): string => {
     if (col === "ledger_mapping_category") return getLedgerMappingCategoryLabel(row.ledger_mapping_category);
     if (col === "treat_as_tds_payable") return row.treat_as_tds_payable ? "Yes" : "No";
+    if (col === "mapping_update") return normalizeFilterValue(row.last_updated_at || "");
     return normalizeFilterValue((row as any)?.[col]);
   };
 
@@ -3125,6 +3344,27 @@ export default function DataIngestionPage() {
     return byLedger;
   }, [tdsLedgerMappingRows, tdsLedgerSavedMappings, coaCategoryByPrimaryGroup]);
 
+  const ledgerCoaPanLookup = useMemo<LedgerCoaPanLookup>(() => {
+    const byBranchLedger = new Map<string, string>();
+    const byLedger = new Map<string, string>();
+    ledgerCoaPanRows.forEach((row) => {
+      const normalized = normalizeChartOfAccountsRowShape(row || {});
+      const ledgerName = String(normalized?.ledger_name || "").trim();
+      const pan = pickPreferredPan(normalized?.pan);
+      if (!ledgerName || !pan) return;
+      const branch = resolveCoaBranch(normalized);
+      const branchLedgerKey = buildBranchLedgerPanKey(branch, ledgerName);
+      if (branchLedgerKey && !byBranchLedger.has(branchLedgerKey)) {
+        byBranchLedger.set(branchLedgerKey, pan);
+      }
+      const ledgerKey = canonicalText(ledgerName);
+      if (ledgerKey && !byLedger.has(ledgerKey)) {
+        byLedger.set(ledgerKey, pan);
+      }
+    });
+    return { byBranchLedger, byLedger };
+  }, [ledgerCoaPanRows]);
+
   const ledgerTransactionRows = useMemo(() => {
     if (!isLedgerMode) return [];
     const rows = (previewRows || []) as LedgerPreviewRow[];
@@ -3148,11 +3388,32 @@ export default function DataIngestionPage() {
           || existingCategory
           || deriveCoaCategoryFromLedgerMappingCategory(resolvedLedgerCategory)
           || (ledgerName ? inferCoaCategory({ ledger_name: ledgerName, primary_group: resolvedPrimaryGroup }) : "");
-        return {
+        const resolvedPartyName = String(
+          normalized?.party_name
+          ?? normalized?.["Party name"]
+          ?? normalized?.against_ledger
+          ?? normalized?.["Against Ledger"]
+          ?? "",
+        ).trim();
+        const resolvedPartyPan = resolveLedgerPartyPanFromCoaLookup(
+          {
+            ...normalized,
+            party_name: resolvedPartyName,
+          },
+          ledgerCoaPanLookup,
+        );
+        const decoratedRow: LedgerPreviewRow = {
           ...row,
           primary_group: resolvedPrimaryGroup,
           category: resolvedCategory,
           ledger_mapping_category: resolvedLedgerCategory,
+          party_name: resolvedPartyName,
+          party_pan: resolvedPartyPan,
+          pan: resolvedPartyPan,
+        } as LedgerPreviewRow;
+        return {
+          ...decoratedRow,
+          __missing_tds_pan: isTdsDeductedPanMissingInBooks(decoratedRow as Record<string, unknown>),
         } as LedgerPreviewRow;
       });
     const includedRows = rowsWithCoaMappings.filter((row) => {
@@ -3177,10 +3438,11 @@ export default function DataIngestionPage() {
         );
         if (!selected.map((item) => normalizeFilterValue(item)).includes(value)) return false;
       }
+      if (ledgerMissingPanOnly && !Boolean((row as any)?.__missing_tds_pan)) return false;
       return true;
     });
     return filtered.sort((a, b) => compareLedgerTransactionRows(a, b));
-  }, [isLedgerMode, previewRows, txSearch, txFilters, ledgerVoucherStatusByKey, ledgerTransactionMappingByLedgerName]);
+  }, [isLedgerMode, previewRows, txSearch, txFilters, ledgerVoucherStatusByKey, ledgerTransactionMappingByLedgerName, ledgerCoaPanLookup, ledgerMissingPanOnly]);
   const ledgerTransactionMapMetaByRowId = useMemo(() => {
     const scopePrefixGroupOrder = new Map<string, string[]>();
     const rowGroupKeyByRowId = new Map<string, string>();
@@ -3475,6 +3737,9 @@ export default function DataIngestionPage() {
 
   const txRows = useMemo(() => {
     if (!isTransactionMode) return [];
+    if (isServerPagedTransactionPreview) {
+      return (serverPagedPreviewRows || []) as TxPreviewRow[];
+    }
     const rows = (previewRows || []) as TxPreviewRow[];
     const filtered = rows.filter((r) => {
       if (txSearch && !JSON.stringify(r).toLowerCase().includes(txSearch.toLowerCase())) return false;
@@ -3490,7 +3755,7 @@ export default function DataIngestionPage() {
       const bv = String(b?.[txSortBy] ?? "");
       return txSortDir === "asc" ? av.localeCompare(bv, undefined, { numeric: true }) : bv.localeCompare(av, undefined, { numeric: true });
     });
-  }, [isTransactionMode, previewRows, txSearch, txSortBy, txSortDir, txFilters]);
+  }, [isTransactionMode, isServerPagedTransactionPreview, serverPagedPreviewRows, previewRows, txSearch, txSortBy, txSortDir, txFilters]);
 
   const txColumns = useMemo(() => {
     const keys = Array.from(
@@ -3514,11 +3779,15 @@ export default function DataIngestionPage() {
     return withTransactionPreviewMetaColumns(keys);
   }, [txRows]);
 
-  const txTotalPages = Math.max(1, Math.ceil(txRows.length / txPageSize));
+  const txTotalRowCount = isServerPagedTransactionPreview ? serverPagedPreviewTotal : txRows.length;
+  const txTotalPages = Math.max(1, Math.ceil(txTotalRowCount / txPageSize));
   const txSafePage = Math.min(txPage, txTotalPages);
-  const txPageStart = txRows.length ? ((txSafePage - 1) * txPageSize) + 1 : 0;
-  const txPageEnd = txRows.length ? Math.min(txSafePage * txPageSize, txRows.length) : 0;
-  const txPagedRows = useMemo(() => txRows.slice((txSafePage - 1) * txPageSize, txSafePage * txPageSize), [txRows, txSafePage]);
+  const txPageStart = txTotalRowCount ? ((txSafePage - 1) * txPageSize) + 1 : 0;
+  const txPageEnd = txTotalRowCount ? Math.min(txSafePage * txPageSize, txTotalRowCount) : 0;
+  const txPagedRows = useMemo(
+    () => (isServerPagedTransactionPreview ? txRows : txRows.slice((txSafePage - 1) * txPageSize, txSafePage * txPageSize)),
+    [isServerPagedTransactionPreview, txRows, txSafePage],
+  );
   const txTotals = useMemo(
     () => ({
       amount: txRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.amount ?? r?.["taxable value"] ?? r?.taxable_value)), 0),
@@ -3530,6 +3799,9 @@ export default function DataIngestionPage() {
   );
   const ledgerRows = useMemo(() => {
     if (!isLedgerMode) return [];
+    if (isServerPagedLedgerPreview) {
+      return (serverPagedPreviewRows || []) as LedgerPreviewRow[];
+    }
     const rows = (previewRows || []) as LedgerPreviewRow[];
     const filtered = rows.filter((r) => {
       if (txSearch && !JSON.stringify(r).toLowerCase().includes(txSearch.toLowerCase())) return false;
@@ -3550,7 +3822,7 @@ export default function DataIngestionPage() {
       return sorted;
     }
     return sorted.sort((a, b) => String(a?.voucher_no ?? "").localeCompare(String(b?.voucher_no ?? ""), undefined, { numeric: true }));
-  }, [isLedgerMode, previewRows, txSearch, txFilters, sortState]);
+  }, [isLedgerMode, isServerPagedLedgerPreview, serverPagedPreviewRows, previewRows, txSearch, txFilters, sortState]);
   const ledgerVoucherSavedStatusByKey = useMemo(() => {
     const map = new Map<string, LedgerVoucherMappingStatus>();
     ledgerVoucherSavedMappings.forEach((row) => {
@@ -3597,19 +3869,34 @@ export default function DataIngestionPage() {
     }),
     [ledgerTransactionRows],
   );
+  const ledgerTdsPanMissingCount = useMemo(
+    () => ledgerTransactionRows.filter((row) => Boolean((row as any)?.__missing_tds_pan)).length,
+    [ledgerTransactionRows],
+  );
   const ledgerPageSize = 200;
-  const ledgerTotalPages = Math.max(1, Math.ceil(ledgerRows.length / ledgerPageSize));
+  const ledgerTotalRowCount = isServerPagedLedgerPreview ? serverPagedPreviewTotal : ledgerRows.length;
+  const ledgerTotalPages = Math.max(1, Math.ceil(ledgerTotalRowCount / ledgerPageSize));
   const ledgerSafePage = Math.min(ledgerPage, ledgerTotalPages);
-  const ledgerPageStart = ledgerRows.length ? ((ledgerSafePage - 1) * ledgerPageSize) + 1 : 0;
-  const ledgerPageEnd = ledgerRows.length ? Math.min(ledgerSafePage * ledgerPageSize, ledgerRows.length) : 0;
+  const ledgerPageStart = ledgerTotalRowCount ? ((ledgerSafePage - 1) * ledgerPageSize) + 1 : 0;
+  const ledgerPageEnd = ledgerTotalRowCount ? Math.min(ledgerSafePage * ledgerPageSize, ledgerTotalRowCount) : 0;
   const ledgerPagedRows = useMemo(
-    () => ledgerRows.slice((ledgerSafePage - 1) * ledgerPageSize, ledgerSafePage * ledgerPageSize),
-    [ledgerRows, ledgerSafePage],
+    () => (isServerPagedLedgerPreview ? ledgerRows : ledgerRows.slice((ledgerSafePage - 1) * ledgerPageSize, ledgerSafePage * ledgerPageSize)),
+    [isServerPagedLedgerPreview, ledgerRows, ledgerSafePage],
   );
   const ledgerPreviewColumnKeys = useMemo<LedgerPreviewColumnKey[]>(() => ledgerPreviewColumns.map((column) => column.key), []);
   const ledgerTransactionColumnKeys = useMemo<LedgerTransactionColumnKey[]>(() => ledgerTransactionColumns.map((column) => column.key), []);
   const ledgerBalanceRows = useMemo<LedgerBalanceRow[]>(() => {
     if (!isLedgerMode || ledgerViewTab !== "balance") return [];
+    const resolveExplicitBalance = (value: unknown): { hasValue: boolean; amount: number } => {
+      if (value === null || value === undefined) return { hasValue: false, amount: 0 };
+      if (typeof value === "number") {
+        return Number.isFinite(value) ? { hasValue: true, amount: value } : { hasValue: false, amount: 0 };
+      }
+      const text = String(value).replace(/,/g, "").trim();
+      if (!text) return { hasValue: false, amount: 0 };
+      const parsed = Number(text);
+      return Number.isFinite(parsed) ? { hasValue: true, amount: parsed } : { hasValue: false, amount: 0 };
+    };
     const grouped = new Map<
       string,
       {
@@ -3618,6 +3905,8 @@ export default function DataIngestionPage() {
         entries: Array<{ date: string; sortValue: number; index: number; delta: number }>;
         period_start: string;
         period_end: string;
+        explicit_opening_balance: number | null;
+        explicit_closing_balance: number | null;
       }
     >();
     const rows = (previewRows || []) as LedgerPreviewRow[];
@@ -3637,6 +3926,8 @@ export default function DataIngestionPage() {
         entries: [],
         period_start: "",
         period_end: "",
+        explicit_opening_balance: null,
+        explicit_closing_balance: null,
       };
       if (!bucket.branch && branch) bucket.branch = branch;
       const inferredRange = extractDateRangeFromText(date);
@@ -3644,6 +3935,24 @@ export default function DataIngestionPage() {
       const periodEnd = String((row as any)?.ledger_period_end ?? (row as any)?.closing_date ?? "").trim();
       if (!bucket.period_start) bucket.period_start = periodStart || inferredRange?.start || "";
       if (!bucket.period_end) bucket.period_end = periodEnd || inferredRange?.end || "";
+      const openingBalanceRaw = (row as any)?.opening_balance ?? (row as any)?.["Opening balance"] ?? (row as any)?.["Opening Balance"] ?? "";
+      const closingBalanceRaw = (row as any)?.closing_balance ?? (row as any)?.["Closing balance"] ?? (row as any)?.["Closing Balance"] ?? "";
+      const openingResolved = resolveExplicitBalance(openingBalanceRaw);
+      const closingResolved = resolveExplicitBalance(closingBalanceRaw);
+      if (openingResolved.hasValue) {
+        if (bucket.explicit_opening_balance === null) {
+          bucket.explicit_opening_balance = openingResolved.amount;
+        } else if (Math.abs(bucket.explicit_opening_balance) <= 1e-9 && Math.abs(openingResolved.amount) > 1e-9) {
+          bucket.explicit_opening_balance = openingResolved.amount;
+        }
+      }
+      if (closingResolved.hasValue) {
+        if (bucket.explicit_closing_balance === null) {
+          bucket.explicit_closing_balance = closingResolved.amount;
+        } else if (Math.abs(bucket.explicit_closing_balance) <= 1e-9 && Math.abs(closingResolved.amount) > 1e-9) {
+          bucket.explicit_closing_balance = closingResolved.amount;
+        }
+      }
       bucket.entries.push({
         date,
         sortValue: ledgerDateSortValue(date),
@@ -3671,10 +3980,12 @@ export default function DataIngestionPage() {
         }
         const openingDate = bucket.period_start || sorted[0].date;
         const closingDate = bucket.period_end || sorted[sorted.length - 1].date;
-        const openingBalance = sorted
-          .filter((entry) => entry.date === openingDate)
-          .reduce((sum, entry) => sum + entry.delta, 0);
-        const closingBalance = sorted.reduce((sum, entry) => sum + entry.delta, 0);
+        const openingBalance = bucket.explicit_opening_balance !== null
+          ? bucket.explicit_opening_balance
+          : 0;
+        const closingBalance = bucket.explicit_closing_balance !== null
+          ? bucket.explicit_closing_balance
+          : 0;
         return {
           branch: bucket.branch,
           ledger_name: bucket.ledger_name,
@@ -3788,6 +4099,7 @@ export default function DataIngestionPage() {
           getLedgerMappingCategoryLabel(row.ledger_mapping_category),
           row.treat_as_tds_payable ? "yes" : "no",
           row.mapping_update,
+          getTdsLedgerUpdateDisplay(row),
         ]
           .join(" | ")
           .toLowerCase();
@@ -3862,6 +4174,9 @@ export default function DataIngestionPage() {
     return base;
   }, [txSummaryItems, txSummarySelection]);
   const txSummaryFiltered = useMemo(() => {
+    if (txSummaryServerMode) {
+      return txSummaryItems;
+    }
     const q = txSummarySearch.trim().toLowerCase();
     let data = [...txSummaryItems];
     if (txSummaryCategoryFilter !== "all") data = data.filter((item) => item.category === txSummaryCategoryFilter);
@@ -3885,10 +4200,13 @@ export default function DataIngestionPage() {
       return a.row_status.localeCompare(b.row_status) * direction;
     });
     return data;
-  }, [txSummaryItems, txSummarySearch, txSummaryCategoryFilter, txSummarySortBy, txSummarySortDir]);
-  const txSummaryTotalPages = Math.max(1, Math.ceil(txSummaryFiltered.length / txSummaryPageSize));
+  }, [txSummaryServerMode, txSummaryItems, txSummarySearch, txSummaryCategoryFilter, txSummarySortBy, txSummarySortDir]);
+  const txSummaryTotalRows = txSummaryServerMode ? txSummaryServerTotal : txSummaryFiltered.length;
+  const txSummaryTotalPages = Math.max(1, Math.ceil(txSummaryTotalRows / Math.max(1, txSummaryPageSize)));
   const txSummarySafePage = Math.min(txSummaryPage, txSummaryTotalPages);
-  const txSummaryPageRows = txSummaryFiltered.slice((txSummarySafePage - 1) * txSummaryPageSize, txSummarySafePage * txSummaryPageSize);
+  const txSummaryPageRows = txSummaryServerMode
+    ? txSummaryItems
+    : txSummaryFiltered.slice((txSummarySafePage - 1) * txSummaryPageSize, txSummarySafePage * txSummaryPageSize);
   const txSummaryIndexByLocalId = useMemo(() => {
     const indexById: Record<string, number> = {};
     txSummaryItems.forEach((item, index) => {
@@ -3971,6 +4289,10 @@ export default function DataIngestionPage() {
       setEntityId(nextEntityId);
       setEntityName(nextEntityName);
       if (!entityIdChanged) return;
+      ledgerVoucherMappingAutoloadCacheRef.current = null;
+      ledgerVoucherMappingInFlightRef.current.clear();
+      ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
+      ledgerLoadLatestRequestByKeyRef.current.clear();
       setCoaSearch("");
       setCoaFilters({});
       setTdsLedgerFilters({});
@@ -4009,6 +4331,120 @@ export default function DataIngestionPage() {
     if (!isTransactionMode) return;
     if (txPage !== txSafePage) setTxPage(txSafePage);
   }, [isTransactionMode, txPage, txSafePage]);
+
+  useEffect(() => {
+    if (!isServerPagedPreview) {
+      setServerPagedPreviewRows([]);
+      setServerPagedPreviewTotal(0);
+      setServerPagedPreviewLoading(false);
+      setServerPagedPreviewError("");
+      return;
+    }
+    if (!isServerPagedTransactionPreview && !isServerPagedLedgerPreview) {
+      setServerPagedPreviewRows([]);
+      setServerPagedPreviewTotal(0);
+      setServerPagedPreviewLoading(false);
+      setServerPagedPreviewError("");
+      return;
+    }
+    const jobId = String((validation as any)?.validation_job_id || "").trim();
+    if (!jobId) {
+      setServerPagedPreviewRows([]);
+      setServerPagedPreviewTotal(0);
+      setServerPagedPreviewLoading(false);
+      setServerPagedPreviewError("Validation session not found. Please validate again.");
+      return;
+    }
+
+    const requestId = serverPagedPreviewRequestIdRef.current + 1;
+    serverPagedPreviewRequestIdRef.current = requestId;
+    setServerPagedPreviewLoading(true);
+    setServerPagedPreviewError("");
+
+    const fetchRows = async () => {
+      try {
+        const scopedEntityId = getSelectedEntityContext() || entityId;
+        if (!scopedEntityId) {
+          if (serverPagedPreviewRequestIdRef.current !== requestId) return;
+          setServerPagedPreviewRows([]);
+          setServerPagedPreviewTotal(0);
+          setServerPagedPreviewError("Select an entity/company first.");
+          return;
+        }
+        const page = isServerPagedTransactionPreview ? txPage : ledgerPage;
+        const pageSize = isServerPagedTransactionPreview ? txPageSize : ledgerPageSize;
+        const sortBy = isServerPagedTransactionPreview
+          ? txSortBy
+          : (sortState && sortState.table === "tx" && sortState.col ? sortState.col : "voucher_no");
+        const sortDir = isServerPagedTransactionPreview
+          ? txSortDir
+          : (sortState && sortState.table === "tx" ? sortState.dir : "asc");
+        const filtersPayload: Record<string, string[]> = {};
+        Object.entries(txFilters || {}).forEach(([key, values]) => {
+          const cleaned = (values || []).map((value) => String(value ?? "").trim()).filter(Boolean);
+          if (cleaned.length) filtersPayload[key] = cleaned;
+        });
+        const response: IngestionValidationRowsResponse = await tdsApi.getValidateIngestionRows(
+          ingestionApiType,
+          jobId,
+          {
+            page,
+            page_size: pageSize,
+            q: txSearch.trim(),
+            sort_by: sortBy,
+            sort_dir: sortDir,
+            filters: filtersPayload,
+            company_id: scopedEntityId,
+          },
+        );
+        if (serverPagedPreviewRequestIdRef.current !== requestId) return;
+        const remoteRows = (response?.rows || []) as Record<string, unknown>[];
+        const decoratedRows: Record<string, unknown>[] = isServerPagedTransactionPreview
+          ? withTxUiRows(remoteRows, {
+              defaultDataSource: resolveTransactionDataSource(active),
+              defaultLastUpdatedAt: new Date().toISOString(),
+            })
+          : (() => {
+              const normalizedRows = withLedgerUiRows(remoteRows);
+              const selectedBranch = selectedUploadBranch.trim();
+              if (!selectedBranch || !shouldShowBranchSelector) return normalizedRows;
+              return normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }));
+            })();
+        setServerPagedPreviewRows(decoratedRows);
+        setServerPagedPreviewTotal(Number(response?.total || 0));
+        setServerPagedPreviewError("");
+      } catch (error: any) {
+        if (serverPagedPreviewRequestIdRef.current !== requestId) return;
+        setServerPagedPreviewRows([]);
+        setServerPagedPreviewTotal(0);
+        const detail = error?.response?.data?.detail;
+        setServerPagedPreviewError(typeof detail === "string" && detail ? detail : (error?.message || "Failed to load paged preview rows."));
+      } finally {
+        if (serverPagedPreviewRequestIdRef.current === requestId) {
+          setServerPagedPreviewLoading(false);
+        }
+      }
+    };
+    void fetchRows();
+  }, [
+    isServerPagedPreview,
+    isServerPagedTransactionPreview,
+    isServerPagedLedgerPreview,
+    validation,
+    ingestionApiType,
+    txPage,
+    ledgerPage,
+    txSearch,
+    txFilters,
+    txSortBy,
+    txSortDir,
+    sortState,
+    active,
+    selectedUploadBranch,
+    shouldShowBranchSelector,
+    txPageSize,
+    ledgerPageSize,
+  ]);
 
   useEffect(() => {
     if (!filterPopup.open) return;
@@ -4064,22 +4500,148 @@ export default function DataIngestionPage() {
 
   const runValidation = async () => {
     if (!file) return setMessage("Choose a file first.");
-    const branchWiseTallyValidationError = await validateBranchWiseTallyUpload();
-    if (branchWiseTallyValidationError) {
-      setMessage(branchWiseTallyValidationError);
-      return;
-    }
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) return setMessage("Select an entity/company first.");
     setUploading(true);
-    setProgress(5);
+    setProgress(2);
+    setValidationProgressText("Checking upload settings...");
+    setValidationEtaText("");
+    setValidationEtaSeconds(null);
     setMessage("");
     try {
+      const branchWiseTallyValidationError = await validateBranchWiseTallyUpload();
+      if (branchWiseTallyValidationError) {
+        setProgress(0);
+        setValidationProgressText("");
+        setValidationEtaText("");
+        setValidationEtaSeconds(null);
+        setMessage(branchWiseTallyValidationError);
+        return;
+      }
+      setProgress(5);
+      setValidationProgressText("Uploading file...");
       const validationOptions: Record<string, string | boolean> =
         shouldShowBranchSelector && selectedUploadBranch.trim()
           ? { branch_name: selectedUploadBranch.trim() }
           : {};
-      const response = (await tdsApi.validateIngestion(ingestionApiType, file, validationOptions, setProgress)) as ValidateResponse;
-      if (isTransactionMode) {
-        const allErrors = response.errors || [];
+      const startResponse = await tdsApi.startValidateIngestion(
+        ingestionApiType,
+        file,
+        validationOptions,
+        (event: IngestionValidationProgress) => {
+          const nextPercent = Math.min(90, Math.max(1, Math.round(Number(event?.percent || 0))));
+          setProgress(nextPercent);
+          setValidationProgressText(`Uploading file... ${nextPercent}%`);
+          setValidationEtaText("");
+          setValidationEtaSeconds(null);
+        },
+        { company_id: scopedEntityId },
+      );
+      const jobId = String(startResponse?.job_id || "").trim();
+      if (!jobId) {
+        throw new Error("Validation job could not be started. Please retry.");
+      }
+
+      const pollStartedAt = Date.now();
+      const fileSizeMb = file.size / (1024 * 1024);
+      const maxPollMs = Math.max(300_000, Math.min(2_700_000, 300_000 + Math.ceil(fileSizeMb / 5) * 60_000));
+      let etaSampleAtMs = 0;
+      let etaSampleProcessedRows = 0;
+      let smoothedRowsPerSecond = 0;
+      let response: ValidateResponse | null = null;
+      while (!response) {
+        const status = await tdsApi.getValidateIngestionStatus(ingestionApiType, jobId, { company_id: scopedEntityId });
+        const statusName = String(status?.status || "").toLowerCase();
+        const stageName = String(status?.stage || "").toLowerCase();
+        const processedRows = Number(status?.processed_rows || 0);
+        const totalRows = Number(status?.total_rows || 0);
+        const serverPercentRaw = Number(status?.progress_percent || 0);
+        const nextPercent = statusName === "completed"
+          ? 100
+          : Math.min(99, Math.max(1, Math.round(serverPercentRaw)));
+        setProgress((prev) => Math.max(prev, nextPercent));
+
+        let nextMessage = String(status?.message || "").trim();
+        if (stageName === "parsing") {
+          nextMessage = "Parsing uploaded file...";
+        } else if (stageName === "queued") {
+          nextMessage = "Validation job queued...";
+        } else if (stageName === "validating" && totalRows > 0) {
+          const rowPercent = Math.min(100, Math.max(0, Math.round((processedRows / totalRows) * 100)));
+          nextMessage = `Validating rows on server... ${processedRows}/${totalRows} (${rowPercent}%)`;
+        } else if (nextPercent < 100) {
+          nextMessage = nextMessage || "Validating rows on server...";
+          if (!/\d+%/.test(nextMessage)) {
+            nextMessage = `${nextMessage} ${nextPercent}%`;
+          }
+        }
+        if (statusName === "completed") {
+          nextMessage = "Validation completed. 100%";
+        }
+        setValidationProgressText(nextMessage);
+        if (statusName === "completed") {
+          setValidationEtaText("Estimated time remaining: 0s");
+          setValidationEtaSeconds(0);
+        } else if (stageName === "validating" && totalRows > 0 && processedRows > 0) {
+          const nowMs = Date.now();
+          if (!etaSampleAtMs || processedRows < etaSampleProcessedRows) {
+            etaSampleAtMs = nowMs;
+            etaSampleProcessedRows = processedRows;
+          } else {
+            const deltaRows = processedRows - etaSampleProcessedRows;
+            const deltaSeconds = (nowMs - etaSampleAtMs) / 1000;
+            if (deltaRows > 0 && deltaSeconds >= 0.5) {
+              const instantRowsPerSecond = deltaRows / deltaSeconds;
+              smoothedRowsPerSecond = smoothedRowsPerSecond > 0
+                ? (smoothedRowsPerSecond * 0.7) + (instantRowsPerSecond * 0.3)
+                : instantRowsPerSecond;
+              etaSampleAtMs = nowMs;
+              etaSampleProcessedRows = processedRows;
+            }
+          }
+          const elapsedSeconds = Math.max(0.001, (Date.now() - pollStartedAt) / 1000);
+          const overallRowsPerSecond = processedRows / elapsedSeconds;
+          const effectiveRowsPerSecond = smoothedRowsPerSecond > 0 ? smoothedRowsPerSecond : overallRowsPerSecond;
+          const remainingRows = Math.max(0, totalRows - processedRows);
+          if (effectiveRowsPerSecond > 0.1 && processedRows >= Math.min(totalRows, 25)) {
+            const etaSeconds = Math.max(1, Math.round(remainingRows / effectiveRowsPerSecond));
+            const rowsPerSecond = Math.max(1, Math.round(effectiveRowsPerSecond));
+            setValidationEtaText(`Estimated time remaining: ${formatDurationSeconds(etaSeconds)} (~${rowsPerSecond} rows/sec)`);
+            setValidationEtaSeconds(etaSeconds);
+          } else {
+            setValidationEtaText("Estimated time remaining: calculating...");
+            setValidationEtaSeconds(null);
+          }
+        } else {
+          setValidationEtaText("");
+          setValidationEtaSeconds(null);
+        }
+
+        if (statusName === "completed") {
+          const payload = (status?.result || null) as ValidateResponse | null;
+          if (!payload) {
+            throw new Error("Validation completed but response payload is empty. Please retry.");
+          }
+          response = payload;
+          break;
+        }
+        if (statusName === "failed") {
+          throw new Error(String(status?.error || status?.message || "Validation failed."));
+        }
+        if (Date.now() - pollStartedAt > maxPollMs) {
+          throw new Error("Validation is taking longer than expected. Please retry, or upload a smaller file split if this keeps happening.");
+        }
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 800));
+      }
+      if (!response) {
+        throw new Error("Validation response missing. Please retry.");
+      }
+      const responseWithJob = ({ ...response, validation_job_id: jobId } as ValidateResponse);
+      const hasTruncatedValidationResult = Boolean(
+        responseWithJob.preview_truncated || responseWithJob.errors_truncated || responseWithJob.ignored_truncated,
+      );
+      if (isTransactionMode && !hasTruncatedValidationResult) {
+        const allErrors = responseWithJob.errors || [];
         const filteredErrors = allErrors.filter((err) => {
           const code = String(err?.error_code || "").toUpperCase();
           const msg = String(err?.message || "").toLowerCase();
@@ -4091,7 +4653,7 @@ export default function DataIngestionPage() {
           if (!rowNumber) return;
           errorsByRow.set(rowNumber, (errorsByRow.get(rowNumber) || 0) + 1);
         });
-        const normalizedRows = (response.preview_rows || []).map((row, index) => {
+        const normalizedRows = (responseWithJob.preview_rows || []).map((row, index) => {
           const rowNumber = index + 2;
           const hasError = (errorsByRow.get(rowNumber) || 0) > 0;
           return { ...row, status: hasError ? "invalid" : "valid" };
@@ -4100,7 +4662,7 @@ export default function DataIngestionPage() {
         const invalidRows = normalizedRows.filter((row: any) => String(row?.status || "") === "invalid").length;
         const validRows = totalRows - invalidRows;
         setValidation({
-          ...response,
+          ...responseWithJob,
           preview_rows: normalizedRows,
           errors: filteredErrors,
           total_rows: totalRows,
@@ -4119,10 +4681,10 @@ export default function DataIngestionPage() {
         setTxRowBaselines({});
         setTxRowUndoSnapshots({});
       } else {
-        setValidation(response);
+        setValidation(responseWithJob);
         if (isLedgerMode) {
           const selectedBranch = selectedUploadBranch.trim();
-          const normalizedRows = withLedgerUiRows(response.preview_rows || []);
+          const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || []);
           setPreviewRows(
             shouldShowBranchSelector && selectedBranch
               ? normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }))
@@ -4130,18 +4692,40 @@ export default function DataIngestionPage() {
           );
         }
         else if (isChartOfAccountsMode) {
-          setPreviewRows(withChartOfAccountsUiRows(response.preview_rows || []));
+          setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || []));
           setCoaViewTab("preview");
           setCoaSearch("");
           setCoaFilters({});
           setTdsLedgerFilters({});
           setTdsLedgerSelection({});
-        } else setPreviewRows(response.preview_rows || []);
+        } else setPreviewRows(responseWithJob.preview_rows || []);
       }
-      setStructuredData(response.structured_data || null);
-      if (isLedgerMode) setIgnoredCount((response.ignored_rows || []).length);
+      setStructuredData(responseWithJob.structured_data || null);
+      if (isLedgerMode) setIgnoredCount((responseWithJob.ignored_rows || []).length);
       setProgress(100);
+      setValidationProgressText("Validation completed. 100%");
+      setValidationEtaText("Estimated time remaining: 0s");
+      setValidationEtaSeconds(0);
+      if (hasTruncatedValidationResult) {
+        const shownRows = Number(responseWithJob.preview_returned_rows || (responseWithJob.preview_rows || []).length || 0);
+        const totalRows = Number(responseWithJob.preview_total_rows || responseWithJob.total_rows || shownRows);
+        setMessage(
+          `Large file validated. Showing ${shownRows.toLocaleString()} of ${totalRows.toLocaleString()} rows for fast preview. Save will commit all validated rows from server.`,
+        );
+      }
     } catch (error: any) {
+      const errorCode = String(error?.code || "").toUpperCase();
+      const rawMessage = String(error?.message || "");
+      if (errorCode === "ECONNABORTED" || rawMessage.toLowerCase().includes("timeout")) {
+        setValidationProgressText("");
+        setValidationEtaText("");
+        setValidationEtaSeconds(null);
+        setMessage("Validation is taking longer than expected. Please retry, or upload a smaller file split if this keeps happening.");
+        return;
+      }
+      setValidationProgressText("");
+      setValidationEtaText("");
+      setValidationEtaSeconds(null);
       const detail = error?.response?.data?.detail;
       const msg = typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : (error?.message || "Validation failed.");
       setMessage(msg);
@@ -4298,7 +4882,7 @@ export default function DataIngestionPage() {
       setSaveConflict({ show: false, existingCount: 0 });
       setMessage(`TRACES saved (id ${response.id}).`);
       try {
-        const options = await tdsApi.getSavedTracesOptions();
+        const options = await tdsApi.getSavedTracesOptions({ company_id: getSelectedEntityContext() || entityId || undefined });
         setSavedOptions({
           fy: options?.fy || [],
           ay: options?.ay || [],
@@ -4335,7 +4919,9 @@ export default function DataIngestionPage() {
 
   const loadSaved = async () => {
     try {
-      const params: { fy?: string; quarter?: string; type?: string } = {};
+      const params: { fy?: string; quarter?: string; type?: string; company_id?: number } = {};
+      const scopedEntityId = getSelectedEntityContext() || entityId || undefined;
+      if (scopedEntityId) params.company_id = scopedEntityId;
       if (meta.fy) params.fy = meta.fy;
       if (meta.quarter) params.quarter = meta.quarter;
       if (meta.return_type) params.type = meta.return_type;
@@ -4362,7 +4948,6 @@ export default function DataIngestionPage() {
         const selectedAy = selectedFy ? String(fyToAy(selectedFy) || "") : "";
         const selectedQuarter = String(params.quarter || "");
         const selectedReturnType = String(params.type || "");
-        const scopedEntityId = getSelectedEntityContext() || entityId || undefined;
         setLoadedTracesScope({
           fy: selectedFy,
           ay: selectedAy,
@@ -4418,7 +5003,7 @@ export default function DataIngestionPage() {
       setLoadedTracesScope(null);
       setStructuredData(null);
       setPreviewRows([]);
-      const options = await tdsApi.getSavedTracesOptions();
+      const options = await tdsApi.getSavedTracesOptions({ company_id: getSelectedEntityContext() || entityId || undefined });
       setSavedOptions({
         fy: options?.fy || [],
         ay: options?.ay || [],
@@ -4447,9 +5032,14 @@ export default function DataIngestionPage() {
 
   useEffect(() => {
     if (!isTracesMode) return;
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setSavedOptions({ fy: [], ay: [], quarter: [], return_type: [] });
+      return;
+    }
     (async () => {
       try {
-        const options = await tdsApi.getSavedTracesOptions();
+        const options = await tdsApi.getSavedTracesOptions({ company_id: scopedEntityId });
         setSavedOptions({
           fy: options?.fy || [],
           ay: options?.ay || [],
@@ -4460,19 +5050,25 @@ export default function DataIngestionPage() {
         // keep UI usable even if options endpoint fails
       }
     })();
-  }, [isTracesMode]);
+  }, [isTracesMode, entityId]);
 
   useEffect(() => {
     if (!isTransactionMode && !isLedgerMode) return;
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setTxFyOptions([]);
+      setLedgerFyOptions([]);
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
         if (isLedgerMode) {
-          const options = await tdsApi.getSavedTransactionOptions("ledger");
+          const options = await tdsApi.getSavedTransactionOptions("ledger", { company_id: scopedEntityId });
           if (!cancelled) setLedgerFyOptions(options?.fy || []);
           return;
         }
-        const options = await tdsApi.getSavedTransactionOptions(transactionIngestionType);
+        const options = await tdsApi.getSavedTransactionOptions(transactionIngestionType, { company_id: scopedEntityId });
         if (!cancelled) setTxFyOptions(options?.fy || []);
       } catch {
         // keep page usable
@@ -4481,7 +5077,7 @@ export default function DataIngestionPage() {
     return () => {
       cancelled = true;
     };
-  }, [isTransactionMode, isLedgerMode, transactionIngestionType]);
+  }, [isTransactionMode, isLedgerMode, transactionIngestionType, entityId]);
   useEffect(() => {
     if (!isChartOfAccountsMode) return;
     (async () => {
@@ -4515,6 +5111,117 @@ export default function DataIngestionPage() {
     setTxSummaryRowDrafts({});
   }, [txSummaryOpen]);
   useEffect(() => {
+    if (!txSummaryOpen || !txSummaryServerMode) return;
+    const jobId = String(txSummaryServerJobId || "").trim();
+    if (!jobId) {
+      setTxSummaryItems([]);
+      setTxSummarySourceRows([]);
+      setTxSummaryServerTotal(0);
+      setTxSummaryServerLoading(false);
+      setTxSummaryServerError("Validation session not found. Please validate again.");
+      return;
+    }
+    const requestId = txSummaryServerRequestIdRef.current + 1;
+    txSummaryServerRequestIdRef.current = requestId;
+    setTxSummaryServerLoading(true);
+    setTxSummaryServerError("");
+    const fetchRows = async () => {
+      try {
+        const scopedEntityId = getSelectedEntityContext() || entityId;
+        if (!scopedEntityId) {
+          if (txSummaryServerRequestIdRef.current !== requestId) return;
+          setTxSummaryItems([]);
+          setTxSummarySourceRows([]);
+          setTxSummaryServerTotal(0);
+          setTxSummaryServerError("Select an entity/company first.");
+          return;
+        }
+        const response = await tdsApi.getTransactionSaveSummaryRows(
+          saveSummaryIngestionType,
+          {
+            validation_job_id: jobId,
+            page: txSummaryPage,
+            page_size: txSummaryPageSize,
+            q: txSummarySearch.trim(),
+            sort_by: txSummarySortBy,
+            sort_dir: txSummarySortDir,
+            company_id: scopedEntityId,
+          },
+        );
+        if (txSummaryServerRequestIdRef.current !== requestId) return;
+        const responsePage = Math.max(1, Number((response as any)?.page || txSummaryPage));
+        const responsePageSize = Math.max(1, Number((response as any)?.page_size || txSummaryPageSize));
+        const baseIndex = (responsePage - 1) * responsePageSize;
+        const rawItems = ((response as any)?.items || []) as TxSaveSummaryItem[];
+        const serverPairs = rawItems.map((item, index) => {
+          const payloadSource = (() => {
+            if (item.new_data && Object.keys(item.new_data || {}).length) return item.new_data as Record<string, unknown>;
+            if (item.existing_data && Object.keys(item.existing_data || {}).length) return item.existing_data as Record<string, unknown>;
+            return {};
+          })();
+          const normalizedSource = isLedgerMode
+            ? withLedgerUiRows([payloadSource])[0]
+            : withTxUiRows([payloadSource], {
+                defaultDataSource: resolveTransactionDataSource(active),
+                defaultLastUpdatedAt: new Date().toISOString(),
+              })[0];
+          const sourceRow = {
+            ...(normalizedSource || {}),
+            __source_row_number: Number((normalizedSource as any)?.__source_row_number || (baseIndex + index + 2)),
+          } as TxPreviewRow;
+          return { row: sourceRow, item };
+        });
+        const seen = new Map<string, number>();
+        const dedupedPairs = serverPairs.map((entry, index) => {
+          const fallbackId = `${saveSummaryIngestionType}-summary-${baseIndex + index + 1}`;
+          const rawId = String(entry.item.local_id || fallbackId).trim() || fallbackId;
+          const serial = (seen.get(rawId) || 0) + 1;
+          seen.set(rawId, serial);
+          if (serial === 1) return entry;
+          return {
+            ...entry,
+            item: {
+              ...entry.item,
+              local_id: `${rawId}__${serial}`,
+            },
+          };
+        });
+        setTxSummarySourceRows(dedupedPairs.map((entry) => entry.row as TxPreviewRow));
+        setTxSummaryItems(dedupedPairs.map((entry) => entry.item));
+        setTxSummarySelection({});
+        setTxSummaryFailures({});
+        setTxSummaryServerTotal(Number((response as any)?.total || 0));
+        setTxSummaryServerError("");
+        if (responsePage !== txSummaryPage) setTxSummaryPage(responsePage);
+        if (responsePageSize !== txSummaryPageSize) setTxSummaryPageSize(responsePageSize);
+      } catch (error: any) {
+        if (txSummaryServerRequestIdRef.current !== requestId) return;
+        setTxSummaryItems([]);
+        setTxSummarySourceRows([]);
+        setTxSummaryServerTotal(0);
+        const detail = error?.response?.data?.detail;
+        setTxSummaryServerError(typeof detail === "string" && detail ? detail : (error?.message || "Could not load server save summary rows."));
+      } finally {
+        if (txSummaryServerRequestIdRef.current === requestId) {
+          setTxSummaryServerLoading(false);
+        }
+      }
+    };
+    void fetchRows();
+  }, [
+    txSummaryOpen,
+    txSummaryServerMode,
+    txSummaryServerJobId,
+    txSummaryPage,
+    txSummaryPageSize,
+    txSummarySearch,
+    txSummarySortBy,
+    txSummarySortDir,
+    saveSummaryIngestionType,
+    isLedgerMode,
+    active,
+  ]);
+  useEffect(() => {
     if (coaSummaryPage !== coaSummarySafePage) setCoaSummaryPage(coaSummarySafePage);
   }, [coaSummaryPage, coaSummarySafePage]);
   useEffect(() => {
@@ -4532,6 +5239,12 @@ export default function DataIngestionPage() {
   }, [isChartOfAccountsMode, previewRows, coaSavedMappings]);
   useEffect(() => {
     if (!isChartOfAccountsMode) return;
+    const rows = withChartOfAccountsUiRows((previewRows || []) as ChartOfAccountsPreviewRow[]);
+    if (!rows.length) return;
+    setLedgerCoaPanRows(rows);
+  }, [isChartOfAccountsMode, previewRows]);
+  useEffect(() => {
+    if (!isChartOfAccountsMode) return;
     const rows = (previewRows || []) as ChartOfAccountsPreviewRow[];
     setTdsLedgerMappingRows((prev) => mergeTdsLedgerMappings(rows, prev, tdsLedgerSavedMappings));
   }, [isChartOfAccountsMode, previewRows, tdsLedgerSavedMappings]);
@@ -4541,13 +5254,23 @@ export default function DataIngestionPage() {
     setLedgerVoucherMappingRows((prev) => mergeLedgerVoucherMappings(rows, prev, ledgerVoucherSavedMappings));
   }, [isLedgerMode, previewRows, ledgerVoucherSavedMappings]);
   useEffect(() => {
+    if (isLedgerMode) return;
+    setLedgerMissingPanOnly(false);
+  }, [isLedgerMode]);
+  useEffect(() => {
     if (!isLedgerMode) return;
     const scopedEntityId = getSelectedEntityContext() || entityId;
     if (!scopedEntityId) {
+      ledgerVoucherMappingAutoloadCacheRef.current = null;
+      ledgerVoucherMappingInFlightRef.current.clear();
+      ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
+      ledgerLoadLatestRequestByKeyRef.current.clear();
       setLedgerVoucherSavedMappings([]);
       setLedgerVoucherMappingRows((prev) => mergeLedgerVoucherMappings((previewRows || []) as LedgerPreviewRow[], prev, []));
       setCoaSavedMappings([]);
       setTdsLedgerSavedMappings([]);
+      setLedgerCoaPanRows([]);
+      setLedgerMissingPanOnly(false);
       return;
     }
     void loadSavedLedgerVoucherMappings({ silent: true });
@@ -4568,19 +5291,28 @@ export default function DataIngestionPage() {
     mode: "prompt" | "overwrite" | "append" = "prompt",
     rowsToSave: Record<string, unknown>[] = previewRows,
   ) => {
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setMessage("Select an entity/company first, then save.");
+      return null;
+    }
     if (!validation || !validation.upload_id) {
       setMessage("Please validate an upload first, then save to database.");
       return null;
     }
-    const preparedRows = (rowsToSave || [])
-      .filter((row) => !Boolean((row as any)?.__row_deleted))
-      .map((row) => {
-        if (ingestionApiType === "chart_of_accounts") return normalizeChartOfAccountsRowShape(row);
-        if (ingestionApiType === "ledger") return stripLedgerUiRow(row);
-        if (ingestionApiType === "transactions" || ingestionApiType === "tds_working") return stripTxUiRow(row);
-        return row;
-      });
-    if (!preparedRows.length) {
+    const validationJobId = String((validation as any)?.validation_job_id || "").trim();
+    const shouldUseServerValidationRows = Boolean((validation as any)?.preview_truncated && validationJobId);
+    const preparedRows = shouldUseServerValidationRows
+      ? []
+      : (rowsToSave || [])
+          .filter((row) => !Boolean((row as any)?.__row_deleted))
+          .map((row) => {
+            if (ingestionApiType === "chart_of_accounts") return normalizeChartOfAccountsRowShape(row);
+            if (ingestionApiType === "ledger") return stripLedgerUiRow(row);
+            if (ingestionApiType === "transactions" || ingestionApiType === "tds_working") return stripTxUiRow(row);
+            return row;
+          });
+    if (!shouldUseServerValidationRows && !preparedRows.length) {
       setMessage("No preview rows available to save.");
       return null;
     }
@@ -4592,7 +5324,8 @@ export default function DataIngestionPage() {
         validation.upload_id,
         preparedRows,
         mode,
-        isChartOfAccountsMode ? { company_id: entityId || undefined } : undefined,
+        { company_id: scopedEntityId },
+        shouldUseServerValidationRows ? { validation_job_id: validationJobId } : undefined,
       );
       if (response?.conflict) {
         const duplicateCount = Number(response?.duplicates_count || 0);
@@ -4604,9 +5337,16 @@ export default function DataIngestionPage() {
         );
         return null;
       }
-      setMessage(`Saved. Inserted ${response.inserted}, skipped ${response.skipped}.`);
+      setMessage(
+        shouldUseServerValidationRows
+          ? `Saved full validated dataset from server. Inserted ${response.inserted}, skipped ${response.skipped}.`
+          : `Saved. Inserted ${response.inserted}, skipped ${response.skipped}.`,
+      );
       if (isLedgerMode) {
-        const ignored = await tdsApi.listIgnoredLedger();
+        ledgerVoucherMappingAutoloadCacheRef.current = null;
+        ledgerVoucherMappingInFlightRef.current.clear();
+        ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
+        const ignored = await tdsApi.listIgnoredLedger({ company_id: scopedEntityId });
         setIgnoredCount(ignored.count || 0);
       }
       return response;
@@ -4619,11 +5359,46 @@ export default function DataIngestionPage() {
   };
 
   const openTransactionSaveSummary = async () => {
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setMessage("Select an entity/company first.");
+      return;
+    }
     if (!validation || !validation.upload_id) {
       setMessage("Please validate an upload first, then open save summary.");
       return;
     }
+    const validationJobId = String((validation as any)?.validation_job_id || "").trim();
+    const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId);
     const summaryRows = previewRows as TxPreviewRow[];
+    if (useServerSummaryRows) {
+      const initialPageSize = Math.max(25, txSummaryPageSize || 25);
+      setTxSummaryServerMode(true);
+      setTxSummaryServerJobId(validationJobId);
+      setTxSummaryServerTotal(0);
+      setTxSummaryServerError("");
+      setTxSummaryItems([]);
+      setTxSummarySourceRows([]);
+      setTxSummarySelection({});
+      setTxSummaryFailures({});
+      setTxSummarySearch("");
+      setTxSummaryCategoryFilter("all");
+      setTxSummarySortBy("voucher_no");
+      setTxSummarySortDir("asc");
+      setTxSummaryPage(1);
+      setTxSummaryPageSize(initialPageSize);
+      setTxDuplicateSaveMode("overwrite");
+      setTxSummaryRowEditing({});
+      setTxSummaryRowDrafts({});
+      setTxSummaryOpen(true);
+      setMessage("Opening server-paged save summary. You can browse all validated rows page-wise; Save will commit all validated rows.");
+      return;
+    }
+    setTxSummaryServerMode(false);
+    setTxSummaryServerJobId("");
+    setTxSummaryServerTotal(0);
+    setTxSummaryServerLoading(false);
+    setTxSummaryServerError("");
     if (!summaryRows.length) {
       setMessage("No preview rows available to summarize.");
       return;
@@ -4634,6 +5409,7 @@ export default function DataIngestionPage() {
       const res = await tdsApi.getTransactionSaveSummary(
         saveSummaryIngestionType,
         summaryRows.map((row) => (isLedgerMode ? buildLedgerSummaryRow(row as LedgerPreviewRow) : buildTxSummaryRow(row))),
+        { company_id: scopedEntityId },
       );
       const rawItems = (res?.items || []) as TxSaveSummaryItem[];
       const validationErrorsByRow = new Map<number, string[]>();
@@ -4737,9 +5513,30 @@ export default function DataIngestionPage() {
         };
         return { row, item: resolvedItem };
       });
+      const serverPairs = useServerSummaryRows
+        ? rawItems.map((item, index) => {
+            const payloadSource = (() => {
+              if (item.new_data && Object.keys(item.new_data || {}).length) return item.new_data as Record<string, unknown>;
+              if (item.existing_data && Object.keys(item.existing_data || {}).length) return item.existing_data as Record<string, unknown>;
+              return {};
+            })();
+            const normalizedSource = isLedgerMode
+              ? withLedgerUiRows([payloadSource])[0]
+              : withTxUiRows([payloadSource], {
+                  defaultDataSource: resolveTransactionDataSource(active),
+                  defaultLastUpdatedAt: new Date().toISOString(),
+                })[0];
+            const sourceRow = {
+              ...(normalizedSource || {}),
+              __source_row_number: Number((normalizedSource as any)?.__source_row_number || index + 2),
+            } as TxPreviewRow;
+            return { row: sourceRow, item };
+          })
+        : [];
+      const basePairs = useServerSummaryRows ? serverPairs : pairedItems;
       const dedupedPairs = (() => {
         const seen = new Map<string, number>();
-        return pairedItems.map((entry, index) => {
+        return basePairs.map((entry, index) => {
           const fallbackId = `${saveSummaryIngestionType}-summary-${index + 1}`;
           const rawId = String(entry.item.local_id || fallbackId).trim() || fallbackId;
           const serial = (seen.get(rawId) || 0) + 1;
@@ -4780,6 +5577,7 @@ export default function DataIngestionPage() {
   };
 
   const toggleTxSummaryRow = (localId: string, checked: boolean) => {
+    if (txSummaryServerMode) return;
     const sourceItem = txSummaryItems.find((item) => item.local_id === localId);
     if (!sourceItem?.saveable && checked) return;
     setTxSummarySelection((prev) => {
@@ -4793,6 +5591,7 @@ export default function DataIngestionPage() {
   };
 
   const applyTxSummaryCategorySelection = (category: TxSaveSummaryCategory, checked: boolean) => {
+    if (txSummaryServerMode) return;
     setTxSummarySelection((prev) => {
       const next = { ...prev };
       txSummaryItems
@@ -4806,6 +5605,7 @@ export default function DataIngestionPage() {
   };
 
   const applyTxSummaryGlobalSelection = (checked: boolean) => {
+    if (txSummaryServerMode) return;
     setTxSummarySelection((prev) => {
       const next = { ...prev };
       txSummaryItems.forEach((item) => {
@@ -4817,7 +5617,7 @@ export default function DataIngestionPage() {
   };
 
   const startLedgerSummaryRowEdit = (localId: string) => {
-    if (!isLedgerMode) return;
+    if (!isLedgerMode || txSummaryServerMode) return;
     const sourceIndex = txSummaryIndexByLocalId[localId] ?? -1;
     if (sourceIndex < 0) return;
     const sourceRow = txSummarySourceRows[sourceIndex] as LedgerPreviewRow | undefined;
@@ -4848,7 +5648,7 @@ export default function DataIngestionPage() {
   };
 
   const applyLedgerSummaryRowEdit = (localId: string) => {
-    if (!isLedgerMode) return;
+    if (!isLedgerMode || txSummaryServerMode) return;
     const sourceIndex = txSummaryIndexByLocalId[localId] ?? -1;
     if (sourceIndex < 0) return;
     const sourceItem = txSummaryItems[sourceIndex];
@@ -5116,13 +5916,61 @@ export default function DataIngestionPage() {
   };
 
   const confirmTransactionSaveSelected = async () => {
-    const selected = txSummaryItems.filter((item) => txSummarySelection[item.local_id] && item.saveable);
+    const modeLabel = isLedgerMode ? "ledger" : transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
     if (txSummarySubmitting) return;
+    if (txSummaryServerMode) {
+      if (!window.confirm(`Confirm save for all validated ${modeLabel} row(s)?`)) return;
+      startSaveProgressPopup(`Saving full validated ${modeLabel} dataset...`);
+      updateSaveProgressPopup(18, "Preparing validated rows...");
+      let saveSucceeded = false;
+      try {
+        setTxSummarySubmitting(true);
+        setTxSummaryFailures({});
+        if (isLedgerMode && hasUnsavedLedgerVoucherMappingChanges) {
+          updateSaveProgressPopup(35, "Saving voucher mapping changes...");
+          const mappingResponse = await saveLedgerVoucherMappings(ledgerVoucherMappingRows, { silent: true });
+          if (!mappingResponse) {
+            setMessage("Failed to save Voucher Mapping changes. Please try saving Voucher Mapping again.");
+            return;
+          }
+        }
+        updateSaveProgressPopup(62, "Saving all validated rows to server...");
+        const response = await saveRows(txDuplicateSaveMode, []);
+        if (!response) return;
+        const inserted = Number(response?.inserted || 0);
+        const skipped = Number(response?.skipped || 0);
+        updateSaveProgressPopup(90, "Refreshing saved preview...");
+        setTxSummaryOpen(false);
+        setTxSummarySelection({});
+        setTxSummarySourceRows([]);
+        setTxSummaryItems([]);
+        setTxSummaryServerMode(false);
+        setTxSummaryServerJobId("");
+        setTxSummaryServerTotal(0);
+        const refreshed = isLedgerMode
+          ? await loadSavedLedger({ silent: true })
+          : await loadSavedTransactions({ silent: true });
+        const refreshedRows = Number(refreshed?.count || 0);
+        setMessage(`Saved full validated dataset. Inserted ${inserted}, skipped ${skipped}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
+        saveSucceeded = true;
+      } catch (error: any) {
+        setMessage(error?.response?.data?.detail || error?.message || "Save failed.");
+      } finally {
+        setTxSummarySubmitting(false);
+        if (saveSucceeded) {
+          completeSaveProgressPopup();
+        } else {
+          resetSaveProgressPopup();
+        }
+      }
+      return;
+    }
+
+    const selected = txSummaryItems.filter((item) => txSummarySelection[item.local_id] && item.saveable);
     if (!selected.length) {
       setMessage("Select at least one saveable row in save summary.");
       return;
     }
-    const modeLabel = isLedgerMode ? "ledger" : transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
     if (!window.confirm(`Confirm save for ${selected.length} selected valid ${modeLabel} row(s)?`)) return;
 
     const selectedKeys = new Set(selected.map((item) => item.local_id));
@@ -5135,18 +5983,20 @@ export default function DataIngestionPage() {
         if (key) recordKeysToDelete.add(key);
         return;
       }
-      const source = txSummarySourceRows[index];
-      if (source) rowsToSave.push(source);
+      const source = txSummarySourceRows[index] || (item.new_data as Record<string, unknown>) || {};
+      if (source && Object.keys(source || {}).length) rowsToSave.push(source);
     });
     const hasDuplicateSelection = selected.some((item) => item.category === "modified" || item.category === "duplicate");
     const mode: "prompt" | "overwrite" | "append" = hasDuplicateSelection ? txDuplicateSaveMode : "prompt";
     startSaveProgressPopup(`Saving ${selected.length} selected ${modeLabel} row(s)...`);
+    updateSaveProgressPopup(18, "Preparing selected rows...");
     let saveSucceeded = false;
 
     try {
       setTxSummarySubmitting(true);
       setTxSummaryFailures({});
       if (isLedgerMode && hasUnsavedLedgerVoucherMappingChanges) {
+        updateSaveProgressPopup(35, "Saving voucher mapping changes...");
         const mappingResponse = await saveLedgerVoucherMappings(ledgerVoucherMappingRows, { silent: true });
         if (!mappingResponse) {
           setMessage("Failed to save Voucher Mapping changes. Please try saving Voucher Mapping again.");
@@ -5157,16 +6007,28 @@ export default function DataIngestionPage() {
       let skipped = 0;
       let deleted = 0;
       if (rowsToSave.length) {
+        updateSaveProgressPopup(58, "Saving selected rows to server...");
         const response = await saveRows(mode, rowsToSave);
         if (!response) return;
         inserted = Number(response?.inserted || 0);
         skipped = Number(response?.skipped || 0);
       }
       if (recordKeysToDelete.size) {
-        const deleteResponse = await tdsApi.deleteSavedTransactions(saveSummaryIngestionType, Array.from(recordKeysToDelete));
+        updateSaveProgressPopup(76, "Applying selected deletions...");
+        const deleteResponse = await tdsApi.deleteSavedTransactions(
+          saveSummaryIngestionType,
+          Array.from(recordKeysToDelete),
+          { company_id: getSelectedEntityContext() || entityId || undefined },
+        );
         deleted = Number(deleteResponse?.deleted || 0);
+        if (isLedgerMode) {
+          ledgerVoucherMappingAutoloadCacheRef.current = null;
+          ledgerVoucherMappingInFlightRef.current.clear();
+          ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
+        }
       }
       if (rowsToSave.length || recordKeysToDelete.size) {
+        updateSaveProgressPopup(90, "Refreshing saved preview...");
         setTxSummaryOpen(false);
         setTxSummarySelection({});
         setTxSummarySourceRows([]);
@@ -5192,10 +6054,19 @@ export default function DataIngestionPage() {
   };
 
   const loadSavedTransactions = async (options?: { silent?: boolean }) => {
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      if (!options?.silent) setMessage("Select an entity/company first to load saved data.");
+      return null;
+    }
     setTxRefreshingSaved(true);
     try {
       const modeLabel = transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
-      const data = await tdsApi.loadSavedTransactions(transactionIngestionType, { fy: txFy || undefined, basis: txBasis });
+      const data = await tdsApi.loadSavedTransactions(transactionIngestionType, {
+        fy: txFy || undefined,
+        basis: txBasis,
+        company_id: scopedEntityId,
+      });
       const loadedRows = withTxUiRows(data?.rows || [], {
         defaultDataSource: resolveTransactionDataSource(active),
         defaultLastUpdatedAt: new Date().toISOString(),
@@ -5243,9 +6114,26 @@ export default function DataIngestionPage() {
   };
 
   const loadSavedLedger = async (options?: { silent?: boolean }) => {
+    const scopedEntityId = getSelectedEntityContext() || entityId || 0;
+    const selectedLedgerFy = normalizeFinancialYearLabel(ledgerFy);
+    const requestKey = `${scopedEntityId}|${selectedLedgerFy || "ALL"}`;
+    const requestId = ledgerLoadRequestSeqRef.current + 1;
+    ledgerLoadRequestSeqRef.current = requestId;
+    ledgerLoadLatestRequestByKeyRef.current.set(requestKey, requestId);
+    const isLatestRequest = () => {
+      const activeEntityId = getSelectedEntityContext() || entityId || 0;
+      const activeFy = normalizeFinancialYearLabel(ledgerFy);
+      const activeKey = `${activeEntityId}|${activeFy || "ALL"}`;
+      return ledgerLoadLatestRequestByKeyRef.current.get(requestKey) === requestId && activeKey === requestKey;
+    };
+
     setLedgerRefreshingSaved(true);
     try {
-      const data = await tdsApi.loadSavedTransactions("ledger", { fy: ledgerFy || undefined });
+      const data = await tdsApi.loadSavedTransactions("ledger", {
+        fy: selectedLedgerFy || undefined,
+        company_id: scopedEntityId || undefined,
+      });
+      if (!isLatestRequest()) return null;
       const loadedRows = withLedgerUiRows(data?.rows || []);
       setPreviewRows(loadedRows);
       if (loadedRows.length) {
@@ -5275,21 +6163,27 @@ export default function DataIngestionPage() {
           .map((x: any) => String(x?.record_key || x?.voucher_no || x?.ref_no || "").trim())
           .filter(Boolean),
       );
-      await loadSavedLedgerVoucherMappings({ silent: true });
+      if (!isLatestRequest()) return null;
+      await loadSavedLedgerVoucherMappings({ silent: true, force: true, fy: selectedLedgerFy });
+      await loadSavedLedgerCoaReferences({ silent: true });
+      if (!isLatestRequest()) return null;
       if (!options?.silent) {
         if (data?.found) {
-          setMessage(`Loaded saved ledger data (FY/Tax Year=${ledgerFy || "ALL"}). Rows: ${data?.count || 0}.`);
+          setMessage(`Loaded saved ledger data (FY/Tax Year=${selectedLedgerFy || "ALL"}). Rows: ${data?.count || 0}.`);
         } else {
-          setMessage(ledgerFy ? "Data not found for selected FY/Tax Year." : "No saved ledger data found.");
+          setMessage(selectedLedgerFy ? "Data not found for selected FY/Tax Year." : "No saved ledger data found.");
         }
       }
       return { found: Boolean(data?.found), count: Number(data?.count || loadedRows.length) };
     } catch (error: any) {
-      if (!options?.silent) {
+      if (!options?.silent && isLatestRequest()) {
         setMessage(error?.response?.data?.detail || "Failed to load saved ledger data.");
       }
       return null;
     } finally {
+      if (ledgerLoadLatestRequestByKeyRef.current.get(requestKey) === requestId) {
+        ledgerLoadLatestRequestByKeyRef.current.delete(requestKey);
+      }
       setLedgerRefreshingSaved(false);
     }
   };
@@ -5332,8 +6226,13 @@ export default function DataIngestionPage() {
     }
 
     try {
-      const response = await tdsApi.deleteSavedTransactions("ledger", savedRecordKeys);
+      const response = await tdsApi.deleteSavedTransactions("ledger", savedRecordKeys, {
+        company_id: getSelectedEntityContext() || entityId || undefined,
+      });
       const deleted = Number(response?.deleted || 0);
+      ledgerVoucherMappingAutoloadCacheRef.current = null;
+      ledgerVoucherMappingInFlightRef.current.clear();
+      ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
       const refreshed = await loadSavedLedger({ silent: true });
       if (!refreshed) {
         setPreviewRows(
@@ -5360,7 +6259,9 @@ export default function DataIngestionPage() {
     }
     try {
       const modeLabel = transactionIngestionType === "tds_working" ? "TDS Working" : "transaction";
-      const resp = await tdsApi.deleteSavedTransactions(transactionIngestionType, txLoadedKeys);
+      const resp = await tdsApi.deleteSavedTransactions(transactionIngestionType, txLoadedKeys, {
+        company_id: getSelectedEntityContext() || entityId || undefined,
+      });
       setMessage(`Deleted viewed ${modeLabel} rows: ${resp?.deleted || 0}.`);
       setPreviewRows([]);
       setTxRowEditing({});
@@ -5633,47 +6534,120 @@ export default function DataIngestionPage() {
     if (!scopedEntityId) {
       setCoaSavedMappings([]);
       setTdsLedgerSavedMappings([]);
+      setLedgerCoaPanRows([]);
       return null;
     }
     try {
-      const [coaMappingsResponse, tdsLedgerMappingsResponse] = await Promise.all([
+      const [coaMappingsResponse, tdsLedgerMappingsResponse, coaPreviewResponse] = await Promise.all([
         tdsApi.listChartOfAccountsMappings({ company_id: scopedEntityId }),
         tdsApi.listTdsPayableLedgerMappings({ company_id: scopedEntityId }),
+        tdsApi.loadSavedChartOfAccounts({ company_id: scopedEntityId, view: "preview" }),
       ]);
       const coaMappings = normalizeCoaMappingsFromServer(coaMappingsResponse?.rows || []);
       const ledgerMappings = normalizeTdsLedgerMappingsFromServer(tdsLedgerMappingsResponse?.rows || []);
+      const coaPreviewRows = withChartOfAccountsUiRows(coaPreviewResponse?.rows || []);
       setCoaSavedMappings(coaMappings);
       setTdsLedgerSavedMappings(ledgerMappings);
+      setLedgerCoaPanRows(coaPreviewRows);
       if (!options?.silent) {
         setMessage(
-          `Loaded COA references for entity ${scopedEntityId}. Primary groups: ${coaMappings.length}, ledger mappings: ${ledgerMappings.length}.`,
+          `Loaded COA references for entity ${scopedEntityId}. Primary groups: ${coaMappings.length}, ledger mappings: ${ledgerMappings.length}, PAN references: ${coaPreviewRows.length}.`,
         );
       }
-      return { coaMappings, ledgerMappings };
+      return { coaMappings, ledgerMappings, coaPreviewRows };
     } catch (error: any) {
+      setLedgerCoaPanRows([]);
       if (!options?.silent) setMessage(error?.response?.data?.detail || "Failed to load COA references.");
       return null;
     }
   };
 
-  const loadSavedLedgerVoucherMappings = async (options?: { silent?: boolean }) => {
+  const loadSavedLedgerVoucherMappings = async (options?: { silent?: boolean; force?: boolean; fy?: string }) => {
     const scopedEntityId = getSelectedEntityContext() || entityId;
     if (!scopedEntityId) {
       if (!options?.silent) setMessage("Select an entity/company first to load Voucher Mapping.");
       return null;
     }
-    try {
-      const response = await tdsApi.listLedgerVoucherMappings({ company_id: scopedEntityId });
-      const rows = normalizeLedgerVoucherMappingsFromServer(response?.rows || []);
+    const selectedVoucherMappingFy = normalizeFinancialYearLabel(options?.fy || ledgerFy);
+    if (!selectedVoucherMappingFy) {
+      if (!options?.silent) setMessage("Select FY/Tax Year first to load Voucher Mapping.");
+      return null;
+    }
+    const requestKey = `${scopedEntityId}|${selectedVoucherMappingFy}`;
+    const requestId = ledgerVoucherMappingRequestSeqRef.current + 1;
+    ledgerVoucherMappingRequestSeqRef.current = requestId;
+    ledgerVoucherMappingLatestRequestByKeyRef.current.set(requestKey, requestId);
+    const isLatestRequest = () => {
+      const activeEntityId = getSelectedEntityContext() || entityId || 0;
+      const activeFy = normalizeFinancialYearLabel(ledgerFy);
+      const activeKey = `${activeEntityId}|${activeFy || ""}`;
+      return ledgerVoucherMappingLatestRequestByKeyRef.current.get(requestKey) === requestId && activeKey === requestKey;
+    };
+    const allowAutoloadCache = Boolean(options?.silent) && !options?.force;
+    const applyVoucherMappingRows = (rows: LedgerVoucherMappingRow[]) => {
+      if (!isLatestRequest()) return;
       setLedgerVoucherSavedMappings(rows);
       setLedgerVoucherMappingRows(mergeLedgerVoucherMappings((previewRows || []) as LedgerPreviewRow[], rows, rows));
-      if (!options?.silent) {
-        setMessage(rows.length ? `Loaded Voucher Mapping rows for entity ${scopedEntityId}: ${rows.length}.` : "No saved Voucher Mapping rows found for selected entity.");
+    };
+    if (allowAutoloadCache) {
+      const cached = ledgerVoucherMappingAutoloadCacheRef.current;
+      if (cached && cached.key === requestKey && (Date.now() - cached.cachedAt) <= SAVED_LEDGER_VOUCHER_MAPPING_CACHE_TTL_MS) {
+        applyVoucherMappingRows(cached.result);
+        return cached.result;
+      }
+    }
+    const inFlightRequest = !options?.force ? ledgerVoucherMappingInFlightRef.current.get(requestKey) : null;
+    if (inFlightRequest) {
+      try {
+        const sharedRows = await inFlightRequest;
+        if (!sharedRows) return null;
+        applyVoucherMappingRows(sharedRows);
+        if (!options?.silent && isLatestRequest()) {
+          setMessage(
+            sharedRows.length
+              ? `Loaded Voucher Mapping rows for entity ${scopedEntityId}, FY/Tax Year=${selectedVoucherMappingFy}: ${sharedRows.length}.`
+              : `No saved Voucher Mapping rows found for selected entity in FY/Tax Year=${selectedVoucherMappingFy}.`,
+          );
+        }
+        return sharedRows;
+      } catch (error: any) {
+        if (!options?.silent && isLatestRequest()) setMessage(error?.response?.data?.detail || "Failed to load Voucher Mapping.");
+        return null;
+      }
+    }
+    const requestPromise: Promise<LedgerVoucherMappingRow[] | null> = (async () => {
+      const response = await tdsApi.listLedgerVoucherMappings({ company_id: scopedEntityId, fy: selectedVoucherMappingFy });
+      return normalizeLedgerVoucherMappingsFromServer(response?.rows || []);
+    })();
+    ledgerVoucherMappingInFlightRef.current.set(requestKey, requestPromise);
+    try {
+      const rows = await requestPromise;
+      if (!rows) return null;
+      applyVoucherMappingRows(rows);
+      if (allowAutoloadCache && isLatestRequest()) {
+        ledgerVoucherMappingAutoloadCacheRef.current = {
+          key: requestKey,
+          cachedAt: Date.now(),
+          result: rows,
+        };
+      } else if (options?.force && isLatestRequest()) {
+        ledgerVoucherMappingAutoloadCacheRef.current = null;
+      }
+      if (!options?.silent && isLatestRequest()) {
+        setMessage(
+          rows.length
+            ? `Loaded Voucher Mapping rows for entity ${scopedEntityId}, FY/Tax Year=${selectedVoucherMappingFy}: ${rows.length}.`
+            : `No saved Voucher Mapping rows found for selected entity in FY/Tax Year=${selectedVoucherMappingFy}.`,
+        );
       }
       return rows;
     } catch (error: any) {
-      if (!options?.silent) setMessage(error?.response?.data?.detail || "Failed to load Voucher Mapping.");
+      if (!options?.silent && isLatestRequest()) setMessage(error?.response?.data?.detail || "Failed to load Voucher Mapping.");
       return null;
+    } finally {
+      if (ledgerVoucherMappingInFlightRef.current.get(requestKey) === requestPromise) {
+        ledgerVoucherMappingInFlightRef.current.delete(requestKey);
+      }
     }
   };
 
@@ -5848,9 +6822,15 @@ export default function DataIngestionPage() {
       if (!options?.silent) setMessage("Select an entity/company first to save Voucher Mapping.");
       return null;
     }
+    const selectedVoucherMappingFy = normalizeFinancialYearLabel(ledgerFy);
+    if (!selectedVoucherMappingFy) {
+      if (!options?.silent) setMessage("Select FY/Tax Year first to save Voucher Mapping.");
+      return null;
+    }
     const payload = rows
       .filter((row) => String(row.voucher_type || "").trim())
       .map((row) => ({
+        financial_year: selectedVoucherMappingFy,
         branch: String(row.branch || "").trim(),
         voucher_type: String(row.voucher_type || "").trim(),
         tds_computation_status: normalizeLedgerVoucherMappingStatus(row.tds_computation_status),
@@ -5862,8 +6842,10 @@ export default function DataIngestionPage() {
     }
     setLedgerVoucherSavingMappings(true);
     try {
-      const response = await tdsApi.saveLedgerVoucherMappings(payload, { company_id: scopedEntityId });
-      await loadSavedLedgerVoucherMappings({ silent: true });
+      const response = await tdsApi.saveLedgerVoucherMappings(payload, { company_id: scopedEntityId, fy: selectedVoucherMappingFy });
+      ledgerVoucherMappingAutoloadCacheRef.current = null;
+      ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
+      await loadSavedLedgerVoucherMappings({ silent: true, force: true, fy: selectedVoucherMappingFy });
       if (!options?.silent) {
         const inserted = Number(response?.inserted || 0);
         const updated = Number(response?.updated || 0);
@@ -5873,11 +6855,12 @@ export default function DataIngestionPage() {
         const locked = Number(response?.skipped_locked || 0);
         const missingKey = Number(response?.skipped_missing_key || 0);
         const effectiveEntityId = Number(response?.company_id || scopedEntityId);
+        const effectiveFy = normalizeFinancialYearLabel(response?.financial_year || selectedVoucherMappingFy) || selectedVoucherMappingFy;
         if (!inserted && !updated && skipped > 0 && unchanged === skipped) {
-          setMessage(`No Voucher Mapping changes to save for entity ${effectiveEntityId}. All ${unchanged} rows are already up to date.`);
+          setMessage(`No Voucher Mapping changes to save for entity ${effectiveEntityId}, FY/Tax Year=${effectiveFy}. All ${unchanged} rows are already up to date.`);
         } else {
           setMessage(
-            `Voucher Mapping saved for entity ${effectiveEntityId}. Inserted ${inserted}, updated ${updated}, skipped ${skipped}` +
+            `Voucher Mapping saved for entity ${effectiveEntityId}, FY/Tax Year=${effectiveFy}. Inserted ${inserted}, updated ${updated}, skipped ${skipped}` +
             ` (unchanged: ${unchanged}, duplicates: ${duplicateInRequest}, locked: ${locked}, missing key: ${missingKey}).`,
           );
         }
@@ -6025,6 +7008,7 @@ export default function DataIngestionPage() {
   };
 
   const updateTdsLedgerMappingRow = (rowKey: string, patch: Partial<TdsPayableLedgerMappingRow>) => {
+    const lastUpdatedAt = normalizeDateTimeValue(patch.last_updated_at || new Date().toISOString());
     setTdsLedgerMappingRows((prev) =>
       prev.map((row) =>
         row.row_key === rowKey
@@ -6032,6 +7016,7 @@ export default function DataIngestionPage() {
               ...row,
               ...patch,
               mapping_update: patch.mapping_update || "manual",
+              last_updated_at: lastUpdatedAt,
             } as TdsPayableLedgerMappingRow)
           : row,
       ),
@@ -6043,6 +7028,7 @@ export default function DataIngestionPage() {
       ledger_mapping_category: ledgerMappingCategory,
       treat_as_tds_payable: isTdsPayableLedgerCategory(ledgerMappingCategory),
       mapping_update: "manual",
+      last_updated_at: new Date().toISOString(),
     });
   };
 
@@ -6133,6 +7119,7 @@ export default function DataIngestionPage() {
     const selectedCategory = tdsLedgerBulkAction;
     const markAsPayable = isTdsPayableLedgerCategory(selectedCategory);
     const selectedSet = new Set(visibleSelectedKeys);
+    const lastUpdatedAt = normalizeDateTimeValue(new Date().toISOString());
     setTdsLedgerMappingRows((prev) =>
       prev.map((row) =>
         selectedSet.has(row.row_key)
@@ -6141,6 +7128,7 @@ export default function DataIngestionPage() {
               ledger_mapping_category: selectedCategory,
               treat_as_tds_payable: markAsPayable,
               mapping_update: "manual",
+              last_updated_at: lastUpdatedAt,
             }
           : row,
       ),
@@ -6157,27 +7145,47 @@ export default function DataIngestionPage() {
       setMessage("Please validate an upload first, then open save summary.");
       return;
     }
+    const validationJobId = String((validation as any)?.validation_job_id || "").trim();
+    const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId);
+    const summaryPreviewLimit = useServerSummaryRows ? 2500 : 0;
     const effectiveRows = buildCoaRowsForSave();
-    if (!effectiveRows.length) {
+    if (!useServerSummaryRows && !effectiveRows.length) {
       setMessage("No preview rows available to summarize.");
       return;
     }
     try {
       setCoaSummarySubmitting(true);
-      const response = await tdsApi.getChartOfAccountsSaveSummary(effectiveRows, { company_id: entityId || undefined });
+      const response = await tdsApi.getChartOfAccountsSaveSummary(
+        useServerSummaryRows ? [] : effectiveRows,
+        { company_id: entityId || undefined },
+        useServerSummaryRows ? { validation_job_id: validationJobId, preview_limit: summaryPreviewLimit } : undefined,
+      );
       const items = ((response?.items || []) as CoaSaveSummaryItem[]).map((item) => ({
         ...item,
         category: (normalizeCoaCategory(item.category) || "Expense") as CoaCategory,
         mapping_update: (String(item.mapping_update || "auto").toLowerCase() === "manual" ? "manual" : "auto") as CoaMappingUpdate,
       }));
+      const scannedRows = Number((response as any)?.source_scanned_rows || items.length);
+      const totalRows = Number((response as any)?.source_total_rows || scannedRows);
+      const isSummaryPreviewTruncated = Boolean((response as any)?.preview_truncated);
+      const sourceRows = useServerSummaryRows
+        ? withChartOfAccountsUiRows(items.map((item) => (item.new_data || {}) as Record<string, unknown>))
+        : effectiveRows;
       setCoaSummaryItems(items);
-      setCoaSummarySourceRows(effectiveRows);
+      setCoaSummarySourceRows(sourceRows);
       setCoaSummarySelection({});
       setCoaSummarySearch("");
       setCoaSummaryCategoryFilter("all");
       setCoaSummaryPage(1);
       setCoaDuplicateSaveMode("overwrite");
       setCoaSummaryOpen(true);
+      if (useServerSummaryRows) {
+        setMessage(
+          isSummaryPreviewTruncated
+            ? `Loaded COA save summary preview rows ${items.length} (scanned ${scannedRows} of ${totalRows}). Confirm Save will commit full validated dataset.`
+            : `Loaded server COA save summary for full validated dataset. Rows: ${items.length}.`,
+        );
+      }
     } catch (error: any) {
       setMessage(error?.response?.data?.detail || "Could not prepare COA save summary.");
     } finally {
@@ -6270,16 +7278,20 @@ export default function DataIngestionPage() {
     const hasDuplicate = selected.some((item) => item.summary_category === "duplicate" || item.summary_category === "modified");
     const mode: "prompt" | "overwrite" | "append" = hasDuplicate ? coaDuplicateSaveMode : "prompt";
     startSaveProgressPopup(`Saving ${selected.length} selected Chart of Accounts row(s)...`);
+    updateSaveProgressPopup(18, "Preparing selected COA rows...");
     let saveSucceeded = false;
     try {
       setCoaSummarySubmitting(true);
+      updateSaveProgressPopup(58, "Saving selected COA rows to server...");
       const response = await saveRows(mode, rowsToSave);
       if (!response) return;
+      updateSaveProgressPopup(72, "Saving COA mapping changes...");
       await saveCoaMappings(coaMappingRows, { silent: true });
       setCoaSummaryOpen(false);
       setCoaSummaryItems([]);
       setCoaSummarySourceRows([]);
       setCoaSummarySelection({});
+      updateSaveProgressPopup(90, "Refreshing saved preview...");
       const refreshed = await loadSavedChartOfAccounts({ silent: true });
       const refreshedRows = Number(refreshed?.count || 0);
       setMessage(`COA saved. Inserted ${response?.inserted || 0}, skipped ${response?.skipped || 0}. Preview refreshed${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
@@ -6562,6 +7574,13 @@ export default function DataIngestionPage() {
     setStructuredData(null);
     setMessage("");
     setProgress(0);
+    setValidationProgressText("");
+    setValidationEtaText("");
+    setValidationEtaSeconds(null);
+    setServerPagedPreviewRows([]);
+    setServerPagedPreviewTotal(0);
+    setServerPagedPreviewLoading(false);
+    setServerPagedPreviewError("");
     setTxSummaryOpen(false);
     setTxSummaryItems([]);
     setTxSummarySelection({});
@@ -6601,7 +7620,7 @@ export default function DataIngestionPage() {
   const canDownloadTdl = isChartOfAccountsMode && booksDataSource === "tally";
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 tds-data-ingest-page">
       <PageCard
         showAmountToggle={false}
         unstyled
@@ -7006,6 +8025,18 @@ export default function DataIngestionPage() {
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
               <div className="h-full bg-cyan-500 transition-all duration-500" style={{ width: `${progress}%` }} />
             </div>
+            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
+              <span>{validationProgressText || (uploading ? "Validating..." : "Validation status")}</span>
+              <span>{Math.round(progress)}%</span>
+            </div>
+            {validationEtaText && (
+              <div
+                className="mt-1 text-[11px] text-slate-500"
+                title={validationEtaSeconds !== null ? `ETA (hh:mm:ss): ${formatDurationClock(validationEtaSeconds)}` : undefined}
+              >
+                {validationEtaText}
+              </div>
+            )}
           </div>
         )}
         {message && <p className="mt-3 text-sm text-slate-700">{typeof message === "string" ? message : JSON.stringify(message)}</p>}
@@ -7159,7 +8190,7 @@ export default function DataIngestionPage() {
                 </button>
                 <div className="flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600">
                   Page {ledgerSafePage} / {ledgerTotalPages}
-                  <span className="ml-2 text-slate-500">Rows {ledgerPageStart}-{ledgerPageEnd || 0} of {ledgerRows.length}</span>
+                  <span className="ml-2 text-slate-500">Rows {ledgerPageStart}-{ledgerPageEnd || 0} of {ledgerTotalRowCount}</span>
                 </div>
               </>
             ) : null}
@@ -7204,6 +8235,12 @@ export default function DataIngestionPage() {
               </span>
             ) : null}
           </div>
+          {isServerPagedLedgerPreview && (
+            <div className="mb-2 text-xs text-slate-600">
+              {serverPagedPreviewLoading ? "Loading full ledger preview from server..." : "Server-paged preview is active for full-row browsing."}
+              {serverPagedPreviewError ? ` ${serverPagedPreviewError}` : ""}
+            </div>
+          )}
           <div className="mb-3 flex flex-wrap gap-2">
             <button
               type="button"
@@ -7264,7 +8301,7 @@ export default function DataIngestionPage() {
           </div>
           {ledgerViewTab === "preview" ? (
             ledgerRows.length > 0 ? (
-              <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+              <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-slate-100">
                     <tr>
@@ -7385,7 +8422,7 @@ export default function DataIngestionPage() {
             )
           ) : ledgerViewTab === "balance" ? (
             ledgerBalanceRows.length > 0 ? (
-              <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+              <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-slate-100">
                     <tr>
@@ -7444,7 +8481,7 @@ export default function DataIngestionPage() {
                 <span className="text-xs text-slate-600">Branch + Unique vch type status controls TDS computation inclusion.</span>
               </div>
               {ledgerVoucherRows.length ? (
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-full text-xs">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -7491,14 +8528,29 @@ export default function DataIngestionPage() {
                 <StatusPill tone="slate" label={`Branches: ${ledgerTransactionTotals.branches}`} />
                 <StatusPill tone="slate" label={`vch types: ${ledgerTransactionTotals.voucherTypes}`} />
                 <StatusPill tone="slate" label={`vch expenses: ${ledgerTransactionTotals.expenses}`} />
+                <StatusPill tone={ledgerTdsPanMissingCount > 0 ? "rose" : "slate"} label={`TDS deducted PAN missing: ${ledgerTdsPanMissingCount}`} />
                 <StatusPill tone="amber" label={`Debit: ${formatInr(ledgerTransactionTotals.debit)}`} />
                 <StatusPill tone="amber" label={`Credit: ${formatInr(ledgerTransactionTotals.credit)}`} />
               </div>
               <p className="text-xs text-slate-600">
                 Showing only voucher types marked <strong>Include</strong> in Voucher Mapping, arranged by Branch, vch type, and vch expenses (Ledger name).
               </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLedgerMissingPanOnly((prev) => !prev)}
+                  className={`rounded border px-2 py-1 font-semibold ${
+                    ledgerMissingPanOnly
+                      ? "border-rose-400 bg-rose-50 text-rose-700"
+                      : "border-slate-300 bg-white text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                  }`}
+                >
+                  {ledgerMissingPanOnly ? "Showing: TDS deducted PAN not updated in books" : "Filter: TDS deducted PAN not updated in books"}
+                </button>
+                <span className="text-slate-500">Highlighted rows indicate missing PAN.</span>
+              </div>
               {ledgerTransactionRows.length ? (
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-full text-xs table-fixed">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -7549,8 +8601,10 @@ export default function DataIngestionPage() {
                             : [];
                         const remarksValue = String((row as any)?.transaction_map_remarks || "").trim()
                           || (currentTransactionMap ? `Mapped ${currentTransactionMap} for ${scopeLabel}` : "");
+                        const hasMissingPan = Boolean((row as any)?.__missing_tds_pan);
+                        const isInvalidRow = String((row as any)?.status || "") === "invalid";
                         return (
-                          <tr key={rowId} className={`${String((row as any)?.status || "") === "invalid" ? "bg-rose-50" : "bg-white"} border-t border-slate-100`}>
+                          <tr key={rowId} className={`${isInvalidRow ? "bg-rose-50" : hasMissingPan ? "bg-amber-50" : "bg-white"} border-t border-slate-100`}>
                             {ledgerTransactionColumnKeys.map((column) => {
                               const rawValue = getLedgerValue(row as Record<string, unknown>, column);
                               const isNarration = column === "narration";
@@ -7673,7 +8727,9 @@ export default function DataIngestionPage() {
                 </div>
               ) : (
                 <div className="rounded border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-sm text-slate-600">
-                  No included voucher-type rows found. Check Voucher Mapping and mark required voucher types as Include.
+                  {ledgerMissingPanOnly
+                    ? "No rows match the filter: TDS deducted PAN not updated in books."
+                    : "No included voucher-type rows found. Check Voucher Mapping and mark required voucher types as Include."}
                 </div>
               )}
             </div>
@@ -8010,7 +9066,7 @@ export default function DataIngestionPage() {
               )}
               <p className="text-xs font-semibold text-slate-600">Row-level changed/invalid details</p>
               {ledgerReportRows.length ? (
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-[1900px] text-xs">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -8190,7 +9246,7 @@ export default function DataIngestionPage() {
                   </button>
                   <span className="text-xs text-slate-600">Saves current validated preview rows to selected entity/company.</span>
                 </div>
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-full text-xs">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -8284,7 +9340,7 @@ export default function DataIngestionPage() {
                 <StatusPill tone="amber" label={`Auto: ${coaMappingRows.filter((row) => row.mapping_update === "auto").length}`} />
               </div>
               {coaMappingRows.length ? (
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-full text-xs">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -8388,7 +9444,7 @@ export default function DataIngestionPage() {
                 <span className="text-xs text-slate-600">Cash &amp; Bank Ledgers includes all type of bank accounts.</span>
               </div>
               {filteredTdsLedgerRows.length ? (
-                <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+                <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                   <table className="min-w-full text-xs">
                     <thead className="sticky top-0 bg-slate-100">
                       <tr>
@@ -8447,7 +9503,7 @@ export default function DataIngestionPage() {
                               {getLedgerMappingCategoryLabel(row.ledger_mapping_category)}
                             </span>
                           </td>
-                          <td className="px-2 py-1">{row.mapping_update}</td>
+                          <td className="px-2 py-1">{getTdsLedgerUpdateDisplay(row)}</td>
                           <td className="px-2 py-1">{row.row_count}</td>
                           <td className="px-2 py-1">
                             <select
@@ -8508,10 +9564,19 @@ export default function DataIngestionPage() {
               <StatusPill tone="emerald" label={`Valid Rows: ${validation.valid_rows || 0}`} />
               <StatusPill tone="rose" label={`Invalid Rows: ${validation.invalid_rows || 0}`} />
               <StatusPill tone="amber" label={`Errors: ${validation.error_count || 0}`} />
+              {isServerPagedTransactionPreview && (
+                <StatusPill tone="slate" label={serverPagedPreviewLoading ? "Loading full preview..." : "Server-paged preview"} />
+              )}
             </div>
           )}
+          {isServerPagedTransactionPreview && serverPagedPreviewError && (
+            <p className="mb-2 text-xs text-rose-700">{serverPagedPreviewError}</p>
+          )}
           <div className="mb-3 flex flex-wrap gap-2 text-xs">
-            <StatusPill tone="slate" label={`Rows: ${txRows.filter((r: any) => !r?.__row_deleted).length}`} />
+            <StatusPill
+              tone="slate"
+              label={`Rows: ${isServerPagedTransactionPreview ? txTotalRowCount : txRows.filter((r: any) => !r?.__row_deleted).length}`}
+            />
             <StatusPill tone="emerald" label={`Valid: ${txTotals.valid}`} />
             <StatusPill tone="rose" label={`Invalid: ${txTotals.invalid}`} />
             <StatusPill tone="amber" label={`Amount: ${formatInr(txTotals.amount)}`} />
@@ -8540,7 +9605,7 @@ export default function DataIngestionPage() {
             </button>
             <div className="flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600">
               Page {txSafePage} / {txTotalPages}
-              <span className="ml-2 text-slate-500">Rows {txPageStart}-{txPageEnd || 0} of {txRows.length}</span>
+              <span className="ml-2 text-slate-500">Rows {txPageStart}-{txPageEnd || 0} of {txTotalRowCount}</span>
             </div>
             <button
               onClick={() => void loadSavedTransactions()}
@@ -8570,7 +9635,7 @@ export default function DataIngestionPage() {
             </button>
           </div>
           {txRows.length > 0 ? (
-            <div className={`${previewTableHeightClass} overflow-auto rounded border border-slate-200`}>
+            <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
               <table className="min-w-full text-xs">
                 <thead className="sticky top-0 bg-slate-100">
                   <tr>
@@ -8776,46 +9841,62 @@ export default function DataIngestionPage() {
               <h4 className="text-lg font-semibold text-slate-900">
                 {active === "ledger" ? "Ledger Save Summary" : active === "tds_working" ? "TDS Working Save Summary" : "Transaction Save Summary"}
               </h4>
-              <p className="mt-1 text-xs text-slate-500">Confirm Save will process only selected valid items.</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {txSummaryServerMode
+                  ? "Server-paged mode is active for full dataset browsing. Confirm Save will commit all validated rows from server."
+                  : "Confirm Save will process only selected valid items."}
+              </p>
             </div>
             <div className="flex-1 overflow-auto p-4 md:p-5">
               <div className="grid gap-2 text-xs md:grid-cols-4">
                 {(["new", "modified", "deleted", "duplicate", "invalid"] as TxSaveSummaryCategory[]).map((category) => (
                   <div key={category} className={`rounded-lg border p-2 ${TX_SAVE_SUMMARY_CATEGORY_META[category].card}`}>
                     <p className="font-semibold">{TX_SAVE_SUMMARY_CATEGORY_META[category].label}: {txSummaryCounts[category]}</p>
-                    <p className="mt-1 text-[11px] opacity-80">
-                      Selected: {txSummaryCategorySelectionStats[category].selected}/{txSummaryCategorySelectionStats[category].total}
-                      {" · "}
-                      Saveable Selected: {txSummaryCategorySelectionStats[category].selectedSaveable}/{txSummaryCategorySelectionStats[category].saveable}
-                    </p>
-                    <div className="mt-2 flex gap-2">
-                      <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, true)}>Select Saveable</button>
-                      <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, false)}>Unselect</button>
-                    </div>
+                    {txSummaryServerMode ? (
+                      <p className="mt-1 text-[11px] opacity-80">Current page count</p>
+                    ) : (
+                      <>
+                        <p className="mt-1 text-[11px] opacity-80">
+                          Selected: {txSummaryCategorySelectionStats[category].selected}/{txSummaryCategorySelectionStats[category].total}
+                          {" · "}
+                          Saveable Selected: {txSummaryCategorySelectionStats[category].selectedSaveable}/{txSummaryCategorySelectionStats[category].saveable}
+                        </p>
+                        <div className="mt-2 flex gap-2">
+                          <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, true)}>Select Saveable</button>
+                          <button className="rounded border border-current px-2 py-1 text-[11px]" onClick={() => applyTxSummaryCategorySelection(category, false)}>Unselect</button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button onClick={() => applyTxSummaryGlobalSelection(true)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Select All Saveable</button>
-                <button onClick={() => applyTxSummaryGlobalSelection(false)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Clear Selection</button>
-                <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700">Selected: {txSummarySelectedCount}</span>
-                <span className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs text-emerald-800">Valid Selected: {txSummarySelectedValidCount}</span>
+                {!txSummaryServerMode && (
+                  <>
+                    <button onClick={() => applyTxSummaryGlobalSelection(true)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Select All Saveable</button>
+                    <button onClick={() => applyTxSummaryGlobalSelection(false)} className="rounded border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700">Clear Selection</button>
+                    <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700">Selected: {txSummarySelectedCount}</span>
+                    <span className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs text-emerald-800">Valid Selected: {txSummarySelectedValidCount}</span>
+                  </>
+                )}
                 <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs text-amber-800">Non-saveable: {txSummaryItems.length - txSummaryItems.filter((item) => item.saveable).length}</span>
                 <select value={txDuplicateSaveMode} onChange={(e) => setTxDuplicateSaveMode(e.target.value as "overwrite" | "append")} className="rounded border border-slate-300 px-2 py-1 text-xs">
                   <option value="overwrite">Duplicates: Overwrite</option>
                   <option value="append">Duplicates: Append</option>
                 </select>
                 <input value={txSummarySearch} onChange={(e) => { setTxSummarySearch(e.target.value); setTxSummaryPage(1); }} placeholder="Search in summary" className="ml-auto min-w-[220px] rounded border border-slate-300 px-3 py-1 text-xs" />
-                <select value={txSummaryCategoryFilter} onChange={(e) => { setTxSummaryCategoryFilter(e.target.value as "all" | TxSaveSummaryCategory); setTxSummaryPage(1); }} className="rounded border border-slate-300 px-2 py-1 text-xs">
-                  <option value="all">All Categories</option>
-                  <option value="new">New</option>
-                  <option value="modified">Modified</option>
-                  <option value="deleted">Deleted</option>
-                  <option value="duplicate">Duplicate</option>
-                  <option value="invalid">Invalid</option>
-                </select>
+                {!txSummaryServerMode && (
+                  <select value={txSummaryCategoryFilter} onChange={(e) => { setTxSummaryCategoryFilter(e.target.value as "all" | TxSaveSummaryCategory); setTxSummaryPage(1); }} className="rounded border border-slate-300 px-2 py-1 text-xs">
+                    <option value="all">All Categories</option>
+                    <option value="new">New</option>
+                    <option value="modified">Modified</option>
+                    <option value="deleted">Deleted</option>
+                    <option value="duplicate">Duplicate</option>
+                    <option value="invalid">Invalid</option>
+                  </select>
+                )}
                 <select value={txSummarySortBy} onChange={(e) => setTxSummarySortBy(e.target.value as TxSaveSummarySortBy)} className="rounded border border-slate-300 px-2 py-1 text-xs">
-                  <option value="category">Sort by Category</option>
+                  {!txSummaryServerMode && <option value="category">Sort by Category</option>}
                   <option value="voucher_no">Sort by Voucher</option>
                   <option value="party_name">Sort by Party</option>
                   <option value="status">Sort by Status</option>
@@ -8825,6 +9906,13 @@ export default function DataIngestionPage() {
                   <option value="desc">Desc</option>
                 </select>
               </div>
+              {txSummaryServerMode ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-slate-700">Rows: {txSummaryServerTotal}</span>
+                  <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-slate-700">{txSummaryServerLoading ? "Loading page..." : "Server-paged summary"}</span>
+                  {txSummaryServerError ? <span className="text-rose-700">{txSummaryServerError}</span> : null}
+                </div>
+              ) : null}
               {Object.keys(txSummaryFailures).length ? (
                 <div className="mt-3 rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
                   {Object.values(txSummaryFailures).slice(0, 5).join(" | ")}
@@ -8880,10 +9968,10 @@ export default function DataIngestionPage() {
                               <input
                                 type="checkbox"
                                 checked={!!txSummarySelection[item.local_id]}
-                                disabled={!item.saveable}
+                                disabled={txSummaryServerMode || !item.saveable}
                                 onChange={(e) => toggleTxSummaryRow(item.local_id, e.target.checked)}
                                 aria-label={`Select summary row ${item.record_key}`}
-                                title={item.saveable ? "Select row for save" : "This row is not saveable"}
+                                title={txSummaryServerMode ? "Selection is disabled in server-paged mode. Save will commit all validated rows." : item.saveable ? "Select row for save" : "This row is not saveable"}
                               />
                             </td>
                             <td className="px-2 py-2">
@@ -8956,7 +10044,7 @@ export default function DataIngestionPage() {
                                   <button
                                     type="button"
                                     onClick={() => startLedgerSummaryRowEdit(item.local_id)}
-                                    disabled={item.category === "deleted"}
+                                    disabled={txSummaryServerMode || item.category === "deleted"}
                                     className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
                                     Edit Row
@@ -9041,10 +10129,10 @@ export default function DataIngestionPage() {
                             <input
                               type="checkbox"
                               checked={!!txSummarySelection[item.local_id]}
-                              disabled={!item.saveable}
+                              disabled={txSummaryServerMode || !item.saveable}
                               onChange={(e) => toggleTxSummaryRow(item.local_id, e.target.checked)}
                               aria-label={`Select summary row ${item.record_key}`}
-                              title={item.saveable ? "Select row for save" : "This row is not saveable"}
+                              title={txSummaryServerMode ? "Selection is disabled in server-paged mode. Save will commit all validated rows." : item.saveable ? "Select row for save" : "This row is not saveable"}
                             />
                           </td>
                           <td className="px-2 py-2">
@@ -9110,25 +10198,38 @@ export default function DataIngestionPage() {
               <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
                 <div>Page {txSummarySafePage}/{txSummaryTotalPages}</div>
                 <div className="flex gap-2">
-                  <button onClick={() => setTxSummaryPage((p) => Math.max(1, p - 1))} className="rounded border px-2 py-1">Prev</button>
-                  <button onClick={() => setTxSummaryPage((p) => Math.min(txSummaryTotalPages, p + 1))} className="rounded border px-2 py-1">Next</button>
+                  <button disabled={txSummaryServerMode && txSummaryServerLoading} onClick={() => setTxSummaryPage((p) => Math.max(1, p - 1))} className="rounded border px-2 py-1 disabled:opacity-50">Prev</button>
+                  <button disabled={txSummaryServerMode && txSummaryServerLoading} onClick={() => setTxSummaryPage((p) => Math.min(txSummaryTotalPages, p + 1))} className="rounded border px-2 py-1 disabled:opacity-50">Next</button>
                   <select value={txSummaryPageSize} onChange={(e) => { setTxSummaryPageSize(Number(e.target.value)); setTxSummaryPage(1); }} className="rounded border px-2 py-1">
-                    <option value={10}>10</option>
+                    {!txSummaryServerMode && <option value={10}>10</option>}
                     <option value={25}>25</option>
                     <option value={50}>50</option>
+                    <option value={100}>100</option>
                   </select>
                 </div>
               </div>
             </div>
             <div className="shrink-0 border-t border-slate-200 bg-white p-4">
               <div className="flex gap-2">
-                <button onClick={() => setTxSummaryOpen(false)} className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
                 <button
-                  disabled={txSummarySubmitting || saving || txSummarySelectedValidCount < 1}
+                  onClick={() => {
+                    setTxSummaryOpen(false);
+                    setTxSummaryServerMode(false);
+                    setTxSummaryServerJobId("");
+                    setTxSummaryServerLoading(false);
+                    setTxSummaryServerError("");
+                    setTxSummaryServerTotal(0);
+                  }}
+                  className="rounded-full border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  disabled={txSummarySubmitting || saving || (txSummaryServerMode ? txSummaryServerLoading : txSummarySelectedValidCount < 1)}
                   onClick={confirmTransactionSaveSelected}
                   className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
                 >
-                  {txSummarySubmitting ? "Saving..." : "Confirm Save"}
+                  {txSummarySubmitting ? "Saving..." : txSummaryServerMode ? "Save All Validated Rows" : "Confirm Save"}
                 </button>
               </div>
             </div>
@@ -9308,5 +10409,3 @@ export default function DataIngestionPage() {
     </div>
   );
 }
-
-

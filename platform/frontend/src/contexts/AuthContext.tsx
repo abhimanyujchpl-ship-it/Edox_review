@@ -157,6 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async function bootstrap() {
       const storedToken = localStorage.getItem(AUTH_TOKEN_KEY);
       const storedUser = parseStoredUser(localStorage.getItem(AUTH_USER_KEY));
+      const hasStoredUser = Boolean(storedUser);
       if (!storedToken) {
         setLoading(false);
         return;
@@ -168,6 +169,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const preselected = resolveSelectedLicenseId(storedUser, parseLicenseId(localStorage.getItem(SELECTED_LICENSE_KEY)));
         setSelectedLicenseIdState(preselected);
         persistSelectedLicense(preselected);
+        // Avoid blocking the full app shell while /auth/me revalidates.
+        setLoading(false);
       }
 
       try {
@@ -187,7 +190,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSelectedLicenseIdState(null);
         persistSelectedLicense(null);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !hasStoredUser) {
+          setLoading(false);
+        }
       }
     }
 
