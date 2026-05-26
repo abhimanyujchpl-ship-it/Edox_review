@@ -1,12 +1,15 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
+import { useNavigate } from "react-router-dom";
 
+import { AccessSummary } from "../components/master-admin/AccessSummary";
 import { ModuleEntityAccessTree } from "../components/master-admin/ModuleEntityAccessTree";
-import { MaCard, MaChip, MaConfirm, MaEmpty, MaFormSection, MaInfoGrid, MaInfoItem, MaModal, MaSkeletonTable } from "../components/master-admin/MaUi";
+import { MaCard, MaChip, MaConfirm, MaDrawer, MaEmpty, MaFormSection, MaInfoGrid, MaInfoItem, MaModal, MaSkeletonTable } from "../components/master-admin/MaUi";
 import { useMaToast } from "../components/master-admin/MaToast";
 import { useMasterAdminData } from "../context/MasterAdminDataContext";
-import { AllowedAccess, EMPTY_ALLOWED_ACCESS, accessToFeatureKeys, deriveAllowedAccess, describeAccessGroups } from "../lib/access";
+import { AllowedAccess, EMPTY_ALLOWED_ACCESS, accessToFeatureKeys, deriveAllowedAccess } from "../lib/access";
 import { api } from "../lib/api";
+import { fetchAllPaged } from "../lib/pagination";
 import { formatDateTime } from "../utils/formatters";
 
 type UserRow = {
@@ -18,7 +21,9 @@ type UserRow = {
   is_active: boolean;
   status: "active" | "inactive";
   license_id?: number | null;
+  license_name?: string | null;
   workspace_id?: number | null;
+  workspace_name?: string | null;
   allowed_features: string[];
   effective_features: string[];
   allowed_access: AllowedAccess;
@@ -60,6 +65,14 @@ type UserFormState = {
   allowed_access: AllowedAccess;
 };
 
+type UserFilters = {
+  q: string;
+  status: string;
+  role: string;
+  license_id: string;
+  workspace_id: string;
+};
+
 const defaultForm = (): UserFormState => ({
   username: "",
   full_name: "",
@@ -81,14 +94,48 @@ const formatError = (error: unknown, fallback: string) => {
   return fallback;
 };
 
-const normalizeList = <T,>(data: unknown, fallbackKey: "users" | "workspaces" | "licenses"): T[] => {
-  if (Array.isArray(data)) return data as T[];
-  if (data && typeof data === "object") {
-    const payload = data as Record<string, unknown>;
-    if (Array.isArray(payload.items)) return payload.items as T[];
-    if (Array.isArray(payload[fallbackKey])) return payload[fallbackKey] as T[];
-  }
-  return [];
+const normalizeUserRow = (raw: unknown): UserRow => {
+  const payload = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+
+  const licenseLinks = Array.isArray(payload.licenses)
+    ? payload.licenses.filter((value) => value && typeof value === "object").map((value) => value as UserRow["licenses"][number])
+    : [];
+
+  const workspaceLinks = Array.isArray(payload.workspace_links)
+    ? payload.workspace_links
+      .filter((value) => value && typeof value === "object")
+      .map((value) => value as UserRow["workspace_links"][number])
+    : [];
+
+  const allowedFeatures = Array.isArray(payload.allowed_features)
+    ? payload.allowed_features.filter((value): value is string => typeof value === "string")
+    : [];
+
+  const effectiveFeatures = Array.isArray(payload.effective_features)
+    ? payload.effective_features.filter((value): value is string => typeof value === "string")
+    : [];
+
+  return {
+    id: Number(payload.id || 0),
+    username: String(payload.username || ""),
+    full_name: String(payload.full_name || payload.name || ""),
+    email: String(payload.email || ""),
+    role: String(payload.role || "USER"),
+    is_active: Boolean(payload.is_active),
+    status: Boolean(payload.is_active) ? "active" : "inactive",
+    license_id: typeof payload.license_id === "number" ? payload.license_id : null,
+    license_name: typeof payload.license_name === "string" ? payload.license_name : null,
+    workspace_id: typeof payload.workspace_id === "number" ? payload.workspace_id : null,
+    workspace_name: typeof payload.workspace_name === "string" ? payload.workspace_name : null,
+    allowed_features: allowedFeatures,
+    effective_features: effectiveFeatures,
+    allowed_access: deriveAllowedAccess(payload.allowed_access, payload.allowed_features, []),
+    effective_access: deriveAllowedAccess(payload.effective_access, payload.effective_features, []),
+    workspace_links: workspaceLinks,
+    licenses: licenseLinks,
+    created_at: typeof payload.created_at === "string" ? payload.created_at : null,
+    updated_at: typeof payload.updated_at === "string" ? payload.updated_at : null,
+  };
 };
 
 const formatUsersLoadError = (error: unknown) => {
@@ -103,9 +150,18 @@ const formatUsersLoadError = (error: unknown) => {
 };
 
 const isEmptyAccess = (access: AllowedAccess) => access.modules.length === 0 && Object.keys(access.entities || {}).length === 0;
+const getUserInitials = (row: Pick<UserRow, "full_name" | "email" | "username">) => {
+  const source = (row.full_name || row.email || row.username || "U").trim();
+  const tokens = source.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    return `${tokens[0][0] || ""}${tokens[1][0] || ""}`.toUpperCase();
+  }
+  return source.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "U";
+};
 
 export function UserManagement() {
   const { show } = useMaToast();
+  const navigate = useNavigate();
   const { features } = useMasterAdminData();
   const [rows, setRows] = useState<UserRow[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
@@ -114,11 +170,15 @@ export function UserManagement() {
   const [statusFilter, setStatusFilter] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [licenseFilter, setLicenseFilter] = useState("");
+  const [workspaceFilter, setWorkspaceFilter] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState<UserFilters>({ q: "", status: "", role: "", license_id: "", workspace_id: "" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsFocus, setDetailsFocus] = useState<"overview" | "access">("overview");
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
   const [selectedUser, setSelectedUser] = useState<UserRow | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -134,7 +194,7 @@ export function UserManagement() {
     [licenses],
   );
 
-  const load = useCallback(async (silent = false) => {
+  const loadUsers = useCallback(async (filters: UserFilters, silent = false) => {
     if (silent) {
       setRefreshing(true);
     } else {
@@ -142,33 +202,74 @@ export function UserManagement() {
     }
 
     try {
-      const [usersResponse, workspaceResponse, licenseResponse] = await Promise.all([
-        api.get("/master-admin/users", {
-          params: {
-            q: q || undefined,
-            status: statusFilter || undefined,
-            role: roleFilter || undefined,
-            license_id: licenseFilter ? Number(licenseFilter) : undefined,
-          },
-        }),
-        api.get("/master-admin/workspaces"),
-        api.get("/master-admin/licenses"),
-      ]);
-
-      setRows(normalizeList<UserRow>(usersResponse.data, "users"));
-      setWorkspaces(normalizeList<WorkspaceOption>(workspaceResponse.data, "workspaces"));
-      setLicenses(normalizeList<LicenseOption>(licenseResponse.data, "licenses"));
+      const users = await fetchAllPaged<unknown>(
+        async (page, pageSize) => {
+          const response = await api.get("/master-admin/users", {
+            params: {
+              q: filters.q || undefined,
+              status: filters.status || undefined,
+              role: filters.role || undefined,
+              license_id: filters.license_id ? Number(filters.license_id) : undefined,
+              workspace_id: filters.workspace_id ? Number(filters.workspace_id) : undefined,
+              page,
+              page_size: pageSize,
+            },
+          });
+          return response.data;
+        },
+        ["users"],
+      );
+      setRows(users.map(normalizeUserRow));
+      setLoadError("");
     } catch (error) {
-      show(formatUsersLoadError(error), "error");
+      const message = formatUsersLoadError(error);
+      setLoadError(message);
+      show(message, "error");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [licenseFilter, q, roleFilter, show, statusFilter]);
+  }, [show]);
+
+  const loadReferenceData = useCallback(async () => {
+    try {
+      const [workspaceRows, licenseRows] = await Promise.all([
+        fetchAllPaged<WorkspaceOption>(
+          async (page, pageSize) => {
+            const response = await api.get("/master-admin/workspaces", { params: { page, page_size: pageSize } });
+            return response.data;
+          },
+          ["workspaces"],
+        ),
+        fetchAllPaged<LicenseOption>(
+          async (page, pageSize) => {
+            const response = await api.get("/master-admin/licenses", { params: { page, page_size: pageSize } });
+            return response.data;
+          },
+          ["licenses"],
+        ),
+      ]);
+      setWorkspaces(workspaceRows);
+      setLicenses(licenseRows);
+    } catch (error) {
+      show(formatError(error, "Failed to load workspace/license options"), "error");
+    }
+  }, [show]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadReferenceData();
+  }, [loadReferenceData]);
+
+  useEffect(() => {
+    void loadUsers(appliedFilters);
+  }, [appliedFilters, loadUsers]);
+
+  useEffect(() => {
+    const debounceId = window.setTimeout(() => {
+      setAppliedFilters((prev) => (prev.q === q ? prev : { ...prev, q }));
+    }, 350);
+    return () => window.clearTimeout(debounceId);
+  }, [q]);
 
   const resetForm = () => {
     setForm(defaultForm());
@@ -269,7 +370,8 @@ export function UserManagement() {
       show("User created successfully", "success");
       setCreateOpen(false);
       resetForm();
-      await load(true);
+      await loadUsers(appliedFilters, true);
+      await loadReferenceData();
     } catch (error) {
       const message = formatError(error, "Failed to create user");
       setFormError(message);
@@ -279,12 +381,13 @@ export function UserManagement() {
     }
   };
 
-  const openDetails = async (userId: number) => {
+  const openDetails = async (userId: number, focus: "overview" | "access" = "overview") => {
+    setDetailsFocus(focus);
     setDetailsLoading(true);
     setDetailsOpen(true);
     try {
       const response = await api.get(`/master-admin/users/${userId}`);
-      setSelectedUser(response.data || null);
+      setSelectedUser(normalizeUserRow(response.data));
     } catch (error) {
       setSelectedUser(null);
       show(formatError(error, "Failed to load user details"), "error");
@@ -299,7 +402,7 @@ export function UserManagement() {
     setFormError("");
     try {
       const response = await api.get(`/master-admin/users/${userId}`);
-      const user = response.data || {};
+      const user = normalizeUserRow(response.data);
       setEditUserId(userId);
       setForm({
         username: user.username || "",
@@ -309,8 +412,8 @@ export function UserManagement() {
         confirm_password: "",
         role: user.role || "USER",
         status: user.is_active ? "active" : "inactive",
-        workspace_id: user.workspace_id ? String(user.workspace_id) : user.workspace_links?.[0]?.workspace_id ? String(user.workspace_links[0].workspace_id) : "",
-        license_id: user.license_id ? String(user.license_id) : user.licenses?.[0]?.id ? String(user.licenses[0].id) : "",
+        workspace_id: user.workspace_id ? String(user.workspace_id) : user.workspace_links?.[0]?.workspace_id ? String(user.workspace_links?.[0]?.workspace_id) : "",
+        license_id: user.license_id ? String(user.license_id) : user.licenses?.[0]?.id ? String(user.licenses?.[0]?.id) : "",
         allowed_access: deriveAllowedAccess(user.allowed_access, user.allowed_features, features),
       });
     } catch (error) {
@@ -339,7 +442,8 @@ export function UserManagement() {
       show("User updated successfully", "success");
       setEditOpen(false);
       resetForm();
-      await load(true);
+      await loadUsers(appliedFilters, true);
+      await loadReferenceData();
     } catch (error) {
       const message = formatError(error, "Failed to update user");
       setFormError(message);
@@ -353,7 +457,7 @@ export function UserManagement() {
     try {
       await api.patch(`/master-admin/users/${user.id}`, { status });
       show(`User ${status === "active" ? "enabled" : "disabled"} successfully`, "success");
-      await load(true);
+      await loadUsers(appliedFilters, true);
     } catch (error) {
       show(formatError(error, "Failed to update user status"), "error");
     }
@@ -365,7 +469,7 @@ export function UserManagement() {
       await api.delete(`/master-admin/users/${deleteTarget.id}`);
       show("User deactivated successfully", "success");
       setDeleteTarget(null);
-      await load(true);
+      await loadUsers(appliedFilters, true);
     } catch (error) {
       show(formatError(error, "Failed to deactivate user"), "error");
     }
@@ -391,42 +495,16 @@ export function UserManagement() {
 
   const describeWorkspaceAndLicense = (row: UserRow) => {
     const workspaceNames = row.workspace_links.map((link) => workspaceNameById.get(link.workspace_id) || `Workspace #${link.workspace_id}`);
-    const licenseLabel = row.licenses[0]?.notes || row.licenses[0]?.license_key || "Not assigned";
+    if (row.workspace_name && !workspaceNames.length) {
+      workspaceNames.push(row.workspace_name);
+    }
+    const licenseLabel = row.licenses?.[0]?.notes || row.licenses?.[0]?.license_key || row.license_name || "Not assigned";
 
     return {
       workspaceNames,
       licenseLabel,
-      licenseKey: row.licenses[0]?.license_key || null,
+      licenseKey: row.licenses?.[0]?.license_key || null,
     };
-  };
-
-  const renderAccessGroups = (access: AllowedAccess) => {
-    const groups = describeAccessGroups(access, features);
-    if (!groups.length) {
-      return <span className="muted-text">No modules assigned</span>;
-    }
-
-    return (
-      <div className="ma-detail-stack">
-        {groups.map((group) => (
-          <div key={group.moduleKey} className="ma-detail-section">
-            <div className="ma-chip-row">
-              <MaChip tone="brand">{group.moduleLabel}</MaChip>
-              <MaChip tone="muted">{group.entities.length} entities</MaChip>
-            </div>
-            <div className="ma-chip-row">
-              {group.entities.length ? (
-                group.entities.map((entity) => (
-                  <MaChip key={`${group.moduleKey}:${entity.key}`}>{entity.label}</MaChip>
-                ))
-              ) : (
-                <MaChip tone="muted">No child entities selected</MaChip>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    );
   };
 
   const isModuleBlockedByLicense = (moduleKey: string) => {
@@ -556,7 +634,14 @@ export function UserManagement() {
           <p className="page-subtitle">Create, assign, and govern user access without losing track of license and workspace limits.</p>
         </div>
         <div className="ma-actions-row">
-          <button className="btn-secondary" type="button" onClick={() => load(true)} disabled={refreshing}>
+          <button
+            className="btn-secondary"
+            type="button"
+            onClick={() => {
+              void Promise.all([loadUsers(appliedFilters, true), loadReferenceData()]);
+            }}
+            disabled={refreshing}
+          >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
           <button type="button" onClick={() => { resetForm(); setCreateOpen(true); }}>Create User</button>
@@ -604,16 +689,45 @@ export function UserManagement() {
               ))}
             </select>
           </div>
+          <div className="form-field">
+            <label className="field-label">Workspace</label>
+            <select value={workspaceFilter} onChange={(e) => setWorkspaceFilter(e.target.value)}>
+              <option value="">All Workspaces</option>
+              {workspaces.map((workspace) => (
+                <option key={workspace.id} value={workspace.id}>
+                  {workspace.workspace_name}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="ma-actions-row">
-            <button className="btn-secondary" type="button" onClick={() => { setQ(""); setStatusFilter(""); setRoleFilter(""); setLicenseFilter(""); }}>
+            <button
+              className="btn-secondary"
+              type="button"
+              onClick={() => {
+                setQ("");
+                setStatusFilter("");
+                setRoleFilter("");
+                setLicenseFilter("");
+                setWorkspaceFilter("");
+                setAppliedFilters({ q: "", status: "", role: "", license_id: "", workspace_id: "" });
+              }}
+            >
               Clear
             </button>
-            <button type="button" onClick={() => load()}>Apply</button>
+            <button
+              type="button"
+              onClick={() => setAppliedFilters({ q, status: statusFilter, role: roleFilter, license_id: licenseFilter, workspace_id: workspaceFilter })}
+            >
+              Apply
+            </button>
           </div>
         </div>
 
         {loading ? (
           <MaSkeletonTable />
+        ) : loadError ? (
+          <MaEmpty title="Users could not be loaded." description={loadError} />
         ) : rows.length === 0 ? (
           <MaEmpty title="No users found" description="Create your first user or widen the current filters." />
         ) : (
@@ -624,50 +738,66 @@ export function UserManagement() {
                   <th>User</th>
                   <th>Role & Status</th>
                   <th>License & Workspace</th>
-                  <th>Allowed Access</th>
-                  <th>Effective Access</th>
                   <th>Updated</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const allowedAccess = deriveAllowedAccess(row.allowed_access, row.allowed_features, features);
-                  const effectiveAccess = deriveAllowedAccess(row.effective_access, row.effective_features, features);
                   const { workspaceNames, licenseLabel, licenseKey } = describeWorkspaceAndLicense(row);
+                  const linkedContextCount = Math.max(row.workspace_links.length, row.licenses?.length || 0);
 
                   return (
                     <tr key={row.id}>
                       <td>
-                        <strong>{row.full_name}</strong>
-                        <div className="muted-text">{row.email}</div>
-                        <div className="muted-text">@{row.username}</div>
-                      </td>
-                      <td>
-                        <div className="ma-chip-row">
-                          <MaChip>{row.role}</MaChip>
-                          <span className={`badge ${row.is_active ? "active" : "inactive"}`}>
-                            {row.is_active ? "Active" : "Inactive"}
-                          </span>
+                        <div className="ma-identity-cell">
+                          <div className="ma-avatar">{getUserInitials(row)}</div>
+                          <div className="ma-identity-meta">
+                            <div className="ma-identity-title">{row.full_name}</div>
+                            <div className="ma-identity-subline">{row.email}</div>
+                            <div className="ma-identity-subline">@{row.username}</div>
+                          </div>
                         </div>
                       </td>
                       <td>
-                        <strong>{licenseLabel}</strong>
-                        <div className="muted-text">{licenseKey || "No license"}</div>
-                        <div className="muted-text">{workspaceNames.length ? workspaceNames.join(", ") : "No workspace"}</div>
+                        <div className="ma-table-stack">
+                          <div className="ma-chip-row">
+                            <MaChip>{row.role}</MaChip>
+                            <span className={`badge ${row.is_active ? "active" : "inactive"}`}>
+                              {row.is_active ? "Active" : "Inactive"}
+                            </span>
+                          </div>
+                          {row.role === "MASTER_ADMIN" ? <div className="ma-table-subtle">Master administration access</div> : null}
+                        </div>
                       </td>
-                      <td>{renderAccessGroups(allowedAccess)}</td>
-                      <td>{renderAccessGroups(effectiveAccess)}</td>
-                      <td>{formatDateTime(row.updated_at || row.created_at)}</td>
+                      <td>
+                        <div className="ma-table-stack">
+                          <div className="ma-table-strong">{licenseLabel}</div>
+                          <div className="ma-table-subtle">{workspaceNames.length ? workspaceNames.join(", ") : "No workspace assigned"}</div>
+                          <div className="ma-inline-status">
+                            <span className="ma-table-subtle">{licenseKey || "No active license key"}</span>
+                            {linkedContextCount > 1 ? <span className="ma-context-count">{linkedContextCount} contexts</span> : null}
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="ma-table-stack">
+                          <div className="ma-table-strong">{formatDateTime(row.updated_at || row.created_at)}</div>
+                          <div className="ma-table-subtle">Created {formatDateTime(row.created_at)}</div>
+                        </div>
+                      </td>
                       <td className="actions-cell">
-                        <button className="btn-secondary" type="button" onClick={() => openDetails(row.id)}>View</button>
-                        <button className="btn-secondary" type="button" onClick={() => openEdit(row.id)} disabled={detailsLoading}>Edit</button>
-                        {row.is_active ? (
-                          <button className="btn-secondary" type="button" onClick={() => setUserStatus(row, "inactive")}>Disable</button>
-                        ) : (
-                          <button className="btn-secondary" type="button" onClick={() => setUserStatus(row, "active")}>Enable</button>
-                        )}
-                        <button className="btn-danger" type="button" onClick={() => setDeleteTarget(row)}>Delete</button>
+                        <div className="ma-table-actions">
+                          <button className="btn-secondary" type="button" onClick={() => openDetails(row.id, "overview")}>View</button>
+                          <button className="btn-secondary" type="button" onClick={() => openDetails(row.id, "access")}>Access</button>
+                          <button className="btn-secondary" type="button" onClick={() => openEdit(row.id)} disabled={detailsLoading}>Edit</button>
+                          {row.is_active ? (
+                            <button className="btn-secondary" type="button" onClick={() => setUserStatus(row, "inactive")}>Disable</button>
+                          ) : (
+                            <button className="btn-secondary" type="button" onClick={() => setUserStatus(row, "active")}>Enable</button>
+                          )}
+                          <button className="btn-danger" type="button" onClick={() => setDeleteTarget(row)}>Delete</button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -681,35 +811,86 @@ export function UserManagement() {
       {renderUserForm("create")}
       {renderUserForm("edit")}
 
-      <MaModal open={detailsOpen} title="User Details" size="xl" onClose={() => setDetailsOpen(false)}>
+      <MaDrawer open={detailsOpen} title={detailsFocus === "access" ? "User Access" : "User Details"} size="lg" onClose={() => setDetailsOpen(false)}>
         {detailsLoading || !selectedUser ? (
           <MaSkeletonTable />
         ) : (
           <div className="ma-detail-stack">
+            <section className="ma-drawer-hero">
+              <div className="ma-drawer-hero-top">
+                <div className="ma-mini-row-main">
+                  <div className="ma-avatar">{getUserInitials(selectedUser)}</div>
+                  <div className="ma-drawer-hero-copy">
+                    <h2>{selectedUser.full_name}</h2>
+                    <p>{selectedUser.email} · @{selectedUser.username}</p>
+                  </div>
+                </div>
+                <div className="ma-chip-row">
+                  <MaChip>{selectedUser.role}</MaChip>
+                  <span className={`badge ${selectedUser.is_active ? "active" : "inactive"}`}>
+                    {selectedUser.is_active ? "Active" : "Inactive"}
+                  </span>
+                </div>
+              </div>
+              <div className="ma-drawer-split">
+                <MaInfoItem label="Primary License" value={selectedUser.licenses?.[0]?.notes || selectedUser.licenses?.[0]?.license_key || selectedUser.license_name || "Not assigned"} />
+                <MaInfoItem label="Workspace" value={selectedUser.workspace_links.map((link) => workspaceNameById.get(link.workspace_id) || `Workspace #${link.workspace_id}`).join(", ") || "Not assigned"} />
+                <MaInfoItem label="Last Updated" value={formatDateTime(selectedUser.updated_at || selectedUser.created_at)} />
+                <MaInfoItem label="Created" value={formatDateTime(selectedUser.created_at)} />
+              </div>
+            </section>
+
             <MaInfoGrid>
-              <MaInfoItem label="Name" value={selectedUser.full_name} />
-              <MaInfoItem label="Email" value={selectedUser.email} />
-              <MaInfoItem label="Username" value={selectedUser.username} />
-              <MaInfoItem label="Role" value={selectedUser.role} />
-              <MaInfoItem label="Status" value={<span className={`badge ${selectedUser.is_active ? "active" : "inactive"}`}>{selectedUser.is_active ? "Active" : "Inactive"}</span>} />
-              <MaInfoItem label="Created" value={formatDateTime(selectedUser.created_at)} />
-              <MaInfoItem label="Updated" value={formatDateTime(selectedUser.updated_at)} />
-              <MaInfoItem label="License" value={selectedUser.licenses[0]?.notes || selectedUser.licenses[0]?.license_key || "Not assigned"} />
-              <MaInfoItem label="Workspace" value={selectedUser.workspace_links.map((link) => workspaceNameById.get(link.workspace_id) || `Workspace #${link.workspace_id}`).join(", ") || "Not assigned"} />
+              <MaInfoItem label="License Status" value={selectedUser.licenses?.[0]?.status || "Unknown"} />
+              <MaInfoItem label="License Expiry" value={formatDateTime(selectedUser.licenses?.[0]?.expires_at || null)} />
+              <MaInfoItem label="Override Status" value={JSON.stringify(selectedUser.allowed_access) === JSON.stringify(selectedUser.effective_access) ? "No license restriction applied" : "Restricted by license"} />
+              <MaInfoItem label="Linked Contexts" value={Math.max(selectedUser.workspace_links.length, selectedUser.licenses?.length || 0)} />
             </MaInfoGrid>
 
-            <div className="ma-detail-section">
-              <h3 className="ma-detail-title">Allowed Access</h3>
-              {renderAccessGroups(deriveAllowedAccess(selectedUser.allowed_access, selectedUser.allowed_features, features))}
-            </div>
+            <AccessSummary
+              title="Allowed Access"
+              access={deriveAllowedAccess(selectedUser.allowed_access, selectedUser.allowed_features, features)}
+              modules={features}
+              emptyLabel="No user override has been assigned."
+            />
 
-            <div className="ma-detail-section">
-              <h3 className="ma-detail-title">Effective Access</h3>
-              {renderAccessGroups(deriveAllowedAccess(selectedUser.effective_access, selectedUser.effective_features, features))}
+            <AccessSummary
+              title="Effective Access"
+              access={deriveAllowedAccess(selectedUser.effective_access, selectedUser.effective_features, features)}
+              modules={features}
+              emptyLabel="No effective access is available."
+            />
+
+            <div className="ma-drawer-footer">
+              <div className="ma-actions-row">
+                <button
+                  className="btn-secondary"
+                  type="button"
+                  onClick={() => {
+                    setDetailsOpen(false);
+                    void openEdit(selectedUser.id);
+                  }}
+                >
+                  Edit User
+                </button>
+                <button
+                  className="btn-secondary"
+                  type="button"
+                  onClick={() => {
+                    setDetailsOpen(false);
+                    navigate("/master-admin/licenses");
+                  }}
+                >
+                  View License
+                </button>
+                <button className="btn-secondary" type="button" onClick={() => setDetailsOpen(false)}>
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         )}
-      </MaModal>
+      </MaDrawer>
 
       <MaConfirm
         open={!!deleteTarget}

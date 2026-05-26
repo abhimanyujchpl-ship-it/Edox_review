@@ -4,10 +4,11 @@ from datetime import datetime, timezone
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import AdminIdentity, require_admin
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.features import (
     calculate_effective_access,
@@ -16,6 +17,7 @@ from app.core.features import (
     safe_normalize_allowed_access,
     safe_normalize_feature_keys,
 )
+from app.services.email_service import EmailSendResult, build_license_created_email, send_email
 from app.core.platform_permissions import sync_user_platform_permissions
 from app.core.security import hash_password
 from app.models.master_admin import (
@@ -36,6 +38,7 @@ ALLOWED_LICENSE_STATUSES = {"active", "disabled", "revoked", "expired"}
 LICENSE_LIMIT_REACHED_MESSAGE = (
     "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users."
 )
+EMAIL_SKIPPED_BY_REQUEST = "Notification email was skipped."
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -218,9 +221,16 @@ def _recalculate_workspace_effective_access(db: Session, row: License) -> None:
         user = db.query(GlobalUser).filter(GlobalUser.id == user_id).first()
         if not user:
             continue
+        is_license_owner = int(user.id) == int(row.user_id)
         user_features = _get_user_feature_keys(db, user.id)
         user_allowed_access = _get_user_allowed_access(db, user.id, fallback_features=user_features)
-        if not (user_allowed_access.get("modules") or []) and not (user_allowed_access.get("entities") or {}):
+        if is_license_owner:
+            # Owner access must track the current license definition so profile/session
+            # reflects latest grant and revocation without stale user-level residue.
+            user_allowed_access = license_allowed_access
+            user_features = list(license_allowed_access.get("modules") or [])
+            _set_user_features(db, user.id, user_features)
+        elif not (user_allowed_access.get("modules") or []) and not (user_allowed_access.get("entities") or {}):
             user_allowed_access = license_allowed_access
             user_features = list(license_allowed_access.get("modules") or [])
             _set_user_features(db, user.id, user_features)
@@ -418,6 +428,107 @@ def _license_out(db: Session, row: License):
     )
 
 
+def _license_out_preloaded(
+    row: License,
+    *,
+    user: GlobalUser | None,
+    workspace: WorkspaceLicense | None,
+    owner_access_active: bool,
+    active_user_count: int,
+    allowed_access: dict[str, object],
+) -> dict:
+    _sync_runtime_status(row)
+    limit_summary = _license_limit_summary(row.max_collaborators, active_user_count, owner_included=True)
+    allowed_features = _normalized_license_features(row)
+    normalized_allowed_access = safe_normalize_allowed_access(allowed_access, fallback_features=allowed_features)
+    return LicenseOut(
+        id=row.id,
+        license_key=row.license_key,
+        license_name=row.license_name or None,
+        plan_name=row.plan_name or None,
+        plan_type=row.plan_type or None,
+        user_id=row.user_id,
+        user_email=user.email if user else "",
+        user_name=user.full_name if user else "",
+        owner_role=(row.owner_role or "business_owner").strip().lower(),
+        workspace_id=row.workspace_id,
+        workspace_name=workspace.license_name if workspace else "",
+        status=row.status,
+        max_collaborators=row.max_collaborators,
+        max_users=row.max_collaborators,
+        owner_included=bool(limit_summary["owner_included"]),
+        max_additional_users=int(limit_summary["max_additional_users"]),
+        total_allowed_users=int(limit_summary["total_allowed_users"]),
+        active_user_count=active_user_count,
+        current_active_users=active_user_count,
+        available_slots=int(limit_summary["available_slots"]),
+        allowed_features=allowed_features,
+        allowed_access=normalized_allowed_access,
+        issued_at=row.issued_at,
+        start_date=row.start_date or row.issued_at,
+        expires_at=row.expires_at,
+        renewal_date=row.renewal_date,
+        permission_version=int(row.permission_version or 1),
+        created_by=row.created_by,
+        updated_by=row.updated_by,
+        initial_password_changed=row.initial_password_changed,
+        notes=row.notes,
+        is_active=row.is_active,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        access_mapping_status={
+            "user_linked": user is not None,
+            "workspace_linked": workspace is not None,
+            "workspace_active": bool(workspace and workspace.is_active),
+            "license_active": bool(row.is_active and row.status == "active"),
+            "expiry_valid": _as_utc(row.expires_at) > datetime.now(timezone.utc),
+            "normal_edox_access_row": bool(owner_access_active),
+            "normal_edox_access_active": bool(owner_access_active),
+        },
+    ).model_dump()
+
+
+def _format_date_for_email(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return _as_utc(value).strftime("%d %b %Y")
+
+
+def _send_license_notification(db: Session, row: License) -> EmailSendResult:
+    owner = db.query(GlobalUser).filter(GlobalUser.id == row.user_id).first()
+    workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == row.workspace_id).first()
+    if not owner or not (owner.email or "").strip():
+        return EmailSendResult(status="skipped", sent=False, detail="Owner email is missing.", error_type="missing_owner_email")
+
+    summary = _license_limit_summary(
+        row.max_collaborators,
+        _active_user_count_for_license(db, row),
+        owner_included=True,
+    )
+    settings = get_settings()
+    edox_app_url = (
+        str(getattr(settings, "EDOX_APP_URL", "") or "").strip()
+        or str(getattr(settings, "EDOX_FRONTEND_URL", "") or "").strip()
+        or "http://127.0.0.1:5013"
+    )
+    license_name = (row.license_name or "").strip() or ((row.notes or "").split("\n", 1)[0].strip() if row.notes else "") or row.license_key
+    workspace_name = workspace.license_name if workspace else f"Workspace {row.workspace_id}"
+    subject, html_body, text_body = build_license_created_email(
+        owner_name=owner.full_name,
+        owner_email=owner.email,
+        license_name=license_name,
+        workspace_name=workspace_name,
+        status=str(row.status or "").strip().title() or "Active",
+        start_date=_format_date_for_email(row.start_date or row.issued_at),
+        expiry_date=_format_date_for_email(row.expires_at),
+        total_allowed_users=int(summary["total_allowed_users"]),
+        max_additional_users=int(summary["max_additional_users"]),
+        allowed_access=_get_license_allowed_access(db, row),
+        edox_app_url=edox_app_url,
+    )
+    return send_email(owner.email, subject, html_body, text_body)
+
+
 def _find_or_create_user(db: Session, payload: LicenseCreate) -> GlobalUser:
     now = datetime.now(timezone.utc)
     user: GlobalUser | None = None
@@ -584,6 +695,8 @@ def _sync_license_access(db: Session, row: License) -> dict:
 def list_licenses(
     q: str | None = Query(default=None),
     status_value: str | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: AdminIdentity = Depends(require_admin),
 ):
@@ -591,23 +704,86 @@ def list_licenses(
     if status_value:
         normalized_status = _normalize_status(status_value, default="active")
         query = query.filter(func.lower(License.status) == normalized_status)
-    rows = query.order_by(License.id.desc()).all()
 
     if q:
-        qq = q.strip().lower()
-        filtered: list[License] = []
-        for row in rows:
-            user = db.query(GlobalUser).filter(GlobalUser.id == row.user_id).first()
-            workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == row.workspace_id).first()
-            if (
-                qq in row.license_key.lower()
-                or (user and (qq in user.email.lower() or qq in user.full_name.lower() or qq in user.username.lower()))
-                or (workspace and qq in workspace.license_name.lower())
-            ):
-                filtered.append(row)
-        rows = filtered
+        pattern = f"%{q.strip().lower()}%"
+        query = (
+            query.join(GlobalUser, GlobalUser.id == License.user_id)
+            .join(WorkspaceLicense, WorkspaceLicense.id == License.workspace_id)
+            .filter(
+                or_(
+                    func.lower(License.license_key).like(pattern),
+                    func.lower(func.coalesce(License.license_name, "")).like(pattern),
+                    func.lower(func.coalesce(GlobalUser.email, "")).like(pattern),
+                    func.lower(func.coalesce(GlobalUser.full_name, "")).like(pattern),
+                    func.lower(func.coalesce(GlobalUser.username, "")).like(pattern),
+                    func.lower(func.coalesce(WorkspaceLicense.license_name, "")).like(pattern),
+                )
+            )
+        )
 
-    return [_license_out(db, row).model_dump() for row in rows]
+    total = query.count()
+    rows = (
+        query.order_by(License.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    if not rows:
+        return {"items": [], "total": total, "page": page, "page_size": page_size}
+
+    user_ids = sorted({int(row.user_id) for row in rows})
+    workspace_ids = sorted({int(row.workspace_id) for row in rows})
+    license_ids = sorted({int(row.id) for row in rows})
+
+    users_by_id = {
+        user.id: user
+        for user in db.query(GlobalUser).filter(GlobalUser.id.in_(user_ids)).all()
+    }
+    workspaces_by_id = {
+        workspace.id: workspace
+        for workspace in db.query(WorkspaceLicense).filter(WorkspaceLicense.id.in_(workspace_ids)).all()
+    }
+    allowed_access_by_license_id = {
+        mapped.license_id: mapped.allowed_access
+        for mapped in db.query(LicenseAllowedAccess).filter(LicenseAllowedAccess.license_id.in_(license_ids)).all()
+    }
+    active_count_rows = (
+        db.query(WorkspaceUserAccess.workspace_id, func.count(GlobalUser.id))
+        .join(GlobalUser, GlobalUser.id == WorkspaceUserAccess.user_id)
+        .filter(WorkspaceUserAccess.workspace_id.in_(workspace_ids))
+        .filter(WorkspaceUserAccess.is_active.is_(True))
+        .filter(GlobalUser.is_active.is_(True))
+        .group_by(WorkspaceUserAccess.workspace_id)
+        .all()
+    )
+    active_user_count_by_workspace = {
+        int(workspace_id): int(count)
+        for workspace_id, count in active_count_rows
+    }
+    owner_access_pairs = {
+        (int(user_id), int(workspace_id))
+        for user_id, workspace_id in (
+            db.query(WorkspaceUserAccess.user_id, WorkspaceUserAccess.workspace_id)
+            .filter(WorkspaceUserAccess.user_id.in_(user_ids))
+            .filter(WorkspaceUserAccess.workspace_id.in_(workspace_ids))
+            .filter(WorkspaceUserAccess.is_active.is_(True))
+            .all()
+        )
+    }
+
+    items = [
+        _license_out_preloaded(
+            row,
+            user=users_by_id.get(int(row.user_id)),
+            workspace=workspaces_by_id.get(int(row.workspace_id)),
+            owner_access_active=(int(row.user_id), int(row.workspace_id)) in owner_access_pairs,
+            active_user_count=int(active_user_count_by_workspace.get(int(row.workspace_id), 0)),
+            allowed_access=allowed_access_by_license_id.get(int(row.id), {}),
+        )
+        for row in rows
+    ]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -694,7 +870,19 @@ def create_license(payload: LicenseCreate, db: Session = Depends(get_db), admin:
     db.add(LicenseActivityLog(license_id=row.id, action="created", message="License created", actor=admin.email))
     db.commit()
     db.refresh(row)
-    return _license_out(db, row).model_dump()
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if payload.send_notification_email:
+        email_result = _send_license_notification(db, row)
+
+    license_payload = _license_out(db, row).model_dump()
+    response_payload = {
+        **license_payload,
+        "license": license_payload,
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
+    return response_payload
 
 
 @router.get("/{license_id}")
@@ -703,6 +891,24 @@ def get_license(license_id: int, db: Session = Depends(get_db), _: AdminIdentity
     if not row:
         raise HTTPException(status_code=404, detail="License not found")
     return _license_out(db, row).model_dump()
+
+
+@router.post("/{license_id}/send-notification")
+def send_license_notification(
+    license_id: int,
+    db: Session = Depends(get_db),
+    _: AdminIdentity = Depends(require_admin),
+):
+    row = db.query(License).filter(License.id == license_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="License not found")
+    result = _send_license_notification(db, row)
+    return {
+        "license_id": int(row.id),
+        "email_sent": bool(result.sent),
+        "email_status": result.status,
+        "email_warning": None if result.sent else result.detail,
+    }
 
 
 @router.get("/{license_id}/users")
@@ -825,6 +1031,7 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
         raise HTTPException(status_code=404, detail="License not found")
 
     data = payload.model_dump(exclude_unset=True)
+    send_notification_email = bool(data.pop("send_notification_email", False))
     permission_shape_changed = False
 
     if "user_id" in data and data["user_id"] is not None:
@@ -926,7 +1133,18 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
     _recalculate_workspace_effective_access(db, row)
     db.commit()
     db.refresh(row)
-    return _license_out(db, row).model_dump()
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if send_notification_email:
+        email_result = _send_license_notification(db, row)
+    license_payload = _license_out(db, row).model_dump()
+    response_payload = {
+        **license_payload,
+        "license": license_payload,
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
+    return response_payload
 
 
 @router.delete("/{license_id}")

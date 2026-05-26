@@ -51,15 +51,12 @@ class LicenseCreate(BaseModel):
     renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
     notes: str | None = None
     status: str = "active"
+    send_notification_email: bool = Field(default=True, validation_alias=AliasChoices("send_notification_email", "sendNotificationEmail"))
 
     @model_validator(mode="after")
     def validate_inputs(self):
         if self.user_id is None and not self.user_email:
             raise ValueError("Either user_id or user_email is required")
-        if self.user_id is None and not self.initial_password:
-            raise ValueError("initial_password is required when creating a new user")
-        if self.user_id is None and not self.user_name:
-            raise ValueError("user_name is required when creating a new user")
         if self.user_email and not _looks_like_email(self.user_email):
             raise ValueError("user_email must be a valid email address")
         if self.user_id is None and self.confirm_password and self.initial_password != self.confirm_password:
@@ -104,6 +101,7 @@ class LicenseUpdate(BaseModel):
     renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
     notes: str | None = None
     initial_password_changed: bool | None = Field(default=None, validation_alias=AliasChoices("initial_password_changed", "initialPasswordChanged"))
+    send_notification_email: bool | None = Field(default=None, validation_alias=AliasChoices("send_notification_email", "sendNotificationEmail"))
 
 
 class LicenseRenew(BaseModel):

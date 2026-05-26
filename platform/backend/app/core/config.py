@@ -35,6 +35,19 @@ class Settings(BaseSettings):
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3210/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_USER: str = ""
+    SMTP_PASS: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "EDOX"
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
+    SMTP_TIMEOUT_SECONDS: float = 15.0
+    EDOX_APP_URL: str = ""
+    MASTER_ADMIN_URL: str = ""
 
     @property
     def allowed_origins_list(self) -> List[str]:

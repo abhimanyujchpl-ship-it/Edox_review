@@ -1,13 +1,14 @@
 import logging
+from time import perf_counter
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from sqlalchemy import func, text
 
-from app.api import auth, dashboard, features, licenses, users, workspaces
+from app.api import auth, dashboard, features, licenses, settings as settings_api, users, workspaces
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.limiter import limiter
@@ -73,17 +74,21 @@ def _ensure_license_columns() -> None:
             conn.commit()
             return
 
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS license_name VARCHAR(255)"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_name VARCHAR(255)"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_type VARCHAR(120)"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS owner_role VARCHAR(40) DEFAULT 'business_owner'"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS renewal_date TIMESTAMPTZ"))
-        conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS permission_version INTEGER DEFAULT 1"))
-        conn.execute(text("UPDATE licenses SET owner_role = COALESCE(owner_role, 'business_owner')"))
-        conn.execute(text("UPDATE licenses SET permission_version = COALESCE(permission_version, 1)"))
-        conn.execute(text("UPDATE licenses SET start_date = COALESCE(start_date, issued_at)"))
-        conn.commit()
+        try:
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS license_name VARCHAR(255)"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_name VARCHAR(255)"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS plan_type VARCHAR(120)"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS owner_role VARCHAR(40) DEFAULT 'business_owner'"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS renewal_date TIMESTAMPTZ"))
+            conn.execute(text("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS permission_version INTEGER DEFAULT 1"))
+            conn.execute(text("UPDATE licenses SET owner_role = COALESCE(owner_role, 'business_owner')"))
+            conn.execute(text("UPDATE licenses SET permission_version = COALESCE(permission_version, 1)"))
+            conn.execute(text("UPDATE licenses SET start_date = COALESCE(start_date, issued_at)"))
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001
+            logging.warning("Master admin schema ensure skipped due to DB error: %s", exc)
+            conn.rollback()
 
 
 _ensure_license_columns()
@@ -107,9 +112,40 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
+
+@app.middleware("http")
+async def log_request_timing(request: Request, call_next):
+    started = perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = int((perf_counter() - started) * 1000)
+        logging.exception(
+            "Master Admin request failed: %s %s 500 %dms",
+            request.method,
+            request.url.path,
+            duration_ms,
+        )
+        if duration_ms > 2000:
+            logging.warning(
+                "Slow Master Admin request: %s %s took %dms",
+                request.method,
+                request.url.path,
+                duration_ms,
+            )
+        raise
+
+    duration_ms = int((perf_counter() - started) * 1000)
+    logging.info("%s %s %d %dms", request.method, request.url.path, response.status_code, duration_ms)
+    if duration_ms > 2000:
+        logging.warning("Slow Master Admin request: %s %s took %dms", request.method, request.url.path, duration_ms)
+    return response
+
+
 app.include_router(auth.router)
 app.include_router(dashboard.router)
 app.include_router(features.router)
+app.include_router(settings_api.router)
 app.include_router(licenses.router)
 app.include_router(users.router)
 app.include_router(workspaces.router)

@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.license_access import list_owned_workspaces, resolve_user_workspace
+from app.core.license_access import list_owned_workspaces, list_user_workspace_ids, resolve_user_workspace
 from app.core.security import LocalAuthUser, get_current_user
 from app.core.user_access import (
     activate_assignments_for_user,
@@ -20,6 +21,7 @@ from app.core.user_access import (
 from app.models.admin import AdminFinancialYear
 from app.models.tenancy import WorkspaceLicense, WorkspaceUserAccess
 from app.models.user import GlobalUser
+from app.services.email_service import EmailSendResult, build_access_created_email, send_email
 from app.schemas.admin import (
     AdminAssignmentCreateRequest,
     AdminAssignmentOut,
@@ -39,11 +41,26 @@ router = APIRouter(prefix="/api/admin", tags=["Admin"])
 LICENSE_LIMIT_REACHED_MESSAGE = (
     "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users."
 )
+LICENSE_EXPIRED_MESSAGE = "Your license has expired. Please renew your license to continue assigning users."
+NO_ACTIVE_LICENSE_MESSAGE = "No active license is assigned to your account. Please contact Master Admin."
+LICENSE_REVOKED_MESSAGE = "Your license has been revoked. Please contact Master Admin."
+LICENSE_DISABLED_MESSAGE = "Your license is disabled. Please contact Master Admin."
+WORKSPACE_FORBIDDEN_MESSAGE = "You do not have access to this workspace."
+EMAIL_SKIPPED_BY_REQUEST = "Notification email was skipped."
 MODULE_KEY_ALIASES = {
     "gstn": "gst",
 }
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ASSIGNABLE_WORKSPACE_ROLES = {"admin", "editor", "reviewer", "viewer"}
+MANAGER_WORKSPACE_ROLES = {"owner", "admin", "business_owner"}
+
+
+def _raise_api_error(status_code: int, code: str, detail: str, **extra: object) -> None:
+    payload: dict[str, object] = {"code": code, "detail": detail}
+    for key, value in extra.items():
+        if value is not None:
+            payload[key] = value
+    raise HTTPException(status_code=status_code, detail=payload)
 
 
 def require_workspace_admin(current_user: LocalAuthUser = Depends(get_current_user)) -> LocalAuthUser:
@@ -86,7 +103,351 @@ def _owned_license_ids(db: Session, current_user: LocalAuthUser) -> list[int]:
             continue
         if workspace_id > 0:
             managed_ids.add(workspace_id)
+    direct_owner_rows = db.execute(
+        text(
+            """
+            SELECT DISTINCT l.workspace_id
+            FROM licenses l
+            WHERE l.user_id = :user_id
+            """
+        ),
+        {"user_id": int(current_user.id)},
+    ).fetchall()
+    for row in direct_owner_rows:
+        try:
+            workspace_id = int(row[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if workspace_id > 0:
+            managed_ids.add(workspace_id)
+    role_only_rows = db.execute(
+        text(
+            """
+            SELECT DISTINCT wul.workspace_id
+            FROM workspace_user_links wul
+            WHERE wul.user_id = :user_id
+              AND COALESCE(lower(wul.role), 'viewer') IN ('owner', 'admin', 'business_owner')
+            """
+        ),
+        {"user_id": int(current_user.id)},
+    ).fetchall()
+    for row in role_only_rows:
+        try:
+            workspace_id = int(row[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if workspace_id > 0:
+            managed_ids.add(workspace_id)
     return sorted(managed_ids)
+
+
+def _workspace_role_for_user(db: Session, workspace_id: int, user_id: int) -> str | None:
+    row = db.execute(
+        text(
+            """
+            SELECT role
+            FROM workspace_user_links
+            WHERE workspace_id = :workspace_id
+              AND user_id = :user_id
+            LIMIT 1
+            """
+        ),
+        {"workspace_id": int(workspace_id), "user_id": int(user_id)},
+    ).first()
+    if not row:
+        return None
+    return str(row[0] or "").strip().lower()
+
+
+def _has_active_workspace_access(db: Session, workspace_id: int, user_id: int) -> bool:
+    row = db.execute(
+        text(
+            """
+            SELECT id
+            FROM workspace_user_access
+            WHERE workspace_id = :workspace_id
+              AND user_id = :user_id
+              AND is_active = TRUE
+            LIMIT 1
+            """
+        ),
+        {"workspace_id": int(workspace_id), "user_id": int(user_id)},
+    ).first()
+    return row is not None
+
+
+def _upsert_workspace_access(db: Session, workspace_id: int, user_id: int, *, is_active: bool) -> bool:
+    row = db.execute(
+        text(
+            """
+            SELECT id, is_active
+            FROM workspace_user_access
+            WHERE workspace_id = :workspace_id
+              AND user_id = :user_id
+            LIMIT 1
+            """
+        ),
+        {"workspace_id": int(workspace_id), "user_id": int(user_id)},
+    ).first()
+    if row:
+        if bool(row.is_active) == bool(is_active):
+            return False
+        db.execute(
+            text(
+                """
+                UPDATE workspace_user_access
+                SET is_active = :is_active,
+                    updated_at = now()
+                WHERE id = :id
+                """
+            ),
+            {"id": int(row.id), "is_active": bool(is_active)},
+        )
+        return True
+    db.execute(
+        text(
+            """
+            INSERT INTO workspace_user_access (user_id, workspace_id, is_active, created_at, updated_at)
+            VALUES (:user_id, :workspace_id, :is_active, now(), now())
+            """
+        ),
+        {"user_id": int(user_id), "workspace_id": int(workspace_id), "is_active": bool(is_active)},
+    )
+    return True
+
+
+def _upsert_workspace_role(db: Session, workspace_id: int, user_id: int, *, role: str) -> bool:
+    normalized_role = (role or "viewer").strip().lower()
+    row = db.execute(
+        text(
+            """
+            SELECT id, role
+            FROM workspace_user_links
+            WHERE workspace_id = :workspace_id
+              AND user_id = :user_id
+            LIMIT 1
+            """
+        ),
+        {"workspace_id": int(workspace_id), "user_id": int(user_id)},
+    ).first()
+    if row:
+        current_role = str(row.role or "").strip().lower()
+        if current_role == normalized_role:
+            return False
+        db.execute(
+            text(
+                """
+                UPDATE workspace_user_links
+                SET role = :role
+                WHERE id = :id
+                """
+            ),
+            {"id": int(row.id), "role": normalized_role},
+        )
+        return True
+    db.execute(
+        text(
+            """
+            INSERT INTO workspace_user_links (workspace_id, user_id, role, created_at)
+            VALUES (:workspace_id, :user_id, :role, now())
+            """
+        ),
+        {"workspace_id": int(workspace_id), "user_id": int(user_id), "role": normalized_role},
+    )
+    return True
+
+
+def _owner_hint_matches_user(owner_hint: str | None, current_user: LocalAuthUser) -> bool:
+    owner_norm = _normalize_email(owner_hint)
+    if not owner_norm:
+        return False
+    return owner_norm in {
+        _normalize_email(current_user.username),
+        _normalize_email(current_user.email),
+    }
+
+
+def _repair_workspace_owner_mapping(db: Session, current_user: LocalAuthUser, workspace_id: int) -> bool:
+    workspace_row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == int(workspace_id)).first()
+    license_details = _get_active_license_details(db, int(workspace_id))
+    changed = False
+
+    owner_hint_matches = _owner_hint_matches_user(workspace_row.owner_username if workspace_row else None, current_user)
+
+    if workspace_row and owner_hint_matches and not (workspace_row.owner_username or "").strip():
+        workspace_row.owner_username = (current_user.username or current_user.email or "").strip() or None
+        db.add(workspace_row)
+        changed = True
+
+    if license_details and owner_hint_matches:
+        owner_user_id = int(license_details.owner_user_id or 0)
+        if owner_user_id != int(current_user.id):
+            db.execute(
+                text(
+                    """
+                    UPDATE licenses
+                    SET user_id = :user_id,
+                        workspace_id = COALESCE(workspace_id, :workspace_id),
+                        updated_at = now()
+                    WHERE id = :license_id
+                    """
+                ),
+                {
+                    "user_id": int(current_user.id),
+                    "workspace_id": int(workspace_id),
+                    "license_id": int(license_details.id),
+                },
+            )
+            changed = True
+
+    if changed:
+        db.flush()
+        license_details = _get_active_license_details(db, int(workspace_id))
+
+    if license_details:
+        owner_user_id = int(license_details.owner_user_id or 0)
+        if owner_user_id > 0:
+            changed = _upsert_workspace_access(db, int(workspace_id), owner_user_id, is_active=True) or changed
+            changed = _upsert_workspace_role(db, int(workspace_id), owner_user_id, role="owner") or changed
+
+    current_role = _workspace_role_for_user(db, int(workspace_id), int(current_user.id))
+    if current_role in MANAGER_WORKSPACE_ROLES and not _has_active_workspace_access(db, int(workspace_id), int(current_user.id)):
+        changed = _upsert_workspace_access(db, int(workspace_id), int(current_user.id), is_active=True) or changed
+
+    if owner_hint_matches and (current_role or "viewer") not in MANAGER_WORKSPACE_ROLES:
+        changed = _upsert_workspace_role(db, int(workspace_id), int(current_user.id), role="owner") or changed
+        changed = _upsert_workspace_access(db, int(workspace_id), int(current_user.id), is_active=True) or changed
+
+    if changed:
+        db.flush()
+    return changed
+
+
+def _license_state_details(license_details) -> dict[str, object]:
+    if not license_details:
+        return {
+            "license_status": None,
+            "is_assignable": False,
+            "error_code": "NO_ACTIVE_LICENSE",
+            "error_detail": NO_ACTIVE_LICENSE_MESSAGE,
+            "license_expiry": None,
+        }
+
+    status_value = str(getattr(license_details, "status", "") or "").strip().lower()
+    is_active_flag = bool(getattr(license_details, "is_active", False))
+    expires_at = getattr(license_details, "expires_at", None)
+    if expires_at and getattr(expires_at, "tzinfo", None) is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    now_utc = datetime.now(timezone.utc)
+    expired_by_date = bool(expires_at and expires_at <= now_utc)
+
+    if expired_by_date or status_value == "expired":
+        return {
+            "license_status": "expired",
+            "is_assignable": False,
+            "error_code": "LICENSE_EXPIRED",
+            "error_detail": LICENSE_EXPIRED_MESSAGE,
+            "license_expiry": expires_at,
+        }
+    if status_value == "revoked":
+        return {
+            "license_status": "revoked",
+            "is_assignable": False,
+            "error_code": "LICENSE_REVOKED",
+            "error_detail": LICENSE_REVOKED_MESSAGE,
+            "license_expiry": expires_at,
+        }
+    if status_value in {"disabled", "inactive"} or not is_active_flag:
+        return {
+            "license_status": "disabled",
+            "is_assignable": False,
+            "error_code": "LICENSE_DISABLED",
+            "error_detail": LICENSE_DISABLED_MESSAGE,
+            "license_expiry": expires_at,
+        }
+    if status_value != "active":
+        return {
+            "license_status": status_value or "disabled",
+            "is_assignable": False,
+            "error_code": "LICENSE_DISABLED",
+            "error_detail": LICENSE_DISABLED_MESSAGE,
+            "license_expiry": expires_at,
+        }
+    return {
+        "license_status": "active",
+        "is_assignable": True,
+        "error_code": None,
+        "error_detail": None,
+        "license_expiry": expires_at,
+    }
+
+
+def _assert_license_assignable(license_details) -> dict[str, object]:
+    state = _license_state_details(license_details)
+    error_code = state.get("error_code")
+    if error_code:
+        _raise_api_error(
+            403,
+            str(error_code),
+            str(state.get("error_detail") or "License is not assignable."),
+            license_expiry=state.get("license_expiry"),
+        )
+    return state
+
+
+def _is_workspace_managed_by_user(db: Session, current_user: LocalAuthUser, workspace_id: int) -> bool:
+    managed_ids = set(_owned_license_ids(db, current_user))
+    if int(workspace_id) in managed_ids:
+        return True
+
+    role = _workspace_role_for_user(db, int(workspace_id), int(current_user.id))
+    if role in MANAGER_WORKSPACE_ROLES:
+        return True
+
+    workspace_row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == int(workspace_id)).first()
+    if workspace_row and _owner_hint_matches_user(workspace_row.owner_username, current_user):
+        return True
+
+    license_details = _get_active_license_details(db, int(workspace_id))
+    if license_details and int(license_details.owner_user_id or 0) == int(current_user.id):
+        return True
+    return False
+
+
+def _resolve_admin_workspace_id_for_assignment(
+    db: Session,
+    *,
+    current_user: LocalAuthUser,
+    requested_workspace_id: int | None = None,
+) -> int:
+    if requested_workspace_id and int(requested_workspace_id) > 0:
+        workspace_id = int(requested_workspace_id)
+        if _repair_workspace_owner_mapping(db, current_user, workspace_id):
+            db.commit()
+        if not _is_workspace_managed_by_user(db, current_user, workspace_id):
+            _raise_api_error(403, "WORKSPACE_FORBIDDEN", WORKSPACE_FORBIDDEN_MESSAGE)
+        return workspace_id
+
+    candidates: list[int] = []
+    for value in (current_user.workspace_id, current_user.license_id):
+        if value and int(value) > 0:
+            candidates.append(int(value))
+    candidates.extend(_owned_license_ids(db, current_user))
+    candidates.extend(list_user_workspace_ids(db, int(current_user.id)))
+
+    seen: set[int] = set()
+    for workspace_id in candidates:
+        if workspace_id <= 0 or workspace_id in seen:
+            continue
+        seen.add(workspace_id)
+        if _repair_workspace_owner_mapping(db, current_user, workspace_id):
+            db.commit()
+        if _is_workspace_managed_by_user(db, current_user, workspace_id):
+            return workspace_id
+
+    if seen:
+        _raise_api_error(403, "WORKSPACE_FORBIDDEN", WORKSPACE_FORBIDDEN_MESSAGE)
+    _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
 
 
 def _parse_feature_keys(raw: object) -> list[str]:
@@ -131,12 +492,114 @@ def _validate_assignable_workspace_role(value: str | None) -> str:
     return raw
 
 
+def _load_names_for_ids(db: Session, *, table_name: str, id_column: str, label_column: str, ids: list[int]) -> dict[int, str]:
+    normalized_ids = sorted({int(value) for value in ids if int(value) > 0})
+    if not normalized_ids:
+        return {}
+    rows = db.execute(
+        text(
+            f"""
+            SELECT {id_column} AS item_id, {label_column} AS item_label
+            FROM {table_name}
+            WHERE {id_column} = ANY(:item_ids)
+            """
+        ),
+        {"item_ids": normalized_ids},
+    ).fetchall()
+    labels: dict[int, str] = {}
+    for row in rows:
+        try:
+            item_id = int(row.item_id)
+        except (TypeError, ValueError):
+            continue
+        label = str(row.item_label or "").strip()
+        if label:
+            labels[item_id] = label
+    return labels
+
+
+def _send_assignment_access_email(db: Session, assignment_id: int) -> EmailSendResult:
+    row = db.execute(
+        text(
+            """
+            SELECT
+                bua.id,
+                bua.assigned_email,
+                bua.assigned_name,
+                bua.workspace_role,
+                bua.workspace_id,
+                bua.module_keys,
+                bua.module_entities,
+                bua.group_ids,
+                bua.entity_ids,
+                wl.license_name AS workspace_name
+            FROM business_user_assignments bua
+            JOIN workspace_licenses wl ON wl.id = bua.workspace_id
+            WHERE bua.id = :assignment_id
+            LIMIT 1
+            """
+        ),
+        {"assignment_id": int(assignment_id)},
+    ).first()
+    if not row:
+        return EmailSendResult(status="failed", sent=False, detail="Assignment not found.", error_type="assignment_not_found")
+
+    recipient_email = _normalize_email(row.assigned_email)
+    if not recipient_email:
+        return EmailSendResult(status="failed", sent=False, detail="Assigned email is missing.", error_type="missing_recipient")
+
+    module_keys = _normalize_module_keys(_parse_feature_keys(row.module_keys))
+    module_entities = _normalize_module_entities(
+        row.module_entities if isinstance(row.module_entities, dict) else {}
+    )
+    allowed_access = {"modules": module_keys, "entities": module_entities}
+
+    group_ids = _parse_int_list(row.group_ids)
+    entity_ids = _parse_int_list(row.entity_ids)
+    group_names_by_id = _load_names_for_ids(
+        db,
+        table_name="tenant_groups",
+        id_column="id",
+        label_column="name",
+        ids=group_ids,
+    )
+    entity_names_by_id = _load_names_for_ids(
+        db,
+        table_name="companies",
+        id_column="id",
+        label_column="display_name",
+        ids=entity_ids,
+    )
+    groups_text = ", ".join(
+        [group_names_by_id.get(group_id, f"Group {group_id}") for group_id in group_ids]
+    ) or "-"
+    entities_text = ", ".join(
+        [entity_names_by_id.get(entity_id, f"Entity {entity_id}") for entity_id in entity_ids]
+    ) or "-"
+
+    settings = get_settings()
+    edox_app_url = (str(getattr(settings, "EDOX_APP_URL", "") or "").strip() or "http://127.0.0.1:5013")
+    role_label = _normalize_workspace_role(row.workspace_role).replace("_", " ").title()
+    subject, html_body, text_body = build_access_created_email(
+        user_name=row.assigned_name,
+        user_email=recipient_email,
+        workspace_name=str(row.workspace_name or f"Workspace {row.workspace_id}"),
+        role=role_label,
+        groups_text=groups_text,
+        entities_text=entities_text,
+        allowed_access=allowed_access,
+        edox_app_url=edox_app_url,
+    )
+    return send_email(recipient_email, subject, html_body, text_body)
+
+
 def _get_active_license_details(db: Session, workspace_id: int):
     return db.execute(
         text(
             """
             SELECT
                 l.id,
+                l.workspace_id,
                 l.user_id AS owner_user_id,
                 l.plan_name,
                 l.max_collaborators,
@@ -427,20 +890,11 @@ def _normalize_permissions_map(raw: dict[str, bool]) -> dict[str, bool]:
 
 
 def _license_status_from_row(license_details) -> tuple[str, bool, bool]:
-    status_value = str(license_details.status or "").strip().lower()
-    is_active_flag = bool(license_details.is_active)
-    expires_at = license_details.expires_at
-    if expires_at and getattr(expires_at, "tzinfo", None) is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    now_utc = datetime.now(timezone.utc)
-    is_expired = bool(expires_at and expires_at <= now_utc)
-    if is_expired:
-        return "expired", False, True
-    if not is_active_flag or status_value in {"disabled", "inactive", "revoked"}:
-        return "disabled", False, False
-    if status_value != "active":
-        return status_value or "active", False, False
-    return "active", True, False
+    state = _license_state_details(license_details)
+    status_value = str(state.get("license_status") or "disabled")
+    is_assignable = bool(state.get("is_assignable"))
+    is_expired = status_value == "expired"
+    return status_value, is_assignable, is_expired
 
 
 def _count_active_assignments_for_license(db: Session, business_license_id: int) -> int:
@@ -538,7 +992,7 @@ def _build_current_license_payload(
         workspace_id=int(workspace_id),
         license_name=workspace_row.license_name,
         plan_name=(str(license_details.plan_name).strip() if getattr(license_details, "plan_name", None) else None),
-        status=license_status if is_active_status or license_status in {"disabled", "expired"} else "active",
+        status=license_status or ("active" if is_active_status else "disabled"),
         expires_at=license_details.expires_at,
         owner_included=True,
         max_additional_users=max_additional_users,
@@ -574,12 +1028,11 @@ def _create_or_update_assignment(
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     normalized_role = _validate_assignable_workspace_role(role)
 
-    current_license = _build_current_license_payload(db, workspace_id, current_user=current_user)
     license_details = _get_active_license_details(db, workspace_id)
     if not license_details:
-        raise HTTPException(status_code=404, detail="No active business license found for this workspace.")
-    if current_license.status != "active":
-        raise HTTPException(status_code=400, detail="Cannot assign access to an inactive license.")
+        _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
+    _assert_license_assignable(license_details)
+    current_license = _build_current_license_payload(db, workspace_id, current_user=current_user)
     assignable_modules, assignable_entities = _resolve_current_user_assignable_scope(
         db,
         current_user=current_user,
@@ -819,54 +1272,80 @@ def delete_financial_year(
 @router.get("/license/current", response_model=AdminLicenseCurrentOut)
 def get_current_license(
     request: Request,
+    workspace_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> AdminLicenseCurrentOut:
-    workspace = resolve_user_workspace(db, current_user.id, request)
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if workspace.id not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can access license details only for your own workspace.")
-    return _build_current_license_payload(db, workspace.id, current_user=current_user)
+    resolved_workspace_id = _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=workspace_id,
+    )
+    license_details = _get_active_license_details(db, resolved_workspace_id)
+    if not license_details:
+        _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
+    return _build_current_license_payload(db, resolved_workspace_id, current_user=current_user)
 
 
 @router.get("/assignable-access")
 def get_assignable_access(
     request: Request,
+    workspace_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> dict:
-    workspace = resolve_user_workspace(db, current_user.id, request)
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if workspace.id not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can access assignable access only for your own workspace.")
+    resolved_workspace_id = _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=workspace_id,
+    )
+    license_details = _get_active_license_details(db, resolved_workspace_id)
+    _assert_license_assignable(license_details)
 
     access_profile = load_user_access_profile(
         db,
         current_user.id,
-        workspace_id_hint=workspace.id,
+        workspace_id_hint=resolved_workspace_id,
         user_email=current_user.email,
     )
     assignable_access = normalize_strict_allowed_access(access_profile.get("assignable_access"))
+    current_license = _build_current_license_payload(db, resolved_workspace_id, current_user=current_user)
+    license_state = _license_state_details(license_details)
     return {
-        "license_id": access_profile.get("license_id"),
-        "workspace_id": access_profile.get("workspace_id"),
+        "license_id": int(current_license.license_id),
+        "workspace_id": int(current_license.workspace_id),
+        "license_status": str(license_state.get("license_status") or current_license.status or "active"),
+        "license_expiry": license_state.get("license_expiry") or current_license.expires_at,
+        "assignable_features": list(assignable_access.get("modules") or []),
+        "assignable_access": {
+            "modules": list(assignable_access.get("modules") or []),
+            "entities": dict(assignable_access.get("entities") or {}),
+        },
         "modules": list(assignable_access.get("modules") or []),
         "entities": dict(assignable_access.get("entities") or {}),
+        "current_active_users": int(current_license.current_active_users or 0),
+        "total_allowed_users": int(current_license.total_allowed_users or 0),
+        "available_slots": int(current_license.available_slots or 0),
     }
 
 
 @router.get("/assignments", response_model=AdminAssignmentsListOut)
 def list_assignments(
     request: Request,
+    workspace_id: int | None = None,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> AdminAssignmentsListOut:
-    workspace = resolve_user_workspace(db, current_user.id, request)
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if workspace.id not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can view assignments only for your own workspace.")
+    resolved_workspace_id = _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=workspace_id,
+    )
+    license_details = _get_active_license_details(db, resolved_workspace_id)
+    if not license_details:
+        _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
 
-    current_license = _build_current_license_payload(db, workspace.id, current_user=current_user)
+    current_license = _build_current_license_payload(db, resolved_workspace_id, current_user=current_user)
     rows = db.execute(
         text(
             """
@@ -897,7 +1376,7 @@ def list_assignments(
             ORDER BY bua.updated_at DESC, bua.id DESC
             """
         ),
-        {"workspace_id": workspace.id},
+        {"workspace_id": resolved_workspace_id},
     ).fetchall()
 
     assignments: list[AdminAssignmentOut] = []
@@ -944,18 +1423,21 @@ def create_assignment(
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> dict:
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if payload.license_id not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can assign users only for your own license.")
+    workspace_id = _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=payload.license_id,
+    )
 
-    license_details = _get_active_license_details(db, payload.license_id)
+    license_details = _get_active_license_details(db, workspace_id)
     if not license_details:
-        raise HTTPException(status_code=404, detail="No active business license found for this workspace.")
+        _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
+    _assert_license_assignable(license_details)
 
     assignment_id = _create_or_update_assignment(
         db,
         current_user=current_user,
-        workspace_id=payload.license_id,
+        workspace_id=workspace_id,
         business_license_id=int(license_details.id),
         email=payload.email,
         name=payload.name,
@@ -968,9 +1450,24 @@ def create_assignment(
         desired_status="active",
     )
     db.commit()
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if payload.send_access_email:
+        email_result = _send_assignment_access_email(db, assignment_id)
+    assignment_payload = {
+        "id": int(assignment_id),
+        "email": _normalize_email(payload.email),
+        "name": (payload.name or "").strip() or None,
+        "role": _normalize_workspace_role(payload.role),
+        "workspace_id": int(workspace_id),
+        "license_id": int(license_details.id),
+    }
     return {
+        "assignment": assignment_payload,
         "id": assignment_id,
         "detail": "User access assigned successfully. The user can now register or login with this email.",
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
     }
 
 
@@ -995,9 +1492,11 @@ def update_assignment(
     if not row:
         raise HTTPException(status_code=404, detail="Assignment not found.")
 
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if int(row.workspace_id) not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can edit assignments only in your own workspace.")
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
 
     assignable_modules, assignable_entities = _resolve_current_user_assignable_scope(
         db,
@@ -1068,9 +1567,13 @@ def update_assignment_status(
     if not row:
         raise HTTPException(status_code=404, detail="Assignment not found.")
 
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if int(row.workspace_id) not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can edit assignments only in your own workspace.")
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
+    license_details = _get_active_license_details(db, int(row.workspace_id))
+    _assert_license_assignable(license_details)
 
     db.execute(
         text(
@@ -1115,9 +1618,11 @@ def sync_assignment_license_access(
     if not row:
         raise HTTPException(status_code=404, detail="Assignment not found.")
 
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if int(row.workspace_id) not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can sync assignments only in your own workspace.")
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
 
     linked_user = None
     if row.assigned_user_id:
@@ -1158,6 +1663,77 @@ def sync_assignment_license_access(
     }
 
 
+@router.post("/assignments/{assignment_id}/send-access-email")
+def resend_assignment_access_email(
+    assignment_id: int,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(require_workspace_admin),
+) -> dict:
+    row = db.execute(
+        text(
+            """
+            SELECT id, workspace_id
+            FROM business_user_assignments
+            WHERE id = :id
+            LIMIT 1
+            """
+        ),
+        {"id": assignment_id},
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Assignment not found.")
+
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
+    email_result = _send_assignment_access_email(db, int(assignment_id))
+    return {
+        "assignment_id": int(assignment_id),
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
+
+
+@router.post("/users/{user_id}/send-access-email")
+def resend_user_access_email(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: LocalAuthUser = Depends(require_workspace_admin),
+) -> dict:
+    row = db.execute(
+        text(
+            """
+            SELECT id, workspace_id
+            FROM business_user_assignments
+            WHERE assigned_user_id = :user_id
+              AND status IN ('pending', 'invited', 'active', 'disabled')
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 1
+            """
+        ),
+        {"user_id": int(user_id)},
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="No assignment found for this user.")
+
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
+    email_result = _send_assignment_access_email(db, int(row.id))
+    return {
+        "user_id": int(user_id),
+        "assignment_id": int(row.id),
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
+
+
 @router.delete("/assignments/{assignment_id}")
 def remove_assignment(
     assignment_id: int,
@@ -1178,9 +1754,11 @@ def remove_assignment(
     if not row:
         raise HTTPException(status_code=404, detail="Assignment not found.")
 
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if int(row.workspace_id) not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can remove assignments only in your own workspace.")
+    _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=int(row.workspace_id),
+    )
 
     db.execute(
         text(
@@ -1293,32 +1871,28 @@ def assign_license_access(
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> dict:
-    owned_license_ids = _owned_license_ids(db, current_user)
-    if payload.license_id not in owned_license_ids:
-        raise HTTPException(status_code=403, detail="You can assign users only for your own license.")
+    workspace_id = _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=payload.license_id,
+    )
     role_value = _validate_assignable_workspace_role(payload.role)
 
     email = _normalize_email(payload.user_email)
     if not email:
         raise HTTPException(status_code=400, detail="User email is required.")
 
-    license_row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == payload.license_id).first()
+    license_row = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == workspace_id).first()
     if not license_row:
         raise HTTPException(status_code=404, detail="License not found.")
     if not license_row.is_active:
-        raise HTTPException(status_code=400, detail="Cannot assign access to an inactive license.")
+        _raise_api_error(403, "LICENSE_DISABLED", LICENSE_DISABLED_MESSAGE)
 
-    license_details = _get_active_license_details(db, payload.license_id)
+    license_details = _get_active_license_details(db, workspace_id)
     if not license_details:
-        raise HTTPException(status_code=404, detail="No active business license found for this workspace.")
-    if not bool(license_details.is_active) or str(license_details.status or "").strip().lower() != "active":
-        raise HTTPException(status_code=400, detail="Cannot assign access to an inactive license.")
-    expires_at = license_details.expires_at
-    if expires_at and getattr(expires_at, "tzinfo", None) is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at and expires_at <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=400, detail="Cannot assign access to an expired license.")
-    current_license = _build_current_license_payload(db, payload.license_id, current_user=current_user)
+        _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
+    _assert_license_assignable(license_details)
+    current_license = _build_current_license_payload(db, workspace_id, current_user=current_user)
     module_keys = _normalize_module_keys(list(current_license.modules or []))
     module_entities = _normalize_module_entities(dict(current_license.entities or {}))
     if not module_keys and not module_entities:
@@ -1327,7 +1901,7 @@ def assign_license_access(
     assignment_id = _create_or_update_assignment(
         db,
         current_user=current_user,
-        workspace_id=payload.license_id,
+        workspace_id=workspace_id,
         business_license_id=int(license_details.id),
         email=email,
         name=None,
@@ -1340,7 +1914,26 @@ def assign_license_access(
         desired_status="active",
     )
     db.commit()
-    return {"detail": "License access assigned.", "workspace_role": role_value, "assignment_id": assignment_id}
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if payload.send_access_email:
+        email_result = _send_assignment_access_email(db, assignment_id)
+    assignment_payload = {
+        "id": int(assignment_id),
+        "email": _normalize_email(payload.user_email),
+        "name": None,
+        "role": _normalize_workspace_role(role_value),
+        "workspace_id": int(workspace_id),
+        "license_id": int(license_details.id),
+    }
+    return {
+        "assignment": assignment_payload,
+        "detail": "License access assigned.",
+        "workspace_role": role_value,
+        "assignment_id": assignment_id,
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
 
 
 @router.delete("/license-access/{license_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

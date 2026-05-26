@@ -57,6 +57,7 @@ class AdminLicenseAccessAssignRequest(BaseModel):
     user_email: str
     license_id: int
     role: str = "viewer"
+    send_access_email: bool = True
 
 
 class AdminLicenseCurrentOut(BaseModel):
@@ -85,6 +86,7 @@ class AdminAssignmentBase(BaseModel):
     group_ids: list[int] = Field(default_factory=list)
     entity_ids: list[int] = Field(default_factory=list)
     permissions: dict[str, bool] = Field(default_factory=dict)
+    send_access_email: bool = True
 
 
 class AdminAssignmentCreateRequest(AdminAssignmentBase):

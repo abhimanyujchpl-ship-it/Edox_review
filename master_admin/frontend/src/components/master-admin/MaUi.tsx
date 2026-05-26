@@ -72,6 +72,59 @@ export function MaModal({
   return createPortal(modalNode, document.body);
 }
 
+export function MaDrawer({
+  open,
+  title,
+  onClose,
+  children,
+  size = "lg",
+  closeOnBackdrop = true,
+  closeOnEscape = true,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  size?: "sm" | "md" | "lg" | "xl";
+  closeOnBackdrop?: boolean;
+  closeOnEscape?: boolean;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && closeOnEscape) {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [closeOnEscape, onClose, open]);
+
+  if (!open) return null;
+
+  const drawerNode = (
+    <div className="ma-modal-overlay ma-drawer-overlay" onClick={closeOnBackdrop ? onClose : undefined} role="presentation">
+      <div className={`ma-drawer ma-drawer-${size}`} onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="ma-drawer-title">
+        <div className="ma-modal-head ma-drawer-head">
+          <h3 id="ma-drawer-title">{title}</h3>
+          <button className="ghost-icon" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="ma-modal-body ma-drawer-body">{children}</div>
+      </div>
+    </div>
+  );
+
+  if (typeof document === "undefined") return drawerNode;
+  return createPortal(drawerNode, document.body);
+}
+
 export function MaFormSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <fieldset className="ma-form-section">
