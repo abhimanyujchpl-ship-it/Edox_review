@@ -86,6 +86,7 @@ type LicenseFormState = {
   renewal_date: string;
   notes: string;
   status: string;
+  send_notification_email: boolean;
   allowed_access: AllowedAccess;
 };
 
@@ -109,6 +110,7 @@ const defaultForm = (): LicenseFormState => ({
   renewal_date: "",
   notes: "",
   status: "active",
+  send_notification_email: true,
   allowed_access: EMPTY_ALLOWED_ACCESS,
 });
 
@@ -133,6 +135,16 @@ const normalizeList = <T,>(data: unknown): T[] => {
   return [];
 };
 
+const parseEmailFeedback = (data: unknown) => {
+  if (!data || typeof data !== "object") {
+    return { sent: null as boolean | null, warning: "" };
+  }
+  const payload = data as Record<string, unknown>;
+  const sent = typeof payload.email_sent === "boolean" ? payload.email_sent : null;
+  const warning = typeof payload.email_warning === "string" ? payload.email_warning : "";
+  return { sent, warning };
+};
+
 const toDatetimeLocal = (iso?: string | null) => {
   if (!iso) return "";
   const date = new Date(iso);
@@ -148,6 +160,7 @@ export function LicenseList() {
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState({ q: "", status: "" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -165,7 +178,7 @@ export function LicenseList() {
   const usingExistingUser = !!form.user_id;
   const usingExistingWorkspace = !!form.workspace_id;
 
-  const load = useCallback(async (silent = false) => {
+  const loadLicenses = useCallback(async (filters: { q: string; status: string }, silent = false) => {
     if (silent) {
       setRefreshing(true);
     } else {
@@ -173,26 +186,38 @@ export function LicenseList() {
     }
 
     try {
-      const [licenseResponse, userResponse, workspaceResponse] = await Promise.all([
-        api.get("/master-admin/licenses", { params: { q: q || undefined, status: statusFilter || undefined } }),
-        api.get("/master-admin/users", { params: { status: "active" } }),
-        api.get("/master-admin/workspaces"),
-      ]);
-
+      const licenseResponse = await api.get("/master-admin/licenses", {
+        params: { q: filters.q || undefined, status: filters.status || undefined },
+      });
       setRows(normalizeList<LicenseRow>(licenseResponse.data));
-      setUsers(normalizeList<UserOption>(userResponse.data));
-      setWorkspaces(normalizeList<WorkspaceOption>(workspaceResponse.data));
     } catch (error) {
       show(formatError(error, "Failed to load licenses"), "error");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [q, show, statusFilter]);
+  }, [show]);
+
+  const loadReferenceData = useCallback(async () => {
+    try {
+      const [userResponse, workspaceResponse] = await Promise.all([
+        api.get("/master-admin/users", { params: { status: "active" } }),
+        api.get("/master-admin/workspaces"),
+      ]);
+      setUsers(normalizeList<UserOption>(userResponse.data));
+      setWorkspaces(normalizeList<WorkspaceOption>(workspaceResponse.data));
+    } catch (error) {
+      show(formatError(error, "Failed to load user/workspace options"), "error");
+    }
+  }, [show]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadReferenceData();
+  }, [loadReferenceData]);
+
+  useEffect(() => {
+    void loadLicenses(appliedFilters);
+  }, [appliedFilters, loadLicenses]);
 
   const resetForm = () => {
     setForm(defaultForm());
@@ -260,6 +285,7 @@ export function LicenseList() {
     renewal_date: form.renewal_date ? new Date(form.renewal_date).toISOString() : undefined,
     notes: [form.license_name.trim(), form.notes.trim()].filter(Boolean).join("\n"),
     status: form.status,
+    send_notification_email: form.send_notification_email,
     allowed_features: accessToFeatureKeys(form.allowed_access),
     allowed_access: form.allowed_access,
     };
@@ -279,11 +305,19 @@ export function LicenseList() {
     setFormError("");
 
     try {
-      await api.post("/master-admin/licenses", buildCreatePayload());
-      show("License created successfully", "success");
+      const response = await api.post("/master-admin/licenses", buildCreatePayload());
+      const emailFeedback = parseEmailFeedback(response.data);
+      if (emailFeedback.sent === true) {
+        show("License created successfully. Notification email sent.", "success");
+      } else if (emailFeedback.sent === false) {
+        show(`License created successfully. ${emailFeedback.warning || "Email could not be sent. Please check SMTP configuration."}`, "info");
+      } else {
+        show("License created successfully", "success");
+      }
       setCreateOpen(false);
       resetForm();
-      await load(true);
+      await loadLicenses(appliedFilters, true);
+      await loadReferenceData();
     } catch (error) {
       const message = formatError(error, "Failed to create license");
       setFormError(message);
@@ -337,6 +371,7 @@ export function LicenseList() {
         renewal_date: toDatetimeLocal(license.renewal_date),
         notes: noteParts.slice(1).join("\n"),
         status: license.status || "active",
+        send_notification_email: true,
         allowed_access: deriveAllowedAccess(license.allowed_access, license.allowed_features, features),
       });
       setFormError("");
@@ -360,7 +395,7 @@ export function LicenseList() {
     setFormError("");
 
     try {
-      await api.patch(`/master-admin/licenses/${editingLicenseId}`, {
+      const response = await api.patch(`/master-admin/licenses/${editingLicenseId}`, {
         user_id: form.user_id ? Number(form.user_id) : null,
         workspace_id: form.workspace_id ? Number(form.workspace_id) : null,
         license_name: form.license_name.trim() || null,
@@ -378,11 +413,20 @@ export function LicenseList() {
         expires_at: new Date(form.expires_at).toISOString(),
         renewal_date: form.renewal_date ? new Date(form.renewal_date).toISOString() : null,
         notes: [form.license_name.trim(), form.notes.trim()].filter(Boolean).join("\n") || null,
+        send_notification_email: form.send_notification_email,
       });
-      show("License updated successfully", "success");
+      const emailFeedback = parseEmailFeedback(response.data);
+      if (emailFeedback.sent === true) {
+        show("License updated successfully. Notification email sent.", "success");
+      } else if (emailFeedback.sent === false && form.send_notification_email) {
+        show(`License updated successfully. ${emailFeedback.warning || "Email could not be sent. Please check SMTP configuration."}`, "info");
+      } else {
+        show("License updated successfully", "success");
+      }
       setEditOpen(false);
       resetForm();
-      await load(true);
+      await loadLicenses(appliedFilters, true);
+      await loadReferenceData();
     } catch (error) {
       const message = formatError(error, "Failed to update license");
       setFormError(message);
@@ -401,7 +445,7 @@ export function LicenseList() {
       if (action === "delete") await api.delete(`/master-admin/licenses/${id}`);
       show(`License ${action}d successfully`, "success");
       setConfirmTarget(null);
-      await load(true);
+      await loadLicenses(appliedFilters, true);
     } catch (error) {
       show(formatError(error, "Failed to update license"), "error");
     }
@@ -411,9 +455,23 @@ export function LicenseList() {
     try {
       await api.post(`/master-admin/licenses/${licenseId}/sync-access`);
       show("Normal Edox access mapping synced", "success");
-      await load(true);
+      await loadLicenses(appliedFilters, true);
     } catch (error) {
       show(formatError(error, "Failed to sync access mapping"), "error");
+    }
+  };
+
+  const resendLicenseEmail = async (licenseId: number) => {
+    try {
+      const response = await api.post(`/master-admin/licenses/${licenseId}/send-notification`);
+      const emailFeedback = parseEmailFeedback(response.data);
+      if (emailFeedback.sent) {
+        show("License notification email sent.", "success");
+      } else {
+        show(emailFeedback.warning || "Email could not be sent. Please check SMTP configuration.", "info");
+      }
+    } catch (error) {
+      show(formatError(error, "Failed to resend license email"), "error");
     }
   };
 
@@ -504,6 +562,17 @@ export function LicenseList() {
             <div className="form-field"><label className="field-label">Plan Name</label><input value={form.plan_name} onChange={(e) => setForm({ ...form, plan_name: e.target.value })} placeholder="Business TDS Plan" /></div>
             <div className="form-field"><label className="field-label">Plan Type</label><input value={form.plan_type} onChange={(e) => setForm({ ...form, plan_type: e.target.value })} placeholder="annual / quarterly" /></div>
             <div className="form-field"><label className="field-label">Status</label><select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}><option value="active">Active</option><option value="disabled">Disabled</option><option value="revoked">Revoked</option><option value="expired">Expired</option></select></div>
+            <div className="form-field">
+              <label className="field-label">Send notification email to business owner</label>
+              <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={form.send_notification_email}
+                  onChange={(e) => setForm({ ...form, send_notification_email: e.target.checked })}
+                />
+                Send email after save
+              </label>
+            </div>
             <div className="form-field"><label className="field-label">Start Date</label><input type="datetime-local" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} /></div>
             <div className="form-field"><label className="field-label">Expiry Date</label><input type="datetime-local" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} required /></div>
             <div className="form-field"><label className="field-label">Renewal Date</label><input type="datetime-local" value={form.renewal_date} onChange={(e) => setForm({ ...form, renewal_date: e.target.value })} /></div>
@@ -561,7 +630,11 @@ export function LicenseList() {
               modules={features}
               value={form.allowed_access}
               onChange={(next) => setForm({ ...form, allowed_access: next })}
-              title="Allowed Edox Modules & Entities"
+              title="Allowed Modules & Internal Features"
+              helperText="Select all modules and all internal features for this license, or fine-tune module access individually."
+              showGlobalActions
+              globalSelectLabel="Select All Modules & Entities"
+              globalClearLabel="Clear All"
             />
             </MaFormSection>
           </div>
@@ -585,7 +658,14 @@ export function LicenseList() {
           <p className="page-subtitle">Control owner mapping, workspace activation, expiry, user limits, and module/entity access in one place.</p>
         </div>
         <div className="ma-actions-row">
-          <button className="btn-secondary" type="button" onClick={() => load(true)} disabled={refreshing}>
+          <button
+            className="btn-secondary"
+            type="button"
+            onClick={() => {
+              void Promise.all([loadLicenses(appliedFilters, true), loadReferenceData()]);
+            }}
+            disabled={refreshing}
+          >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
           <button type="button" onClick={() => { resetForm(); setCreateOpen(true); }}>Create License</button>
@@ -616,10 +696,18 @@ export function LicenseList() {
             </select>
           </div>
           <div className="ma-actions-row">
-            <button className="btn-secondary" type="button" onClick={() => { setQ(""); setStatusFilter(""); }}>
+            <button
+              className="btn-secondary"
+              type="button"
+              onClick={() => {
+                setQ("");
+                setStatusFilter("");
+                setAppliedFilters({ q: "", status: "" });
+              }}
+            >
               Clear
             </button>
-            <button type="button" onClick={() => load()}>Apply</button>
+            <button type="button" onClick={() => setAppliedFilters({ q, status: statusFilter })}>Apply</button>
           </div>
         </div>
 
@@ -682,6 +770,7 @@ export function LicenseList() {
                       <button className="btn-secondary" type="button" onClick={() => openDetails(row.id)}>View</button>
                       <button className="btn-secondary" type="button" onClick={() => openEdit(row.id)} disabled={detailsLoading}>Edit</button>
                       <button className="btn-secondary" type="button" onClick={() => syncAccess(row.id)}>Sync Access</button>
+                      <button className="btn-secondary" type="button" onClick={() => resendLicenseEmail(row.id)}>Resend Email</button>
                       {String(row.status).toLowerCase() === "active" ? (
                         <button className="btn-danger" type="button" onClick={() => setConfirmTarget({ id: row.id, action: "revoke" })}>Revoke</button>
                       ) : (
@@ -727,6 +816,11 @@ export function LicenseList() {
               <MaInfoItem label="Updated" value={formatDateTime(selectedLicense.updated_at)} />
               <MaInfoItem label="Access Sync" value={selectedLicense.access_mapping_status?.normal_edox_access_active ? "Normal Edox mapped" : "Needs sync"} />
             </MaInfoGrid>
+            <div className="ma-actions-row">
+              <button className="btn-secondary" type="button" onClick={() => resendLicenseEmail(selectedLicense.id)}>
+                Resend License Email
+              </button>
+            </div>
 
             {selectedLicense.notes?.split("\n").slice(1).join("\n").trim() ? (
               <div className="ma-detail-section">

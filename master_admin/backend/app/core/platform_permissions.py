@@ -27,52 +27,57 @@ ACTION_KEYS = [
 ]
 
 
-def _ensure_module_permissions(db: Session, module: str) -> list[Permission]:
-    rows = db.query(Permission).filter(Permission.module == module).all()
-    by_code = {row.code: row for row in rows}
-    for action in ACTION_KEYS:
-        code = f"{module}.{action}"
-        if code not in by_code:
-            permission = Permission(code=code, module=module, action=action, is_active=True)
-            db.add(permission)
-            db.flush()
-            by_code[code] = permission
-        elif not by_code[code].is_active:
-            by_code[code].is_active = True
-            db.add(by_code[code])
-    return [by_code[f"{module}.{action}"] for action in ACTION_KEYS if f"{module}.{action}" in by_code]
-
-
 def sync_user_platform_permissions(db: Session, user_id: int, feature_keys: list[str] | dict | None) -> list[str]:
     selected = set(safe_normalize_feature_keys(feature_keys or []))
-    controlled_permissions = (
-        db.query(Permission.id)
+    # Load controlled permission rows once to avoid per-action queries.
+    controlled_rows = (
+        db.query(Permission)
         .filter(Permission.module.in_(PLATFORM_PERMISSION_FEATURES))
         .all()
     )
-    controlled_ids = list({permission_id for (permission_id,) in controlled_permissions})
+    by_code: dict[str, Permission] = {row.code: row for row in controlled_rows}
+
+    # Ensure permissions exist and are active for selected modules.
+    created_rows: list[Permission] = []
+    for module in sorted(selected):
+        if module not in PLATFORM_PERMISSION_FEATURES:
+            continue
+        for action in ACTION_KEYS:
+            code = f"{module}.{action}"
+            row = by_code.get(code)
+            if row is None:
+                row = Permission(code=code, module=module, action=action, is_active=True)
+                db.add(row)
+                created_rows.append(row)
+                by_code[code] = row
+            elif not row.is_active:
+                row.is_active = True
+                db.add(row)
+
+    if created_rows:
+        db.flush()
+
+    controlled_ids = [row.id for row in by_code.values() if row.id is not None]
     if controlled_ids:
         db.query(UserPermission).filter(UserPermission.user_id == user_id).filter(
             UserPermission.permission_id.in_(controlled_ids)
         ).delete(synchronize_session=False)
 
     assigned_codes: list[str] = []
-    assigned_permission_ids: set[int] = set()
+    insert_rows: list[dict[str, int]] = []
     for module in PLATFORM_PERMISSION_FEATURES:
         if module not in selected:
             continue
-        for permission in _ensure_module_permissions(db, module):
-            if permission.id in assigned_permission_ids:
+        for action in ACTION_KEYS:
+            code = f"{module}.{action}"
+            row = by_code.get(code)
+            if row is None or row.id is None:
                 continue
-            assigned_permission_ids.add(permission.id)
-            exists = (
-                db.query(UserPermission.id)
-                .filter(UserPermission.user_id == user_id)
-                .filter(UserPermission.permission_id == permission.id)
-                .first()
-            )
-            if not exists:
-                db.add(UserPermission(user_id=user_id, permission_id=permission.id))
-            assigned_codes.append(permission.code)
+            assigned_codes.append(code)
+            insert_rows.append({"user_id": user_id, "permission_id": int(row.id)})
+
+    if insert_rows:
+        db.bulk_insert_mappings(UserPermission, insert_rows)
+
     db.flush()
     return sorted(assigned_codes)

@@ -1,9 +1,12 @@
 import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 
 from app.api.admin import (
     _derive_assignable_access_for_admin,
+    _license_state_details,
     _restrict_assignment_scope_to_license,
     _validate_assignment_scope_against_license,
 )
@@ -145,6 +148,56 @@ class AdminAssignmentScopeTests(unittest.TestCase):
         )
         self.assertEqual(modules, ["external_connectors"])
         self.assertEqual(entities, {})
+
+    def test_license_state_details_active(self):
+        row = SimpleNamespace(
+            status="active",
+            is_active=True,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+        state = _license_state_details(row)
+        self.assertEqual(state["license_status"], "active")
+        self.assertTrue(state["is_assignable"])
+        self.assertIsNone(state["error_code"])
+
+    def test_license_state_details_expired(self):
+        row = SimpleNamespace(
+            status="active",
+            is_active=True,
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+        state = _license_state_details(row)
+        self.assertEqual(state["license_status"], "expired")
+        self.assertFalse(state["is_assignable"])
+        self.assertEqual(state["error_code"], "LICENSE_EXPIRED")
+
+    def test_license_state_details_revoked(self):
+        row = SimpleNamespace(
+            status="revoked",
+            is_active=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+        state = _license_state_details(row)
+        self.assertEqual(state["license_status"], "revoked")
+        self.assertFalse(state["is_assignable"])
+        self.assertEqual(state["error_code"], "LICENSE_REVOKED")
+
+    def test_license_state_details_disabled(self):
+        row = SimpleNamespace(
+            status="disabled",
+            is_active=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+        state = _license_state_details(row)
+        self.assertEqual(state["license_status"], "disabled")
+        self.assertFalse(state["is_assignable"])
+        self.assertEqual(state["error_code"], "LICENSE_DISABLED")
+
+    def test_license_state_details_no_active_license(self):
+        state = _license_state_details(None)
+        self.assertIsNone(state["license_status"])
+        self.assertFalse(state["is_assignable"])
+        self.assertEqual(state["error_code"], "NO_ACTIVE_LICENSE")
 
 
 if __name__ == "__main__":

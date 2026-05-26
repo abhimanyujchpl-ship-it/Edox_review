@@ -54,8 +54,24 @@ type AssignmentsResponse = {
 type AssignableAccessResponse = {
   license_id: number | null;
   workspace_id: number | null;
-  modules: string[];
-  entities: Record<string, string[]>;
+  license_status?: string | null;
+  license_expiry?: string | null;
+  assignable_features?: string[];
+  assignable_access?: {
+    modules: string[];
+    entities: Record<string, string[]>;
+  };
+  modules?: string[];
+  entities?: Record<string, string[]>;
+  current_active_users?: number;
+  total_allowed_users?: number;
+  available_slots?: number;
+};
+
+type ApiErrorPayload = {
+  code?: string;
+  detail?: string;
+  license_expiry?: string | null;
 };
 
 type GroupOption = {
@@ -81,6 +97,7 @@ type EditorState = {
   entity_ids: number[];
   permissions: Record<string, boolean>;
   status: "active" | "disabled";
+  send_access_email: boolean;
 };
 
 type FormErrors = {
@@ -110,6 +127,9 @@ const MODULE_ORDER = [
   "builder_to_portal",
 ];
 
+const LICENSE_LIMIT_REACHED_MESSAGE =
+  "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users.";
+
 function emptyEditor(): EditorState {
   return {
     id: null,
@@ -129,6 +149,7 @@ function emptyEditor(): EditorState {
       approve: false,
     },
     status: "active",
+    send_access_email: true,
   };
 }
 
@@ -215,6 +236,82 @@ function isEmptyAccess(access: { modules: string[]; entities: Record<string, str
   return !access.modules.length && !Object.keys(access.entities).length;
 }
 
+function parseAssignableAccessError(err: any): { code: string | null; message: string; status: number | null } {
+  if (!err?.response) {
+    return {
+      code: "NETWORK_ERROR",
+      status: null,
+      message: "Could not connect to EDOX backend. Please check the server.",
+    };
+  }
+
+  const status = Number(err?.response?.status) || null;
+  const detailPayload = err?.response?.data?.detail as string | ApiErrorPayload | undefined;
+  const code =
+    detailPayload && typeof detailPayload === "object" && typeof detailPayload.code === "string"
+      ? detailPayload.code
+      : null;
+  const detail =
+    typeof detailPayload === "string"
+      ? detailPayload
+      : detailPayload && typeof detailPayload.detail === "string"
+      ? detailPayload.detail
+      : "";
+
+  if (code === "LICENSE_EXPIRED") {
+    return {
+      code,
+      status,
+      message: "Your license has expired. Please renew your license to continue assigning users.",
+    };
+  }
+  if (code === "NO_ACTIVE_LICENSE") {
+    return {
+      code,
+      status,
+      message: "No active license is assigned to your account. Please contact Master Admin.",
+    };
+  }
+  if (code === "WORKSPACE_FORBIDDEN") {
+    return {
+      code,
+      status,
+      message: "You do not have access to this workspace.",
+    };
+  }
+  if (code === "LICENSE_REVOKED" || code === "LICENSE_DISABLED") {
+    return {
+      code,
+      status,
+      message: detail || "Your license is disabled. Please contact Master Admin.",
+    };
+  }
+  if (status && status >= 500) {
+    return {
+      code,
+      status,
+      message: "Could not load licensed features due to a server error.",
+    };
+  }
+  if (detail) {
+    return { code, status, message: detail };
+  }
+  return {
+    code,
+    status,
+    message: "Could not load licensed features. Please refresh.",
+  };
+}
+
+function parseEmailFeedback(data: any): { sent: boolean | null; warning: string } {
+  if (!data || typeof data !== "object") {
+    return { sent: null, warning: "" };
+  }
+  const sent = typeof data.email_sent === "boolean" ? data.email_sent : null;
+  const warning = typeof data.email_warning === "string" ? data.email_warning : "";
+  return { sent, warning };
+}
+
 export default function AdminLicenseAccessPage() {
   const [useLegacyPage, setUseLegacyPage] = useState(false);
 
@@ -240,6 +337,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     entities: {},
   });
   const [assignableAccessError, setAssignableAccessError] = useState("");
+  const [assignableAccessErrorCode, setAssignableAccessErrorCode] = useState<string | null>(null);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [entities, setEntities] = useState<EntityOption[]>([]);
@@ -267,35 +365,39 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     return ordered.filter((moduleKey) => (licenseEntitiesByModule[moduleKey] || []).length > 0);
   }, [normalizedAssignableModules, licenseEntitiesByModule, licensedModuleSet]);
 
+  const allAssignableModuleKeys = useMemo(() => {
+    const licensedKeys = uniqueKeys([...normalizedAssignableModules, ...Object.keys(licenseEntitiesByModule)]).filter((moduleKey) => licensedModuleSet.has(moduleKey));
+    const licensedSet = new Set(licensedKeys);
+    return uniqueKeys([...MODULE_ORDER.filter((moduleKey) => licensedSet.has(moduleKey)), ...licensedKeys]);
+  }, [normalizedAssignableModules, licenseEntitiesByModule, licensedModuleSet]);
+
+  const licenseLimitReached = Boolean(license) && (license?.available_slots ?? 0) <= 0;
+  const assignmentActionsBlocked = readOnly || Boolean(assignableAccessError) || !license;
+  const blockedActionsMessage = readOnly
+    ? "Your license has expired. Please renew your license to continue assigning users."
+    : assignableAccessError || (assignableAccessErrorCode ? "Assignments are currently unavailable." : "");
+
   async function loadPage() {
     setLoading(true);
     setError("");
     setAssignableAccessError("");
+    setAssignableAccessErrorCode(null);
     try {
-      const [assignmentsRes, groupsRes, entitiesRes, assignableAccessRes] = await Promise.all([
+      await refreshUser();
+    } catch {
+      // Non-blocking: continue with existing session context.
+    }
+
+    let currentLicense: CurrentLicense | null = null;
+    try {
+      const [assignmentsRes, groupsRes, entitiesRes] = await Promise.all([
         api.get<AssignmentsResponse>("/admin/assignments"),
         api.get<GroupOption[]>("/companies/groups"),
         api.get<EntityOption[]>("/companies"),
-        api.get<AssignableAccessResponse>("/admin/assignable-access"),
       ]);
 
-      const currentLicense = assignmentsRes.data?.current_license || null;
-      const assignableAccess = assignableAccessRes.data;
-      const normalizedModules = uniqueKeys(assignableAccess?.modules || []);
-      const normalizedEntities = normalizeModuleEntities(assignableAccess?.entities || {});
-      setAssignableAccess({
-        modules: normalizedModules,
-        entities: normalizedEntities,
-      });
-      const mergedLicense = currentLicense
-        ? {
-            ...currentLicense,
-            modules: normalizedModules,
-            entities: normalizedEntities,
-          }
-        : null;
-
-      setLicense(mergedLicense);
+      currentLicense = assignmentsRes.data?.current_license || null;
+      setLicense(currentLicense);
       setAssignments(assignmentsRes.data?.assignments || []);
       setGroups((groupsRes.data || []).filter((item) => item.is_active));
       setEntities((entitiesRes.data || []).filter((item) => item.is_active));
@@ -304,14 +406,67 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         onLegacyFallback();
         return;
       }
-      const detail = err?.response?.data?.detail || "Failed to load assignment data.";
-      setError(detail);
-      setAssignableAccessError("Could not load licensed features. Please refresh.");
+      const parsed = parseAssignableAccessError(err);
+      setError(parsed.message || "Failed to load assignment data.");
       setAssignableAccess({ modules: [], entities: {} });
       setLicense(null);
       setAssignments([]);
       setGroups([]);
       setEntities([]);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const assignableAccessRes = await api.get<AssignableAccessResponse>("/admin/assignable-access");
+      const snapshot = assignableAccessRes.data || ({} as AssignableAccessResponse);
+      const accessPayload = snapshot.assignable_access || {
+        modules: snapshot.assignable_features || snapshot.modules || [],
+        entities: snapshot.entities || {},
+      };
+      const normalizedModules = uniqueKeys(accessPayload.modules || []);
+      const normalizedEntities = normalizeModuleEntities(accessPayload.entities || {});
+      setAssignableAccessError("");
+      setAssignableAccessErrorCode(null);
+      setAssignableAccess({
+        modules: normalizedModules,
+        entities: normalizedEntities,
+      });
+      setLicense((prev) => {
+        const base = currentLicense || prev;
+        if (!base) return base;
+        return {
+          ...base,
+          status: typeof snapshot.license_status === "string" && snapshot.license_status ? snapshot.license_status : base.status,
+          expires_at: snapshot.license_expiry ?? base.expires_at,
+          current_active_users:
+            typeof snapshot.current_active_users === "number" ? snapshot.current_active_users : base.current_active_users,
+          total_allowed_users:
+            typeof snapshot.total_allowed_users === "number" ? snapshot.total_allowed_users : base.total_allowed_users,
+          available_slots: typeof snapshot.available_slots === "number" ? snapshot.available_slots : base.available_slots,
+          modules: normalizedModules,
+          entities: normalizedEntities,
+        };
+      });
+    } catch (err: any) {
+      const parsed = parseAssignableAccessError(err);
+      const detailPayload = err?.response?.data?.detail as ApiErrorPayload | string | undefined;
+      const expiry =
+        detailPayload && typeof detailPayload === "object" && typeof detailPayload.license_expiry === "string"
+          ? detailPayload.license_expiry
+          : null;
+      setAssignableAccessError(parsed.message);
+      setAssignableAccessErrorCode(parsed.code);
+      setAssignableAccess({ modules: [], entities: {} });
+      setLicense((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: parsed.code === "LICENSE_EXPIRED" ? "expired" : prev.status,
+              expires_at: expiry || prev.expires_at,
+            }
+          : prev
+      );
     } finally {
       setLoading(false);
     }
@@ -321,12 +476,18 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     loadPage();
   }, []);
 
-  async function fetchLatestAssignableSnapshot(): Promise<{ moduleSet: Set<string>; entitiesByModule: Record<string, string[]> }> {
+  async function fetchLatestAssignableSnapshot(): Promise<{ ok: boolean; message?: string; moduleSet: Set<string>; entitiesByModule: Record<string, string[]> }> {
     try {
       const response = await api.get<AssignableAccessResponse>("/admin/assignable-access");
-      const modules = uniqueKeys(response.data?.modules || []);
-      const entities = normalizeModuleEntities(response.data?.entities || {});
+      const snapshot = response.data || ({} as AssignableAccessResponse);
+      const accessPayload = snapshot.assignable_access || {
+        modules: snapshot.assignable_features || snapshot.modules || [],
+        entities: snapshot.entities || {},
+      };
+      const modules = uniqueKeys(accessPayload.modules || []);
+      const entities = normalizeModuleEntities(accessPayload.entities || {});
       setAssignableAccessError("");
+      setAssignableAccessErrorCode(null);
       setAssignableAccess({
         modules,
         entities,
@@ -335,27 +496,57 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         prev
           ? {
               ...prev,
+              status: typeof snapshot.license_status === "string" && snapshot.license_status ? snapshot.license_status : prev.status,
+              expires_at: snapshot.license_expiry ?? prev.expires_at,
+              current_active_users:
+                typeof snapshot.current_active_users === "number" ? snapshot.current_active_users : prev.current_active_users,
+              total_allowed_users:
+                typeof snapshot.total_allowed_users === "number" ? snapshot.total_allowed_users : prev.total_allowed_users,
+              available_slots: typeof snapshot.available_slots === "number" ? snapshot.available_slots : prev.available_slots,
               modules,
               entities,
             }
           : prev
       );
-      return { moduleSet: new Set(uniqueKeys([...modules, ...Object.keys(entities)])), entitiesByModule: entities };
-    } catch {
-      setAssignableAccessError("Could not load licensed features. Please refresh.");
-      return { moduleSet: new Set(uniqueKeys([...normalizedAssignableModules, ...Object.keys(licenseEntitiesByModule)])), entitiesByModule: licenseEntitiesByModule };
+      return { ok: true, moduleSet: new Set(uniqueKeys([...modules, ...Object.keys(entities)])), entitiesByModule: entities };
+    } catch (err: any) {
+      const parsed = parseAssignableAccessError(err);
+      setAssignableAccessError(parsed.message);
+      setAssignableAccessErrorCode(parsed.code);
+      return {
+        ok: false,
+        message: parsed.message,
+        moduleSet: new Set(uniqueKeys([...normalizedAssignableModules, ...Object.keys(licenseEntitiesByModule)])),
+        entitiesByModule: licenseEntitiesByModule,
+      };
     }
   }
 
   async function openCreate() {
-    await fetchLatestAssignableSnapshot();
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
+      return;
+    }
+    const latestAssignable = await fetchLatestAssignableSnapshot();
+    if (!latestAssignable.ok) {
+      toast.error(latestAssignable.message || "Could not load licensed features. Please refresh.");
+      return;
+    }
     setFieldErrors({});
     setEditor(emptyEditor());
     setShowEditor(true);
   }
 
   async function openEdit(item: AssignmentRow) {
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
+      return;
+    }
     const latestAssignable = await fetchLatestAssignableSnapshot();
+    if (!latestAssignable.ok) {
+      toast.error(latestAssignable.message || "Could not load licensed features. Please refresh.");
+      return;
+    }
     const moduleEntities = normalizeModuleEntities(item.module_entities);
     const scopedAccess = restrictAccessToLicensedScope(
       item.module_keys,
@@ -383,6 +574,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         approve: Boolean(item.permissions?.approve),
       },
       status: item.status === "disabled" ? "disabled" : "active",
+      send_access_email: true,
     });
     setShowEditor(true);
   }
@@ -458,22 +650,46 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       delete nextModuleEntities[moduleKey];
       return {
         ...prev,
+        module_keys: prev.module_keys.filter((item) => item !== moduleKey),
         module_entities: nextModuleEntities,
       };
     });
   }
 
+  function selectAllAvailableAccess() {
+    const nextEntities: Record<string, string[]> = {};
+    for (const moduleKey of allAssignableModuleKeys) {
+      const allowedEntities = uniqueKeys(licenseEntitiesByModule[moduleKey] || []);
+      if (allowedEntities.length) {
+        nextEntities[moduleKey] = allowedEntities;
+      }
+    }
+    setEditor((prev) => ({
+      ...prev,
+      module_keys: uniqueKeys(allAssignableModuleKeys),
+      module_entities: nextEntities,
+    }));
+  }
+
+  function clearAllAvailableAccess() {
+    setEditor((prev) => ({
+      ...prev,
+      module_keys: [],
+      module_entities: {},
+    }));
+  }
+
   async function saveAssignment() {
-    if (readOnly) {
-      toast.error("License expired. Workspace is read-only. Please renew your license.");
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
       return;
     }
     if (!license) {
       toast.error("No active license context found.");
       return;
     }
-    if (assignableAccessError) {
-      toast.error(assignableAccessError);
+    if (!editor.id && licenseLimitReached) {
+      toast.error(LICENSE_LIMIT_REACHED_MESSAGE);
       return;
     }
 
@@ -516,6 +732,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         group_ids: editor.group_ids,
         entity_ids: editor.entity_ids,
         permissions: editor.permissions,
+        send_access_email: editor.send_access_email,
       };
 
       if (editor.id) {
@@ -525,11 +742,18 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         });
         toast.success("Assignment updated.");
       } else {
-        await api.post("/admin/assignments", {
+        const response = await api.post("/admin/assignments", {
           ...payload,
           license_id: license.workspace_id,
         });
-        toast.success("User access assigned successfully. The user can now register or login with this email.");
+        const emailFeedback = parseEmailFeedback(response.data);
+        if (emailFeedback.sent) {
+          toast.success("User access created successfully. Notification email sent.");
+        } else if (emailFeedback.sent === false) {
+          toast.success(`User access created successfully. ${emailFeedback.warning || "Email could not be sent. Check SMTP settings."}`);
+        } else {
+          toast.success("User access assigned successfully. The user can now register or login with this email.");
+        }
       }
 
       await loadPage();
@@ -538,16 +762,16 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       }
       setShowEditor(false);
     } catch (err: any) {
-      const detail = err?.response?.data?.detail || "Failed to save assignment.";
-      toast.error(detail);
+      const parsed = parseAssignableAccessError(err);
+      toast.error(parsed.message || "Failed to save assignment.");
     } finally {
       setSaving(false);
     }
   }
 
   async function setAssignmentStatus(item: AssignmentRow, nextStatus: "active" | "disabled") {
-    if (readOnly) {
-      toast.error("License expired. Workspace is read-only. Please renew your license.");
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
       return;
     }
     try {
@@ -558,14 +782,14 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       }
       toast.success(nextStatus === "active" ? "Assignment enabled." : "Assignment disabled.");
     } catch (err: any) {
-      const detail = err?.response?.data?.detail || "Failed to update assignment status.";
-      toast.error(detail);
+      const parsed = parseAssignableAccessError(err);
+      toast.error(parsed.message || "Failed to update assignment status.");
     }
   }
 
   async function removeAssignment(item: AssignmentRow) {
-    if (readOnly) {
-      toast.error("License expired. Workspace is read-only. Please renew your license.");
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
       return;
     }
     if (!window.confirm("Remove this assignment?")) return;
@@ -577,8 +801,27 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       }
       toast.success("Assignment removed.");
     } catch (err: any) {
-      const detail = err?.response?.data?.detail || "Failed to remove assignment.";
-      toast.error(detail);
+      const parsed = parseAssignableAccessError(err);
+      toast.error(parsed.message || "Failed to remove assignment.");
+    }
+  }
+
+  async function resendAccessEmail(item: AssignmentRow) {
+    if (assignmentActionsBlocked) {
+      toast.error(blockedActionsMessage || "Assignments are currently unavailable.");
+      return;
+    }
+    try {
+      const response = await api.post(`/admin/assignments/${item.id}/send-access-email`);
+      const emailFeedback = parseEmailFeedback(response.data);
+      if (emailFeedback.sent) {
+        toast.success("Access email sent.");
+      } else {
+        toast.error(emailFeedback.warning || "Email could not be sent. Please check SMTP configuration.");
+      }
+    } catch (err: any) {
+      const parsed = parseAssignableAccessError(err);
+      toast.error(parsed.message || "Failed to resend access email.");
     }
   }
 
@@ -591,6 +834,9 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
 
       {error ? <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div> : null}
       {assignableAccessError ? <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{assignableAccessError}</div> : null}
+      {licenseLimitReached ? (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{LICENSE_LIMIT_REACHED_MESSAGE}</div>
+      ) : null}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-start gap-3">
@@ -620,7 +866,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
             </button>
             <button
               onClick={openCreate}
-              disabled={!license || readOnly || Boolean(assignableAccessError)}
+              disabled={!license || assignmentActionsBlocked || licenseLimitReached}
               className="h-9 px-4 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -703,30 +949,44 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                     <td className="px-3 py-2 text-slate-600">{item.last_login_at ? new Date(item.last_login_at).toLocaleString() : "-"}</td>
                     <td className="px-3 py-2">
                       <div className="flex flex-wrap gap-1.5">
-                        <button onClick={() => openEdit(item)} className="h-7 px-2 rounded-md border border-slate-200 text-[11px] text-slate-700 hover:bg-slate-100">
+                        <button
+                          onClick={() => openEdit(item)}
+                          disabled={assignmentActionsBlocked}
+                          className="h-7 px-2 rounded-md border border-slate-200 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
                           Edit
                         </button>
                         {item.status === "disabled" ? (
                           <button
                             onClick={() => setAssignmentStatus(item, "active")}
-                            className="h-7 px-2 rounded-md border border-emerald-200 text-[11px] text-emerald-700 hover:bg-emerald-50"
+                            disabled={assignmentActionsBlocked}
+                            className="h-7 px-2 rounded-md border border-emerald-200 text-[11px] text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
                           >
                             Enable
                           </button>
                         ) : (
                           <button
                             onClick={() => setAssignmentStatus(item, "disabled")}
-                            className="h-7 px-2 rounded-md border border-amber-200 text-[11px] text-amber-700 hover:bg-amber-50"
+                            disabled={assignmentActionsBlocked}
+                            className="h-7 px-2 rounded-md border border-amber-200 text-[11px] text-amber-700 hover:bg-amber-50 disabled:opacity-50"
                           >
                             Disable
                           </button>
                         )}
                         <button
                           onClick={() => removeAssignment(item)}
-                          className="h-7 px-2 rounded-md border border-rose-200 text-[11px] text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1"
+                          disabled={assignmentActionsBlocked}
+                          className="h-7 px-2 rounded-md border border-rose-200 text-[11px] text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 disabled:opacity-50"
                         >
                           <Trash2 className="w-3 h-3" />
                           Remove
+                        </button>
+                        <button
+                          onClick={() => resendAccessEmail(item)}
+                          disabled={assignmentActionsBlocked}
+                          className="h-7 px-2 rounded-md border border-slate-200 text-[11px] text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          Resend Email
                         </button>
                       </div>
                     </td>
@@ -804,8 +1064,39 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                 </Field>
               </div>
 
+              <Field label="Send access email">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={editor.send_access_email}
+                    onChange={(event) =>
+                      setEditor((prev) => ({ ...prev, send_access_email: event.target.checked }))
+                    }
+                  />
+                  Send notification email to this user after save
+                </label>
+              </Field>
+
               <Field label="Allowed Modules & Internal Features">
                 <div className="rounded-xl border border-slate-200 p-3 max-h-[320px] overflow-y-auto space-y-3">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={!allAssignableModuleKeys.length}
+                      onClick={selectAllAvailableAccess}
+                      className="h-8 rounded-lg border border-slate-200 px-3 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Select All Available Access
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!editor.module_keys.length && !Object.keys(editor.module_entities).length}
+                      onClick={clearAllAvailableAccess}
+                      className="h-8 rounded-lg border border-slate-200 px-3 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Clear All
+                    </button>
+                  </div>
                   {!visibleModuleKeys.length ? (
                     <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
                       No licensed features are available to assign. Please contact Master Admin to extend this license.
@@ -965,7 +1256,13 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
               </button>
               <button
                 onClick={saveAssignment}
-                disabled={saving || !visibleModuleKeys.length || Boolean(assignableAccessError) || isEmptyAccess(assignableAccess)}
+                disabled={
+                  saving ||
+                  !visibleModuleKeys.length ||
+                  assignmentActionsBlocked ||
+                  isEmptyAccess(assignableAccess) ||
+                  (!editor.id && licenseLimitReached)
+                }
                 className="h-10 px-4 rounded-xl bg-primary-600 text-white text-xs font-semibold hover:bg-primary-700 disabled:opacity-50"
               >
                 {saving ? "Saving..." : editor.id ? "Save Access" : "Save User Access"}

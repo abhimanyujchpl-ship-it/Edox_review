@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import AdminIdentity, require_admin
@@ -44,30 +44,12 @@ def _deactivate_workspace_access(db: Session, user_id: int, workspace_id: int) -
         db.add(access)
 
 
-def _workspace_license_summary(db: Session, workspace_id: int) -> dict | None:
-    row = (
-        db.query(License)
-        .filter(License.workspace_id == workspace_id)
-        .order_by(License.id.desc())
-        .first()
-    )
-    if not row:
-        return None
-    return {
-        "id": row.id,
-        "license_key": row.license_key,
-        "status": row.status,
-        "is_active": row.is_active,
-        "max_collaborators": row.max_collaborators,
-        "expires_at": row.expires_at,
-        "allowed_features": safe_normalize_feature_keys(row.allowed_features),
-    }
-
-
 @router.get("")
 def list_workspaces(
     q: str | None = Query(default=None),
     status_value: str | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: AdminIdentity = Depends(require_admin),
 ):
@@ -81,39 +63,79 @@ def list_workspaces(
         else:
             raise HTTPException(status_code=400, detail="Invalid workspace status filter")
 
-    rows = query.order_by(WorkspaceLicense.id.desc()).all()
     if q:
-        qq = q.strip().lower()
-        rows = [row for row in rows if qq in row.license_name.lower() or qq in (row.owner_username or "").lower()]
+        pattern = f"%{q.strip().lower()}%"
+        query = query.filter(
+            or_(
+                func.lower(WorkspaceLicense.license_name).like(pattern),
+                func.lower(func.coalesce(WorkspaceLicense.owner_username, "")).like(pattern),
+            )
+        )
+
+    total = query.count()
+    rows = (
+        query.order_by(WorkspaceLicense.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    if not rows:
+        return {"items": [], "total": total, "page": page, "page_size": page_size}
+
+    workspace_ids = [int(row.id) for row in rows]
+
+    member_count_rows = (
+        db.query(WorkspaceUserAccess.workspace_id, func.count(GlobalUser.id))
+        .join(GlobalUser, GlobalUser.id == WorkspaceUserAccess.user_id)
+        .filter(WorkspaceUserAccess.workspace_id.in_(workspace_ids))
+        .filter(WorkspaceUserAccess.is_active.is_(True))
+        .filter(GlobalUser.is_active.is_(True))
+        .group_by(WorkspaceUserAccess.workspace_id)
+        .all()
+    )
+    member_count_by_workspace = {
+        int(workspace_id): int(count)
+        for workspace_id, count in member_count_rows
+    }
+
+    latest_license_subquery = (
+        db.query(
+            License.workspace_id.label("workspace_id"),
+            func.max(License.id).label("max_license_id"),
+        )
+        .filter(License.workspace_id.in_(workspace_ids))
+        .group_by(License.workspace_id)
+        .subquery()
+    )
+    latest_license_rows = (
+        db.query(License)
+        .join(latest_license_subquery, License.id == latest_license_subquery.c.max_license_id)
+        .all()
+    )
+    latest_license_by_workspace = {
+        int(row.workspace_id): row for row in latest_license_rows
+    }
 
     output: list[dict] = []
     for row in rows:
-        members = (
-            db.query(func.count(GlobalUser.id))
-            .join(WorkspaceUserAccess, WorkspaceUserAccess.user_id == GlobalUser.id)
-            .filter(WorkspaceUserAccess.workspace_id == row.id)
-            .filter(WorkspaceUserAccess.is_active.is_(True))
-            .filter(GlobalUser.is_active.is_(True))
-            .scalar()
-            or 0
-        )
-        linked = _workspace_license_summary(db, row.id)
+        linked = latest_license_by_workspace.get(int(row.id))
         output.append(
             {
                 "id": row.id,
                 "workspace_name": row.license_name,
                 "owner_username": row.owner_username,
                 "is_active": row.is_active,
-                "member_count": members,
-                "linked_license_id": linked["id"] if linked else None,
-                "linked_license_key": linked["license_key"] if linked else None,
-                "linked_license_status": linked["status"] if linked else None,
-                "collaborator_limit": linked["max_collaborators"] if linked else None,
+                "member_count": int(member_count_by_workspace.get(int(row.id), 0)),
+                "linked_license_id": linked.id if linked else None,
+                "linked_license_key": linked.license_key if linked else None,
+                "linked_license_status": linked.status if linked else None,
+                "collaborator_limit": linked.max_collaborators if linked else None,
                 "created_at": row.created_at,
                 "updated_at": row.updated_at,
             }
         )
-    return output
+    return {"items": output, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

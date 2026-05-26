@@ -67,6 +67,7 @@ export function WorkspaceManagement() {
   const [selectedDetails, setSelectedDetails] = useState<WorkspaceDetails | null>(null);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [appliedFilters, setAppliedFilters] = useState({ q: "", status: "" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -79,7 +80,7 @@ export function WorkspaceManagement() {
   const [addUserForm, setAddUserForm] = useState({ user_id: "", role: "member" });
   const [formError, setFormError] = useState("");
 
-  const load = useCallback(async (silent = false) => {
+  const loadWorkspaces = useCallback(async (filters: { q: string; status: string }, silent = false) => {
     if (silent) {
       setRefreshing(true);
     } else {
@@ -87,28 +88,37 @@ export function WorkspaceManagement() {
     }
 
     try {
-      const [workspaceResponse, userResponse] = await Promise.all([
-        api.get("/master-admin/workspaces", {
-          params: {
-            q: q || undefined,
-            status: statusFilter || undefined,
-          },
-        }),
-        api.get("/master-admin/users", { params: { status: "active" } }),
-      ]);
+      const workspaceResponse = await api.get("/master-admin/workspaces", {
+        params: {
+          q: filters.q || undefined,
+          status: filters.status || undefined,
+        },
+      });
       setRows(normalizeList<WorkspaceRow>(workspaceResponse.data));
-      setUsers(normalizeList<UserOption>(userResponse.data));
     } catch (error) {
       show(formatError(error, "Failed to load workspace data"), "error");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [q, show, statusFilter]);
+  }, [show]);
+
+  const loadUsers = useCallback(async () => {
+    try {
+      const userResponse = await api.get("/master-admin/users", { params: { status: "active" } });
+      setUsers(normalizeList<UserOption>(userResponse.data));
+    } catch (error) {
+      show(formatError(error, "Failed to load user options"), "error");
+    }
+  }, [show]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadUsers();
+  }, [loadUsers]);
+
+  useEffect(() => {
+    void loadWorkspaces(appliedFilters);
+  }, [appliedFilters, loadWorkspaces]);
 
   const loadDetails = async (workspaceId: number) => {
     setDetailsLoading(true);
@@ -143,7 +153,8 @@ export function WorkspaceManagement() {
       show("Workspace created successfully", "success");
       setCreateOpen(false);
       setCreateForm({ workspace_name: "", owner_user_id: "", is_active: true });
-      await load(true);
+      await loadWorkspaces(appliedFilters, true);
+      await loadUsers();
     } catch (error) {
       const message = formatError(error, "Failed to create workspace");
       setFormError(message);
@@ -178,7 +189,8 @@ export function WorkspaceManagement() {
       });
       show("Workspace updated successfully", "success");
       setEditOpen(false);
-      await load(true);
+      await loadWorkspaces(appliedFilters, true);
+      await loadUsers();
     } catch (error) {
       const message = formatError(error, "Failed to update workspace");
       setFormError(message);
@@ -192,7 +204,7 @@ export function WorkspaceManagement() {
     try {
       await api.patch(`/master-admin/workspaces/${row.id}`, { is_active: !row.is_active });
       show(`Workspace ${row.is_active ? "disabled" : "enabled"} successfully`, "success");
-      await load(true);
+      await loadWorkspaces(appliedFilters, true);
     } catch (error) {
       show(formatError(error, "Failed to update workspace status"), "error");
     }
@@ -209,7 +221,8 @@ export function WorkspaceManagement() {
       });
       show("User added to workspace", "success");
       await loadDetails(selectedDetails.id);
-      await load(true);
+      await loadWorkspaces(appliedFilters, true);
+      await loadUsers();
     } catch (error) {
       show(formatError(error, "Failed to add user to workspace"), "error");
     } finally {
@@ -224,7 +237,8 @@ export function WorkspaceManagement() {
       await api.delete(`/master-admin/workspaces/${selectedDetails.id}/users/${userId}`);
       show("User removed from workspace", "success");
       await loadDetails(selectedDetails.id);
-      await load(true);
+      await loadWorkspaces(appliedFilters, true);
+      await loadUsers();
     } catch (error) {
       show(formatError(error, "Failed to remove user"), "error");
     } finally {
@@ -248,7 +262,14 @@ export function WorkspaceManagement() {
           <p className="page-subtitle">Manage workspace ownership, linked license capacity, and assigned users without losing context.</p>
         </div>
         <div className="ma-actions-row">
-          <button className="btn-secondary" type="button" onClick={() => load(true)} disabled={refreshing}>
+          <button
+            className="btn-secondary"
+            type="button"
+            onClick={() => {
+              void Promise.all([loadWorkspaces(appliedFilters, true), loadUsers()]);
+            }}
+            disabled={refreshing}
+          >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
           <button type="button" onClick={() => setCreateOpen(true)}>Create Workspace</button>
@@ -277,10 +298,18 @@ export function WorkspaceManagement() {
             </select>
           </div>
           <div className="ma-actions-row">
-            <button className="btn-secondary" type="button" onClick={() => { setQ(""); setStatusFilter(""); }}>
+            <button
+              className="btn-secondary"
+              type="button"
+              onClick={() => {
+                setQ("");
+                setStatusFilter("");
+                setAppliedFilters({ q: "", status: "" });
+              }}
+            >
               Clear
             </button>
-            <button type="button" onClick={() => load()}>Apply</button>
+            <button type="button" onClick={() => setAppliedFilters({ q, status: statusFilter })}>Apply</button>
           </div>
         </div>
 

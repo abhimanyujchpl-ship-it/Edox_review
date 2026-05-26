@@ -362,7 +362,7 @@ def _user_out(db: Session, user: GlobalUser) -> dict:
     }
 
 
-def _users_out_bulk(db: Session, users: list[GlobalUser]) -> list[dict]:
+def _users_out_bulk(db: Session, users: list[GlobalUser], *, include_related: bool = False) -> list[dict]:
     if not users:
         return []
 
@@ -443,10 +443,11 @@ def _users_out_bulk(db: Session, users: list[GlobalUser]) -> list[dict]:
             allowed_access = license_access(primary_license)
             user_features = list(allowed_access.get("modules") or [])
         if primary_license:
+            primary_license_access = license_access(primary_license)
             effective_access = (
-                license_access(primary_license)
+                primary_license_access
                 if _is_empty_access(allowed_access)
-                else calculate_effective_access(allowed_access, license_access(primary_license))
+                else calculate_effective_access(allowed_access, primary_license_access)
             )
         else:
             effective_access = allowed_access
@@ -456,54 +457,63 @@ def _users_out_bulk(db: Session, users: list[GlobalUser]) -> list[dict]:
         if primary_license:
             license_name = (primary_license.notes or "").split("\n", 1)[0].strip() or primary_license.license_key
 
-        output.append(
+        workspace_links = [
             {
-                "id": user.id,
-                "username": user.username,
-                "email": user.email,
-                "name": user.full_name,
-                "full_name": user.full_name,
-                "role": user.role,
-                "is_active": user.is_active,
-                "status": "active" if user.is_active else "inactive",
-                "license_id": primary_license.id if primary_license else None,
-                "license_name": license_name,
-                "workspace_id": primary_workspace_id,
-                "workspace_name": primary_workspace.license_name if primary_workspace else None,
-                "allowed_features": user_features,
-                "effective_features": [key for key in FEATURE_KEYS if key in set(effective_access.get("modules") or [])],
-                "allowed_access": allowed_access,
-                "effective_access": effective_access,
-                "workspace_links": [
-                    {
-                        "workspace_id": link.workspace_id,
-                        "workspace_name": workspace_map.get(link.workspace_id).license_name if workspace_map.get(link.workspace_id) else None,
-                        "role": link.role,
-                        "normal_edox_access_active": bool(
-                            access_by_user_workspace.get(user.id, {}).get(link.workspace_id)
-                            and access_by_user_workspace[user.id][link.workspace_id].is_active
-                        ),
-                    }
-                    for link in user_links
-                ],
-                "licenses": [
-                    {
-                        "id": row.id,
-                        "license_key": row.license_key,
-                        "notes": row.notes,
-                        "status": row.status,
-                        "is_active": row.is_active,
-                        "allowed_features": safe_normalize_feature_keys(row.allowed_features),
-                        "allowed_access": license_access(row),
-                        "expires_at": row.expires_at,
-                    }
-                    for workspace_id in user_workspace_ids
-                    for row in licenses_by_workspace.get(workspace_id, [])
-                ],
-                "created_at": user.created_at,
-                "updated_at": user.updated_at,
+                "workspace_id": link.workspace_id,
+                "workspace_name": workspace_map.get(link.workspace_id).license_name if workspace_map.get(link.workspace_id) else None,
+                "role": link.role,
+                "normal_edox_access_active": bool(
+                    access_by_user_workspace.get(user.id, {}).get(link.workspace_id)
+                    and access_by_user_workspace[user.id][link.workspace_id].is_active
+                ),
             }
-        )
+            for link in user_links
+        ]
+        effective_features = [key for key in FEATURE_KEYS if key in set(effective_access.get("modules") or [])]
+        effective_entities = effective_access.get("entities") or {}
+        row_payload: dict[str, object] = {
+            "id": user.id,
+            "username": user.username,
+            "email": user.email,
+            "name": user.full_name,
+            "full_name": user.full_name,
+            "role": user.role,
+            "is_active": user.is_active,
+            "status": "active" if user.is_active else "inactive",
+            "license_id": primary_license.id if primary_license else None,
+            "license_name": license_name,
+            "workspace_id": primary_workspace_id,
+            "workspace_name": primary_workspace.license_name if primary_workspace else None,
+            "allowed_features": user_features,
+            "effective_features": effective_features,
+            "allowed_access": allowed_access,
+            "effective_access": effective_access,
+            "effective_access_summary": {
+                "modules": len(effective_features),
+                "entities": sum(len(values or []) for values in effective_entities.values()),
+            },
+            "created_at": user.created_at,
+            "updated_at": user.updated_at,
+        }
+
+        if include_related:
+            row_payload["workspace_links"] = workspace_links
+            row_payload["licenses"] = [
+                {
+                    "id": row.id,
+                    "license_key": row.license_key,
+                    "notes": row.notes,
+                    "status": row.status,
+                    "is_active": row.is_active,
+                    "expires_at": row.expires_at,
+                }
+                for workspace_id in user_workspace_ids
+                for row in licenses_by_workspace.get(workspace_id, [])
+            ]
+        else:
+            row_payload["workspace_links"] = workspace_links
+
+        output.append(row_payload)
 
     return output
 
@@ -515,10 +525,12 @@ def list_users(
     role: str | None = Query(default=None),
     license_id: int | None = Query(default=None),
     workspace_id: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     _: AdminIdentity = Depends(require_admin),
 ):
-    query = db.query(GlobalUser)
+    query = db.query(GlobalUser.id)
 
     if q:
         pattern = f"%{q.strip().lower()}%"
@@ -546,16 +558,25 @@ def list_users(
     if workspace_id is not None:
         query = query.join(WorkspaceUserLink, WorkspaceUserLink.user_id == GlobalUser.id).filter(WorkspaceUserLink.workspace_id == workspace_id)
 
-    rows = query.order_by(GlobalUser.id.desc()).all()
-    unique_rows: list[GlobalUser] = []
-    seen: set[int] = set()
-    for row in rows:
-        if row.id in seen:
-            continue
-        seen.add(row.id)
-        unique_rows.append(row)
+    query = query.distinct()
+    total = query.count()
+    paged_ids = [
+        int(user_id)
+        for (user_id,) in (
+            query.order_by(GlobalUser.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+    ]
+    if not paged_ids:
+        return {"items": [], "total": total, "page": page, "page_size": page_size}
 
-    return _users_out_bulk(db, unique_rows)
+    rows = db.query(GlobalUser).filter(GlobalUser.id.in_(paged_ids)).all()
+    users_by_id = {int(row.id): row for row in rows}
+    ordered_rows = [users_by_id[user_id] for user_id in paged_ids if user_id in users_by_id]
+    items = _users_out_bulk(db, ordered_rows, include_related=False)
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
