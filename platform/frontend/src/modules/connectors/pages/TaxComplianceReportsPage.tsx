@@ -301,7 +301,8 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
   const toast = useToast();
   const selectedCompanyId = useSelectedCompanyId();
   const selectedBookId = useSelectedBookId();
-  const [activeReport, setActiveReport] = useState<ReportType>(mode === "gst" ? "combined" : "vouchers");
+  const defaultReport = mode === "gst" ? "combined" : "vouchers";
+  const [activeReport, setActiveReport] = useState<ReportType>(defaultReport);
   const [filters, setFilters] = useState<ReportFilters>({
     date_from: fyStartIso(),
     date_to: todayIso(),
@@ -321,10 +322,11 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
   const reportBlocks = mode === "gst" ? GST_REPORTS : TDS_REPORTS;
   const endpoint = mode === "gst" ? "/reports/gst-compliance" : "/reports/tds-compliance";
   const reportScopeKey = `${mode}:${selectedCompanyId || ""}:${selectedBookId || ""}`;
+  const effectiveReport = reportBlocks.some((report) => report.key === activeReport) ? activeReport : defaultReport;
   const columns = useMemo<TableColumn[]>(() => {
-    if (mode === "gst") return GST_COLUMNS[activeReport as GstReportType];
-    return TDS_COLUMNS[activeReport as TdsReportType];
-  }, [activeReport, mode]);
+    if (mode === "gst") return GST_COLUMNS[effectiveReport as GstReportType] || GST_COLUMNS.combined;
+    return TDS_COLUMNS[effectiveReport as TdsReportType] || TDS_COLUMNS.vouchers;
+  }, [effectiveReport, mode]);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   function openVoucher(row: ReportRow) {
@@ -337,7 +339,7 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
     return {
       company_id: selectedCompanyId,
       entity_book_id: selectedBookId || undefined,
-      report_type: activeReport,
+      report_type: effectiveReport,
       date_from: queryFilters.date_from || undefined,
       date_to: queryFilters.date_to || undefined,
       search: queryFilters.search || undefined,
@@ -386,10 +388,9 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
   }
 
   useEffect(() => {
-    const defaultReport = mode === "gst" ? "combined" : "vouchers";
     setActiveReport(defaultReport);
     setPage(1);
-  }, [mode]);
+  }, [defaultReport]);
 
   useEffect(() => {
     let cancelled = false;
@@ -481,7 +482,7 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
         params: {
           company_id: selectedCompanyId,
           entity_book_id: selectedBookId || undefined,
-          report_type: activeReport,
+          report_type: effectiveReport,
           date_from: filters.date_from || undefined,
           date_to: filters.date_to || undefined,
           search: filters.search || undefined,
@@ -505,12 +506,12 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
 
   async function onExportCsv() {
     const data = await fetchAllRows();
-    exportCsv(`${mode}_${String(activeReport)}_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
+    exportCsv(`${mode}_${String(effectiveReport)}_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
   }
 
   async function onExportExcel() {
     const data = await fetchAllRows();
-    exportExcel(`${mode}_${String(activeReport)}_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
+    exportExcel(`${mode}_${String(effectiveReport)}_${new Date().toISOString().slice(0, 10)}`, exportColumns, data);
   }
 
   const summaryEntries = (Object.entries(summary) as Array<[string, string | number | null]>).slice(0, mode === "gst" ? 6 : 7);
@@ -539,7 +540,7 @@ export default function TaxComplianceReportsPage({ mode }: { mode: Mode }) {
 
       <div className={`grid grid-cols-1 md:grid-cols-3 ${mode === "gst" ? "xl:grid-cols-6" : "xl:grid-cols-5"} gap-2`}>
         {reportBlocks.map((block) => {
-          const active = activeReport === block.key;
+          const active = effectiveReport === block.key;
           return (
             <button
               key={block.key}

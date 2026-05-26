@@ -57,6 +57,12 @@ PUBLIC_SYNC_PATHS = {
     "/api/sync/collector/pair/poll",
 }
 
+AUTOMATION_AGENT_CALLBACK_PATHS = {
+    "/api/automation-agent/register",
+    "/api/automation-agent/heartbeat",
+    "/api/automation-agent/jobs/next",
+}
+
 
 def build_default_permissions() -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
@@ -518,6 +524,14 @@ def _required_permission_for_request(path: str, method: str) -> str | None:
 def _is_route_permission_exempt(path: str) -> bool:
     if path in PUBLIC_SYNC_PATHS:
         return True
+    if path in AUTOMATION_AGENT_CALLBACK_PATHS:
+        return True
+    if path.startswith("/api/automation-agent/workflows/"):
+        return True
+    if path.startswith("/api/automation-agent/jobs/"):
+        action = path.rsplit("/", 1)[-1]
+        if action in {"status", "complete", "fail"}:
+            return True
     return path.startswith("/api/sync/agent/")
 
 

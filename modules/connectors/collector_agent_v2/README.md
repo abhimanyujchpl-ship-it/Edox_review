@@ -16,8 +16,15 @@ Local collector that runs on the same PC as Tally, shows a tray icon, and pushes
 Output: `dist\TallyCollectorV2.exe` (single-file .NET Win-x64 build)
 
 ## Config
-Set environment variables if needed:
-- `BACKEND_BASE_URL` (default: `http://127.0.0.1:8016/api`)
+On first run, the app asks for:
+- Backend API URL, for example `http://192.168.10.42:8016/api`
+- Tally host, normally `localhost`
+- Tally port, normally `9000`
+
+The app saves this locally at `%LOCALAPPDATA%\Edox\TallyCollectorV2\collector_config.json`.
+
+Environment variables can still override saved settings if needed:
+- `BACKEND_BASE_URL`
 - `COLLECTOR_BOOTSTRAP_URL` (optional; e.g. `https://your-domain/api/sync/collector/bootstrap`)
 - `COLLECTOR_DEV_LOCAL_MODE` (`true`/`false`, default `true`; set `false` for cloud-only deployments)
 - `COLLECTOR_FORCE_PAIRING` (`true`/`false`, default `false`; force fresh pair-code flow)

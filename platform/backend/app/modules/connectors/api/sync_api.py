@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import logging
 import secrets
+import time
 import zipfile
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Request, UploadFile
@@ -410,6 +411,7 @@ def _collector_v2_download_artifact() -> tuple[Path, str]:
         agent_dir / "run_collector.bat",
         agent_dir / "build_installer.ps1",
         agent_dir / "build_installer.bat",
+        agent_dir / "dotnet" / "CollectorConfig.cs",
         agent_dir / "dotnet" / "CollectorService.cs",
         agent_dir / "dotnet" / "CollectorState.cs",
         agent_dir / "dotnet" / "MainForm.cs",
@@ -1466,6 +1468,7 @@ def agent_push_masters_batch(
         run.error_summary = None
     db.commit()
 
+    import_started = time.perf_counter()
     p, f, errs = import_master_xml_payload(
         db,
         company,
@@ -1475,6 +1478,19 @@ def agent_push_masters_batch(
         include_stock=include_stock,
         include_cost_centres=include_cost_centres,
         lookup_xml=body.lookup_xml,
+    )
+    import_seconds = time.perf_counter() - import_started
+    logger.info(
+        "Agent masters batch finished job_id=%s run_id=%s company_id=%s master_type=%s "
+        "xml_chars=%s processed=%s failed=%s elapsed=%.3fs",
+        job_id,
+        run.id,
+        company.id,
+        master_type,
+        len(xml_text),
+        p,
+        f,
+        import_seconds,
     )
 
     run = db.query(SyncRun).filter(SyncRun.id == job.sync_run_id).first()
@@ -1486,7 +1502,7 @@ def agent_push_masters_batch(
     run.finished_at = None
     run.stage = "masters"
     run.stage_status = "running" if f == 0 else "partial"
-    run.progress_note = f"Agent masters imported {master_type} ({run.records_processed:,} total)"
+    run.progress_note = f"Agent masters imported {master_type} ({run.records_processed:,} total, {import_seconds:.1f}s)"
     run.last_activity_at = datetime.now(timezone.utc)
     run.error_summary = "; ".join(errs[:5]) if errs else run.error_summary
     run.checkpoint_token = json.dumps(

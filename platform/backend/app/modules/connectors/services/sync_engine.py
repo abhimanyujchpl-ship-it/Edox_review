@@ -6,7 +6,8 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import hashlib
 import json
-from sqlalchemy import func as sqlfunc
+import time
+from sqlalchemy import func as sqlfunc, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError
 from app.core.database import SessionLocal
@@ -135,10 +136,15 @@ def _backfill_ledger_primary_groups(db: Session, company_id: int, now: datetime)
         return 0
 
     updated = 0
-    ledgers = db.query(LedgerMaster).filter(LedgerMaster.company_id == company_id).all()
+    ledgers = (
+        db.query(LedgerMaster)
+        .filter(LedgerMaster.company_id == company_id)
+        .filter(or_(LedgerMaster.primary_group.is_(None), LedgerMaster.primary_group == ""))
+        .filter(LedgerMaster.parent.isnot(None))
+        .all()
+    )
+    updates: list[dict] = []
     for ledger in ledgers:
-        if (ledger.primary_group or "").strip():
-            continue
         resolved = _resolve_primary_group_from_parent(
             ledger.parent,
             parent_by_key,
@@ -147,10 +153,88 @@ def _backfill_ledger_primary_groups(db: Session, company_id: int, now: datetime)
         )
         if not resolved:
             continue
-        ledger.primary_group = resolved[:255]
-        ledger.last_synced_at = now
+        updates.append({
+            "id": ledger.id,
+            "primary_group": resolved[:255],
+            "last_synced_at": now,
+        })
         updated += 1
+    if updates:
+        db.bulk_update_mappings(LedgerMaster, updates)
     return updated
+
+
+def _update_existing_master(existing, item: dict, now: datetime) -> None:
+    for key, value in item.items():
+        if value is not None:
+            setattr(existing, key, value)
+    existing.last_synced_at = now
+
+
+def _upsert_master_items(
+    db: Session,
+    model,
+    company_id: int,
+    items: list[dict],
+    lookup_field: str,
+    now: datetime,
+    *,
+    update_existing=None,
+) -> int:
+    if not items:
+        return 0
+
+    existing_rows = db.query(model).filter(model.company_id == company_id).all()
+    existing_by_key = {}
+    for row in existing_rows:
+        key = getattr(row, lookup_field, None)
+        if key is not None and key not in existing_by_key:
+            existing_by_key[key] = row
+
+    for item in items:
+        lookup_value = item[lookup_field]
+        existing = existing_by_key.get(lookup_value)
+        if existing:
+            if update_existing:
+                update_existing(existing, item, now)
+            else:
+                _update_existing_master(existing, item, now)
+            continue
+
+        created = model(company_id=company_id, last_synced_at=now, **item)
+        db.add(created)
+        existing_by_key[lookup_value] = created
+
+    return len(items)
+
+
+def _log_agent_master_timing(
+    *,
+    kind: str,
+    company_id: int,
+    run_id: int,
+    xml_chars: int,
+    processed: int,
+    raw_seconds: float,
+    parse_seconds: float,
+    upsert_seconds: float,
+    total_seconds: float,
+    backfill_seconds: float = 0.0,
+) -> None:
+    logger.info(
+        "Agent masters import timing kind=%s company_id=%s run_id=%s xml_chars=%s processed=%s "
+        "raw_store=%.3fs parse=%.3fs upsert=%.3fs backfill=%.3fs total=%.3fs",
+        kind,
+        company_id,
+        run_id,
+        xml_chars,
+        processed,
+        raw_seconds,
+        parse_seconds,
+        upsert_seconds,
+        backfill_seconds,
+        total_seconds,
+    )
 
 
 def _looks_like_interrupted_error(message: str | None) -> bool:
@@ -752,6 +836,11 @@ def import_master_xml_payload(
     xml_text = xml_text or ""
     processed = 0
     errors: list[str] = []
+    started = time.perf_counter()
+    raw_seconds = 0.0
+    parse_seconds = 0.0
+    upsert_seconds = 0.0
+    backfill_seconds = 0.0
 
     if kind in {"stock_items", "stock_groups", "godowns", "units"} and not include_stock:
         return 0, 0, []
@@ -760,28 +849,30 @@ def import_master_xml_payload(
 
     try:
         if kind == "ledgers":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_ledgers", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_ledgers(xml_text)
-            for item in items:
-                existing = db.query(LedgerMaster).filter(
-                    LedgerMaster.company_id == company.id,
-                    LedgerMaster.name == item["name"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(LedgerMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(db, LedgerMaster, company.id, items, "name", now)
+            upsert_seconds = time.perf_counter() - upsert_started
 
         elif kind == "stock_items":
             if lookup_xml:
+                raw_started = time.perf_counter()
                 _save_raw_xml(db, company.id, run.id, "agent_stock_groups_lookup", "agent:masters", lookup_xml)
+                raw_seconds += time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             stock_group_map = xml_parser.parse_stock_groups(lookup_xml or "")
+            parse_seconds += time.perf_counter() - parse_started
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_stock_items", "agent:masters", xml_text)
+            raw_seconds += time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_stock_items(xml_text)
+            parse_seconds += time.perf_counter() - parse_started
             for item in items:
                 parent = (item.get("parent") or "").strip()
                 sg = stock_group_map.get(parent) if parent else None
@@ -797,127 +888,102 @@ def import_master_xml_payload(
                     extra.setdefault("hsn_details_source", sg.get("hsn_details_source"))
                 item["extra"] = {k: v for k, v in extra.items() if v not in (None, "")}
 
-                existing = db.query(StockItemMaster).filter(
-                    StockItemMaster.company_id == company.id,
-                    StockItemMaster.name == item["name"],
-                ).first()
-                if existing:
-                    _update_existing_stock_item_master(existing, item, now)
-                else:
-                    db.add(StockItemMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(
+                db,
+                StockItemMaster,
+                company.id,
+                items,
+                "name",
+                now,
+                update_existing=_update_existing_stock_item_master,
+            )
+            upsert_seconds = time.perf_counter() - upsert_started
 
         elif kind == "groups":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_groups", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_groups(xml_text)
-            for item in items:
-                existing = db.query(GroupMaster).filter(
-                    GroupMaster.company_id == company.id,
-                    GroupMaster.name == item["name"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(GroupMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(db, GroupMaster, company.id, items, "name", now)
+            upsert_seconds = time.perf_counter() - upsert_started
             db.flush()
+            backfill_started = time.perf_counter()
             _backfill_ledger_primary_groups(db, company.id, now)
+            backfill_seconds = time.perf_counter() - backfill_started
 
         elif kind == "voucher_types":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_voucher_types", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_voucher_types(xml_text)
-            for item in items:
-                existing = db.query(VoucherTypeMaster).filter(
-                    VoucherTypeMaster.company_id == company.id,
-                    VoucherTypeMaster.name == item["name"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(VoucherTypeMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(db, VoucherTypeMaster, company.id, items, "name", now)
+            upsert_seconds = time.perf_counter() - upsert_started
 
         elif kind == "godowns":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_godowns", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_godowns(xml_text)
-            for item in items:
-                existing = db.query(GodownMaster).filter(
-                    GodownMaster.company_id == company.id,
-                    GodownMaster.name == item["name"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(GodownMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(db, GodownMaster, company.id, items, "name", now)
+            upsert_seconds = time.perf_counter() - upsert_started
 
         elif kind == "cost_centres":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_cost_centres", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_cost_centres(xml_text)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
             category_names = set()
             for item in items:
-                existing = db.query(CostCentreMaster).filter(
-                    CostCentreMaster.company_id == company.id,
-                    CostCentreMaster.name == item["name"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(CostCentreMaster(company_id=company.id, last_synced_at=now, **item))
-
                 category = (item.get("category") or "").strip()
                 if category:
                     category_names.add(category)
 
-            for category_name in category_names:
-                existing_category = db.query(CostCategoryMaster).filter(
-                    CostCategoryMaster.company_id == company.id,
-                    CostCategoryMaster.name == category_name,
-                ).first()
-                if existing_category:
-                    existing_category.last_synced_at = now
-                else:
-                    db.add(CostCategoryMaster(
-                        company_id=company.id,
-                        name=category_name,
-                        parent=None,
-                        last_synced_at=now,
-                    ))
-            processed = len(items) + len(category_names)
+            _upsert_master_items(db, CostCentreMaster, company.id, items, "name", now)
+            category_items = [{"name": category_name, "parent": None} for category_name in category_names]
+            _upsert_master_items(db, CostCategoryMaster, company.id, category_items, "name", now)
+            processed = len(items) + len(category_items)
+            upsert_seconds = time.perf_counter() - upsert_started
 
         elif kind == "units":
+            raw_started = time.perf_counter()
             _save_raw_xml(db, company.id, run.id, "agent_units", "agent:masters", xml_text)
+            raw_seconds = time.perf_counter() - raw_started
+            parse_started = time.perf_counter()
             items = xml_parser.parse_units(xml_text)
-            for item in items:
-                existing = db.query(UnitMaster).filter(
-                    UnitMaster.company_id == company.id,
-                    UnitMaster.symbol == item["symbol"],
-                ).first()
-                if existing:
-                    for k, v in item.items():
-                        if v is not None:
-                            setattr(existing, k, v)
-                    existing.last_synced_at = now
-                else:
-                    db.add(UnitMaster(company_id=company.id, last_synced_at=now, **item))
-            processed = len(items)
+            parse_seconds = time.perf_counter() - parse_started
+            upsert_started = time.perf_counter()
+            processed = _upsert_master_items(db, UnitMaster, company.id, items, "symbol", now)
+            upsert_seconds = time.perf_counter() - upsert_started
 
         else:
             return 0, 1, [f"Unsupported master_type '{master_type}'"]
 
         db.commit()
+        _log_agent_master_timing(
+            kind=kind,
+            company_id=company.id,
+            run_id=run.id,
+            xml_chars=len(xml_text),
+            processed=processed,
+            raw_seconds=raw_seconds,
+            parse_seconds=parse_seconds,
+            upsert_seconds=upsert_seconds,
+            backfill_seconds=backfill_seconds,
+            total_seconds=time.perf_counter() - started,
+        )
         return processed, 0, []
     except Exception as exc:
         db.rollback()

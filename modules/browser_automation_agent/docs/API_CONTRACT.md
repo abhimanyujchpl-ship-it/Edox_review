@@ -7,6 +7,8 @@ The agent authenticates with:
 - `x-agent-id`
 - `x-agent-token` when paired
 
+The local runtime can prompt for API base URL and token on first launch. Saved values live in the agent work directory, normally `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\agent_state.json` on Windows.
+
 ## Register
 
 `POST /automation-agent/register`
@@ -113,3 +115,70 @@ Request:
   "details": {}
 }
 ```
+
+## Workflow Sync
+
+Before running a job, the agent may check whether the backend has newer workflow code for that module/action.
+
+`GET /automation-agent/workflows/{module}/{action}/manifest?current_version=...`
+
+Response when a workflow is published:
+
+```json
+{
+  "available": true,
+  "module": "gst",
+  "action": "open_login",
+  "version": "sha256-abcd1234abcd1234",
+  "up_to_date": false,
+  "entrypoint": "workflow.mjs",
+  "source_sha256": "full-sha256",
+  "source_url": "/automation-agent/workflows/gst/open_login/source?version=sha256-abcd1234abcd1234",
+  "required": true
+}
+```
+
+Response when no workflow is published:
+
+```json
+{
+  "available": false,
+  "module": "gst",
+  "action": "fetch_gstr2b",
+  "reason": "No server workflow package is published for this module/action."
+}
+```
+
+`GET /automation-agent/workflows/{module}/{action}/source?version=...`
+
+Returns the JavaScript workflow source. The agent verifies `source_sha256`, writes it into its local workflow cache, then imports it for the job. If a published workflow exists but hash verification/import fails, the job fails with `WORKFLOW_SYNC_FAILED`.
+
+## User/Admin Job APIs
+
+These endpoints require the normal Edox user session and are used by modules or smoke-test screens to enqueue local browser work.
+
+`POST /automation-agent/jobs`
+
+```json
+{
+  "module": "gst",
+  "action": "open_login",
+  "requires_user": true,
+  "headless": false,
+  "entity_id": 123,
+  "workspace_id": 456,
+  "payload": {}
+}
+```
+
+`GET /automation-agent/jobs`
+
+Returns recent jobs.
+
+`GET /automation-agent/jobs/{job_id}`
+
+Returns job status, result/error payload, and progress events.
+
+`GET /automation-agent/agents`
+
+Returns registered agent status and capabilities.

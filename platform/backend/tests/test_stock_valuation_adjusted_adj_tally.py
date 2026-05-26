@@ -1560,5 +1560,332 @@ class CalendarWeightedValueOnlyTests(unittest.TestCase):
         self.assertEqual(purchase_row.get("after_qty"), 10.0)
 
 
+class DetailExportRowsTests(unittest.TestCase):
+    def test_detail_export_flattens_adjusted_calculation_columns(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={
+                "item_name": "Aluminium Coil",
+                "godown": "U-5 Ahmedabad",
+                "unit": "KGS",
+            },
+            explain={
+                "meta": {
+                    "method": "fifo",
+                    "method_label": "FIFO Periodic (Adjusted)",
+                    "item_name": "Aluminium Coil",
+                    "godown": "U-5 Ahmedabad",
+                    "date_from": "2026-03-01",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 0, "rate": 0, "value": 0},
+                    "inward": {"qty": 5, "rate": 25, "value": 125},
+                    "outward": {"qty": 2, "rate": 25, "value": 50},
+                    "closing": {"qty": 3, "rate": 25, "value": 75, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "voucher_date": "2026-03-05",
+                        "voucher_type": "Purchase",
+                        "voucher_number": "P-1",
+                        "particulars": "Supplier",
+                        "godown": "U-5 Ahmedabad",
+                        "direction": "in",
+                        "qty": 5,
+                        "input_rate_before_adj": 20,
+                        "input_value_before_adj": 100,
+                        "allocation_amount": 25,
+                        "input_rate_after_adj": 25,
+                        "input_value_after_adj": 125,
+                        "effective_rate": 0,
+                        "effective_value": 0,
+                        "after_qty": 5,
+                        "after_rate": 25,
+                        "after_value": 125,
+                    },
+                    {
+                        "line_id": 11,
+                        "voucher_id": 2,
+                        "voucher_date": "2026-03-10",
+                        "voucher_type": "Sales",
+                        "voucher_number": "S-1",
+                        "particulars": "Customer",
+                        "godown": "U-5 Ahmedabad",
+                        "direction": "out",
+                        "qty": 2,
+                        "input_rate": 30,
+                        "input_value": 60,
+                        "effective_rate": 25,
+                        "effective_value": 50,
+                        "after_qty": 3,
+                        "after_rate": 25,
+                        "after_value": 75,
+                    },
+                ],
+                "closing_layers": [
+                    {
+                        "source_kind": "transaction",
+                        "source_date": "2026-03-05",
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "voucher_number": "P-1",
+                        "voucher_type": "Purchase",
+                        "particulars": "Supplier",
+                        "qty_balance": 3,
+                        "rate": 25,
+                        "value": 75,
+                    }
+                ],
+            },
+            method="fifo",
+            adjusted=True,
+            with_godowns=True,
+        )
+
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["Vch Type"], "Opening Balance")
+        self.assertEqual(rows[1]["Inwards Before Adj Value"], 100.0)
+        self.assertEqual(rows[1]["Allocated Value"], 25.0)
+        self.assertEqual(rows[1]["Inwards After Adj Value"], 125.0)
+        self.assertIsNone(rows[0]["Closing Value"])
+        self.assertIsNone(rows[1]["Closing Value"])
+        self.assertEqual(rows[1]["Comp. Qty"], 3.0)
+        self.assertEqual(rows[1]["Comp. Value"], 75.0)
+        self.assertEqual(rows[2]["Outwards Value"], 60.0)
+        self.assertEqual(rows[2]["Outwards Valuation Value"], 50.0)
+        self.assertEqual(rows[2]["Running Closing Value"], 75.0)
+        self.assertEqual(rows[3]["Vch Type"], "Closing Valuation")
+        self.assertEqual(rows[3]["Closing Value"], 75.0)
+
+    def test_detail_export_caps_component_totals_to_closing_summary(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={
+                "item_name": "Aluminium Coil",
+                "godown": "All Godowns",
+                "unit": "KGS",
+            },
+            explain={
+                "meta": {
+                    "method": "fifo",
+                    "method_label": "FIFO Periodic",
+                    "item_name": "Aluminium Coil",
+                    "godown": "All Godowns",
+                    "date_from": "2026-03-01",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 0, "rate": 0, "value": 0},
+                    "inward": {"qty": 5, "rate": 10, "value": 50},
+                    "outward": {"qty": 3, "rate": 10, "value": 30},
+                    "closing": {"qty": 2, "rate": 10, "value": 20, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "voucher_date": "2026-03-05",
+                        "voucher_type": "Purchase",
+                        "voucher_number": "P-1",
+                        "particulars": "Supplier",
+                        "direction": "in",
+                        "qty": 5,
+                        "input_rate": 10,
+                        "input_value": 50,
+                        "after_qty": 5,
+                        "after_rate": 10,
+                        "after_value": 50,
+                    }
+                ],
+                "closing_layers": [
+                    {
+                        "source_kind": "transaction",
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "source_date": "2026-03-05",
+                        "voucher_number": "P-1",
+                        "voucher_type": "Purchase",
+                        "particulars": "Supplier",
+                        "qty_balance": 3,
+                        "value": 30,
+                    }
+                ],
+            },
+            method="fifo",
+            adjusted=False,
+            with_godowns=False,
+        )
+
+        self.assertEqual(rows[1]["Comp. Qty"], 2.0)
+        self.assertEqual(rows[1]["Comp. Value"], 20.0)
+
+    def test_detail_export_keeps_allocation_columns_when_base_method_selected(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={"item_name": "Aluminium Coil", "godown": "All Godowns", "unit": "KGS"},
+            explain={
+                "meta": {
+                    "method": "fifo",
+                    "method_label": "FIFO Periodic",
+                    "item_name": "Aluminium Coil",
+                    "godown": "All Godowns",
+                    "date_from": "2026-03-01",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 0, "rate": 0, "value": 0},
+                    "inward": {"qty": 1, "rate": 90, "value": 90},
+                    "outward": {"qty": 0, "rate": 0, "value": 0},
+                    "closing": {"qty": 1, "rate": 90, "value": 90, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "voucher_date": "2026-03-05",
+                        "voucher_type": "Purchase",
+                        "voucher_number": "P-1",
+                        "particulars": "Supplier",
+                        "direction": "in",
+                        "qty": 1,
+                        "input_rate_before_adj": 100,
+                        "input_value_before_adj": 100,
+                        "allocation_amount": -10,
+                        "input_rate_after_adj": 90,
+                        "input_value_after_adj": 90,
+                        "after_qty": 1,
+                        "after_rate": 90,
+                        "after_value": 90,
+                    }
+                ],
+                "closing_layers": [],
+            },
+            method="fifo",
+            adjusted=False,
+            with_godowns=False,
+        )
+
+        self.assertEqual(rows[1]["Inwards Before Adj Value"], 100.0)
+        self.assertEqual(rows[1]["Allocated Value"], -10.0)
+        self.assertEqual(rows[1]["Inwards After Adj Value"], 90.0)
+
+    def test_detail_export_adds_component_balance_for_negative_closing_qty(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={"item_name": "Aluminium Scrap", "godown": "All Godowns", "unit": "KGS"},
+            explain={
+                "meta": {
+                    "method": "fifo",
+                    "method_label": "FIFO Periodic",
+                    "item_name": "Aluminium Scrap",
+                    "godown": "All Godowns",
+                    "date_from": "2026-03-01",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 0, "rate": 0, "value": 0},
+                    "inward": {"qty": 0, "rate": 0, "value": 0},
+                    "outward": {"qty": 5, "rate": 0, "value": 0},
+                    "closing": {"qty": -5, "rate": 0, "value": 0, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "line_id": 11,
+                        "voucher_id": 2,
+                        "voucher_date": "2026-03-10",
+                        "voucher_type": "Sales",
+                        "voucher_number": "S-1",
+                        "particulars": "Customer",
+                        "direction": "out",
+                        "qty": 5,
+                        "input_rate": 0,
+                        "input_value": 0,
+                        "effective_rate": 0,
+                        "effective_value": 0,
+                        "after_qty": -5,
+                        "after_rate": 0,
+                        "after_value": 0,
+                    }
+                ],
+                "closing_layers": [],
+            },
+            method="fifo",
+            adjusted=False,
+            with_godowns=False,
+        )
+
+        self.assertEqual(rows[-1]["Vch Type"], "Closing Component Balance")
+        self.assertEqual(sum(row.get("Comp. Qty") or 0 for row in rows), -5.0)
+        self.assertEqual(sum(row.get("Closing Qty") or 0 for row in rows), -5.0)
+
+    def test_weighted_detail_export_uses_simple_movement_columns(self) -> None:
+        rows = svc._detail_export_rows_from_explain(
+            report_row={"item_name": "Aluminium Coil", "godown": "All Godowns", "unit": "KGS"},
+            explain={
+                "meta": {
+                    "method": "weighted_rolling_annual",
+                    "method_label": "Weighted Avg Annual",
+                    "item_name": "Aluminium Coil",
+                    "godown": "All Godowns",
+                    "date_from": "2026-03-01",
+                    "date_to": "2026-03-31",
+                },
+                "summary": {
+                    "opening": {"qty": 2, "rate": 10, "value": 20},
+                    "inward": {"qty": 3, "rate": 20, "value": 60},
+                    "outward": {"qty": 1, "rate": 15, "value": 15},
+                    "closing": {"qty": 4, "rate": 20, "value": 80, "residual_value": 0},
+                },
+                "period_events": [
+                    {
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "voucher_date": "2026-03-05",
+                        "voucher_type": "Purchase",
+                        "voucher_number": "P-1",
+                        "particulars": "Supplier",
+                        "direction": "in",
+                        "qty": 3,
+                        "input_rate_before_adj": 20,
+                        "input_value_before_adj": 60,
+                        "allocation_amount": 5,
+                        "input_rate_after_adj": 21.666667,
+                        "input_value_after_adj": 65,
+                        "input_rate": 20,
+                        "input_value": 60,
+                        "after_qty": 5,
+                        "after_rate": 16,
+                        "after_value": 80,
+                    }
+                ],
+                "weighted_closing_sources": [
+                    {
+                        "source_kind": "transaction",
+                        "line_id": 10,
+                        "voucher_id": 1,
+                        "source_date": "2026-03-05",
+                        "voucher_number": "P-1",
+                        "voucher_type": "Purchase",
+                        "particulars": "Supplier",
+                        "qty_considered": 4,
+                        "value_considered": 80,
+                    }
+                ],
+            },
+            method="weighted_rolling_annual",
+            adjusted=True,
+            with_godowns=False,
+        )
+
+        self.assertEqual(rows[0]["Qty"], 2.0)
+        self.assertEqual(rows[0]["Value"], 20.0)
+        self.assertEqual(rows[1]["Qty"], 3.0)
+        self.assertEqual(rows[1]["Value"], 60.0)
+        self.assertIsNone(rows[1]["Inwards Before Adj Value"])
+        self.assertIsNone(rows[1]["Allocated Value"])
+        self.assertIsNone(rows[1]["Inwards After Adj Value"])
+        self.assertEqual(rows[-1]["Vch Type"], "Closing Valuation")
+        self.assertEqual(rows[-1]["Closing Value"], 80.0)
+
+
 if __name__ == "__main__":
     unittest.main()

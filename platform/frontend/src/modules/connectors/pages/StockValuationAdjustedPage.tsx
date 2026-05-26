@@ -354,6 +354,13 @@ type ManualVoucherRow = {
   search_blob: string;
 };
 
+type DetailDownloadOption = {
+  key: string;
+  method: MethodKey;
+  adjusted: boolean;
+  label: string;
+};
+
 const METHODS: Array<{ key: MethodKey; label: string }> = [
   { key: "fifo_perpetual", label: "FIFO Perpetual" },
   { key: "fifo", label: "FIFO Periodic" },
@@ -588,6 +595,31 @@ function normalizeHeaderKey(key: unknown): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
+function filenameFromContentDisposition(value: unknown): string | null {
+  const header = String(value || "");
+  const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utfMatch?.[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].replace(/"/g, ""));
+    } catch {
+      return utfMatch[1].replace(/"/g, "");
+    }
+  }
+  const plainMatch = /filename="?([^";]+)"?/i.exec(header);
+  return plainMatch?.[1] || null;
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
 function MethodClosingHeader({ label, adjusted = false, metric }: { label: string; adjusted?: boolean; metric: "rate" | "value" }) {
   return (
     <>
@@ -641,6 +673,7 @@ export type StockValuationAdjustedPageProps = {
   preferDefaultDateRange?: boolean;
   enableClosingValuationExclusions?: boolean;
   enableGodownValuationScope?: boolean;
+  enableDetailDownload?: boolean;
   taggingMode?: TaggingMode;
   requestTimeoutMs?: number;
   closingScoreCards?: ClosingScoreCard[];
@@ -659,6 +692,7 @@ export default function StockValuationAdjustedPage({
   preferDefaultDateRange = false,
   enableClosingValuationExclusions = false,
   enableGodownValuationScope = false,
+  enableDetailDownload = false,
   taggingMode = "standard",
   requestTimeoutMs,
   closingScoreCards = DEFAULT_CLOSING_SCORE_CARDS,
@@ -678,6 +712,11 @@ export default function StockValuationAdjustedPage({
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [taggingOpen, setTaggingOpen] = useState(false);
+  const [detailDownloadOpen, setDetailDownloadOpen] = useState(false);
+  const [detailDownloadChoice, setDetailDownloadChoice] = useState("adjusted:fifo");
+  const [detailDownloadScope, setDetailDownloadScope] = useState<ValuationScope>("all");
+  const [detailDownloading, setDetailDownloading] = useState(false);
+  const [detailDownloadError, setDetailDownloadError] = useState("");
   const [selectedVoucherId, setSelectedVoucherId] = useState<number | null>(null);
   const [explainOpen, setExplainOpen] = useState(false);
   const [explainLoading, setExplainLoading] = useState(false);
@@ -768,6 +807,24 @@ export default function StockValuationAdjustedPage({
       .filter((method): method is { key: MethodKey; label: string } => Boolean(method)),
     [adjustedMethodColumns, methodByKey]
   );
+  const detailDownloadOptions = useMemo<DetailDownloadOption[]>(() => {
+    const baseOptions = baseMethods.map((method) => ({
+      key: `base:${method.key}`,
+      method: method.key,
+      adjusted: false,
+      label: `Base ${method.label}`
+    }));
+    const adjustedOptions = adjustedMethods.map((method) => ({
+      key: `adjusted:${method.key}`,
+      method: method.key,
+      adjusted: true,
+      label: `Adjusted ${method.label}`
+    }));
+    return [...adjustedOptions, ...baseOptions];
+  }, [adjustedMethods, baseMethods]);
+  const selectedDetailDownloadOption =
+    detailDownloadOptions.find((option) => option.key === detailDownloadChoice) ||
+    detailDownloadOptions[0];
   const tableColSpan =
     13 +
     (enableClosingValuationExclusions ? 2 : 0) +
@@ -901,6 +958,47 @@ export default function StockValuationAdjustedPage({
       nextPage += 1;
     }
     return allRows;
+  }
+
+  function openDetailDownload() {
+    const fallbackChoice = selectedDetailDownloadOption?.key || detailDownloadOptions[0]?.key || "base:fifo";
+    setDetailDownloadChoice(fallbackChoice);
+    setDetailDownloadScope(enableGodownValuationScope ? valuationScope : "all");
+    setDetailDownloadError("");
+    setDetailDownloadOpen(true);
+  }
+
+  async function downloadDetailReport() {
+    if (!selectedCompanyId || !selectedDetailDownloadOption) return;
+    setDetailDownloading(true);
+    setDetailDownloadError("");
+    try {
+      const response = await api.get<Blob>(`${apiBasePath}/details-download`, {
+        responseType: "blob",
+        params: {
+          company_id: selectedCompanyId,
+          date_from: filters.date_from,
+          date_to: filters.date_to,
+          method: selectedDetailDownloadOption.method,
+          adjusted: selectedDetailDownloadOption.adjusted,
+          with_godowns: detailDownloadScope === "godown",
+          godown: filters.godown || undefined,
+          item_search: filters.item_search || undefined,
+          exclude_closing_valuation_categories: closingValuationExcludedParam,
+          _ts: Date.now()
+        },
+        headers: { "Cache-Control": "no-cache" },
+        timeout: Math.max(requestTimeoutMs || 0, 15 * 60 * 1000)
+      });
+      const fallbackName = `${exportPrefix}_details_${selectedDetailDownloadOption.key.replace(":", "_")}_${detailDownloadScope}_${filters.date_from}_to_${filters.date_to}.xlsx`;
+      const filename = filenameFromContentDisposition(response.headers?.["content-disposition"]) || fallbackName;
+      downloadBlob(response.data, filename);
+      setDetailDownloadOpen(false);
+    } catch (err) {
+      setDetailDownloadError(errorMessage(err));
+    } finally {
+      setDetailDownloading(false);
+    }
   }
 
   async function runAutoTag() {
@@ -1275,6 +1373,17 @@ export default function StockValuationAdjustedPage({
               onExportExcel={async () => exportExcel(exportBase, exportColumns, await fetchAllRowsForExport())}
               disabled={loading || items.length === 0}
             />
+            {enableDetailDownload ? (
+              <button
+                type="button"
+                onClick={openDetailDownload}
+                disabled={loading || !selectedCompanyId || items.length === 0}
+                className="h-9 px-3 rounded-lg border border-slate-200 text-slate-700 bg-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <Download size={14} />
+                Download Details
+              </button>
+            ) : null}
           </div>
           {error ? <div className="mt-2 text-[11px] text-rose-600">{error}</div> : null}
           {note ? <div className="mt-2 text-[11px] text-slate-500">{note}</div> : null}
@@ -1579,6 +1688,19 @@ export default function StockValuationAdjustedPage({
         </div>
       </div>
 
+      <DetailDownloadModal
+        open={detailDownloadOpen}
+        loading={detailDownloading}
+        error={detailDownloadError}
+        options={detailDownloadOptions}
+        selectedOptionKey={detailDownloadChoice}
+        scope={detailDownloadScope}
+        onSelectOption={setDetailDownloadChoice}
+        onScopeChange={setDetailDownloadScope}
+        onClose={() => setDetailDownloadOpen(false)}
+        onDownload={() => void downloadDetailReport()}
+      />
+
       <TaggingModal
         open={taggingOpen}
         onClose={() => setTaggingOpen(false)}
@@ -1630,6 +1752,110 @@ export default function StockValuationAdjustedPage({
         onClose={() => setSelectedVoucherId(null)}
       />
     </div>
+  );
+}
+
+function DetailDownloadModal({
+  open,
+  loading,
+  error,
+  options,
+  selectedOptionKey,
+  scope,
+  onSelectOption,
+  onScopeChange,
+  onClose,
+  onDownload
+}: {
+  open: boolean;
+  loading: boolean;
+  error: string;
+  options: DetailDownloadOption[];
+  selectedOptionKey: string;
+  scope: ValuationScope;
+  onSelectOption: (value: string) => void;
+  onScopeChange: (value: ValuationScope) => void;
+  onClose: () => void;
+  onDownload: () => void;
+}) {
+  if (!open) return null;
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[140] bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="w-[min(520px,94vw)] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          <div className="text-sm font-semibold text-slate-900">Download Details</div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 w-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 inline-flex items-center justify-center"
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <div className="p-4 space-y-4">
+          <div>
+            <label className="block text-[10px] font-medium text-slate-500 mb-1">Valuation Method</label>
+            <select
+              value={selectedOptionKey}
+              onChange={(event) => onSelectOption(event.target.value)}
+              className="h-9 w-full px-3 rounded-lg border border-slate-200 bg-white text-xs"
+              disabled={loading}
+            >
+              {options.map((option) => (
+                <option key={option.key} value={option.key}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-medium text-slate-500 mb-1">Valuation Scope</label>
+            <div className="h-9 rounded-lg border border-slate-200 bg-white p-0.5 inline-flex">
+              {([
+                ["all", "Without Godowns"],
+                ["godown", "With Godowns"]
+              ] as Array<[ValuationScope, string]>).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => onScopeChange(value)}
+                  className={`px-3 rounded-md text-xs font-medium transition disabled:opacity-40 ${
+                    scope === value
+                      ? "bg-primary-600 text-white shadow-sm"
+                      : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {error ? <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{error}</div> : null}
+        </div>
+        <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={loading}
+            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-medium disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onDownload}
+            disabled={loading || options.length === 0}
+            className="h-9 px-3 rounded-lg bg-primary-600 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Download size={14} />
+            {loading ? "Preparing..." : "Download"}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }
 

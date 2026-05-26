@@ -13,6 +13,7 @@ export default function MetalcoAdjStockValuationPage() {
       preferDefaultDateRange
       enableClosingValuationExclusions
       enableGodownValuationScope
+      enableDetailDownload
       taggingMode="adj_tally"
       requestTimeoutMs={180000}
       baseMethodColumns={[

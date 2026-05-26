@@ -1,10 +1,13 @@
 import { getAdapter } from "./modules/registry.js";
+import { notWired, openPortalSmoke } from "./modules/commonPortal.js";
+import { WorkflowSync } from "./workflows/workflowSync.js";
 
 export class JobRunner {
   constructor({ config, api, logger }) {
     this.config = config;
     this.api = api;
     this.logger = logger;
+    this.workflowSync = new WorkflowSync({ config, api, logger });
   }
 
   async run(job) {
@@ -20,23 +23,41 @@ export class JobRunner {
         details: { module: moduleKey },
       });
     }
+    const action = String(job.action || "").trim();
+    const workflow = await this.workflowSync.resolve({
+      moduleKey,
+      action,
+      bundledAdapter: adapter,
+      job,
+    });
 
     await this.api.updateJob(jobId, {
       state: "starting",
-      message: `Starting ${moduleKey}:${job.action || "unknown"} on local browser agent.`,
+      message: `Starting ${moduleKey}:${action || "unknown"} on local browser agent.`,
       module: moduleKey,
-      action: job.action,
+      action,
+      details: {
+        workflow_source: workflow.source,
+        workflow_version: workflow.version,
+      },
     });
 
     const startedAt = Date.now();
-    const result = await adapter.run({
+    const result = await workflow.adapter.run({
       config: this.config,
       api: this.api,
       logger: this.logger,
       job,
+      workflow,
+      helpers: {
+        openPortalSmoke,
+        notWired,
+      },
     });
     return {
       ...result,
+      workflow_source: workflow.source,
+      workflow_version: workflow.version,
       duration_ms: Date.now() - startedAt,
     };
   }

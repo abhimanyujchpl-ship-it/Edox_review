@@ -65,6 +65,8 @@ class GroupMaster(Base):
     extra = Column(JSON, nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
 
+    __table_args__ = (Index("ix_group_company_name", "company_id", "name"),)
+
 
 class VoucherTypeMaster(Base):
     __tablename__ = "voucher_type_master"
@@ -78,6 +80,8 @@ class VoucherTypeMaster(Base):
     extra = Column(JSON, nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
 
+    __table_args__ = (Index("ix_voucher_type_company_name", "company_id", "name"),)
+
 
 class GodownMaster(Base):
     __tablename__ = "godown_master"
@@ -90,6 +94,8 @@ class GodownMaster(Base):
     extra = Column(JSON, nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
 
+    __table_args__ = (Index("ix_godown_company_name", "company_id", "name"),)
+
 
 class CostCentreMaster(Base):
     __tablename__ = "cost_centre_master"
@@ -101,6 +107,8 @@ class CostCentreMaster(Base):
     category = Column(String(255), nullable=True)
     extra = Column(JSON, nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_cost_centre_company_name", "company_id", "name"),)
 
 
 class CostCategoryMaster(Base):
@@ -126,3 +134,5 @@ class UnitMaster(Base):
     is_simple_unit = Column(Boolean, default=True)
     extra = Column(JSON, nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_unit_company_symbol", "company_id", "symbol"),)

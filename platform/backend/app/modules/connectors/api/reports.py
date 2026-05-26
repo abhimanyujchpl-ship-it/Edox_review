@@ -1,7 +1,9 @@
 from typing import Optional, Any
+import io
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import and_, case, func as sqlfunc, or_
 from sqlalchemy.orm import Session
 
@@ -27,6 +29,7 @@ from app.modules.connectors.services.stock_reconciliation import (
 )
 from app.modules.connectors.services.stock_valuation_adjusted import (
     collect_stock_value_adjustment_candidates,
+    build_stock_valuation_adjusted_detail_export,
     compute_stock_valuation_adjusted_godown_report,
     compute_stock_valuation_adjusted_report,
     create_or_update_stock_value_adjustment_allocation,
@@ -3569,6 +3572,245 @@ def stock_valuation_adjusted_delete_tag(
     return {"ok": True}
 
 
+def _stock_valuation_detail_xlsx_response(
+    *,
+    export: dict[str, Any],
+    company_name: str,
+    filename_prefix: str,
+) -> Response:
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell import WriteOnlyCell
+
+    rows = export.get("rows") if isinstance(export.get("rows"), list) else []
+    item_summary_rows = (
+        export.get("item_summary_rows")
+        if isinstance(export.get("item_summary_rows"), list)
+        else []
+    )
+    meta = export.get("meta") if isinstance(export.get("meta"), dict) else {}
+    totals = export.get("report_totals") if isinstance(export.get("report_totals"), dict) else {}
+    selected_method_totals = (
+        export.get("selected_method_totals")
+        if isinstance(export.get("selected_method_totals"), dict)
+        else {}
+    )
+    method = str(meta.get("method") or "valuation")
+    method_label = str(meta.get("method_label") or method)
+    adjusted = bool(meta.get("adjusted"))
+    with_godowns = bool(meta.get("with_godowns"))
+    weighted_method = method.startswith("weighted_rolling")
+    method_outward = (
+        selected_method_totals.get("outward")
+        if isinstance(selected_method_totals.get("outward"), dict)
+        else {}
+    )
+    method_closing = (
+        selected_method_totals.get("closing")
+        if isinstance(selected_method_totals.get("closing"), dict)
+        else {}
+    )
+
+    common_detail_columns = [
+        "Item",
+        "Godown",
+        "Movement Godown",
+        "Unit",
+        "Method",
+        "Valuation Scope",
+        "Vch Date",
+        "Vch Type",
+        "Vch Ref",
+        "Particulars",
+        "Direction",
+    ]
+    if weighted_method:
+        detail_columns = [
+            *common_detail_columns,
+            "Qty",
+            "Rate",
+            "Value",
+            "Outwards Valuation Rate",
+            "Outwards Valuation Value",
+            "Closing Qty",
+            "Closing Rate",
+            "Closing Value",
+            "Comp. Qty",
+            "Comp. Rate",
+            "Comp. Value",
+            "Voucher ID",
+            "Line ID",
+            "Value Only",
+            "Excluded From Closing Valuation",
+            "Exclusion Note",
+            "Valuation Residual",
+        ]
+    else:
+        detail_columns = [
+            *common_detail_columns,
+            "Qty",
+            "Rate",
+            "Value",
+            "Opening Qty",
+            "Opening Rate",
+            "Opening Value",
+            "Inwards Before Adj Qty",
+            "Inwards Before Adj Rate",
+            "Inwards Before Adj Value",
+            "Allocated Value",
+            "Inwards After Adj Qty",
+            "Inwards After Adj Rate",
+            "Inwards After Adj Value",
+            "Outwards Qty",
+            "Outwards Rate",
+            "Outwards Value",
+            "Outwards Valuation Rate",
+            "Outwards Valuation Value",
+            "Closing Qty",
+            "Closing Rate",
+            "Closing Value",
+            "Running Closing Qty",
+            "Running Closing Rate",
+            "Running Closing Value",
+            "Comp. Qty",
+            "Comp. Rate",
+            "Comp. Value",
+            "Voucher ID",
+            "Line ID",
+            "Value Only",
+            "Excluded From Closing Valuation",
+            "Exclusion Note",
+            "Valuation Residual",
+        ]
+    if weighted_method:
+        item_summary_columns = [
+            "Item",
+            "Godown",
+            "Unit",
+            "Method",
+            "Valuation Scope",
+            "Opening Qty",
+            "Opening Rate",
+            "Opening Value",
+            "Inwards Qty",
+            "Inwards Rate",
+            "Inwards Value",
+            "Outwards Qty",
+            "Outwards Rate",
+            "Outwards Value",
+            "Outwards Valuation Rate",
+            "Outwards Valuation Value",
+            "Closing Qty",
+            "Closing Rate",
+            "Closing Value",
+            "Valuation Residual",
+        ]
+    else:
+        item_summary_columns = [
+            "Item",
+            "Godown",
+            "Unit",
+            "Method",
+            "Valuation Scope",
+            "Opening Qty",
+            "Opening Rate",
+            "Opening Value",
+            "Inwards Before Adj Qty",
+            "Inwards Before Adj Rate",
+            "Inwards Before Adj Value",
+            "Allocated Value",
+            "Inwards After Adj Qty",
+            "Inwards After Adj Rate",
+            "Inwards After Adj Value",
+            "Outwards Qty",
+            "Outwards Rate",
+            "Outwards Value",
+            "Outwards Valuation Rate",
+            "Outwards Valuation Value",
+            "Closing Qty",
+            "Closing Rate",
+            "Closing Value",
+            "Valuation Residual",
+        ]
+
+    wb = openpyxl.Workbook(write_only=True)
+    summary_ws = wb.create_sheet("Summary")
+    details_ws = wb.create_sheet("Details")
+
+    header_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    header_font = Font(bold=True, color="0F172A")
+    title_font = Font(bold=True, size=13)
+
+    header_cells = []
+    for header in detail_columns:
+        cell = WriteOnlyCell(details_ws, value=header)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        header_cells.append(cell)
+    details_ws.append(header_cells)
+
+    for row in rows:
+        data = row if isinstance(row, dict) else {}
+        details_ws.append([data.get(header) for header in detail_columns])
+
+    details_ws.freeze_panes = "A2"
+    if rows:
+        details_ws.auto_filter.ref = f"A1:{get_column_letter(len(detail_columns))}{len(rows) + 1}"
+    for col_idx, header in enumerate(detail_columns, start=1):
+        width = min(max(len(header) + 2, 12), 42)
+        if header in {"Item", "Particulars", "Exclusion Note"}:
+            width = 34
+        elif header in {"Method", "Valuation Scope", "Vch Type"}:
+            width = 22
+        details_ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    item_header_cells = []
+    for header in item_summary_columns:
+        cell = WriteOnlyCell(summary_ws, value=header)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        item_header_cells.append(cell)
+    summary_ws.append(item_header_cells)
+    for row in item_summary_rows:
+        data = row if isinstance(row, dict) else {}
+        summary_ws.append([data.get(header) for header in item_summary_columns])
+    summary_ws.freeze_panes = "A2"
+    if item_summary_rows:
+        summary_ws.auto_filter.ref = (
+            f"A1:{get_column_letter(len(item_summary_columns))}{len(item_summary_rows) + 1}"
+        )
+    for col_idx, header in enumerate(item_summary_columns, start=1):
+        width = min(max(len(header) + 2, 12), 36)
+        if header == "Item":
+            width = 34
+        elif header in {"Method", "Valuation Scope"}:
+            width = 22
+        summary_ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    scope_suffix = "with_godowns" if with_godowns else "without_godowns"
+    adjusted_suffix = "adjusted" if adjusted else "base"
+    filename = (
+        f"{filename_prefix}_{adjusted_suffix}_{method}_{scope_suffix}_"
+        f"{meta.get('date_from')}_to_{meta.get('date_to')}.xlsx"
+    )
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-EDOX-Workbook-Layout": "item-summary-v2",
+        },
+    )
+
+
 @router.get("/metalco-adj-stock-valuation")
 def metalco_adj_stock_valuation(
     company_id: int,
@@ -3599,6 +3841,48 @@ def metalco_adj_stock_valuation(
         page=page,
         page_size=page_size,
         db=db,
+    )
+
+
+@router.get("/metalco-adj-stock-valuation/details-download")
+def metalco_adj_stock_valuation_details_download(
+    company_id: int,
+    date_from: str,
+    date_to: str,
+    method: str = "fifo",
+    adjusted: bool = False,
+    with_godowns: bool = False,
+    godown: Optional[str] = None,
+    item_search: Optional[str] = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    exclude_closing_valuation_categories: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    company = db.query(Company).filter(Company.id == company_id).first()
+    company_name = f"Company {company_id}"
+    if company:
+        company_name = company.display_name or company.tally_company_name or company_name
+    export = build_stock_valuation_adjusted_detail_export(
+        db=db,
+        company_id=company_id,
+        date_from=date_from,
+        date_to=date_to,
+        method=method,
+        adjusted=adjusted,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        split_all_godowns=with_godowns,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes="adj_tally",
+        use_calendar_weighted_closing=True,
+    )
+    return _stock_valuation_detail_xlsx_response(
+        export=export,
+        company_name=company_name,
+        filename_prefix="metalco_adj_stock_valuation_details",
     )
 
 

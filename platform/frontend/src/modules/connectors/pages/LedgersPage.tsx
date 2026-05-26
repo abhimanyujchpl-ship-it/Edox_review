@@ -74,6 +74,7 @@ type MovementFilters = {
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
+const LEDGER_EXPORT_PAGE_SIZE = 5000;
 
 function getStoredCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
@@ -320,12 +321,47 @@ export default function LedgersPage() {
 
   const exportBase = `ledgers_${new Date().toISOString().slice(0, 10)}`;
 
-  function onExportCsv() {
-    exportCsv(exportBase, exportColumns, rows);
+  async function fetchAllLedgers(): Promise<LedgerRow[]> {
+    const allRows: LedgerRow[] = [];
+    let nextPage = 1;
+    let totalCount = 0;
+
+    while (true) {
+      const response = await api.get<LedgerListResponse>("/reports/ledgers", {
+        params: {
+          company_id: companyId ? Number(companyId) : undefined,
+          search: search || undefined,
+          page: nextPage,
+          page_size: LEDGER_EXPORT_PAGE_SIZE,
+        },
+      });
+
+      const batch = response.data.items || [];
+      totalCount = response.data.total || totalCount;
+      allRows.push(...batch);
+
+      if (
+        batch.length === 0 ||
+        batch.length < LEDGER_EXPORT_PAGE_SIZE ||
+        (totalCount > 0 && allRows.length >= totalCount) ||
+        nextPage > 10000
+      ) {
+        break;
+      }
+      nextPage += 1;
+    }
+
+    return allRows;
   }
 
-  function onExportExcel() {
-    exportExcel(exportBase, exportColumns, rows);
+  async function onExportCsv() {
+    const rowsToExport = await fetchAllLedgers();
+    exportCsv(exportBase, exportColumns, rowsToExport);
+  }
+
+  async function onExportExcel() {
+    const rowsToExport = await fetchAllLedgers();
+    exportExcel(exportBase, exportColumns, rowsToExport);
   }
 
   const movementExportColumns: ExportColumn<LedgerMovementRow>[] = useMemo(
@@ -426,7 +462,7 @@ export default function LedgersPage() {
             Refresh
           </button>
 
-          <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || rows.length === 0} />
+          <ExportButtons onExportCsv={onExportCsv} onExportExcel={onExportExcel} disabled={loading || total === 0} />
         </div>
       </div>
 

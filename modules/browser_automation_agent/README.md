@@ -12,6 +12,30 @@ Tally collection remains separate. This agent is only for browser automation.
 
 ## Run Locally
 
+On Windows, use:
+
+```powershell
+.\run_agent.bat
+```
+
+If `dist\EdoxBrowserAutomationAgent.exe` exists, `run_agent.bat` opens the Windows GUI. Otherwise it falls back to the developer terminal runner.
+
+The GUI shows connection settings, Start/Stop controls, current status, and live logs. It starts the worker automatically when opened and keeps running from the system tray when closed.
+
+On first launch, enter the API base URL and agent token, then click Save or Start. The values are saved under the local agent work directory. For your current LAN setup, enter the API base as:
+
+```text
+http://192.168.10.42:8016/api
+```
+
+Use the backend `AGENT_SHARED_TOKEN` value as the agent token. If you have not changed it yet in local development, the default is `change-me-agent-token`.
+
+To change saved configuration later:
+
+Open the GUI, stop the agent if it is running, edit the fields, then click Save or Start.
+
+Manual run:
+
 ```powershell
 cd modules/browser_automation_agent
 npm install
@@ -33,6 +57,14 @@ The platform download link expects the packaged Windows build at:
 modules/browser_automation_agent/dist/EdoxBrowserAutomationAgent.exe
 ```
 
+Build it with:
+
+```powershell
+npm run build:exe
+```
+
+The EXE is a Windows GUI bootstrapper. It extracts the current agent runtime to `%LOCALAPPDATA%\Edox\BrowserAutomationAgent\runtime`, uses the bundled Node.js runtime, installs Node dependencies if needed, ensures Playwright Chromium is installed, and starts/stops the worker from the GUI. A separate Node.js installation is not required for normal user machines.
+
 Until that EXE exists, `/api/automation-agent/download` returns a ZIP of this scaffold for development review.
 
 ## Configuration
@@ -46,23 +78,56 @@ Copy `.env.example` to `.env` and set:
 - `EDOX_AGENT_VISIBLE_CONCURRENCY`: keep this `1` for manual CAPTCHA/OTP browser jobs.
 - `EDOX_AGENT_HEADLESS_CONCURRENCY`: safe initial value is `2`.
 - `EDOX_AGENT_BROWSER_CHANNEL`: optional `msedge` or `chrome`.
+- `EDOX_AGENT_WORKFLOW_SYNC_ENABLED`: defaults to `true`. When enabled, the agent checks the backend for newer workflow code before running each job.
+
+## Backend Contract Status
+
+The platform backend provides the initial job queue endpoints:
+
+- `POST /api/automation-agent/register`
+- `POST /api/automation-agent/heartbeat`
+- `POST /api/automation-agent/jobs/next`
+- `POST /api/automation-agent/jobs/{job_id}/status`
+- `POST /api/automation-agent/jobs/{job_id}/complete`
+- `POST /api/automation-agent/jobs/{job_id}/fail`
+- `GET /api/automation-agent/workflows/{module}/{action}/manifest`
+- `GET /api/automation-agent/workflows/{module}/{action}/source`
+
+Authenticated users can create/list smoke jobs through:
+
+- `POST /api/automation-agent/jobs`
+- `GET /api/automation-agent/jobs`
+- `GET /api/automation-agent/jobs/{job_id}`
+- `GET /api/automation-agent/agents`
 
 ## Workflow Updates
 
-If portal workflow code is bundled inside the installed agent, users need an agent update when selectors or logic change.
+Portal workflow code can now be synced from the backend. The installed EXE asks the backend for the latest module/action workflow before it runs a job. If the backend has a published workflow file, the agent downloads it, verifies the SHA-256 hash, caches it under the local work directory, and imports it for that job.
 
-To avoid frequent reinstalls, the recommended production design is:
+Current published workflow files live under:
 
-1. Backend stores signed workflow manifests/packages per module/action/version.
-2. Agent reports supported modules and current workflow versions.
-3. Backend sends jobs with required workflow version.
-4. Agent downloads and verifies newer workflow packages into its local cache.
-5. Agent only needs reinstall for core runtime changes, new native dependencies, or security fixes.
+```text
+modules/browser_automation_agent/workflows/{module}/open_login.mjs
+```
 
-This scaffold already keeps a module adapter boundary so workflow package sync can be added without changing the deployment topology.
+For example:
+
+```text
+modules/browser_automation_agent/workflows/gst/open_login.mjs
+```
+
+When selector or portal-flow logic changes:
+
+1. Update the workflow `.mjs` file in the backend repo.
+2. Restart/redeploy the backend.
+3. The already installed agent downloads the new workflow automatically on the next matching job.
+
+The EXE still needs to be rebuilt and redistributed when core agent code changes, helper APIs change, new npm dependencies are added, or the Playwright/browser runtime needs to change.
+
+The current sync format is a single verified JavaScript workflow file per module/action. It can be expanded later to multi-file signed packages if the workflow code becomes large.
 
 ## Current Status
 
-The agent can register capabilities, poll backend job endpoints, run isolated browser contexts, and route jobs to module adapters. The module adapters currently provide safe portal-open smoke actions and explicit "not wired" responses for real data-fetch actions. This keeps current workflows untouched until each action is intentionally migrated.
+The agent can register capabilities, heartbeat, poll backend job endpoints, sync workflow code, run isolated browser contexts, and route jobs to module adapters. The platform backend has the initial queue contract. The currently published synced workflows cover safe portal-open smoke actions. Real data-fetch actions are still intentionally not migrated.
 
 See `docs/API_CONTRACT.md` for the backend contract expected by this agent.

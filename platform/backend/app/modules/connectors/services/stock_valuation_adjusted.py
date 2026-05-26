@@ -4588,6 +4588,8 @@ def compute_stock_valuation_adjusted_report(
     exclude_closing_valuation_categories: Any = None,
     allocation_modes: Any = None,
     use_calendar_weighted_closing: bool = False,
+    detail_export_method: str | None = None,
+    detail_export_adjusted: bool = False,
 ) -> dict[str, Any]:
     start_date = _parse_date(date_from)
     end_date = _parse_date(date_to)
@@ -4848,6 +4850,10 @@ def compute_stock_valuation_adjusted_report(
             grouped_all_raw[key].append((movement, is_purchase_inward, signature_hash))
 
     rows: list[dict[str, Any]] = []
+    detail_export_rows: list[dict[str, Any]] = []
+    normalized_detail_export_method = (
+        _normalize_method(detail_export_method) if detail_export_method else None
+    )
     totals_common = {
         "opening_qty": ZERO,
         "opening_value": ZERO,
@@ -5276,6 +5282,35 @@ def compute_stock_valuation_adjusted_report(
         }
         if include_zero_rows or not _is_zero_valuation_row(row):
             rows.append(row)
+            if normalized_detail_export_method:
+                detail_export_rows.extend(
+                    _detail_export_rows_for_prepared_scope(
+                        report_row=row,
+                        method=normalized_detail_export_method,
+                        adjusted=detail_export_adjusted,
+                        with_godowns=split_by_godown,
+                        opening_qty=opening_qty,
+                        opening_value=opening_value,
+                        start_date=start_date,
+                        end_date=end_date,
+                        apply_pre_period_rollforward=apply_pre_period_rollforward,
+                        base_pre_movements=base_pre_movements,
+                        base_period_movements=base_period_movements,
+                        adjusted_pre_movements=adjusted_pre_movements,
+                        adjusted_period_movements=adjusted_period_movements,
+                        period_value_only_valuation_movements=period_value_only_valuation_movements,
+                        display_value_only_movements=display_value_only_movements,
+                        raw_all_movements_for_display=raw_all_movements_for_display,
+                        base_closing_valuation_pre=base_closing_valuation_pre,
+                        base_closing_valuation_period=base_closing_valuation_period,
+                        adjusted_closing_valuation_pre=adjusted_closing_valuation_pre,
+                        adjusted_closing_valuation_period=adjusted_closing_valuation_period,
+                        base_calendar_value_only_movements=base_calendar_value_only_movements,
+                        closing_excluded_categories=closing_excluded_categories,
+                        voucher_category_lookup=voucher_category_lookup,
+                        use_calendar_weighted_closing=use_calendar_weighted_closing,
+                    )
+                )
             totals_common["opening_qty"] += _to_decimal(row["opening_qty"])
             totals_common["opening_value"] += _to_decimal(row["opening_value"])
             totals_common["inward_qty"] += _to_decimal(row["inward_qty"])
@@ -5375,6 +5410,7 @@ def compute_stock_valuation_adjusted_report(
         },
         "totals": totals,
         "rows": rows,
+        "detail_export_rows": detail_export_rows,
     }
 
 
@@ -6301,4 +6337,796 @@ def stock_valuation_adjusted_explain(
             else _build_explain_formula_lines(method, section, summary)
         ),
         "notes": trace["notes"],
+    }
+
+
+def _detail_export_component_key(row: dict[str, Any]) -> str:
+    source_kind = str(row.get("source_kind") or "").strip().lower()
+    voucher_type = str(row.get("voucher_type") or "").strip().lower()
+    if source_kind == "opening" or voucher_type == "opening balance":
+        return "opening"
+    line_id = row.get("line_id")
+    if line_id is not None:
+        return f"line|{line_id}"
+    return "|".join(
+        str(value or "").strip().lower()
+        for value in (
+            source_kind or "transaction",
+            row.get("voucher_id"),
+            row.get("source_date"),
+            row.get("voucher_number"),
+            row.get("voucher_type"),
+            row.get("particulars"),
+        )
+    )
+
+
+def _detail_export_event_key(row: dict[str, Any]) -> str:
+    voucher_type = str(row.get("voucher_type") or "").strip().lower()
+    if not row.get("voucher_id") and voucher_type == "opening balance":
+        return "opening"
+    line_id = row.get("line_id")
+    if line_id is not None:
+        return f"line|{line_id}"
+    return "|".join(
+        str(value or "").strip().lower()
+        for value in (
+            "transaction",
+            row.get("voucher_id"),
+            row.get("voucher_date"),
+            row.get("voucher_number"),
+            row.get("voucher_type"),
+            row.get("particulars"),
+        )
+    )
+
+
+def _detail_export_num(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    return _as_float(_to_decimal(value))
+
+
+def _detail_export_rate(value: Any, qty: Any) -> float | None:
+    numeric_value = _to_decimal(value)
+    numeric_qty = _to_decimal(qty)
+    if numeric_qty == ZERO:
+        return 0.0
+    return _as_float(_safe_rate(numeric_value, numeric_qty))
+
+
+def _detail_export_suppress_negative_closing_value(qty: Any, value: Any) -> Decimal:
+    numeric_qty = _to_decimal(qty)
+    numeric_value = _to_decimal(value)
+    if numeric_qty <= Decimal("0.000001") and numeric_value < ZERO:
+        return ZERO
+    return numeric_value
+
+
+def _detail_export_suppress_negative_closing_rate(qty: Any, rate: Any, value: Any) -> Decimal:
+    numeric_qty = _to_decimal(qty)
+    numeric_rate = _to_decimal(rate)
+    numeric_value = _to_decimal(value)
+    if numeric_qty <= Decimal("0.000001") and (numeric_value < ZERO or numeric_rate < ZERO):
+        return ZERO
+    return numeric_rate
+
+
+def _detail_export_component_decimal_map(explain: dict[str, Any]) -> dict[str, dict[str, Decimal]]:
+    components = explain.get("weighted_closing_sources") or explain.get("closing_layers") or []
+    out: dict[str, dict[str, Decimal]] = {}
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        key = _detail_export_component_key(component)
+        qty = _to_decimal(
+            component.get("qty_considered")
+            if component.get("qty_considered") is not None
+            else component.get("qty_balance")
+        )
+        if qty == ZERO and component.get("qty_taken") is not None:
+            qty = _to_decimal(component.get("qty_taken"))
+        value = _to_decimal(
+            component.get("value_considered")
+            if component.get("value_considered") is not None
+            else component.get("value")
+        )
+        if value == ZERO and component.get("value_taken") is not None:
+            value = _to_decimal(component.get("value_taken"))
+        current = out.get(key)
+        if current is None:
+            current = {"qty": ZERO, "rate": ZERO, "value": ZERO}
+            out[key] = current
+        current["qty"] += qty
+        current["value"] += value
+        current["rate"] = _safe_rate(current["value"], current["qty"])
+    return out
+
+
+def _detail_export_component_totals(
+    components: dict[str, dict[str, Decimal]],
+) -> tuple[Decimal, Decimal]:
+    return (
+        sum((row.get("qty", ZERO) for row in components.values()), ZERO),
+        sum((row.get("value", ZERO) for row in components.values()), ZERO),
+    )
+
+
+def _detail_export_display_component_map(
+    explain: dict[str, Any],
+    display_events: list[dict[str, Any]],
+) -> dict[str, dict[str, float]]:
+    raw_components = _detail_export_component_decimal_map(explain)
+    summary = explain.get("summary") if isinstance(explain.get("summary"), dict) else {}
+    closing = summary.get("closing") if isinstance(summary.get("closing"), dict) else {}
+    closing_qty = _to_decimal(closing.get("qty"))
+    closing_value = _to_decimal(closing.get("value"))
+    total_qty, total_value = _detail_export_component_totals(raw_components)
+
+    needs_cap = abs(total_qty - closing_qty) > Decimal("0.001") or abs(total_value - closing_value) > Decimal("0.01")
+    selected_components = raw_components
+    if needs_cap and raw_components:
+        selected_components = {}
+        remaining_qty = max(ZERO, closing_qty)
+        remaining_value = max(ZERO, closing_value)
+        for event in reversed(display_events):
+            if remaining_qty <= Decimal("0.000001"):
+                break
+            if bool(event.get("closing_valuation_excluded")):
+                continue
+            key = _detail_export_event_key(event)
+            layer = raw_components.get(key)
+            if not layer or layer.get("qty", ZERO) <= Decimal("0.000001"):
+                continue
+            layer_qty = layer.get("qty", ZERO)
+            layer_value = layer.get("value", ZERO)
+            take_qty = min(layer_qty, remaining_qty)
+            if take_qty <= Decimal("0.000001"):
+                continue
+            proportional_value = layer_value * (take_qty / layer_qty) if layer_qty > Decimal("0.000001") else ZERO
+            take_value = (
+                remaining_value
+                if take_qty >= remaining_qty - Decimal("0.000001")
+                else min(max(ZERO, proportional_value), remaining_value)
+            )
+            selected_components[key] = {
+                "qty": take_qty,
+                "value": take_value,
+                "rate": _safe_rate(take_value, take_qty),
+            }
+            remaining_qty -= take_qty
+            remaining_value = max(ZERO, remaining_value - take_value)
+
+    out: dict[str, dict[str, float]] = {}
+    for key, component in selected_components.items():
+        qty = component.get("qty", ZERO)
+        value = component.get("value", ZERO)
+        rate = component.get("rate", _safe_rate(value, qty))
+        out[key] = {
+            "qty": _as_float(qty, 3),
+            "rate": _as_float(_detail_export_suppress_negative_closing_rate(qty, rate, value)),
+            "value": _as_float(_detail_export_suppress_negative_closing_value(qty, value)),
+        }
+    return out
+
+
+def _detail_export_component_for_event(
+    event: dict[str, Any],
+    component: dict[str, float],
+    *,
+    method: str,
+) -> dict[str, float]:
+    qty = _to_decimal(component.get("qty"))
+    value = _to_decimal(component.get("value"))
+    rate = _to_decimal(component.get("rate"))
+    row_qty = abs(_to_decimal(event.get("qty")))
+    direction = str(event.get("direction") or "").strip().lower()
+    if (
+        not method.startswith("weighted_rolling")
+        and direction == "in"
+        and row_qty > Decimal("0.000001")
+        and qty > row_qty + Decimal("0.000001")
+    ):
+        capped_qty = row_qty
+        capped_value = value * (capped_qty / qty) if qty > Decimal("0.000001") else ZERO
+        qty = capped_qty
+        value = capped_value
+        rate = _safe_rate(value, qty)
+    return {
+        "qty": _as_float(qty, 3),
+        "rate": _as_float(_detail_export_suppress_negative_closing_rate(qty, rate, value)),
+        "value": _as_float(_detail_export_suppress_negative_closing_value(qty, value)),
+    }
+
+
+def _detail_export_movement_qty_rate_value(
+    event: dict[str, Any],
+    *,
+    is_opening: bool,
+    opening: dict[str, Any],
+    direction: str,
+    adjusted: bool,
+    weighted_method: bool,
+) -> tuple[float | None, float | None, float | None]:
+    if is_opening:
+        return (
+            _detail_export_num(opening.get("qty")),
+            _detail_export_num(opening.get("rate")),
+            _detail_export_num(opening.get("value")),
+        )
+    if direction == "in":
+        rate_value = event.get("input_rate")
+        amount_value = event.get("input_value")
+        if adjusted and not weighted_method:
+            rate_value = event.get("input_rate_after_adj", rate_value)
+            amount_value = event.get("input_value_after_adj", amount_value)
+        return (
+            _detail_export_num(event.get("qty")),
+            _detail_export_num(rate_value),
+            _detail_export_num(amount_value),
+        )
+    if direction == "out":
+        return (
+            _detail_export_num(event.get("qty")),
+            _detail_export_num(event.get("input_rate")),
+            _detail_export_num(event.get("input_value")),
+        )
+    return None, None, None
+
+
+def _detail_export_rows_from_explain(
+    *,
+    report_row: dict[str, Any],
+    explain: dict[str, Any],
+    method: str,
+    adjusted: bool,
+    with_godowns: bool,
+) -> list[dict[str, Any]]:
+    meta = explain.get("meta") if isinstance(explain.get("meta"), dict) else {}
+    summary = explain.get("summary") if isinstance(explain.get("summary"), dict) else {}
+    opening = summary.get("opening") if isinstance(summary.get("opening"), dict) else {}
+    method_label = str(meta.get("method_label") or METHOD_LABELS.get(method, method))
+    valuation_scope = "With Godowns" if with_godowns else "Without Godowns"
+    valuation_godown = str(report_row.get("godown") or meta.get("godown") or "")
+    weighted_method = method.startswith("weighted_rolling")
+
+    opening_row: dict[str, Any] = {
+        "voucher_id": None,
+        "line_id": None,
+        "voucher_date": meta.get("date_from"),
+        "voucher_type": "Opening Balance",
+        "voucher_number": None,
+        "particulars": "Opening Balance",
+        "godown": valuation_godown,
+        "direction": "",
+        "qty": 0.0,
+        "input_rate": 0.0,
+        "input_value": 0.0,
+        "effective_rate": 0.0,
+        "effective_value": 0.0,
+        "after_qty": opening.get("qty", 0.0),
+        "after_rate": opening.get("rate", 0.0),
+        "after_value": opening.get("value", 0.0),
+        "is_value_only": False,
+    }
+    events = [opening_row]
+    period_events = explain.get("period_events") if isinstance(explain.get("period_events"), list) else []
+    events.extend(row for row in period_events if isinstance(row, dict))
+    component_by_key = _detail_export_display_component_map(explain, events)
+
+    rows: list[dict[str, Any]] = []
+    final_closing = summary.get("closing") if isinstance(summary.get("closing"), dict) else {}
+    final_closing_qty = _to_decimal(final_closing.get("qty"))
+    final_closing_raw_value = _to_decimal(final_closing.get("value"))
+    final_closing_value = _detail_export_suppress_negative_closing_value(
+        final_closing_qty,
+        final_closing_raw_value,
+    )
+    final_closing_rate = _detail_export_suppress_negative_closing_rate(
+        final_closing_qty,
+        final_closing.get("rate"),
+        final_closing_raw_value,
+    )
+    for event in events:
+        direction = str(event.get("direction") or "").strip().lower()
+        is_opening = str(event.get("voucher_type") or "").strip().lower() == "opening balance"
+        excluded = bool(event.get("closing_valuation_excluded"))
+        component = _detail_export_component_for_event(
+            event,
+            component_by_key.get(_detail_export_event_key(event), {}),
+            method=method,
+        )
+
+        input_rate = event.get("input_rate")
+        input_value = event.get("input_value")
+        input_rate_before = event.get("input_rate_before_adj", input_rate)
+        input_value_before = event.get("input_value_before_adj", input_value)
+        input_rate_after = event.get("input_rate_after_adj", input_rate)
+        input_value_after = event.get("input_value_after_adj", input_value)
+        after_qty = event.get("after_qty")
+        after_value = event.get("after_value")
+        after_rate = event.get("after_rate")
+        if after_rate is None:
+            after_rate = _detail_export_rate(after_value, after_qty)
+        display_after_value = _detail_export_suppress_negative_closing_value(after_qty, after_value)
+        display_after_rate = _detail_export_suppress_negative_closing_rate(after_qty, after_rate, after_value)
+        outward_input_value = input_value
+        outward_input_rate = input_rate
+        outward_effective_value = event.get("effective_value")
+        outward_effective_rate = event.get("effective_rate")
+        has_allocation_amount = event.get("allocation_amount") is not None
+        movement_qty, movement_rate, movement_value = _detail_export_movement_qty_rate_value(
+            event,
+            is_opening=is_opening,
+            opening=opening,
+            direction=direction,
+            adjusted=adjusted,
+            weighted_method=weighted_method,
+        )
+
+        out_row = {
+            "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
+            "Godown": valuation_godown,
+            "Movement Godown": str(event.get("godown") or valuation_godown or ""),
+            "Unit": report_row.get("unit") or "",
+            "Method": method_label,
+            "Valuation Scope": valuation_scope,
+            "Vch Date": event.get("voucher_date") or "",
+            "Vch Type": event.get("voucher_type") or "",
+            "Vch Ref": event.get("voucher_number") or "",
+            "Particulars": event.get("particulars") or "",
+            "Direction": direction.upper() if direction else "",
+            "Qty": movement_qty,
+            "Rate": movement_rate,
+            "Value": movement_value,
+            "Opening Qty": _detail_export_num(opening.get("qty")) if is_opening else None,
+            "Opening Rate": _detail_export_num(opening.get("rate")) if is_opening else None,
+            "Opening Value": _detail_export_num(opening.get("value")) if is_opening else None,
+            "Inwards Before Adj Qty": _detail_export_num(event.get("qty")) if direction == "in" and not weighted_method else None,
+            "Inwards Before Adj Rate": _detail_export_num(input_rate_before) if direction == "in" and not weighted_method else None,
+            "Inwards Before Adj Value": _detail_export_num(input_value_before) if direction == "in" and not weighted_method else None,
+            "Allocated Value": _detail_export_num(event.get("allocation_amount")) if direction == "in" and has_allocation_amount and not weighted_method else None,
+            "Inwards After Adj Qty": _detail_export_num(event.get("qty")) if direction == "in" and not weighted_method else None,
+            "Inwards After Adj Rate": _detail_export_num(input_rate_after) if direction == "in" and not weighted_method else None,
+            "Inwards After Adj Value": _detail_export_num(input_value_after) if direction == "in" and not weighted_method else None,
+            "Outwards Qty": _detail_export_num(event.get("qty")) if direction == "out" else None,
+            "Outwards Rate": _detail_export_num(outward_input_rate) if direction == "out" else None,
+            "Outwards Value": _detail_export_num(outward_input_value) if direction == "out" else None,
+            "Outwards Valuation Rate": _detail_export_num(outward_effective_rate) if direction == "out" else None,
+            "Outwards Valuation Value": _detail_export_num(outward_effective_value) if direction == "out" else None,
+            "Closing Qty": None,
+            "Closing Rate": None,
+            "Closing Value": None,
+            "Running Closing Qty": None if excluded else _detail_export_num(after_qty),
+            "Running Closing Rate": None if excluded else _detail_export_num(display_after_rate),
+            "Running Closing Value": None if excluded else _detail_export_num(display_after_value),
+            "Comp. Qty": None if excluded else component.get("qty"),
+            "Comp. Rate": None if excluded else component.get("rate"),
+            "Comp. Value": None if excluded else component.get("value"),
+            "Voucher ID": event.get("voucher_id"),
+            "Line ID": event.get("line_id"),
+            "Value Only": bool(event.get("is_value_only")),
+            "Excluded From Closing Valuation": excluded,
+            "Exclusion Note": event.get("closing_valuation_exclusion_note") or "",
+            "Valuation Residual": _detail_export_num(summary.get("closing", {}).get("residual_value"))
+            if is_opening and isinstance(summary.get("closing"), dict)
+            else None,
+        }
+        rows.append(out_row)
+    rows.append(
+        {
+            "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
+            "Godown": valuation_godown,
+            "Movement Godown": valuation_godown,
+            "Unit": report_row.get("unit") or "",
+            "Method": method_label,
+            "Valuation Scope": valuation_scope,
+            "Vch Date": meta.get("date_to") or "",
+            "Vch Type": "Closing Valuation",
+            "Vch Ref": "",
+            "Particulars": "Final item-level closing valuation",
+            "Direction": "CLOSING",
+            "Qty": None,
+            "Rate": None,
+            "Value": None,
+            "Opening Qty": None,
+            "Opening Rate": None,
+            "Opening Value": None,
+            "Inwards Before Adj Qty": None,
+            "Inwards Before Adj Rate": None,
+            "Inwards Before Adj Value": None,
+            "Allocated Value": None,
+            "Inwards After Adj Qty": None,
+            "Inwards After Adj Rate": None,
+            "Inwards After Adj Value": None,
+            "Outwards Qty": None,
+            "Outwards Rate": None,
+            "Outwards Value": None,
+            "Outwards Valuation Rate": None,
+            "Outwards Valuation Value": None,
+            "Closing Qty": _detail_export_num(final_closing_qty),
+            "Closing Rate": _detail_export_num(final_closing_rate),
+            "Closing Value": _detail_export_num(final_closing_value),
+            "Running Closing Qty": None,
+            "Running Closing Rate": None,
+            "Running Closing Value": None,
+            "Comp. Qty": None,
+            "Comp. Rate": None,
+            "Comp. Value": None,
+            "Voucher ID": None,
+            "Line ID": None,
+            "Value Only": False,
+            "Excluded From Closing Valuation": False,
+            "Exclusion Note": "",
+            "Valuation Residual": _detail_export_num(final_closing.get("residual_value")),
+        }
+    )
+    component_qty_total = sum((_to_decimal(row.get("Comp. Qty")) for row in rows), ZERO)
+    component_value_total = sum((_to_decimal(row.get("Comp. Value")) for row in rows), ZERO)
+    component_qty_residual = final_closing_qty - component_qty_total
+    component_value_residual = final_closing_value - component_value_total
+    if abs(component_qty_residual) > Decimal("0.001") or abs(component_value_residual) > Decimal("0.01"):
+        component_rate = _safe_rate(component_value_residual, component_qty_residual)
+        rows.append(
+            {
+                "Item": str(report_row.get("item_name") or meta.get("item_name") or ""),
+                "Godown": valuation_godown,
+                "Movement Godown": valuation_godown,
+                "Unit": report_row.get("unit") or "",
+                "Method": method_label,
+                "Valuation Scope": valuation_scope,
+                "Vch Date": meta.get("date_to") or "",
+                "Vch Type": "Closing Component Balance",
+                "Vch Ref": "",
+                "Particulars": "Component balance to match closing quantity/value",
+                "Direction": "",
+                "Opening Qty": None,
+                "Opening Rate": None,
+                "Opening Value": None,
+                "Inwards Before Adj Qty": None,
+                "Inwards Before Adj Rate": None,
+                "Inwards Before Adj Value": None,
+                "Allocated Value": None,
+                "Inwards After Adj Qty": None,
+                "Inwards After Adj Rate": None,
+                "Inwards After Adj Value": None,
+                "Outwards Qty": None,
+                "Outwards Rate": None,
+                "Outwards Value": None,
+                "Outwards Valuation Rate": None,
+                "Outwards Valuation Value": None,
+                "Closing Qty": None,
+                "Closing Rate": None,
+                "Closing Value": None,
+                "Running Closing Qty": None,
+                "Running Closing Rate": None,
+                "Running Closing Value": None,
+                "Comp. Qty": _detail_export_num(component_qty_residual),
+                "Comp. Rate": _detail_export_num(component_rate),
+                "Comp. Value": _detail_export_num(component_value_residual),
+                "Voucher ID": None,
+                "Line ID": None,
+                "Value Only": False,
+                "Excluded From Closing Valuation": False,
+                "Exclusion Note": "",
+                "Valuation Residual": _detail_export_num(final_closing.get("residual_value")),
+            }
+        )
+    return rows
+
+
+def _detail_export_rows_for_prepared_scope(
+    *,
+    report_row: dict[str, Any],
+    method: str,
+    adjusted: bool,
+    with_godowns: bool,
+    opening_qty: Decimal,
+    opening_value: Decimal,
+    start_date: date,
+    end_date: date,
+    apply_pre_period_rollforward: bool,
+    base_pre_movements: list[MovementRow],
+    base_period_movements: list[MovementRow],
+    adjusted_pre_movements: list[MovementRow],
+    adjusted_period_movements: list[MovementRow],
+    period_value_only_valuation_movements: list[MovementRow],
+    display_value_only_movements: list[MovementRow],
+    raw_all_movements_for_display: list[MovementRow],
+    base_closing_valuation_pre: list[MovementRow],
+    base_closing_valuation_period: list[MovementRow],
+    adjusted_closing_valuation_pre: list[MovementRow],
+    adjusted_closing_valuation_period: list[MovementRow],
+    base_calendar_value_only_movements: list[MovementRow],
+    closing_excluded_categories: set[str],
+    voucher_category_lookup: dict[str, str],
+    use_calendar_weighted_closing: bool,
+) -> list[dict[str, Any]]:
+    selected_pre_movements = adjusted_pre_movements if adjusted else base_pre_movements
+    selected_period_movements = adjusted_period_movements if adjusted else base_period_movements
+    selected_period_value_only = [] if adjusted else period_value_only_valuation_movements
+    selected_calendar_value_only = [] if adjusted else base_calendar_value_only_movements
+    selected_closing_pre = adjusted_closing_valuation_pre if adjusted else base_closing_valuation_pre
+    selected_closing_period = adjusted_closing_valuation_period if adjusted else base_closing_valuation_period
+
+    summary, trace = _build_method_summary(
+        method,
+        opening_qty,
+        opening_value,
+        start_date,
+        selected_pre_movements if apply_pre_period_rollforward else [],
+        selected_period_movements,
+        selected_period_value_only,
+        include_trace=True,
+    )
+    trace = trace or {"opening_events": [], "period_events": [], "closing_layers": [], "notes": []}
+    calendar_weighted_info: dict[str, Any] | None = None
+    use_calendar_weighted_method = bool(
+        use_calendar_weighted_closing and method.startswith("weighted_rolling")
+    )
+
+    if closing_excluded_categories:
+        closing_summary, closing_trace = _build_method_summary(
+            method,
+            opening_qty,
+            opening_value,
+            start_date,
+            selected_closing_pre if apply_pre_period_rollforward else [],
+            selected_closing_period,
+            [],
+            include_trace=True,
+        )
+        if method == "fifo":
+            fifo_closing_value, fifo_closing_layers = _periodic_fifo_allowed_source_closing_detail(
+                opening_qty=opening_qty,
+                opening_value=opening_value,
+                source_movements=(
+                    (selected_closing_pre if apply_pre_period_rollforward else [])
+                    + selected_closing_period
+                ),
+                physical_closing_qty=summary.closing.qty,
+            )
+            closing_summary.closing.value = fifo_closing_value
+            if closing_trace is not None:
+                closing_trace["closing_layers"] = fifo_closing_layers
+        if use_calendar_weighted_method:
+            calendar_weighted_info = _apply_calendar_weighted_closing(
+                closing_summary,
+                method=method,
+                start_date=start_date,
+                end_date=end_date,
+                period_movements=selected_closing_period,
+                period_value_only_movements=selected_calendar_value_only,
+            )
+        summary.closing.value = closing_summary.closing.value
+        if closing_trace is not None:
+            trace = closing_trace
+    elif use_calendar_weighted_method:
+        calendar_weighted_info = _apply_calendar_weighted_closing(
+            summary,
+            method=method,
+            start_date=start_date,
+            end_date=end_date,
+            period_movements=selected_period_movements,
+            period_value_only_movements=selected_calendar_value_only,
+        )
+
+    _, full_adjusted_input_trace = _build_method_summary(
+        method,
+        opening_qty,
+        opening_value,
+        start_date,
+        adjusted_pre_movements if apply_pre_period_rollforward else [],
+        adjusted_period_movements,
+        [],
+        include_trace=True,
+    )
+    _, full_base_input_trace = _build_method_summary(
+        method,
+        opening_qty,
+        opening_value,
+        start_date,
+        base_pre_movements if apply_pre_period_rollforward else [],
+        base_period_movements,
+        [],
+        include_trace=True,
+    )
+    adjusted_input_column_rows: list[dict[str, Any]] | None = None
+    if isinstance(full_adjusted_input_trace, dict):
+        _attach_adjusted_input_columns(full_adjusted_input_trace, full_base_input_trace)
+        adjusted_input_column_rows = full_adjusted_input_trace.get("period_events", [])
+        _copy_adjusted_input_columns(trace.get("period_events"), adjusted_input_column_rows)
+
+    _move_zero_qty_closing_residual(summary)
+    _move_negative_closing_value_residual(summary)
+
+    popup_pre_movements = [
+        movement for movement in raw_all_movements_for_display if movement.voucher_date < start_date
+    ]
+    popup_period_movements = [
+        movement for movement in raw_all_movements_for_display if movement.voucher_date >= start_date
+    ]
+    _, popup_trace = _build_method_summary(
+        method,
+        opening_qty,
+        opening_value,
+        start_date,
+        popup_pre_movements if apply_pre_period_rollforward else [],
+        popup_period_movements,
+        display_value_only_movements,
+        include_trace=True,
+    )
+
+    display_period_events: list[dict[str, Any]] = trace.get("period_events", [])
+    if isinstance(popup_trace, dict):
+        popup_period_events = [
+            _signed_reversal_popup_event(row, voucher_category_lookup)
+            for row in popup_trace.get("period_events", [])
+            if isinstance(row, dict)
+        ]
+        if adjusted_input_column_rows is not None:
+            _copy_adjusted_input_columns(popup_period_events, adjusted_input_column_rows)
+        if closing_excluded_categories:
+            _copy_closing_valuation_display_calculation_columns(
+                popup_period_events,
+                trace.get("period_events"),
+                excluded_categories=closing_excluded_categories,
+                voucher_category_lookup=voucher_category_lookup,
+            )
+        display_period_events = popup_period_events
+
+    method_label = METHOD_LABELS[method] + (" (Adjusted)" if adjusted else "")
+    explain = {
+        "meta": {
+            "method": method,
+            "method_label": method_label,
+            "section": "closing",
+            "metric": "value",
+            "item_name": report_row.get("item_name") or "",
+            "godown": report_row.get("godown") or "All Godowns",
+            "date_from": start_date.isoformat(),
+            "date_to": end_date.isoformat(),
+            "adjusted": bool(adjusted),
+        },
+        "summary": _serialize_summary(summary),
+        "period_events": display_period_events,
+        "closing_layers": trace.get("closing_layers", []),
+        "weighted_closing_sources": (
+            list((calendar_weighted_info or {}).get("rows", []))
+            if use_calendar_weighted_method
+            else []
+        ),
+    }
+    return _detail_export_rows_from_explain(
+        report_row=report_row,
+        explain=explain,
+        method=method,
+        adjusted=adjusted,
+        with_godowns=with_godowns,
+    )
+
+
+def build_stock_valuation_adjusted_detail_export(
+    db: Session,
+    company_id: int,
+    date_from: str | date,
+    date_to: str | date,
+    *,
+    method: str,
+    adjusted: bool = False,
+    godown: str | None = None,
+    item_search: str | None = None,
+    include_zero_rows: bool = False,
+    exclude_exact_match_stock_journal_pairs: bool = False,
+    split_all_godowns: bool = False,
+    exclude_closing_valuation_categories: Any = None,
+    allocation_modes: Any = None,
+    use_calendar_weighted_closing: bool = False,
+) -> dict[str, Any]:
+    normalized_method = _normalize_method(method)
+    start_date = _parse_date(date_from)
+    end_date = _parse_date(date_to)
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+
+    report = compute_stock_valuation_adjusted_report(
+        db=db,
+        company_id=company_id,
+        date_from=start_date,
+        date_to=end_date,
+        godown=godown,
+        item_search=item_search,
+        include_zero_rows=include_zero_rows,
+        exclude_exact_match_stock_journal_pairs=exclude_exact_match_stock_journal_pairs,
+        split_all_godowns=split_all_godowns,
+        exclude_closing_valuation_categories=exclude_closing_valuation_categories,
+        allocation_modes=allocation_modes,
+        use_calendar_weighted_closing=use_calendar_weighted_closing,
+        detail_export_method=normalized_method,
+        detail_export_adjusted=adjusted,
+    )
+    report_rows = [row for row in report.get("rows", []) if isinstance(row, dict)]
+    detail_rows = [
+        row
+        for row in report.get("detail_export_rows", [])
+        if isinstance(row, dict)
+    ]
+    totals = report.get("totals", {}) if isinstance(report.get("totals"), dict) else {}
+    method_totals_key = "adjusted_methods" if adjusted else "methods"
+    selected_method_totals = {}
+    method_totals = totals.get(method_totals_key) if isinstance(totals.get(method_totals_key), dict) else {}
+    if isinstance(method_totals, dict):
+        selected_method_totals = method_totals.get(normalized_method) or {}
+    item_summary_rows: list[dict[str, Any]] = []
+    item_method_key = "adjusted_methods" if adjusted else "methods"
+    method_label = METHOD_LABELS.get(normalized_method, normalized_method)
+    if adjusted:
+        method_label = f"{method_label} (Adjusted)"
+    valuation_scope = "With Godowns" if split_all_godowns else "Without Godowns"
+    for row in report_rows:
+        row_methods = row.get(item_method_key) if isinstance(row.get(item_method_key), dict) else {}
+        selected = row_methods.get(normalized_method) if isinstance(row_methods, dict) else {}
+        selected = selected if isinstance(selected, dict) else {}
+        outward = selected.get("outward") if isinstance(selected.get("outward"), dict) else {}
+        closing = selected.get("closing") if isinstance(selected.get("closing"), dict) else {}
+        closing_qty = _to_decimal(closing.get("qty"))
+        closing_raw_value = _to_decimal(closing.get("value"))
+        closing_value = _detail_export_suppress_negative_closing_value(closing_qty, closing_raw_value)
+        closing_rate = _detail_export_suppress_negative_closing_rate(
+            closing_qty,
+            closing.get("rate"),
+            closing_raw_value,
+        )
+        item_summary_rows.append(
+            {
+                "Item": row.get("item_name") or "",
+                "Godown": row.get("godown") or "",
+                "Unit": row.get("unit") or "",
+                "Method": method_label,
+                "Valuation Scope": valuation_scope,
+                "Opening Qty": row.get("opening_qty"),
+                "Opening Rate": row.get("opening_rate"),
+                "Opening Value": row.get("opening_value"),
+                "Inwards Qty": row.get("inward_qty"),
+                "Inwards Rate": row.get("adjusted_inward_rate") if adjusted else row.get("inward_rate"),
+                "Inwards Value": row.get("adjusted_inward_value") if adjusted else row.get("inward_value"),
+                "Inwards Before Adj Qty": row.get("inward_qty"),
+                "Inwards Before Adj Rate": row.get("inward_rate"),
+                "Inwards Before Adj Value": row.get("inward_value"),
+                "Allocated Value": None if normalized_method.startswith("weighted_rolling") else row.get("allocated_value_only_inward"),
+                "Inwards After Adj Qty": row.get("inward_qty"),
+                "Inwards After Adj Rate": row.get("adjusted_inward_rate") if adjusted else row.get("inward_rate"),
+                "Inwards After Adj Value": row.get("adjusted_inward_value") if adjusted else row.get("inward_value"),
+                "Outwards Qty": row.get("outward_qty"),
+                "Outwards Rate": row.get("outward_rate"),
+                "Outwards Value": row.get("outward_value"),
+                "Outwards Valuation Rate": outward.get("rate"),
+                "Outwards Valuation Value": outward.get("value"),
+                "Closing Qty": _detail_export_num(closing_qty),
+                "Closing Rate": _detail_export_num(closing_rate),
+                "Closing Value": _detail_export_num(closing_value),
+                "Valuation Residual": closing.get("residual_value"),
+            }
+        )
+
+    return {
+        "meta": {
+            "company_id": company_id,
+            "date_from": start_date.isoformat(),
+            "date_to": end_date.isoformat(),
+            "method": normalized_method,
+            "method_label": METHOD_LABELS.get(normalized_method, normalized_method),
+            "adjusted": bool(adjusted),
+            "godown": godown or "",
+            "item_search": item_search or "",
+            "with_godowns": bool(split_all_godowns),
+            "exclude_closing_valuation_categories": sorted(
+                _parse_closing_valuation_excluded_categories(exclude_closing_valuation_categories)
+            ),
+        },
+        "report_totals": totals,
+        "selected_method_totals": selected_method_totals,
+        "item_count": len(report_rows),
+        "item_summary_rows": item_summary_rows,
+        "rows": detail_rows,
     }

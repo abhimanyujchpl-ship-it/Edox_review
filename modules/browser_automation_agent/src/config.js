@@ -47,18 +47,25 @@ function defaultWorkDir() {
   return path.join(os.homedir(), ".edox", "browser-automation-agent");
 }
 
-function normalizeApiBase(value) {
+export function normalizeApiBase(value) {
   const raw = String(value || "").trim();
   if (!raw) return "http://127.0.0.1:8016/api";
   return raw.replace(/\/+$/, "");
 }
 
+const envApiBase = String(process.env.EDOX_AGENT_API_BASE || "").trim();
+const envAgentToken = String(process.env.EDOX_AGENT_TOKEN || "").trim();
+const envPairingCode = String(process.env.EDOX_AGENT_PAIRING_CODE || "").trim();
+
 export const config = {
   version: "0.1.0",
-  apiBase: normalizeApiBase(process.env.EDOX_AGENT_API_BASE),
+  apiBase: normalizeApiBase(envApiBase),
+  apiBaseFromEnv: Boolean(envApiBase),
   agentId: String(process.env.EDOX_AGENT_ID || `${os.hostname()}-browser-agent`).trim(),
-  agentToken: String(process.env.EDOX_AGENT_TOKEN || "").trim(),
-  pairingCode: String(process.env.EDOX_AGENT_PAIRING_CODE || "").trim(),
+  agentToken: envAgentToken,
+  agentTokenFromEnv: Boolean(envAgentToken),
+  pairingCode: envPairingCode,
+  pairingCodeFromEnv: Boolean(envPairingCode),
   workDir: path.resolve(String(process.env.EDOX_AGENT_WORK_DIR || defaultWorkDir()).trim()),
   pollIntervalMs: readNumber("EDOX_AGENT_POLL_INTERVAL_MS", 5000, 1000),
   requestTimeoutMs: readNumber("EDOX_AGENT_REQUEST_TIMEOUT_MS", 30000, 5000),
@@ -66,4 +73,5 @@ export const config = {
   headlessConcurrency: readNumber("EDOX_AGENT_HEADLESS_CONCURRENCY", 2, 1),
   browserChannel: String(process.env.EDOX_AGENT_BROWSER_CHANNEL || "").trim() || null,
   defaultHeadless: readBoolean("EDOX_AGENT_DEFAULT_HEADLESS", false),
+  workflowSyncEnabled: readBoolean("EDOX_AGENT_WORKFLOW_SYNC_ENABLED", true),
 };

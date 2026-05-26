@@ -20,6 +20,7 @@ from app.core.limiter import limiter
 from app.core.permissions import build_default_permissions
 from app.models import (  # noqa: F401
     adjustment,
+    automation_agent,
     audit,
     company,
     disclosure,
@@ -767,6 +768,11 @@ def apply_schema_migrations() -> None:
         """,
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS voucher_type_category_map JSON",
         "ALTER TABLE companies ADD COLUMN IF NOT EXISTS ledger_tax_tag_map JSON",
+        "CREATE INDEX IF NOT EXISTS ix_group_company_name ON group_master (company_id, name)",
+        "CREATE INDEX IF NOT EXISTS ix_voucher_type_company_name ON voucher_type_master (company_id, name)",
+        "CREATE INDEX IF NOT EXISTS ix_godown_company_name ON godown_master (company_id, name)",
+        "CREATE INDEX IF NOT EXISTS ix_cost_centre_company_name ON cost_centre_master (company_id, name)",
+        "CREATE INDEX IF NOT EXISTS ix_unit_company_symbol ON unit_master (company_id, symbol)",
         # Performance indexes for stock and reconciliation APIs
         "CREATE INDEX IF NOT EXISTS ix_voucher_company_date_id ON voucher_header (company_id, voucher_date, id)",
         "CREATE INDEX IF NOT EXISTS ix_vinv_voucher_item_godown ON voucher_inventory_lines (voucher_id, item_name, godown)",

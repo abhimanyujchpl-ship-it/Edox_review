@@ -19,12 +19,12 @@ internal sealed class CollectorService : IDisposable
     public CollectorState State { get; } = new();
     public event Action? StateChanged;
 
-    private const string CollectorVersion = "3.1";
+    private const string CollectorVersion = "3.2";
     private string _backendBaseUrl;
     private readonly List<string> _backendCandidates;
     private readonly List<string> _bootstrapUrlCandidates;
-    private readonly string _tallyHost = Environment.GetEnvironmentVariable("TALLY_HOST") ?? "localhost";
-    private readonly int _tallyPort = ParseInt("TALLY_PORT", 9000);
+    private readonly string _tallyHost;
+    private readonly int _tallyPort;
     private readonly string _agentId = Environment.GetEnvironmentVariable("AGENT_ID") ?? $"{Environment.MachineName}-collector-v2";
     private readonly string _sharedAgentToken = Environment.GetEnvironmentVariable("AGENT_SHARED_TOKEN") ?? "change-me-agent-token";
     private string _activeAgentToken;
@@ -47,8 +47,38 @@ internal sealed class CollectorService : IDisposable
         _activeAgentToken = _sharedAgentToken;
         _hasPersistentAgentToken = false;
         var stored = LoadCredentials();
+        var storedConfig = CollectorConfigStore.Load(Log);
         var envBackend = (Environment.GetEnvironmentVariable("BACKEND_BASE_URL") ?? string.Empty).Trim();
-        _backendCandidates = BuildBackendCandidates(envBackend, stored?.ApiBaseUrl, _devLocalMode).ToList();
+        var envTallyHost = (Environment.GetEnvironmentVariable("TALLY_HOST") ?? string.Empty).Trim();
+        var envTallyPort = ParseNullableInt("TALLY_PORT");
+
+        if (string.IsNullOrWhiteSpace(envBackend)
+            && string.IsNullOrWhiteSpace(storedConfig?.BackendBaseUrl)
+            && string.IsNullOrWhiteSpace(stored?.ApiBaseUrl))
+        {
+            var setup = CollectorSetupDialog.Prompt(new CollectorRuntimeConfig
+            {
+                BackendBaseUrl = "http://SERVER-IP:8016/api",
+                TallyHost = string.IsNullOrWhiteSpace(envTallyHost) ? "localhost" : envTallyHost,
+                TallyPort = envTallyPort ?? 9000,
+            }, firstRun: true);
+
+            if (setup is not null)
+            {
+                CollectorConfigStore.Save(setup, Log);
+                storedConfig = setup;
+            }
+        }
+
+        _tallyHost = !string.IsNullOrWhiteSpace(envTallyHost)
+            ? envTallyHost
+            : CollectorConfigStore.NormalizeTallyHost(storedConfig?.TallyHost) ?? "localhost";
+        _tallyPort = envTallyPort
+            ?? CollectorConfigStore.NormalizeTallyPort(storedConfig?.TallyPort)
+            ?? 9000;
+
+        var configuredBackend = string.IsNullOrWhiteSpace(envBackend) ? storedConfig?.BackendBaseUrl ?? string.Empty : envBackend;
+        _backendCandidates = BuildBackendCandidates(configuredBackend, stored?.ApiBaseUrl, _devLocalMode).ToList();
         if (_backendCandidates.Count == 0)
         {
             _backendBaseUrl = "http://127.0.0.1:8016/api";
@@ -94,6 +124,8 @@ internal sealed class CollectorService : IDisposable
     private async Task RunLoopAsync()
     {
         Log($"Collector started as {_agentId}");
+        var clock = DateTimeOffset.Now;
+        Log($"Collector PC clock: local={clock:yyyy-MM-dd HH:mm:ss zzz}; utc={clock.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z");
         Log($"Backend endpoint (initial): {_backendBaseUrl}");
         Log($"Tally endpoint: http://{_tallyHost}:{_tallyPort}");
         Log($"Timeouts => backend={_backendTimeoutSec}s push={_backendPushTimeoutSec}s tally={_tallyTimeoutSec}s");
@@ -456,7 +488,7 @@ internal sealed class CollectorService : IDisposable
         {
             using var response = await _backendClient.PostAsync($"sync/agent/job/{jobId}/heartbeat", content: null, _cts.Token);
             await EnsureSuccessWithBodyAsync(response, $"Backend heartbeat ({jobId})", _cts.Token);
-            UpdateState(lastHeartbeat: DateTime.Now.ToString("HH:mm:ss"));
+            UpdateState(lastHeartbeat: $"{DateTimeOffset.Now:HH:mm:ss zzz} local");
         }
         catch (HttpRequestException ex)
         {
@@ -464,7 +496,7 @@ internal sealed class CollectorService : IDisposable
             {
                 using var retryResponse = await _backendClient.PostAsync($"sync/agent/job/{jobId}/heartbeat", content: null, _cts.Token);
                 await EnsureSuccessWithBodyAsync(retryResponse, $"Backend heartbeat retry ({jobId})", _cts.Token);
-                UpdateState(lastHeartbeat: DateTime.Now.ToString("HH:mm:ss"));
+                UpdateState(lastHeartbeat: $"{DateTimeOffset.Now:HH:mm:ss zzz} local");
                 return;
             }
             throw;
@@ -673,7 +705,7 @@ internal sealed class CollectorService : IDisposable
             return null;
         }
 
-        var normalized = NormalizeBackendBaseUrl(promptedBaseUrl);
+        var normalized = CollectorConfigStore.NormalizeBackendBaseUrl(promptedBaseUrl);
         if (string.IsNullOrWhiteSpace(normalized))
         {
             Log($"Backend URL prompt returned invalid URL: {promptedBaseUrl}");
@@ -869,6 +901,12 @@ internal sealed class CollectorService : IDisposable
             existing.AgentToken = _activeAgentToken;
         }
         SaveCredentials(existing);
+
+        var config = CollectorConfigStore.Load(Log) ?? new CollectorRuntimeConfig();
+        config.BackendBaseUrl = apiBaseUrl.Trim().TrimEnd('/');
+        config.TallyHost = CollectorConfigStore.NormalizeTallyHost(config.TallyHost) ?? _tallyHost;
+        config.TallyPort = CollectorConfigStore.NormalizeTallyPort(config.TallyPort) ?? _tallyPort;
+        CollectorConfigStore.Save(config, Log);
     }
 
     private async Task<AgentJob?> PullJobCoreAsync()
@@ -1120,45 +1158,6 @@ internal sealed class CollectorService : IDisposable
         }
 
         return candidates;
-    }
-
-    private static string? NormalizeBackendBaseUrl(string? value)
-    {
-        var raw = (value ?? string.Empty).Trim().TrimEnd('/');
-        if (string.IsNullOrWhiteSpace(raw) || !Uri.TryCreate(raw, UriKind.Absolute, out var uri))
-        {
-            return null;
-        }
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-        {
-            return null;
-        }
-
-        var path = uri.AbsolutePath.TrimEnd('/');
-        if (path.EndsWith("/api/sync/collector/bootstrap", StringComparison.OrdinalIgnoreCase))
-        {
-            path = path[..^"/sync/collector/bootstrap".Length];
-        }
-        else if (path.EndsWith("/sync/collector/bootstrap", StringComparison.OrdinalIgnoreCase))
-        {
-            path = path[..^"/sync/collector/bootstrap".Length];
-        }
-        if (string.IsNullOrWhiteSpace(path) || path == "/")
-        {
-            path = "/api";
-        }
-        else if (!path.EndsWith("/api", StringComparison.OrdinalIgnoreCase))
-        {
-            path = $"{path}/api";
-        }
-
-        var builder = new UriBuilder(uri)
-        {
-            Path = path.TrimStart('/'),
-            Query = string.Empty,
-            Fragment = string.Empty
-        };
-        return builder.Uri.ToString().TrimEnd('/');
     }
 
     private static string? PromptForBackendBaseUrl()
@@ -1550,10 +1549,13 @@ internal sealed class CollectorService : IDisposable
 
     private void Log(string message)
     {
-        var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}";
+        var now = DateTimeOffset.Now;
+        var utc = now.UtcDateTime;
+        var displayLine = $"[{now:HH:mm:ss zzz} local | {utc:HH:mm:ss}Z] {message}";
+        var line = $"[{now:yyyy-MM-dd HH:mm:ss zzz} local | {utc:yyyy-MM-dd HH:mm:ss}Z] {message}";
         lock (_sync)
         {
-            _logs.Add($"[{DateTime.Now:HH:mm:ss}] {message}");
+            _logs.Add(displayLine);
             if (_logs.Count > 500)
             {
                 _logs.RemoveRange(0, _logs.Count - 500);
@@ -1599,6 +1601,9 @@ internal sealed class CollectorService : IDisposable
 
     private static int ParseInt(string envVar, int fallback)
         => int.TryParse(Environment.GetEnvironmentVariable(envVar), out var value) ? value : fallback;
+
+    private static int? ParseNullableInt(string envVar)
+        => int.TryParse(Environment.GetEnvironmentVariable(envVar), out var value) ? value : null;
 
     private static bool ParseBool(string envVar, bool fallback)
         => (Environment.GetEnvironmentVariable(envVar) ?? string.Empty).Trim().ToLowerInvariant() switch
