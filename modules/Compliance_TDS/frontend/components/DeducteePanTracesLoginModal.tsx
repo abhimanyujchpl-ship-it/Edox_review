@@ -48,6 +48,13 @@ type DownloadFilters = {
   tokenNumber: string;
 };
 
+const DEFAULT_DOWNLOAD_FILTERS: DownloadFilters = {
+  status: "all",
+  fromDate: "",
+  toDate: "",
+  tokenNumber: "",
+};
+
 type PanValidityStatus = "validated" | "invalid" | "pending";
 
 type PanValidationUpdate = {
@@ -281,6 +288,15 @@ function statusPillClass(status: DownloadStatus): string {
   return "border-amber-300 bg-amber-50 text-amber-700";
 }
 
+function hasActiveDownloadFilters(filters: DownloadFilters): boolean {
+  return Boolean(
+    (filters.status && filters.status !== "all")
+    || String(filters.fromDate || "").trim()
+    || String(filters.toDate || "").trim()
+    || String(filters.tokenNumber || "").trim(),
+  );
+}
+
 function resolveDownloadStatus(rawStatus: string, canDownload: boolean): DownloadStatus {
   const normalized = String(rawStatus || "").trim().toLowerCase();
   if (canDownload) return "available";
@@ -381,27 +397,20 @@ export default function DeducteePanTracesLoginModal({
   const [loadingStop, setLoadingStop] = useState(false);
   const [loadingTokenDetails, setLoadingTokenDetails] = useState(false);
   const [downloadingToken, setDownloadingToken] = useState("");
+  const [fetchingToken, setFetchingToken] = useState("");
+  const [deletingToken, setDeletingToken] = useState("");
   const [autoDownloadAvailable, setAutoDownloadAvailable] = useState(true);
   const [autoDownloadRunning, setAutoDownloadRunning] = useState(false);
   const [uploadState, setUploadState] = useState<"idle" | "running" | "completed" | "failed">("idle");
   const [uploadMessage, setUploadMessage] = useState("");
   const [downloadRecords, setDownloadRecords] = useState<DownloadRecord[]>([]);
-  const [filtersDraft, setFiltersDraft] = useState<DownloadFilters>({
-    status: "all",
-    fromDate: "",
-    toDate: "",
-    tokenNumber: "",
-  });
-  const [filtersApplied, setFiltersApplied] = useState<DownloadFilters>({
-    status: "all",
-    fromDate: "",
-    toDate: "",
-    tokenNumber: "",
-  });
+  const [filtersDraft, setFiltersDraft] = useState<DownloadFilters>(DEFAULT_DOWNLOAD_FILTERS);
+  const [filtersApplied, setFiltersApplied] = useState<DownloadFilters>(DEFAULT_DOWNLOAD_FILTERS);
 
   const logsContainerRef = useRef<HTMLDivElement | null>(null);
   const openedRef = useRef(false);
   const autoDownloadedTokensRef = useRef<Set<string>>(new Set());
+  const viewDownloadRefreshRef = useRef("");
 
   const normalizedRows = useMemo(() => {
     const seen = new Set<string>();
@@ -438,6 +447,20 @@ export default function DeducteePanTracesLoginModal({
       return true;
     });
   }, [downloadRecords, filtersApplied]);
+
+  const hasAppliedFilters = useMemo(() => hasActiveDownloadFilters(filtersApplied), [filtersApplied]);
+
+  const displayDownloadRecords = useMemo(
+    () => (hasAppliedFilters ? filteredDownloadRecords : downloadRecords),
+    [downloadRecords, filteredDownloadRecords, hasAppliedFilters],
+  );
+
+  const tokenSummary = useMemo(() => {
+    const total = downloadRecords.length;
+    const available = downloadRecords.filter((item) => item.status === "available").length;
+    const pending = total - available;
+    return { total, pending, available };
+  }, [downloadRecords]);
 
   const combinedLogs = useMemo(() => {
     return (session.events || []).slice().reverse();
@@ -485,20 +508,11 @@ export default function DeducteePanTracesLoginModal({
       setAutoDownloadAvailable(true);
       setAutoDownloadRunning(false);
       autoDownloadedTokensRef.current.clear();
+      viewDownloadRefreshRef.current = "";
       setDownloadRecords([]);
       setActiveSection("portal_login");
-      setFiltersDraft({
-        status: "all",
-        fromDate: "",
-        toDate: "",
-        tokenNumber: "",
-      });
-      setFiltersApplied({
-        status: "all",
-        fromDate: "",
-        toDate: "",
-        tokenNumber: "",
-      });
+      setFiltersDraft({ ...DEFAULT_DOWNLOAD_FILTERS });
+      setFiltersApplied({ ...DEFAULT_DOWNLOAD_FILTERS });
       return;
     }
     if (!open && openedRef.current) {
@@ -514,10 +528,13 @@ export default function DeducteePanTracesLoginModal({
         const res = await tdsApi.listStoredPanVerificationTokenDetails(entityId);
         if (cancelled) return;
         const rows = normalizePortalTokenRows(res);
-        if (rows.length) {
-          setDownloadRecords(rows);
-          setInfoText(String(res?.message || "Loaded saved token rows for this entity."));
-        }
+        setDownloadRecords(rows);
+        setInfoText(String(
+          res?.message
+          || (rows.length
+            ? "Loaded saved token rows for selected entity."
+            : "No saved token rows found for selected entity yet."),
+        ));
       } catch {
         // Keep this silent; users can fetch fresh rows from portal after login.
       }
@@ -559,6 +576,15 @@ export default function DeducteePanTracesLoginModal({
       window.clearInterval(timer);
     };
   }, [open, session.sessionId, session.state]);
+
+  useEffect(() => {
+    if (!open || !entityId || activeSection !== "view_download") return;
+    const sessionKey = String(session.sessionId || "").trim() || "stored";
+    const refreshKey = `${entityId}|${sessionKey}`;
+    if (viewDownloadRefreshRef.current === refreshKey) return;
+    viewDownloadRefreshRef.current = refreshKey;
+    void handleRefreshTokenDetails({ silent: true });
+  }, [open, entityId, activeSection, session.sessionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -654,9 +680,9 @@ export default function DeducteePanTracesLoginModal({
         setActiveSection("upload_request");
         return;
       }
-      const message = String(res?.message || "Authentication did not complete. Retry with refreshed CAPTCHA.");
+      const message = String(res?.message || "Authentication did not complete. Refresh CAPTCHA and click Login again.");
       if (nextState === "captcha_invalid") {
-        setErrorText("Invalid CAPTCHA. Refresh CAPTCHA and try again.");
+        setErrorText("Invalid CAPTCHA. Refresh CAPTCHA and click Login again.");
       } else {
         setErrorText(message);
       }
@@ -714,28 +740,35 @@ export default function DeducteePanTracesLoginModal({
     });
   }
 
-  async function handleRefreshTokenDetails(options?: { tokenHint?: string; silent?: boolean }) {
+  async function handleRefreshTokenDetails(options?: {
+    tokenHint?: string;
+    silent?: boolean;
+    statusHint?: "pending" | "available" | "all" | "";
+    skipAutoDownload?: boolean;
+  }): Promise<DownloadRecord[]> {
     const sessionId = String(session.sessionId || "").trim();
+    const statusFilter = String(options?.statusHint || filtersApplied.status || "").trim().toLowerCase();
     if (!sessionId) {
       setLoadingTokenDetails(true);
       try {
         const res = await tdsApi.listStoredPanVerificationTokenDetails(entityId, {
           tokenNumber: String(options?.tokenHint || "").trim().toUpperCase(),
-          status: String(filtersApplied.status || "").trim().toLowerCase(),
+          status: statusFilter,
         });
         const rows = normalizePortalTokenRows(res);
         upsertDownloadRecordsFromPortal(rows, rows.length === 0);
         if (!options?.silent) {
           setInfoText(String(res?.message || "Loaded saved token details from database."));
         }
+        return rows;
       } catch (error) {
         if (!options?.silent) {
           setErrorText(normalizeError(error));
         }
+        return [];
       } finally {
         setLoadingTokenDetails(false);
       }
-      return;
     }
     setLoadingTokenDetails(true);
     if (!options?.silent) {
@@ -745,13 +778,13 @@ export default function DeducteePanTracesLoginModal({
     try {
       const res = await tdsApi.fetchPanVerificationTokenDetails(sessionId, entityId, {
         tokenNumber: String(options?.tokenHint || "").trim().toUpperCase(),
-        status: String(filtersApplied.status || "").trim().toLowerCase(),
+        status: statusFilter,
       });
       applySessionSnapshot(res);
       const rows = normalizePortalTokenRows(res);
       upsertDownloadRecordsFromPortal(rows, rows.length === 0);
 
-      if (autoDownloadAvailable) {
+      if (autoDownloadAvailable && !options?.skipAutoDownload) {
         const autoCandidates = rows.filter((item) => {
           const token = String(item.tokenNumber || "").trim().toUpperCase();
           if (!token) return false;
@@ -782,11 +815,13 @@ export default function DeducteePanTracesLoginModal({
       if (!options?.silent) {
         setUploadMessage(`Token details synced from portal (${total} row${total === 1 ? "" : "s"}).`);
       }
+      return rows;
     } catch (error) {
       const detail = normalizeError(error);
       if (!options?.silent) {
         setErrorText(detail);
       }
+      return [];
     } finally {
       setAutoDownloadRunning(false);
       setLoadingTokenDetails(false);
@@ -875,19 +910,93 @@ export default function DeducteePanTracesLoginModal({
     }
   }
 
-  function handleApplyFilters() {
-    setFiltersApplied({ ...filtersDraft });
+  async function handleApplyFilters() {
+    const nextFilters = { ...filtersDraft };
+    setFiltersApplied(nextFilters);
+    const tokenHint = String(nextFilters.tokenNumber || "").trim().toUpperCase();
+    await handleRefreshTokenDetails({
+      tokenHint,
+      silent: false,
+      statusHint: nextFilters.status,
+    });
   }
 
   function handleResetFilters() {
-    const defaults: DownloadFilters = {
-      status: "all",
-      fromDate: "",
-      toDate: "",
-      tokenNumber: "",
-    };
-    setFiltersDraft(defaults);
-    setFiltersApplied(defaults);
+    setFiltersDraft({ ...DEFAULT_DOWNLOAD_FILTERS });
+    setFiltersApplied({ ...DEFAULT_DOWNLOAD_FILTERS });
+  }
+
+  function handleViewAllTable() {
+    setFiltersDraft({ ...DEFAULT_DOWNLOAD_FILTERS });
+    setFiltersApplied({ ...DEFAULT_DOWNLOAD_FILTERS });
+    void handleRefreshTokenDetails({ silent: true, statusHint: "all" });
+  }
+
+  async function handleSyncWithWebsite() {
+    const tokenHint = String(filtersDraft.tokenNumber || "").trim().toUpperCase();
+    await handleRefreshTokenDetails({
+      tokenHint,
+      silent: false,
+      statusHint: filtersDraft.status,
+    });
+  }
+
+  async function handleFetchAndDownload(record: DownloadRecord) {
+    const tokenNumber = String(record.tokenNumber || "").trim().toUpperCase();
+    if (!tokenNumber) return;
+    const sessionId = String(session.sessionId || "").trim();
+    if (!sessionId) {
+      setErrorText("Enable Portal Login first.");
+      return;
+    }
+
+    setFetchingToken(tokenNumber);
+    setErrorText("");
+    setInfoText("");
+    try {
+      const syncedRows = await handleRefreshTokenDetails({
+        tokenHint: tokenNumber,
+        silent: true,
+        statusHint: "all",
+        skipAutoDownload: true,
+      });
+      const latest = syncedRows.find((item) => String(item.tokenNumber || "").trim().toUpperCase() === tokenNumber)
+        || downloadRecords.find((item) => String(item.tokenNumber || "").trim().toUpperCase() === tokenNumber)
+        || record;
+
+      if (!latest.canDownload && latest.status !== "available") {
+        setInfoText(`Token ${tokenNumber} is still pending on website. Please sync again after some time.`);
+        return;
+      }
+
+      await runPortalFileDownload(latest, { auto: false, silent: false });
+      await handleRefreshTokenDetails({
+        tokenHint: tokenNumber,
+        silent: true,
+        statusHint: filtersApplied.status,
+      });
+    } finally {
+      setFetchingToken("");
+    }
+  }
+
+  async function handleDeleteTokenRow(record: DownloadRecord) {
+    const tokenNumber = String(record.tokenNumber || "").trim().toUpperCase();
+    if (!tokenNumber) return;
+    if (!window.confirm(`Delete token ${tokenNumber} from saved history?`)) return;
+
+    setDeletingToken(tokenNumber);
+    setErrorText("");
+    try {
+      const res = await tdsApi.deletePanVerificationTokenDetail(entityId, tokenNumber);
+      const rows = normalizePortalTokenRows(res);
+      setDownloadRecords(rows);
+      setInfoText(String(res?.message || `Token ${tokenNumber} deleted.`));
+    } catch (error) {
+      setErrorText(normalizeError(error));
+    } finally {
+      setDeletingToken("");
+    }
   }
 
   async function applyPanValidationUpdatesFromDownload(payload: any, tokenHint = "") {
@@ -951,9 +1060,9 @@ export default function DeducteePanTracesLoginModal({
       const updatesApplied = await applyPanValidationUpdatesFromDownload(download, record.tokenNumber);
       if (!options?.silent) {
         if (options?.auto) {
-          setInfoText(`Auto-downloaded ${fileName} and applied ${updatesApplied} PAN validation update(s).`);
+          setInfoText(`Auto-downloaded ${fileName}, synced token details entity-wise, and applied ${updatesApplied} PAN validation update(s).`);
         } else {
-          setInfoText(`Downloaded ${fileName} from portal. Applied ${updatesApplied} PAN validation update(s).`);
+          setInfoText(`Downloaded ${fileName} from portal, synced token details entity-wise, and applied ${updatesApplied} PAN validation update(s).`);
         }
       }
       const rows = normalizePortalTokenRows(res);
@@ -974,10 +1083,6 @@ export default function DeducteePanTracesLoginModal({
     } finally {
       setDownloadingToken("");
     }
-  }
-
-  async function handlePortalFileDownload(record: DownloadRecord) {
-    await runPortalFileDownload(record, { auto: false, silent: false });
   }
 
   async function handleClose() {
@@ -1238,6 +1343,44 @@ export default function DeducteePanTracesLoginModal({
                 </button>
                 {activeSection === "view_download" ? (
                   <div className="space-y-4 border-t border-slate-200/80 px-4 pb-4 pt-3">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-slate-800">Token Download Table</p>
+                          <p className="text-xs text-slate-600">
+                            All token rows are loaded entity-wise from database, and synced from portal when session is active.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700">
+                            Total: {tokenSummary.total}
+                          </span>
+                          <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
+                            Pending: {tokenSummary.pending}
+                          </span>
+                          <span className="rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                            Available: {tokenSummary.available}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => { void handleSyncWithWebsite(); }}
+                            disabled={!canPortalRefresh || loadingTokenDetails || autoDownloadRunning}
+                            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {(loadingTokenDetails || autoDownloadRunning) ? "Syncing..." : "Sync with Website"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleViewAllTable}
+                            disabled={loadingTokenDetails || autoDownloadRunning}
+                            className="rounded-lg border border-indigo-300 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                          >
+                            View All
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="rounded-xl border border-slate-200 bg-slate-50/85 p-4">
                       <div className="grid gap-4 xl:grid-cols-12">
                         <div className="xl:col-span-4">
@@ -1308,7 +1451,7 @@ export default function DeducteePanTracesLoginModal({
                           <div className="mt-3 grid grid-cols-2 gap-2">
                             <button
                               type="button"
-                              onClick={handleApplyFilters}
+                              onClick={() => { void handleApplyFilters(); }}
                               className="rounded-lg border border-indigo-600 bg-indigo-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-800"
                             >
                               Search
@@ -1325,67 +1468,89 @@ export default function DeducteePanTracesLoginModal({
                       </div>
                     </div>
 
-                    <div className="space-y-3">
-                      {filteredDownloadRecords.map((item) => (
-                        <div key={item.id} className="deductee-pan-token-row">
-                          <div className="deductee-pan-token-main">
-                            <div>
-                              <p className="text-xs text-indigo-700">Token Number</p>
-                              <p className="text-2xl font-semibold leading-tight tracking-wide text-slate-800 sm:text-[32px]">{item.tokenNumber}</p>
-                            </div>
-                            <div className="deductee-pan-token-divider" />
-                            <div className="deductee-pan-token-step">
-                              <span className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-emerald-500 bg-emerald-100 text-xs font-bold text-emerald-700">
-                                OK
-                              </span>
-                              <div>
-                                <p className="text-xl font-medium leading-tight text-slate-800">Submitted</p>
-                                <p className="mt-1 text-sm text-slate-600">{formatDateOnly(item.submittedAt)}</p>
-                              </div>
-                            </div>
-                            <div className="deductee-pan-token-divider" />
-                            <div className="deductee-pan-token-step">
-                              <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full border text-sm font-bold ${
-                                item.status === "available"
-                                  ? "border-emerald-500 bg-emerald-100 text-emerald-700"
-                                  : "border-blue-500 bg-blue-100 text-blue-700"
-                              }`}
-                              >
-                                {item.status === "available" ? "OK" : "..."}
-                              </span>
-                              <div>
-                                <p className="text-xl font-medium leading-tight text-slate-800">
-                                  {item.status === "available" ? "Available for Download" : "Pending"}
-                                </p>
-                                <p className="mt-1 text-sm text-slate-600">
-                                  {item.status === "available" ? formatDateOnly(item.availableAt) : "-"}
-                                </p>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="deductee-pan-token-actions">
-                            <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${statusPillClass(item.status)}`}>
-                              {item.status === "available" ? "Available" : "Pending"}
-                            </span>
-                            <span className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-600">
-                              Last updated: {formatDateTime(item.lastUpdatedAt)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => { void handlePortalFileDownload(item); }}
-                              disabled={(!item.canDownload && item.status !== "available") || downloadingToken === item.tokenNumber}
-                              className="rounded-lg border border-indigo-700 bg-white px-5 py-2 text-base font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-45"
-                            >
-                              {downloadingToken === item.tokenNumber ? "Downloading..." : "Download File"}
-                            </button>
-                          </div>
+                    <div className="rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+                        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">Token Status Table</p>
+                        {hasAppliedFilters ? (
+                          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                            Filtered rows: {displayDownloadRecords.length}
+                          </span>
+                        ) : (
+                          <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+                            Showing all rows
+                          </span>
+                        )}
+                      </div>
+                      {displayDownloadRecords.length ? (
+                        <div className="overflow-auto rounded-lg border border-slate-200">
+                          <table className="min-w-full text-sm">
+                            <thead className="bg-slate-100 text-slate-700">
+                              <tr>
+                                <th className="px-3 py-2 text-left font-semibold">Token Number</th>
+                                <th className="px-3 py-2 text-left font-semibold">Submitted</th>
+                                <th className="px-3 py-2 text-left font-semibold">Availability</th>
+                                <th className="px-3 py-2 text-left font-semibold">File</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {displayDownloadRecords.map((item) => (
+                                <tr key={item.id} className="border-t border-slate-200 bg-white">
+                                  <td className="px-3 py-2">
+                                    <p className="font-semibold text-slate-900">{item.tokenNumber}</p>
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <p className="text-slate-800">Submitted</p>
+                                    <p className="text-xs text-slate-500">{formatDateOnly(item.submittedAt)}</p>
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${statusPillClass(item.status)}`}>
+                                      {item.status === "available" ? "Available for Download" : "Pending"}
+                                    </span>
+                                    <p className="mt-1 text-xs text-slate-500">
+                                      {item.status === "available" ? formatDateOnly(item.availableAt) : "-"}
+                                    </p>
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => { void handleFetchAndDownload(item); }}
+                                        disabled={
+                                          loadingTokenDetails
+                                          || fetchingToken === item.tokenNumber
+                                          || downloadingToken === item.tokenNumber
+                                        }
+                                        className="rounded-md border border-indigo-700 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-45"
+                                      >
+                                        {fetchingToken === item.tokenNumber
+                                          ? "Fetching..."
+                                          : downloadingToken === item.tokenNumber
+                                            ? "Downloading..."
+                                            : "Fetch + Download"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => { void handleDeleteTokenRow(item); }}
+                                        disabled={deletingToken === item.tokenNumber}
+                                        className="rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+                                      >
+                                        {deletingToken === item.tokenNumber ? "Deleting..." : "Delete"}
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
-                      ))}
-                      {!filteredDownloadRecords.length ? (
+                      ) : (
                         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-600">
-                          No download rows found for selected filters. Upload request first, then click View Token Details.
+                          No token rows found. Upload request first, then click Sync with Website.
                         </div>
-                      ) : null}
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                       <label className="flex items-center gap-2 text-sm text-slate-700">
                         <input
                           type="checkbox"
@@ -1395,22 +1560,15 @@ export default function DeducteePanTracesLoginModal({
                         Auto-download files when token becomes available
                         {autoDownloadRunning ? <span className="text-xs text-cyan-700">(running)</span> : null}
                       </label>
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => { void handleRefreshTokenDetails(); }}
-                          disabled={loadingTokenDetails || autoDownloadRunning}
-                          className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-                        >
-                          {(loadingTokenDetails || autoDownloadRunning) ? "Refreshing..." : "Refresh Token Details"}
-                        </button>
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        {canPortalRefresh
-                          ? "Refresh pulls latest rows from portal (Services > PAN Verification > View Token Details) and updates entity history."
-                          : "Portal session not active. Refresh loads saved entity history from database."}
-                      </p>
+                      <span className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-600">
+                        Last sync: {formatDateTime(session.updatedAt)}
+                      </span>
                     </div>
+                    <p className="text-xs text-slate-500">
+                      {canPortalRefresh
+                        ? "Sync with Website pulls latest token rows from portal and updates selected-entity history in database."
+                        : "Portal session not active. Token table shows saved selected-entity history from database."}
+                    </p>
                   </div>
                 ) : null}
               </section>

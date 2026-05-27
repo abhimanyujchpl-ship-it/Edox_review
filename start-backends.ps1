@@ -244,7 +244,9 @@ $gstDir = Join-Path $repoRoot "modules\compliance_gst\Finance Tool\server"
 $trackerDir = Join-Path $repoRoot "modules\tracker\backend"
 $builderDir = Join-Path $repoRoot "modules\builder-to-portal\backend"
 $compliance26AsDir = Join-Path $repoRoot "module\compliance_26AS\backend"
+$gstPackageJson = Join-Path $gstDir "package.json"
 $platformEnvFile = Join-Path $platformDir ".env"
+$platformEnvExampleFile = Join-Path $platformDir ".env.example"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $tdsPackageJson = Join-Path $tdsDir "package.json"
 $builderPackageJson = Join-Path $builderDir "package.json"
@@ -255,11 +257,18 @@ $platformEnv = Read-DotEnvFile -Path $platformEnvPath
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
 }
-$hasGstBackend = Test-Path $gstDir
+$hasGstBackend = (Test-Path $gstDir) -and (Test-Path $gstPackageJson)
 $hasTrackerBackend = Test-Path $trackerDir
 $hasTdsBackend = (Test-Path $tdsDir) -and (Test-Path $tdsPackageJson)
 $hasBuilderBackend = (Test-Path $builderDir) -and (Test-Path $builderPackageJson)
 $hasCompliance26AsBackend = (Test-Path $compliance26AsDir) -and (Test-Path $compliance26AsPackageJson)
+$platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+if ([string]::IsNullOrWhiteSpace($platformDbUrl)) {
+    $platformDbUrl = Get-EnvValueFromFile -FilePath $platformEnvExampleFile -Key "DATABASE_URL"
+    if (-not [string]::IsNullOrWhiteSpace($platformDbUrl)) {
+        Write-Warning "DATABASE_URL is missing in $platformEnvFile. Falling back to $platformEnvExampleFile."
+    }
+}
 
 New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
 New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
@@ -370,6 +379,20 @@ if ($hasTdsBackend) {
 }
 
 if ($hasGstBackend) {
+    $gstNodeModulesPath = Join-Path $gstDir "node_modules"
+    if (-not (Test-Path $gstNodeModulesPath)) {
+        Write-Host "Installing GST backend dependencies (npm install) ..."
+        Push-Location $gstDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "GST dependency install" `
+                -FailureMessage "GST npm install failed" `
+                -Action { & npm.cmd install }
+        } finally {
+            Pop-Location
+        }
+    }
+
     Write-Host "Starting GST backend from $gstDir ..."
     $previousDisableRedis = $env:DISABLE_REDIS
     $previousDisableBullmq = $env:DISABLE_BULLMQ
@@ -415,9 +438,9 @@ if ($hasTrackerBackend) {
         }
     }
 
-    $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    $trackerDbUrl = $platformDbUrl
     if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
+        throw "DATABASE_URL not found in platform backend env files: $platformEnvFile or $platformEnvExampleFile"
     }
     $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
     if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
@@ -466,9 +489,9 @@ if ($hasTrackerBackend) {
 }
 
 if ($hasBuilderBackend) {
-    $builderDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    $builderDbUrl = $platformDbUrl
     if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
-        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
+        throw "DATABASE_URL not found in platform backend env files: $platformEnvFile or $platformEnvExampleFile"
     }
 
     $builderNodeModules = Join-Path $builderDir "node_modules"

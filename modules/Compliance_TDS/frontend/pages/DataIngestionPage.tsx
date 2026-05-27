@@ -71,7 +71,7 @@ type ValidateResponse = {
   duplicates?: number[];
   ignored_rows?: Record<string, unknown>[];
 };
-type TxSaveSummaryCategory = "new" | "modified" | "deleted" | "duplicate" | "invalid";
+type TxSaveSummaryCategory = "new" | "modified" | "split" | "deleted" | "duplicate" | "invalid";
 type TxSaveSummarySortBy = "category" | "voucher_no" | "party_name" | "status";
 type TxSaveSummarySortDir = "asc" | "desc";
 type TxSaveSummaryItem = {
@@ -104,6 +104,13 @@ type LedgerPreviewRow = Record<string, unknown> & {
   __row_id: string;
   __row_deleted?: boolean;
   __source_row_number?: number;
+  __split_parent_row_id?: string;
+  __split_child_index?: number;
+};
+type SplitEntryPreviewColumnKey = LedgerPreviewColumnKey | "edox_id";
+type SplitEntryActiveSession = {
+  parent_row_id: string;
+  first_level_edox_id: string;
 };
 type LedgerPreviewColumnKey =
   | "branch"
@@ -111,6 +118,7 @@ type LedgerPreviewColumnKey =
   | "voucher_type"
   | "voucher_no"
   | "ref_type"
+  | "ref_data"
   | "ref_no"
   | "narration"
   | "books_ledger_name"
@@ -166,7 +174,7 @@ type ChartOfAccountsPreviewRow = Record<string, unknown> & {
 type CoaCategory = "Capital" | "Liabilities" | "Asset" | "Income" | "Expense";
 type CoaMappingUpdate = "auto" | "manual";
 type LedgerVoucherMappingStatus = "include" | "exclude";
-type LedgerViewTab = "preview" | "balance" | "voucher_mapping" | "report" | "transactions" | "keyword";
+type LedgerViewTab = "preview" | "split_entry" | "balance" | "voucher_mapping" | "report" | "transactions" | "keyword";
 type CoaMappingRow = {
   primary_group: string;
   secondary_group: string;
@@ -208,6 +216,7 @@ type TdsPayableLedgerMappingRow = {
   hierarchy: string;
   primary_group: string;
   secondary_group: string;
+  category: CoaCategory;
   branch: string;
   ledger_mapping_category: LedgerMappingCategory;
   treat_as_tds_payable: boolean;
@@ -254,6 +263,18 @@ type SaveProgressPopupState = {
   percent: number;
   label: string;
 };
+type DeleteProgressPopupStage = "deleting" | "deleted";
+type DeleteProgressPopupState = {
+  open: boolean;
+  stage: DeleteProgressPopupStage;
+  percent: number;
+  label: string;
+};
+type CoaDeleteConfirmState = {
+  open: boolean;
+  record_keys: string[];
+  total_rows: number;
+};
 type TdsUiIcon =
   | "books"
   | "traces"
@@ -298,6 +319,55 @@ const SAVE_PROGRESS_START_PERCENT = 8;
 const SAVE_PROGRESS_CAP_PERCENT = 99;
 const SAVE_PROGRESS_TICK_MS = 180;
 const SAVE_PROGRESS_HIDE_DELAY_MS = 1300;
+const DELETE_PROGRESS_START_PERCENT = 6;
+const DELETE_PROGRESS_CAP_PERCENT = 95;
+const DELETE_PROGRESS_TICK_MS = 170;
+const DELETE_PROGRESS_HIDE_DELAY_MS = 1400;
+const COA_DELETE_CHUNK_SIZE = 500;
+type SplitEntryToneClasses = {
+  row_highlight_class: string;
+  row_dim_class: string;
+  badge_class: string;
+  panel_class: string;
+  pill_class: string;
+};
+const SPLIT_ENTRY_TONE_CLASSES: SplitEntryToneClasses[] = [
+  {
+    row_highlight_class: "bg-cyan-50",
+    row_dim_class: "bg-cyan-50/20",
+    badge_class: "border-cyan-300 bg-cyan-100 text-cyan-800",
+    panel_class: "border-cyan-200 bg-cyan-50",
+    pill_class: "border-cyan-300 bg-cyan-100 text-cyan-800",
+  },
+  {
+    row_highlight_class: "bg-emerald-50",
+    row_dim_class: "bg-emerald-50/20",
+    badge_class: "border-emerald-300 bg-emerald-100 text-emerald-800",
+    panel_class: "border-emerald-200 bg-emerald-50",
+    pill_class: "border-emerald-300 bg-emerald-100 text-emerald-800",
+  },
+  {
+    row_highlight_class: "bg-amber-50",
+    row_dim_class: "bg-amber-50/20",
+    badge_class: "border-amber-300 bg-amber-100 text-amber-800",
+    panel_class: "border-amber-200 bg-amber-50",
+    pill_class: "border-amber-300 bg-amber-100 text-amber-800",
+  },
+  {
+    row_highlight_class: "bg-rose-50",
+    row_dim_class: "bg-rose-50/20",
+    badge_class: "border-rose-300 bg-rose-100 text-rose-800",
+    panel_class: "border-rose-200 bg-rose-50",
+    pill_class: "border-rose-300 bg-rose-100 text-rose-800",
+  },
+  {
+    row_highlight_class: "bg-indigo-50",
+    row_dim_class: "bg-indigo-50/20",
+    badge_class: "border-indigo-300 bg-indigo-100 text-indigo-800",
+    panel_class: "border-indigo-200 bg-indigo-50",
+    pill_class: "border-indigo-300 bg-indigo-100 text-indigo-800",
+  },
+];
 
 function TdsIcon({ name, className = "h-4 w-4" }: { name: TdsUiIcon; className?: string }) {
   if (name === "books") {
@@ -476,6 +546,7 @@ const LEDGER_SUMMARY_EDITABLE_COLUMNS: LedgerPreviewColumnKey[] = [
   "voucher_type",
   "voucher_no",
   "ref_type",
+  "ref_data",
   "ref_no",
   "narration",
   "books_ledger_name",
@@ -495,6 +566,12 @@ const TX_SAVE_SUMMARY_CATEGORY_META: Record<TxSaveSummaryCategory, { label: stri
     card: "border-amber-200 bg-amber-50 text-amber-900",
     chip: "border-amber-300 bg-amber-50 text-amber-800",
     row: "bg-amber-50/40",
+  },
+  split: {
+    label: "Split",
+    card: "border-sky-200 bg-sky-50 text-sky-900",
+    chip: "border-sky-300 bg-sky-50 text-sky-800",
+    row: "bg-sky-50/40",
   },
   deleted: {
     label: "Deleted",
@@ -653,6 +730,7 @@ const ledgerPreviewColumns: Array<{ key: LedgerPreviewColumnKey; label: string }
   { key: "voucher_type", label: "vch type" },
   { key: "voucher_no", label: "vch no" },
   { key: "ref_type", label: "Ref type" },
+  { key: "ref_data", label: "Ref data" },
   { key: "ref_no", label: "Ref no" },
   { key: "narration", label: "Narration" },
   { key: "books_ledger_name", label: "Ledger name" },
@@ -678,6 +756,7 @@ const ledgerTransactionColumns: Array<{ key: LedgerTransactionColumnKey; label: 
   { key: "transaction_effect", label: "Transaction Effect" },
   { key: "transaction_map_remarks", label: "Remarks" },
 ];
+const ledgerPreviewColumnKeySet = new Set<LedgerPreviewColumnKey>(ledgerPreviewColumns.map((column) => column.key));
 const ledgerTransactionColumnKeySet = new Set<LedgerTransactionColumnKey>(ledgerTransactionColumns.map((column) => column.key));
 const LEDGER_TRANSACTION_EFFECT_OPTIONS = [
   "Actual Entry",
@@ -780,6 +859,7 @@ const ledgerColumnLabels: Record<string, string> = {
   voucher_type: "vch type",
   voucher_no: "vch no",
   ref_type: "Ref type",
+  ref_data: "Ref data",
   ref_no: "Ref no",
   narration: "Narration",
   debit_amount: "Debit amount",
@@ -819,6 +899,7 @@ const tdsLedgerMappingColumnLabels: Record<string, string> = {
   hierarchy: "Hierarchy",
   primary_group: "Primary Group",
   secondary_group: "Secondary Group",
+  category: "Category",
   branch: "Branch",
   ledger_mapping_category: "Ledger Mapping",
   treat_as_tds_payable: "TDS Payable",
@@ -945,6 +1026,59 @@ function toNumber(value: unknown): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function padDatePart(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
+}
+
+function isValidYmdDate(year: number, month: number, day: number): boolean {
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return false;
+  if (year < 1900 || year > 2200) return false;
+  if (month < 1 || month > 12) return false;
+  const maxDayByMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const maxDay = maxDayByMonth[month - 1] || 31;
+  return day >= 1 && day <= maxDay;
+}
+
+function toIsoDateString(value: unknown): string {
+  if (!hasValue(value)) return "";
+  const text = String(value).trim();
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    return isValidYmdDate(year, month, day) ? `${ymd[1]}-${ymd[2]}-${ymd[3]}` : "";
+  }
+  const dmy = /^(\d{2})[/-](\d{2})[/-](\d{4})$/.exec(text);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    if (!isValidYmdDate(year, month, day)) return "";
+    return `${String(year).padStart(4, "0")}-${padDatePart(month)}-${padDatePart(day)}`;
+  }
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return `${parsed.getFullYear()}-${padDatePart(parsed.getMonth() + 1)}-${padDatePart(parsed.getDate())}`;
+}
+
+function toDdMmYyyyDateString(value: unknown): string {
+  if (!hasValue(value)) return "";
+  const iso = toIsoDateString(value);
+  if (iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+  const text = String(value).trim();
+  const dmy = /^(\d{2})[/-](\d{2})[/-](\d{4})$/.exec(text);
+  if (dmy) return `${dmy[1]}/${dmy[2]}/${dmy[3]}`;
+  return text;
+}
+
 function formatInrFixed2(value: unknown): string {
   const num = toNumber(value);
   return `Rs. ${num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -985,6 +1119,7 @@ function getLedgerValue(
   if (key === "voucher_type") return row?.voucher_type ?? row?.["Voucher type"] ?? row?.["Voucher Type"] ?? row?.["vch type"] ?? row?.["Vch type"] ?? row?.["Vch Type"] ?? row?.vch_typ ?? row?.vchtype ?? "";
   if (key === "voucher_no") return row?.voucher_no ?? row?.["vch no"] ?? row?.["vch no."] ?? row?.["Vch no"] ?? row?.["Vch No"] ?? row?.["Vch No."] ?? row?.["Voucher No"] ?? row?.["Voucher no"] ?? row?.["Voucher Number"] ?? row?.vch_no ?? row?.vchno ?? "";
   if (key === "ref_type") return row?.ref_type ?? row?.["Ref Type"] ?? row?.["Ref type"] ?? row?.reference_type ?? "";
+  if (key === "ref_data") return row?.ref_data ?? row?.["Ref Data"] ?? row?.["Ref data"] ?? row?.ref_date ?? row?.["Ref Date"] ?? row?.["Ref date"] ?? row?.reference_date ?? row?.["Reference Date"] ?? row?.["reference date"] ?? "";
   if (key === "ref_no") return row?.ref_no ?? row?.["Ref No"] ?? row?.["Ref no"] ?? row?.["ref no"] ?? row?.reference ?? "";
   if (key === "narration") return row?.narration ?? row?.["Narration"] ?? row?.description ?? row?.remarks ?? "";
   if (key === "books_ledger_name") return row?.books_ledger_name ?? row?.["Ledger name"] ?? row?.["Books Ledger Name"] ?? row?.ledger_name ?? "";
@@ -1167,6 +1302,324 @@ function resolveLedgerTransactionFilterValue(
   return normalizeFilterValue((row as any)?.[col]);
 }
 
+function extractSplitEntryFirstLevelEdoxId(edoxId: string): string {
+  const text = String(edoxId || "").trim().toUpperCase();
+  const match = /^EDOX#(\d+)(?:\..*)?$/.exec(text);
+  return match ? `EDOX#${match[1]}` : "";
+}
+
+function normalizeSplitEntryEdoxId(value: unknown): string {
+  const text = String(value ?? "").trim().toUpperCase();
+  if (!text) return "";
+  const match = /^EDOX#(\d+(?:\.\d+)*)$/.exec(text);
+  return match ? `EDOX#${match[1]}` : "";
+}
+
+function splitEntryEdoxIdSegments(edoxId: string): number[] {
+  const normalized = normalizeSplitEntryEdoxId(edoxId);
+  if (!normalized) return [];
+  const segmentsText = normalized.replace(/^EDOX#/, "").split(".");
+  const segments = segmentsText.map((part) => Number(part));
+  if (segments.some((part) => !Number.isFinite(part) || part <= 0)) return [];
+  return segments;
+}
+
+function splitEntryParentEdoxId(edoxId: string): string {
+  const segments = splitEntryEdoxIdSegments(edoxId);
+  if (segments.length <= 2) return "";
+  return `EDOX#${segments.slice(0, -1).join(".")}`;
+}
+
+function splitEntryChildIndexFromEdoxId(edoxId: string): number {
+  const segments = splitEntryEdoxIdSegments(edoxId);
+  if (segments.length <= 2) return 0;
+  const last = segments[segments.length - 1] || 0;
+  return Number.isFinite(last) && last > 0 ? Math.floor(last) : 0;
+}
+
+function splitEntryPersistedEdoxIdFromRow(row: Record<string, unknown>): string {
+  return normalizeSplitEntryEdoxId(
+    (row as any)?.edox_id
+    ?? (row as any)?.["edox_id"]
+    ?? (row as any)?.["EDOX ID"]
+    ?? (row as any)?.["edox ID"]
+    ?? "",
+  );
+}
+
+function getSplitEntryToneForLevel(firstLevelEdoxId: string): SplitEntryToneClasses {
+  const normalized = String(firstLevelEdoxId || "").trim().toUpperCase();
+  const match = /^EDOX#(\d+)$/.exec(normalized);
+  if (match) {
+    const serial = Number(match[1]);
+    if (Number.isFinite(serial) && serial > 0) {
+      return SPLIT_ENTRY_TONE_CLASSES[(serial - 1) % SPLIT_ENTRY_TONE_CLASSES.length];
+    }
+  }
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i += 1) hash = ((hash << 5) - hash) + normalized.charCodeAt(i);
+  return SPLIT_ENTRY_TONE_CLASSES[Math.abs(hash) % SPLIT_ENTRY_TONE_CLASSES.length];
+}
+
+function buildSplitEntryEdoxIdByRowId(rows: Record<string, unknown>[]): Map<string, string> {
+  const generatedMap = new Map<string, string>();
+  const groupNumberByUniqueKey = new Map<string, number>();
+  const baseRowCountByGroup = new Map<number, number>();
+  const baseEdoxIdByRowId = new Map<string, string>();
+  const childRowsByParent = new Map<string, Array<{ rowId: string; childIndex: number; order: number }>>();
+  const persistedEdoxByRowId = new Map<string, string>();
+  let nextGroupNumber = 1;
+  (rows || []).forEach((row, index) => {
+    const rowId = String((row as any)?.__row_id || `split-entry-${index + 1}`);
+    const persistedEdoxId = splitEntryPersistedEdoxIdFromRow(row);
+    if (persistedEdoxId) persistedEdoxByRowId.set(rowId, persistedEdoxId);
+    const splitParentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    if (splitParentRowId) {
+      const rawChildIndex = Number((row as any)?.__split_child_index);
+      const childIndex = Number.isFinite(rawChildIndex) && rawChildIndex > 0 ? rawChildIndex : 0;
+      const bucket = childRowsByParent.get(splitParentRowId) || [];
+      bucket.push({ rowId, childIndex, order: index });
+      childRowsByParent.set(splitParentRowId, bucket);
+      return;
+    }
+    const uniqueKey = [
+      String(getLedgerValue(row, "branch") || "").trim().toLowerCase(),
+      String(getLedgerValue(row, "accounting_date") || "").trim().toLowerCase(),
+      String(getLedgerValue(row, "voucher_type") || "").trim().toLowerCase(),
+      String(getLedgerValue(row, "voucher_no") || "").trim().toLowerCase(),
+    ].join("|");
+    let groupNumber = groupNumberByUniqueKey.get(uniqueKey);
+    if (!groupNumber) {
+      groupNumber = nextGroupNumber;
+      nextGroupNumber += 1;
+      groupNumberByUniqueKey.set(uniqueKey, groupNumber);
+    }
+    const nextBaseRowCount = (baseRowCountByGroup.get(groupNumber) || 0) + 1;
+    baseRowCountByGroup.set(groupNumber, nextBaseRowCount);
+    const baseEdoxId = `EDOX#${groupNumber}.${nextBaseRowCount}`;
+    baseEdoxIdByRowId.set(rowId, baseEdoxId);
+    generatedMap.set(rowId, baseEdoxId);
+  });
+  childRowsByParent.forEach((children, parentRowId) => {
+    const baseEdoxId = baseEdoxIdByRowId.get(parentRowId) || "";
+    if (!baseEdoxId) return;
+    const sortedChildren = [...children].sort((a, b) => {
+      if (a.childIndex > 0 && b.childIndex > 0 && a.childIndex !== b.childIndex) {
+        return a.childIndex - b.childIndex;
+      }
+      return a.order - b.order;
+    });
+    sortedChildren.forEach((child, index) => {
+      generatedMap.set(child.rowId, `${baseEdoxId}.${index + 1}`);
+    });
+  });
+  if (!persistedEdoxByRowId.size) return generatedMap;
+  const map = new Map(generatedMap);
+  persistedEdoxByRowId.forEach((edoxId, rowId) => {
+    map.set(rowId, edoxId);
+  });
+  return map;
+}
+
+function splitEntryRecordKeyToken(value: unknown): string {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[^a-z0-9|/_:#.-]+/gi, "")
+    .slice(0, 84);
+}
+
+function splitEntryRecordKeyHash(value: string): string {
+  const text = String(value || "");
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash) + text.charCodeAt(i);
+  }
+  return Math.abs(hash >>> 0).toString(36);
+}
+
+function buildSplitEntryChildRecordKey(parentRow: LedgerPreviewRow, childIndex: number): string {
+  const parentRowId = String(parentRow.__row_id || "").trim() || "parent";
+  const parentRecordKey = splitEntryRecordKeyToken((parentRow as any)?.record_key || "");
+  const voucherNo = splitEntryRecordKeyToken(getLedgerValue(parentRow, "voucher_no") || "");
+  const seed = parentRecordKey || voucherNo || splitEntryRecordKeyToken(parentRowId) || "parent";
+  const safeChildIndex = Number.isFinite(childIndex) && childIndex > 0 ? Math.floor(childIndex) : 1;
+  const hash = splitEntryRecordKeyHash(`${parentRowId}|${seed}`);
+  return `SPLIT-${hash}-${safeChildIndex}-${seed}`.slice(0, 128);
+}
+
+function ensureSplitEntryChildRecordKeys(rows: LedgerPreviewRow[]): LedgerPreviewRow[] {
+  const sourceRows = (rows || []) as LedgerPreviewRow[];
+  if (!sourceRows.length) return [];
+  const parentByRowId = new Map<string, LedgerPreviewRow>();
+  sourceRows.forEach((row) => {
+    const rowId = String(row.__row_id || "").trim();
+    if (!rowId) return;
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    if (!parentRowId) parentByRowId.set(rowId, row);
+  });
+  const usedKeys = new Set<string>();
+  return sourceRows.map((row, index) => {
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    const rowRecordKey = String((row as any)?.record_key || "").trim();
+    const rowRecordKeyLower = rowRecordKey.toLowerCase();
+    if (!parentRowId) {
+      if (rowRecordKeyLower) usedKeys.add(rowRecordKeyLower);
+      return row;
+    }
+    const parentRow = parentByRowId.get(parentRowId);
+    const parentRecordKeyLower = String((parentRow as any)?.record_key || "").trim().toLowerCase();
+    const safeChildIndex = Number((row as any)?.__split_child_index || index + 1);
+    const shouldRekey = !rowRecordKeyLower || rowRecordKeyLower === parentRecordKeyLower || usedKeys.has(rowRecordKeyLower);
+    if (!shouldRekey) {
+      usedKeys.add(rowRecordKeyLower);
+      return row;
+    }
+    const keySeedRow = parentRow || row;
+    let nextKey = buildSplitEntryChildRecordKey(keySeedRow, safeChildIndex);
+    let suffix = 1;
+    while (usedKeys.has(nextKey.toLowerCase())) {
+      nextKey = `${buildSplitEntryChildRecordKey(keySeedRow, safeChildIndex).slice(0, 120)}-${suffix}`.slice(0, 128);
+      suffix += 1;
+    }
+    usedKeys.add(nextKey.toLowerCase());
+    return {
+      ...row,
+      record_key: nextKey,
+    } as LedgerPreviewRow;
+  });
+}
+
+function createSplitEntryChildRows(parentRow: LedgerPreviewRow, existingChildCount: number, rowsToCreate: number): LedgerPreviewRow[] {
+  const parentRowId = String(parentRow.__row_id || "").trim();
+  if (!parentRowId || rowsToCreate <= 0) return [];
+  const parentBranch = String(getLedgerValue(parentRow, "branch") || "").trim();
+  const parentPayload = stripLedgerUiRow(parentRow as Record<string, unknown>);
+  const lastUpdatedAt = new Date().toISOString();
+  return Array.from({ length: rowsToCreate }, (_, i) => {
+    const childIndex = existingChildCount + i + 1;
+    const payload = normalizeLedgerRowShape({
+      ...parentPayload,
+      books_ledger_name: "",
+      debit_amount: "",
+      credit_amount: "",
+      narration: "",
+    });
+    if (parentBranch) {
+      (payload as any).branch = parentBranch;
+      (payload as any).Branch = parentBranch;
+      (payload as any)["Branch Name"] = parentBranch;
+      (payload as any).branch_name = parentBranch;
+    }
+    (payload as any).record_key = buildSplitEntryChildRecordKey(parentRow, childIndex);
+    return {
+      ...payload,
+      __row_id: createSplitEntryChildRowId(parentRowId, childIndex),
+      __row_deleted: false,
+      __split_parent_row_id: parentRowId,
+      __split_child_index: childIndex,
+      data_source: String((parentRow as any)?.data_source || ""),
+      last_updated_at: lastUpdatedAt,
+    } as LedgerPreviewRow;
+  });
+}
+
+function buildEffectiveSplitEntryRowsForSave(
+  rows: LedgerPreviewRow[],
+  options?: { includeReplacedParentDeletes?: boolean },
+): LedgerPreviewRow[] {
+  const includeReplacedParentDeletes = options?.includeReplacedParentDeletes ?? true;
+  const sourceRows = ensureSplitEntryChildRecordKeys((rows || []) as LedgerPreviewRow[]);
+  const activeSplitParents = new Set(
+    sourceRows
+      .filter((row) => !Boolean((row as any)?.__row_deleted))
+      .map((row) => String((row as any)?.__split_parent_row_id || "").trim())
+      .filter(Boolean),
+  );
+  if (!activeSplitParents.size) return [...sourceRows];
+  return sourceRows.flatMap((row) => {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    if (parentRowId) return [row];
+    if (!activeSplitParents.has(rowId)) return [row];
+    if (!includeReplacedParentDeletes) {
+      // Split-entry save mode preserves both the original parent row and
+      // newly split child rows so reload continues to show both sets.
+      return [row];
+    }
+    const recordKey = String((row as any)?.record_key || "").trim();
+    if (!recordKey) return [];
+    return [{ ...row, __row_deleted: true } as LedgerPreviewRow];
+  });
+}
+
+function addSplitEntryPersistenceMetadata(rows: LedgerPreviewRow[]): LedgerPreviewRow[] {
+  const sourceRows = (rows || []) as LedgerPreviewRow[];
+  if (!sourceRows.length) return [];
+  const rowById = new Map<string, LedgerPreviewRow>();
+  const activeSplitParents = new Set<string>();
+  sourceRows.forEach((row) => {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    if (!rowId) return;
+    rowById.set(rowId, row);
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    if (parentRowId && !Boolean((row as any)?.__row_deleted)) activeSplitParents.add(parentRowId);
+  });
+  const edoxIdByRowId = buildSplitEntryEdoxIdByRowId(sourceRows as Record<string, unknown>[]);
+  return sourceRows.map((row) => {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    const parentRow = parentRowId ? rowById.get(parentRowId) : undefined;
+    const edoxId = normalizeSplitEntryEdoxId(
+      edoxIdByRowId.get(rowId)
+      || splitEntryPersistedEdoxIdFromRow(row as Record<string, unknown>)
+      || "",
+    );
+    const parentEdoxId = normalizeSplitEntryEdoxId(
+      edoxIdByRowId.get(parentRowId)
+      || splitEntryPersistedEdoxIdFromRow((parentRow || {}) as Record<string, unknown>)
+      || (row as any)?.split_parent_edox_id
+      || "",
+    );
+    const inferredChildIndex = splitEntryChildIndexFromEdoxId(edoxId);
+    const explicitChildIndex = Number((row as any)?.__split_child_index || (row as any)?.split_child_index || 0);
+    const splitChildIndex = Number.isFinite(explicitChildIndex) && explicitChildIndex > 0
+      ? Math.floor(explicitChildIndex)
+      : inferredChildIndex;
+    const firstLevelEdoxId = extractSplitEntryFirstLevelEdoxId(edoxId);
+    const splitRowRole = parentRowId
+      ? "child"
+      : activeSplitParents.has(rowId)
+        ? "parent_with_splits"
+        : "base";
+    const next = { ...row } as LedgerPreviewRow;
+    if (edoxId) (next as any).edox_id = edoxId;
+    if (firstLevelEdoxId) (next as any).split_first_level_edox_id = firstLevelEdoxId;
+    (next as any).split_row_role = splitRowRole;
+    if (parentEdoxId) (next as any).split_parent_edox_id = parentEdoxId;
+    if (splitChildIndex > 0) (next as any).split_child_index = splitChildIndex;
+    const parentRecordKey = String((parentRow as any)?.record_key || "").trim();
+    if (parentRecordKey) (next as any).split_parent_record_key = parentRecordKey;
+    return next;
+  });
+}
+
+function resolveLedgerPreviewFilterValue(
+  row: Record<string, unknown>,
+  col: string,
+  normalizeFilterValue: (value: unknown) => string,
+  splitEntryEdoxIdByRowId?: Map<string, string>,
+): string {
+  if (col === "edox_id") {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    return normalizeFilterValue(splitEntryEdoxIdByRowId?.get(rowId) || "");
+  }
+  if (ledgerPreviewColumnKeySet.has(col as LedgerPreviewColumnKey)) {
+    return normalizeFilterValue(getLedgerValue(row, col as LedgerPreviewColumnKey));
+  }
+  return normalizeFilterValue((row as any)?.[col]);
+}
+
 function compareLedgerTransactionRows(a: Record<string, unknown>, b: Record<string, unknown>): number {
   const text = (row: Record<string, unknown>, key: LedgerPreviewColumnKey) => String(getLedgerValue(row, key) ?? "").trim();
   // Transactions view ordering:
@@ -1203,6 +1656,7 @@ function buildLedgerDuplicateDataLabel(row: Record<string, unknown>): string {
     ["Voucher type", String(getLedgerValue(row, "voucher_type") ?? "").trim()],
     ["Voucher no", String(getLedgerValue(row, "voucher_no") ?? "").trim()],
     ["Ref type", String(getLedgerValue(row, "ref_type") ?? "").trim()],
+    ["Ref data", String(getLedgerValue(row, "ref_data") ?? "").trim()],
     ["Ref no", String(getLedgerValue(row, "ref_no") ?? "").trim()],
     ["Branch", String(getLedgerValue(row, "branch") ?? "").trim()],
     ["Ledger name", String(getLedgerValue(row, "books_ledger_name") ?? "").trim()],
@@ -1488,20 +1942,15 @@ function formatDateTimeDisplay(value: unknown): string {
 
 function formatDateDisplay(value: unknown): string {
   if (!hasValue(value)) return "-";
-  const text = String(value).trim();
-  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-  if (ymdMatch) return `${ymdMatch[3]}/${ymdMatch[2]}/${ymdMatch[1]}`;
-  const dmyMatch = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(text);
-  if (dmyMatch) return text;
-  const parsed = new Date(text);
-  if (Number.isNaN(parsed.getTime())) return text;
-  return parsed.toLocaleDateString("en-GB");
+  const formatted = toDdMmYyyyDateString(value);
+  return formatted || String(value).trim();
 }
 
 function formatCellValue(key: string, value: unknown): string {
   if (value === null || value === undefined) return "-";
   if (key === "last_updated_at") return formatDateTimeDisplay(value);
   if (key === "accounting_date") return formatDateDisplay(value);
+  if (key === "ref_data") return formatDateDisplay(value);
   if (key === "ledger_mapping_category") {
     const raw = String(value ?? "").trim();
     if (!raw) return "-";
@@ -1530,6 +1979,11 @@ function createTxRowId(row: Record<string, unknown>, index: number): string {
 function createLedgerRowId(row: Record<string, unknown>, index: number): string {
   const key = String(row.record_key || row.voucher_no || row.ref_no || row.reference || row.id || `row-${index + 1}`);
   return `ledger-${index + 1}-${key}`;
+}
+
+function createSplitEntryChildRowId(parentRowId: string, childIndex: number): string {
+  const cleanParent = String(parentRowId || "parent").replace(/[^a-z0-9_-]+/gi, "_").replace(/^_+|_+$/g, "");
+  return `split-${cleanParent || "parent"}-${childIndex}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 }
 
 function createChartOfAccountsRowId(row: Record<string, unknown>, index: number): string {
@@ -1585,6 +2039,7 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   const againstLedger = normalized.against_ledger ?? normalized["Against Ledger"] ?? normalized["against ledger"] ?? normalized.particulars ?? normalized.Particulars ?? normalized.party_name ?? normalized["partname/A/c name"] ?? normalized["Party name"] ?? normalized["A/c name"] ?? "";
   const voucherType = normalized.voucher_type ?? normalized["Voucher type"] ?? normalized["Voucher Type"] ?? normalized["vch type"] ?? normalized["Vch type"] ?? normalized["Vch Type"] ?? normalized.vch_typ ?? normalized.vchtype ?? "";
   const referenceType = normalized.ref_type ?? normalized["Ref Type"] ?? normalized["Ref type"] ?? normalized.reference_type ?? normalized["reference type"] ?? "";
+  const referenceData = normalized.ref_data ?? normalized["Ref Data"] ?? normalized["Ref data"] ?? normalized.ref_date ?? normalized["Ref Date"] ?? normalized["Ref date"] ?? normalized.reference_date ?? normalized["Reference Date"] ?? normalized["reference date"] ?? "";
   const referenceValue = normalized.reference ?? normalized.Reference ?? "";
   const refNo = normalized.ref_no ?? normalized["Ref No"] ?? normalized["Ref no"] ?? normalized["ref no"] ?? normalized.reference_no ?? normalized["reference no"] ?? referenceValue ?? "";
   const voucherNo = normalized.voucher_no ?? normalized["vch no"] ?? normalized["vch no."] ?? normalized["Vch no"] ?? normalized["Vch No"] ?? normalized["Vch No."] ?? normalized["Voucher No"] ?? normalized["Voucher no"] ?? normalized["Voucher Number"] ?? normalized.vch_no ?? normalized.vchno ?? "";
@@ -1607,6 +2062,7 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   normalized.voucher_type = voucherType;
   normalized.voucher_no = voucherNo;
   normalized.ref_type = referenceType;
+  normalized.ref_data = referenceData;
   normalized.ref_no = refNo || referenceValue || "";
   normalized.reference = referenceValue || normalized.ref_no;
   normalized.party_name = partyName || againstLedger;
@@ -1623,15 +2079,67 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   return normalized;
 }
 
-function withLedgerUiRows(rows: Record<string, unknown>[]): LedgerPreviewRow[] {
-  return (rows || []).map((row, index) => {
+function withLedgerUiRows(rows: Record<string, unknown>[], fallbackBranchName = ""): LedgerPreviewRow[] {
+  const fallbackBranch = String(fallbackBranchName || "").trim();
+  const preparedRows = (rows || []).map((row, index) => {
     const normalized = normalizeLedgerRowShape(row || {});
+    const existingBranch = String(
+      (normalized as any)?.branch
+      ?? (normalized as any)?.Branch
+      ?? (normalized as any)?.["Branch Name"]
+      ?? (normalized as any)?.branch_name
+      ?? "",
+    ).trim();
+    if (!existingBranch && fallbackBranch) {
+      normalized.branch = fallbackBranch;
+      normalized.Branch = fallbackBranch;
+      normalized["Branch Name"] = fallbackBranch;
+      normalized.branch_name = fallbackBranch;
+    }
     const existing = String((row as any)?.__row_id || "").trim();
+    const persistedEdoxId = splitEntryPersistedEdoxIdFromRow({
+      ...(row || {}),
+      ...(normalized || {}),
+    } as Record<string, unknown>);
+    if (persistedEdoxId) {
+      (normalized as any).edox_id = persistedEdoxId;
+    }
     return {
       ...normalized,
       __row_id: existing || createLedgerRowId(row || {}, index),
       __row_deleted: Boolean((row as any)?.__row_deleted),
       __source_row_number: Number((row as any)?.__source_row_number || index + 2),
+    } as LedgerPreviewRow;
+  });
+  const rowIdByEdoxId = new Map<string, string>();
+  preparedRows.forEach((row) => {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    if (!rowId) return;
+    const edoxId = splitEntryPersistedEdoxIdFromRow(row as Record<string, unknown>);
+    if (!edoxId || rowIdByEdoxId.has(edoxId)) return;
+    rowIdByEdoxId.set(edoxId, rowId);
+  });
+  return preparedRows.map((row) => {
+    const rowId = String((row as any)?.__row_id || "").trim();
+    const edoxId = splitEntryPersistedEdoxIdFromRow(row as Record<string, unknown>);
+    const explicitParentEdoxId = normalizeSplitEntryEdoxId(
+      (row as any)?.split_parent_edox_id
+      ?? (row as any)?.["split_parent_edox_id"]
+      ?? "",
+    );
+    const inferredParentEdoxId = splitEntryParentEdoxId(edoxId);
+    const parentEdoxId = explicitParentEdoxId || inferredParentEdoxId;
+    const parentRowId = parentEdoxId ? String(rowIdByEdoxId.get(parentEdoxId) || "").trim() : "";
+    const explicitChildIndex = Number((row as any)?.split_child_index || 0);
+    const inferredChildIndex = splitEntryChildIndexFromEdoxId(edoxId);
+    const splitChildIndex = Number.isFinite(explicitChildIndex) && explicitChildIndex > 0
+      ? Math.floor(explicitChildIndex)
+      : inferredChildIndex;
+    if (!parentRowId || parentRowId === rowId) return row;
+    return {
+      ...row,
+      __split_parent_row_id: parentRowId,
+      __split_child_index: splitChildIndex > 0 ? splitChildIndex : undefined,
     } as LedgerPreviewRow;
   });
 }
@@ -1804,7 +2312,14 @@ function applyMappingsToCoaRows(rows: ChartOfAccountsPreviewRow[], mappings: Coa
     const primary = String(row.primary_group || "").trim();
     const key = canonicalText(primary);
     const mapping = key ? mappingByPrimary.get(key) : undefined;
-    const category = normalizeCoaCategory(mapping?.category || row.category) || inferCoaCategory(row);
+    const mappingCategory = normalizeCoaCategory(mapping?.category);
+    const isManualMapping = mapping?.mapping_update === "manual";
+    const rowCategoryRaw = String(row.category || "").trim();
+    const rowCategory = normalizeCoaCategory(rowCategoryRaw);
+    const isLedgerFallbackCategory = Boolean((row as any)?.__category_from_ledger_fallback);
+    const category = isLedgerFallbackCategory && !isManualMapping
+      ? (rowCategoryRaw || mappingCategory || rowCategory || inferCoaCategory(row))
+      : (mappingCategory || rowCategory || (isLedgerFallbackCategory ? rowCategoryRaw : "") || inferCoaCategory(row));
     const mapping_update: CoaMappingUpdate = mapping?.mapping_update === "manual" ? "manual" : (String(row.mapping_update || "auto").toLowerCase() === "manual" ? "manual" : "auto");
     return {
       ...row,
@@ -1883,6 +2398,9 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
       const hierarchy = String(normalized.hierarchy || "").trim();
       const primary_group = String(normalized.primary_group || "").trim();
       const secondary_group = String(normalized.secondary_group || "").trim();
+      const category = normalizeCoaCategory((normalized as any)?.category)
+        || inferCoaCategory({ ledger_name, hierarchy, primary_group, secondary_group })
+        || "Expense";
       const branch = resolveCoaBranch(normalized);
       const row_key = buildTdsLedgerMappingKey(ledger_name, hierarchy, branch);
       if (!row_key) return null;
@@ -1907,6 +2425,7 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
         hierarchy,
         primary_group,
         secondary_group,
+        category: category as CoaCategory,
         branch,
         ledger_mapping_category,
         treat_as_tds_payable: resolvedTreatAsTdsPayable,
@@ -1947,11 +2466,20 @@ function mergeTdsLedgerMappings(
   [...savedMappings, ...existingMappings].forEach((row) => {
     const key = row.row_key || buildTdsLedgerMappingKey(row.ledger_name, row.hierarchy, row.branch);
     if (!key) return;
+    const category = normalizeCoaCategory((row as any)?.category)
+      || inferCoaCategory({
+        ledger_name: String(row.ledger_name || "").trim(),
+        hierarchy: String(row.hierarchy || "").trim(),
+        primary_group: String(row.primary_group || "").trim(),
+        secondary_group: String(row.secondary_group || "").trim(),
+      })
+      || "Expense";
     const rowCategory = normalizeLedgerMappingCategory(row.ledger_mapping_category)
       || (row.treat_as_tds_payable ? "tds_payable" : "unmapped");
     const normalizedOverride: TdsPayableLedgerMappingRow = {
       ...row,
       row_key: key,
+      category: category as CoaCategory,
       ledger_mapping_category: rowCategory,
       treat_as_tds_payable: isTdsPayableLedgerCategory(rowCategory) || Boolean(row.treat_as_tds_payable),
       mapping_update: row.mapping_update === "manual" ? "manual" : (rowCategory === "unmapped" ? "auto" : "manual"),
@@ -1987,6 +2515,10 @@ function mergeTdsLedgerMappings(
     }
     const identityKey = buildTdsLedgerMappingIdentityKey(ledger_name, branch);
     const override = overridesByExactKey.get(row_key) || overridesByIdentity.get(identityKey);
+    const category = normalizeCoaCategory((normalized as any)?.category)
+      || normalizeCoaCategory((override as any)?.category)
+      || inferCoaCategory({ ledger_name, hierarchy, primary_group, secondary_group })
+      || "Expense";
     const overrideCategory = normalizeLedgerMappingCategory(override?.ledger_mapping_category)
       || (override?.treat_as_tds_payable ? "tds_payable" : "unmapped");
     const treatAsTdsPayable = isTdsPayableLedgerCategory(overrideCategory) || Boolean(override?.treat_as_tds_payable);
@@ -1996,6 +2528,7 @@ function mergeTdsLedgerMappings(
       hierarchy,
       primary_group: String(primary_group || override?.primary_group || "").trim(),
       secondary_group: String(secondary_group || override?.secondary_group || "").trim(),
+      category: category as CoaCategory,
       branch: String(branch || override?.branch || "").trim(),
       ledger_mapping_category: overrideCategory,
       treat_as_tds_payable: treatAsTdsPayable,
@@ -2163,7 +2696,9 @@ function normalizeChartOfAccountsRowShape(row: Record<string, unknown>): Record<
     ?? "",
   ).trim();
   const derivedGroups = deriveCoaGroups(hierarchy);
-  const primary_group = incomingPrimary || derivedGroups.primary_group;
+  const hasDerivedPrimary = Boolean(String(derivedGroups.primary_group || "").trim());
+  const useLedgerAsPrimaryGroup = !incomingPrimary && !hasDerivedPrimary && Boolean(ledgerName);
+  const primary_group = incomingPrimary || derivedGroups.primary_group || (useLedgerAsPrimaryGroup ? ledgerName : "");
   const secondary_group = incomingSecondary || derivedGroups.secondary_group;
   const mappedCategory = normalizeCoaCategory(
     normalized.category
@@ -2172,7 +2707,9 @@ function normalizeChartOfAccountsRowShape(row: Record<string, unknown>): Record<
     ?? normalized.mapped_category
     ?? "",
   );
-  const category = mappedCategory || inferCoaCategory({ ledger_name: ledgerName, hierarchy, primary_group, secondary_group });
+  const category = (useLedgerAsPrimaryGroup ? ledgerName : "")
+    || mappedCategory
+    || inferCoaCategory({ ledger_name: ledgerName, hierarchy, primary_group, secondary_group });
   const mappingUpdateRaw = String(
     normalized.mapping_update
     ?? normalized.update_mode
@@ -2190,14 +2727,29 @@ function normalizeChartOfAccountsRowShape(row: Record<string, unknown>): Record<
   normalized.primary_group = primary_group;
   normalized.secondary_group = secondary_group;
   normalized.category = category;
+  normalized.__category_from_ledger_fallback = useLedgerAsPrimaryGroup;
   normalized.mapping_update = mapping_update;
   normalized.branch = branch;
   return normalized;
 }
 
-function withChartOfAccountsUiRows(rows: Record<string, unknown>[]): ChartOfAccountsPreviewRow[] {
+function withChartOfAccountsUiRows(rows: Record<string, unknown>[], fallbackBranchName = ""): ChartOfAccountsPreviewRow[] {
+  const fallbackBranch = String(fallbackBranchName || "").trim();
   return (rows || []).map((row, index) => {
     const normalized = normalizeChartOfAccountsRowShape(row || {});
+    const existingBranch = String(
+      (normalized as any)?.branch
+      ?? (normalized as any)?.Branch
+      ?? (normalized as any)?.["Branch Name"]
+      ?? (normalized as any)?.branch_name
+      ?? "",
+    ).trim();
+    if (!existingBranch && fallbackBranch) {
+      normalized.branch = fallbackBranch;
+      normalized.Branch = fallbackBranch;
+      normalized["Branch Name"] = fallbackBranch;
+      normalized.branch_name = fallbackBranch;
+    }
     const existing = String((row as any)?.__row_id || "").trim();
     return {
       ...normalized,
@@ -2218,7 +2770,7 @@ function stripTxUiRow(row: Record<string, unknown>): Record<string, unknown> {
 function stripLedgerUiRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   Object.entries(row || {}).forEach(([k, v]) => {
-    if (txInternalKeys.has(k)) return;
+    if (txInternalKeys.has(k) || k.startsWith("__split_")) return;
     out[k] = v;
   });
   return normalizeLedgerRowShape(out);
@@ -2227,7 +2779,7 @@ function stripLedgerUiRow(row: Record<string, unknown>): Record<string, unknown>
 function stripCoaUiRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   Object.entries(row || {}).forEach(([k, v]) => {
-    if (txInternalKeys.has(k)) return;
+    if (txInternalKeys.has(k) || k.startsWith("__")) return;
     out[k] = v;
   });
   return normalizeChartOfAccountsRowShape(out);
@@ -2475,6 +3027,12 @@ function slugifyKey(value: string): string {
 }
 
 function getSelectedEntityContext(): number | null {
+  const scoped = (globalThis as any).__TAXLENS_26AS_TDS_SCOPE__;
+  if (scoped && typeof scoped === "object") {
+    const parsedScoped = Number((scoped as any).companyId ?? (scoped as any).entityId ?? "");
+    if (Number.isFinite(parsedScoped) && parsedScoped > 0) return parsedScoped;
+  }
+
   const candidates = [
     localStorage.getItem("selected_company_id"),
     localStorage.getItem("selected_entity_id"),
@@ -2489,6 +3047,12 @@ function getSelectedEntityContext(): number | null {
 }
 
 function getSelectedEntityNameContext(): string {
+  const scoped = (globalThis as any).__TAXLENS_26AS_TDS_SCOPE__;
+  if (scoped && typeof scoped === "object") {
+    const scopedName = String((scoped as any).companyName ?? (scoped as any).entityName ?? "").trim();
+    if (scopedName) return scopedName;
+  }
+
   const candidates = [
     localStorage.getItem("selected_company_name"),
     localStorage.getItem("selected_entity_name"),
@@ -2528,14 +3092,25 @@ function normalizeUploadMatchValue(value: unknown): string {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+function deriveBranchNameFromEntityName(entityName: unknown): string {
+  const words = String(entityName || "")
+    .replace(/[^a-z0-9]+/gi, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return "";
+  return words.map((word) => word[0]).join("").toUpperCase();
+}
+
 function isUploadConfigTallyMatch(uploadedCompanyName: string, configuredTallyName: string): boolean {
   const uploaded = normalizeUploadMatchValue(uploadedCompanyName);
   const configured = normalizeUploadMatchValue(configuredTallyName);
   if (!uploaded || !configured) return false;
-  return uploaded === configured || uploaded.includes(configured) || configured.includes(uploaded);
+  return uploaded === configured;
 }
 
-function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>): UploadConfigMasterRow[] {
+function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>, entityName: string): UploadConfigMasterRow[] {
+  const fallbackBranchName = deriveBranchNameFromEntityName(entityName);
   return (rows || []).map((row) => {
     const payload = (row?.payload || {}) as Record<string, unknown>;
     const source = normalizeUploadConfigSource(payload.source ?? payload.data_source ?? "tally");
@@ -2554,6 +3129,8 @@ function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>): Uplo
       branchName = "";
     } else if (tallyBranchMode !== "multiple_tally_per_branch") {
       branchName = "";
+    } else if (!branchName && fallbackBranchName) {
+      branchName = fallbackBranchName;
     }
 
     return {
@@ -2739,6 +3316,7 @@ export default function DataIngestionPage() {
   const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigMasterRow[]>([]);
   const [uploadConfigLoading, setUploadConfigLoading] = useState(false);
   const [selectedUploadBranch, setSelectedUploadBranch] = useState("");
+  const previousSelectedUploadBranchRef = useRef("");
   const [active, setActive] = useState<IngestionType>("transactions");
   const [tracesConsoFetchOpen, setTracesConsoFetchOpen] = useState(false);
   const [booksDataSource, setBooksDataSource] = useState<BooksDataSource>("tally");
@@ -2751,6 +3329,8 @@ export default function DataIngestionPage() {
   const [validationEtaSeconds, setValidationEtaSeconds] = useState<number | null>(null);
   const [validation, setValidation] = useState<ValidateResponse | null>(null);
   const [previewRows, setPreviewRows] = useState<Record<string, unknown>[]>([]);
+  const [splitEntryRows, setSplitEntryRows] = useState<LedgerPreviewRow[]>([]);
+  const [splitEntryDirty, setSplitEntryDirty] = useState(false);
   const [serverPagedPreviewRows, setServerPagedPreviewRows] = useState<Record<string, unknown>[]>([]);
   const [serverPagedPreviewTotal, setServerPagedPreviewTotal] = useState(0);
   const [serverPagedPreviewLoading, setServerPagedPreviewLoading] = useState(false);
@@ -2815,6 +3395,7 @@ export default function DataIngestionPage() {
   const [ledgerReportDifferenceOnly, setLedgerReportDifferenceOnly] = useState(false);
   const [ledgerViewTab, setLedgerViewTab] = useState<LedgerViewTab>("preview");
   const [ledgerNarrationExpanded, setLedgerNarrationExpanded] = useState<Record<string, boolean>>({});
+  const [splitLedgerNarrationExpanded, setSplitLedgerNarrationExpanded] = useState<Record<string, boolean>>({});
   const [ledgerTransactionMapEditing, setLedgerTransactionMapEditing] = useState<Record<string, boolean>>({});
   const [ledgerTransactionMapDrafts, setLedgerTransactionMapDrafts] = useState<Record<string, string>>({});
   const [ledgerTransactionEffectDrafts, setLedgerTransactionEffectDrafts] = useState<Record<string, string>>({});
@@ -2850,6 +3431,12 @@ export default function DataIngestionPage() {
   const [txRowDrafts, setTxRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [txRowBaselines, setTxRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
   const [txRowUndoSnapshots, setTxRowUndoSnapshots] = useState<Record<string, Record<string, unknown>>>({});
+  const [splitTxRowEditing, setSplitTxRowEditing] = useState<Record<string, boolean>>({});
+  const [splitTxRowDrafts, setSplitTxRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [splitTxRowBaselines, setSplitTxRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
+  const [splitTxRowUndoSnapshots, setSplitTxRowUndoSnapshots] = useState<Record<string, Record<string, unknown>>>({});
+  const [splitEntryActiveSession, setSplitEntryActiveSession] = useState<SplitEntryActiveSession | null>(null);
+  const [splitEntryExpandedParents, setSplitEntryExpandedParents] = useState<Record<string, boolean>>({});
   const [txExporting, setTxExporting] = useState(false);
   const [ledgerExporting, setLedgerExporting] = useState(false);
   const [txRefreshingSaved, setTxRefreshingSaved] = useState(false);
@@ -2905,6 +3492,20 @@ export default function DataIngestionPage() {
   });
   const saveProgressIntervalRef = useRef<number | null>(null);
   const saveProgressHideTimeoutRef = useRef<number | null>(null);
+  const [deleteProgressPopup, setDeleteProgressPopup] = useState<DeleteProgressPopupState>({
+    open: false,
+    stage: "deleting",
+    percent: 0,
+    label: "",
+  });
+  const deleteProgressIntervalRef = useRef<number | null>(null);
+  const deleteProgressHideTimeoutRef = useRef<number | null>(null);
+  const [coaDeleteConfirm, setCoaDeleteConfirm] = useState<CoaDeleteConfirmState>({
+    open: false,
+    record_keys: [],
+    total_rows: 0,
+  });
+  const [coaDeleting, setCoaDeleting] = useState(false);
   const [coaDuplicateSaveMode, setCoaDuplicateSaveMode] = useState<"overwrite" | "append">("overwrite");
   const [coaExportingSummary, setCoaExportingSummary] = useState(false);
   const [coaRowEditing, setCoaRowEditing] = useState<Record<string, boolean>>({});
@@ -2925,7 +3526,14 @@ export default function DataIngestionPage() {
   const isServerPagedPreview = Boolean((validation as any)?.preview_truncated && String((validation as any)?.validation_job_id || "").trim());
   const isServerPagedTransactionPreview = Boolean(isServerPagedPreview && isTransactionMode);
   const isServerPagedLedgerPreview = Boolean(isServerPagedPreview && isLedgerMode);
+  const isLedgerPreviewLikeTab = ledgerViewTab === "preview" || ledgerViewTab === "split_entry";
+  const isSplitEntryView = isLedgerMode && ledgerViewTab === "split_entry";
   const needsLedgerVoucherMappings = isLedgerMode && (ledgerViewTab === "transactions" || ledgerViewTab === "voucher_mapping");
+  const activeLedgerTxRowEditing = isSplitEntryView ? splitTxRowEditing : txRowEditing;
+  const activeLedgerTxRowDrafts = isSplitEntryView ? splitTxRowDrafts : txRowDrafts;
+  const activeLedgerTxRowBaselines = isSplitEntryView ? splitTxRowBaselines : txRowBaselines;
+  const activeLedgerTxRowUndoSnapshots = isSplitEntryView ? splitTxRowUndoSnapshots : txRowUndoSnapshots;
+  const activeLedgerNarrationExpanded = isSplitEntryView ? splitLedgerNarrationExpanded : ledgerNarrationExpanded;
   const ingestionApiType: "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts" = active;
   const transactionIngestionType: "transactions" | "tds_working" = active === "tds_working" ? "tds_working" : "transactions";
   const saveSummaryIngestionType: "transactions" | "tds_working" | "ledger" = isLedgerMode ? "ledger" : transactionIngestionType;
@@ -2939,6 +3547,7 @@ export default function DataIngestionPage() {
   const activeGroup = getIngestionGroup(active);
   const activeGroupLabel = ingestionGroupTabs.find((tab) => tab.key === activeGroup)?.label || "Data Ingestion";
   const entityDisplayName = entityName || (entityId ? `Entity ${entityId}` : "Select Entity / Company");
+  const entityBranchFallback = useMemo(() => deriveBranchNameFromEntityName(entityName), [entityName]);
   const isBooksDataGroup = activeGroup === "books_data";
   const canUploadBooksData = supportsBooksUpload(booksDataSource);
   const showBooksUploadTabs = isBooksDataGroup && canUploadBooksData;
@@ -2992,6 +3601,41 @@ export default function DataIngestionPage() {
     () => String(selectedBranchUploadConfigRow?.tally_name || "").trim(),
     [selectedBranchUploadConfigRow],
   );
+  const activeTallyUploadConfigRows = useMemo(
+    () => activeUploadConfigRows.filter((row) => row.source === "tally"),
+    [activeUploadConfigRows],
+  );
+  const branchNoExpectedTallyName = useMemo(() => {
+    const row = activeTallyUploadConfigRows.find((item) =>
+      !item.has_multiple_branches && String(item.tally_name || "").trim());
+    return String(row?.tally_name || "").trim();
+  }, [activeTallyUploadConfigRows]);
+  const primaryExpectedTallyName = useMemo(
+    () => {
+      if (primaryUploadConfigRow?.source === "tally") {
+        return String(primaryUploadConfigRow?.tally_name || "").trim();
+      }
+      const fallback = activeTallyUploadConfigRows.find((row) => String(row.tally_name || "").trim());
+      return String(fallback?.tally_name || "").trim();
+    },
+    [primaryUploadConfigRow, activeTallyUploadConfigRows],
+  );
+  const expectedTallyNameForCurrentUpload = useMemo(
+    () => {
+      if (isUploadConfigPerBranchMode) return selectedBranchExpectedTallyName;
+      if (branchNoExpectedTallyName) return branchNoExpectedTallyName;
+      if (primaryExpectedTallyName) return primaryExpectedTallyName;
+      const fallback = activeTallyUploadConfigRows.find((row) => String(row.tally_name || "").trim());
+      return String(fallback?.tally_name || "").trim();
+    },
+    [
+      isUploadConfigPerBranchMode,
+      selectedBranchExpectedTallyName,
+      branchNoExpectedTallyName,
+      primaryExpectedTallyName,
+      activeTallyUploadConfigRows,
+    ],
+  );
   const shouldShowBranchSelector = booksDataSource === "tally" && isUploadConfigPerBranchMode && (isChartOfAccountsMode || isLedgerMode);
   const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
   const keywordYearOptions = useMemo(() => {
@@ -3030,6 +3674,77 @@ export default function DataIngestionPage() {
       percent: 0,
       label: "",
     });
+  };
+
+  const clearDeleteProgressTimers = () => {
+    if (deleteProgressIntervalRef.current !== null) {
+      window.clearInterval(deleteProgressIntervalRef.current);
+      deleteProgressIntervalRef.current = null;
+    }
+    if (deleteProgressHideTimeoutRef.current !== null) {
+      window.clearTimeout(deleteProgressHideTimeoutRef.current);
+      deleteProgressHideTimeoutRef.current = null;
+    }
+  };
+
+  const resetDeleteProgressPopup = () => {
+    clearDeleteProgressTimers();
+    setDeleteProgressPopup({
+      open: false,
+      stage: "deleting",
+      percent: 0,
+      label: "",
+    });
+  };
+
+  const startDeleteProgressPopup = (label: string) => {
+    clearDeleteProgressTimers();
+    setDeleteProgressPopup({
+      open: true,
+      stage: "deleting",
+      percent: DELETE_PROGRESS_START_PERCENT,
+      label,
+    });
+    deleteProgressIntervalRef.current = window.setInterval(() => {
+      setDeleteProgressPopup((prev) => {
+        if (!prev.open || prev.stage !== "deleting" || prev.percent >= DELETE_PROGRESS_CAP_PERCENT) {
+          return prev;
+        }
+        const remaining = DELETE_PROGRESS_CAP_PERCENT - prev.percent;
+        const bump = Math.max(1, Math.ceil(remaining / 5));
+        return { ...prev, percent: Math.min(DELETE_PROGRESS_CAP_PERCENT, prev.percent + bump) };
+      });
+    }, DELETE_PROGRESS_TICK_MS);
+  };
+
+  const updateDeleteProgressPopup = (percent: number, label?: string) => {
+    const safePercent = Math.min(DELETE_PROGRESS_CAP_PERCENT, Math.max(1, Math.round(percent)));
+    setDeleteProgressPopup((prev) => {
+      if (!prev.open || prev.stage !== "deleting") return prev;
+      return {
+        ...prev,
+        percent: Math.max(prev.percent, safePercent),
+        label: label || prev.label,
+      };
+    });
+  };
+
+  const completeDeleteProgressPopup = () => {
+    clearDeleteProgressTimers();
+    setDeleteProgressPopup((prev) => ({
+      ...prev,
+      open: true,
+      stage: "deleted",
+      percent: 100,
+    }));
+    deleteProgressHideTimeoutRef.current = window.setTimeout(() => {
+      setDeleteProgressPopup({
+        open: false,
+        stage: "deleting",
+        percent: 0,
+        label: "",
+      });
+    }, DELETE_PROGRESS_HIDE_DELAY_MS);
   };
 
   const startSaveProgressPopup = (label: string) => {
@@ -3092,17 +3807,30 @@ export default function DataIngestionPage() {
   useEffect(
     () => () => {
       clearSaveProgressTimers();
+      clearDeleteProgressTimers();
     },
     [],
   );
   useEffect(() => {
     setLedgerNarrationExpanded({});
+    setSplitLedgerNarrationExpanded({});
     setLedgerBalanceFilters({});
     setLedgerReportFilters({});
     setLedgerTransactionMapEditing({});
     setLedgerTransactionMapDrafts({});
     setLedgerTransactionEffectDrafts({});
+    setSplitTxRowEditing({});
+    setSplitTxRowDrafts({});
+    setSplitTxRowBaselines({});
+    setSplitTxRowUndoSnapshots({});
+    setSplitEntryActiveSession(null);
+    setSplitEntryExpandedParents({});
   }, [active, validation?.upload_id]);
+
+  useEffect(() => {
+    if (!isLedgerMode || splitEntryDirty) return;
+    setSplitEntryRows(((previewRows || []) as LedgerPreviewRow[]).map((row) => ({ ...row })));
+  }, [isLedgerMode, previewRows, splitEntryDirty]);
 
   useEffect(() => {
     if (booksDataSource !== "tally") {
@@ -3117,7 +3845,7 @@ export default function DataIngestionPage() {
       try {
         const response = await tdsApi.listMaster("upload_config", { entity_id: entityId || undefined });
         if (cancelled) return;
-        const normalized = normalizeUploadConfigMasterRows(response?.rows || []);
+        const normalized = normalizeUploadConfigMasterRows(response?.rows || [], entityName);
         setUploadConfigRows(normalized.filter((row) => row.status !== "deleted"));
       } catch {
         if (cancelled) return;
@@ -3130,7 +3858,7 @@ export default function DataIngestionPage() {
     return () => {
       cancelled = true;
     };
-  }, [booksDataSource, entityId]);
+  }, [booksDataSource, entityId, entityName]);
 
   useEffect(() => {
     if (!shouldShowBranchSelector) {
@@ -3144,6 +3872,68 @@ export default function DataIngestionPage() {
       return uploadConfigBranchOptions[0] || "";
     });
   }, [shouldShowBranchSelector, uploadConfigBranchOptions]);
+
+  useEffect(() => {
+    previousSelectedUploadBranchRef.current = "";
+  }, [entityId, entityName]);
+
+  useEffect(() => {
+    const currentBranch = (selectedUploadBranch.trim() || deriveBranchNameFromEntityName(entityName)).trim();
+    const previousBranch = previousSelectedUploadBranchRef.current.trim();
+    previousSelectedUploadBranchRef.current = currentBranch;
+    if (!currentBranch) return;
+    if (!isLedgerMode && !isChartOfAccountsMode) return;
+
+    const currentToken = normalizeUploadMatchValue(currentBranch);
+    const previousToken = normalizeUploadMatchValue(previousBranch);
+    const shouldForceCurrentBranch =
+      !shouldShowBranchSelector
+      && booksDataSource === "tally"
+      && Boolean(currentToken);
+
+    const applyBranchUpdate = (rows: Array<Record<string, unknown>>) => {
+      if (!rows.length) return rows;
+      let changed = false;
+      const nextRows = rows.map((row) => {
+        const existingBranch = String(
+          (row as any)?.branch
+          ?? (row as any)?.Branch
+          ?? (row as any)?.["Branch Name"]
+          ?? (row as any)?.branch_name
+          ?? "",
+        ).trim();
+        const branchToken = normalizeUploadMatchValue(existingBranch);
+        const shouldReplace =
+          shouldForceCurrentBranch
+          || shouldShowBranchSelector
+          || !branchToken
+          || (previousToken && branchToken === previousToken);
+        if (!shouldReplace) return row;
+
+        const alreadySet =
+          branchToken === currentToken
+          && String((row as any)?.Branch || "").trim() === currentBranch
+          && String((row as any)?.["Branch Name"] || "").trim() === currentBranch
+          && String((row as any)?.branch_name || "").trim() === currentBranch;
+        if (alreadySet) return row;
+
+        changed = true;
+        return {
+          ...row,
+          branch: currentBranch,
+          Branch: currentBranch,
+          "Branch Name": currentBranch,
+          branch_name: currentBranch,
+        };
+      });
+      return changed ? nextRows : rows;
+    };
+
+    setPreviewRows((prevRows) => applyBranchUpdate(prevRows));
+    if (isLedgerMode) {
+      setSplitEntryRows((prevRows) => applyBranchUpdate(prevRows) as LedgerPreviewRow[]);
+    }
+  }, [selectedUploadBranch, entityName, isLedgerMode, isChartOfAccountsMode, shouldShowBranchSelector, booksDataSource, previewRows]);
 
   async function loadLedgerKeywordMasters(options?: { silent?: boolean }) {
     const scopedEntityId = getSelectedEntityContext() || entityId || undefined;
@@ -3850,6 +4640,112 @@ export default function DataIngestionPage() {
     });
   }, [isLedgerMode, ledgerViewTab, ledgerTransactionEffectByRowId]);
 
+  const splitEntryEdoxIdByRowId = useMemo(() => {
+    if (!isLedgerMode) return new Map<string, string>();
+    return buildSplitEntryEdoxIdByRowId((splitEntryRows || []) as Record<string, unknown>[]);
+  }, [isLedgerMode, splitEntryRows]);
+  const splitEntryVoucherTypeOptions = useMemo(
+    () => Array.from(
+      new Set(
+        ((previewRows || []) as LedgerPreviewRow[])
+          .map((row) => String(getLedgerValue(row, "voucher_type") || "").trim())
+          .filter(Boolean),
+      ),
+    ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true })),
+    [previewRows],
+  );
+  const splitEntryLedgerNameOptions = useMemo(
+    () => Array.from(
+      new Set(
+        ((previewRows || []) as LedgerPreviewRow[])
+          .map((row) => String(getLedgerValue(row, "books_ledger_name") || "").trim())
+          .filter(Boolean),
+      ),
+    ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true })),
+    [previewRows],
+  );
+  const splitEntryActiveFirstLevelEdoxId = useMemo(() => {
+    if (!isSplitEntryView || !splitEntryActiveSession) return "";
+    if (splitEntryActiveSession.first_level_edox_id) return splitEntryActiveSession.first_level_edox_id;
+    const parentEdoxId = splitEntryEdoxIdByRowId.get(splitEntryActiveSession.parent_row_id) || "";
+    return extractSplitEntryFirstLevelEdoxId(parentEdoxId);
+  }, [isSplitEntryView, splitEntryActiveSession, splitEntryEdoxIdByRowId]);
+  const splitEntryActiveTone = useMemo(
+    () => getSplitEntryToneForLevel(splitEntryActiveFirstLevelEdoxId || "EDOX#1"),
+    [splitEntryActiveFirstLevelEdoxId],
+  );
+  const splitEntryActiveGroupSummary = useMemo(() => {
+    if (!isSplitEntryView || !splitEntryActiveFirstLevelEdoxId) return null;
+    const groupedRows = (splitEntryRows || []).filter((row) => {
+      const rowId = String((row as any)?.__row_id || "").trim();
+      const rowEdoxId = splitEntryEdoxIdByRowId.get(rowId) || "";
+      return extractSplitEntryFirstLevelEdoxId(rowEdoxId) === splitEntryActiveFirstLevelEdoxId;
+    });
+    const activeSplitParents = new Set(
+      groupedRows
+        .filter((row) => !Boolean((row as any)?.__row_deleted))
+        .map((row) => String((row as any)?.__split_parent_row_id || "").trim())
+        .filter(Boolean),
+    );
+    let totalDebit = 0;
+    let totalCredit = 0;
+    let activeRows = 0;
+    let splitRows = 0;
+    let hasOpenEdits = false;
+    groupedRows.forEach((row) => {
+      const rowId = String((row as any)?.__row_id || "").trim();
+      const isDeleted = Boolean((row as any)?.__row_deleted);
+      const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+      const isSplitChildRow = Boolean(parentRowId);
+      if (isSplitChildRow) splitRows += 1;
+      if (splitTxRowEditing[rowId]) hasOpenEdits = true;
+      if (isDeleted) return;
+      if (!isSplitChildRow && activeSplitParents.has(rowId)) return;
+      activeRows += 1;
+      totalDebit += toNumber(getLedgerValue(row, "debit_amount"));
+      totalCredit += toNumber(getLedgerValue(row, "credit_amount"));
+    });
+    const difference = totalDebit - totalCredit;
+    const roundedDifference = Math.abs(difference) < 0.00001 ? 0 : difference;
+    return {
+      firstLevelEdoxId: splitEntryActiveFirstLevelEdoxId,
+      rows: groupedRows,
+      activeRows,
+      splitRows,
+      totalDebit,
+      totalCredit,
+      difference: roundedDifference,
+      isBalanced: Math.abs(roundedDifference) < 0.00001,
+      hasOpenEdits,
+    };
+  }, [isSplitEntryView, splitEntryActiveFirstLevelEdoxId, splitEntryRows, splitEntryEdoxIdByRowId, splitTxRowEditing]);
+
+  useEffect(() => {
+    if (!splitEntryActiveSession) return;
+    const parentRowId = String(splitEntryActiveSession.parent_row_id || "").trim();
+    if (!parentRowId) {
+      setSplitEntryActiveSession(null);
+      return;
+    }
+    const parentRow = (splitEntryRows || []).find((row) => String(row.__row_id || "").trim() === parentRowId);
+    if (!parentRow || parentRow.__row_deleted) {
+      setSplitEntryActiveSession(null);
+      return;
+    }
+    const resolvedParentEdoxId = splitEntryEdoxIdByRowId.get(parentRowId) || "";
+    const firstLevel = extractSplitEntryFirstLevelEdoxId(resolvedParentEdoxId);
+    if (!firstLevel) {
+      setSplitEntryActiveSession(null);
+      return;
+    }
+    if (splitEntryActiveSession.first_level_edox_id !== firstLevel) {
+      setSplitEntryActiveSession((prev) =>
+        prev && prev.parent_row_id === parentRowId
+          ? { ...prev, first_level_edox_id: firstLevel }
+          : prev);
+    }
+  }, [splitEntryActiveSession, splitEntryRows, splitEntryEdoxIdByRowId]);
+
   const getSelectedFiltersForColumn = (table: FilterTable, col: string): string[] =>
     table === "challan"
       ? (challanFilters[col] || [])
@@ -3878,24 +4774,56 @@ export default function DataIngestionPage() {
               ? Array.from(new Set(ledgerReportSummaryRows.map((row) => normalizeFilterValue((row as any)?.[col])))).filter(Boolean).sort()
               : table === "ledger_balance"
                 ? Array.from(new Set(computeLedgerBalanceRows((previewRows || []) as LedgerPreviewRow[]).map((row) => normalizeFilterValue((row as any)?.[col])))).filter(Boolean).sort()
-          : Array.from(
-            new Set(
-              (
-                (isLedgerMode && ledgerViewTab === "transactions")
-                  ? (ledgerTransactionRows as Record<string, unknown>[])
-                  : (previewRows || [])
-              ).map((r: any) =>
+          : (() => {
+            const sourceRows = (
+              (isLedgerMode && ledgerViewTab === "transactions")
+                ? (ledgerTransactionRows as Record<string, unknown>[])
+                : ((isLedgerMode && isSplitEntryView ? splitEntryRows : (previewRows || [])) as Record<string, unknown>[])
+            );
+            const normalizedTxFilterSet = buildNormalizedFilterSet(txFilters, normalizeFilterValue);
+            const searchText = deferredTxSearch.trim().toLowerCase();
+            const scopedRows = sourceRows.filter((r: Record<string, unknown>) => {
+              if (searchText && !JSON.stringify(r).toLowerCase().includes(searchText)) return false;
+              for (const [key, selectedValues] of Object.entries(normalizedTxFilterSet)) {
+                if (key === col || !selectedValues?.size) continue;
+                const rowValue = (isLedgerMode && ledgerViewTab === "transactions")
+                  ? resolveLedgerTransactionFilterValue(
+                    r,
+                    key,
+                    normalizeFilterValue,
+                    ledgerTransactionSuggestedMapByRowId,
+                  )
+                  : resolveLedgerPreviewFilterValue(
+                    r,
+                    key,
+                    normalizeFilterValue,
+                    isSplitEntryView ? splitEntryEdoxIdByRowId : undefined,
+                  );
+                if (!selectedValues.has(rowValue)) return false;
+              }
+              return true;
+            });
+            const selectedValues = getSelectedFiltersForColumn(table, col);
+            const optionValues = [
+              ...scopedRows.map((r: Record<string, unknown>) =>
                 (isLedgerMode && ledgerViewTab === "transactions")
                   ? resolveLedgerTransactionFilterValue(
-                    r as Record<string, unknown>,
+                    r,
                     col,
                     normalizeFilterValue,
                     ledgerTransactionSuggestedMapByRowId,
                   )
-                  : normalizeFilterValue(r?.[col]),
+                  : resolveLedgerPreviewFilterValue(
+                    r,
+                    col,
+                    normalizeFilterValue,
+                    isSplitEntryView ? splitEntryEdoxIdByRowId : undefined,
+                  ),
               ),
-            ),
-          ).filter(Boolean).sort();
+              ...selectedValues,
+            ].map((value) => normalizeFilterValue(value)).filter(Boolean);
+            return Array.from(new Set(optionValues)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+          })();
 
   const applyFilterSelection = (table: FilterTable, col: string, selection: string[]) => {
     const allOptions = getFilterOptionsForColumn(table, col).map((x) => normalizeFilterValue(x)).filter(Boolean);
@@ -4002,7 +4930,7 @@ export default function DataIngestionPage() {
     if (!filterPopup.open) return [];
     const options = getFilterOptionsForColumn(filterPopup.table, filterPopup.col);
     return options.filter((x) => x.toLowerCase().includes(filterSearch.toLowerCase()));
-  }, [filterPopup, filterSearch, challanRows, deducteeRows, previewRows, isLedgerMode, ledgerViewTab, ledgerTransactionRows, ledgerBalanceFilters, coaFilters, tdsLedgerFilters, tdsLedgerMappingRows, ledgerReportSummaryRows]);
+  }, [filterPopup, filterSearch, challanRows, deducteeRows, previewRows, splitEntryRows, splitEntryEdoxIdByRowId, isLedgerMode, ledgerViewTab, ledgerTransactionRows, ledgerTransactionSuggestedMapByRowId, deferredTxSearch, txFilters, ledgerBalanceFilters, coaFilters, tdsLedgerFilters, tdsLedgerMappingRows, ledgerReportFilters, ledgerReportSummaryRows]);
 
   const txRows = useMemo(() => {
     if (!isTransactionMode) return [];
@@ -4075,12 +5003,17 @@ export default function DataIngestionPage() {
     }
     const searchText = deferredTxSearch.trim().toLowerCase();
     const normalizedTxFilterSet = buildNormalizedFilterSet(txFilters, normalizeFilterValue);
-    const rows = (previewRows || []) as LedgerPreviewRow[];
+    const rows = (isSplitEntryView ? splitEntryRows : (previewRows || [])) as LedgerPreviewRow[];
     const filtered = rows.filter((r) => {
       if (searchText && !JSON.stringify(r).toLowerCase().includes(searchText)) return false;
       for (const [k, selected] of Object.entries(normalizedTxFilterSet)) {
         if (!selected?.size) continue;
-        const value = normalizeFilterValue((r as any)?.[k]);
+        const value = resolveLedgerPreviewFilterValue(
+          r as Record<string, unknown>,
+          k,
+          normalizeFilterValue,
+          isSplitEntryView ? splitEntryEdoxIdByRowId : undefined,
+        );
         if (!selected.has(value)) return false;
       }
       return true;
@@ -4088,14 +5021,41 @@ export default function DataIngestionPage() {
     const sorted = [...filtered];
     if (sortState && sortState.table === "tx" && sortState.col) {
       sorted.sort((a: any, b: any) => {
-        const av = String(a?.[sortState.col] ?? "");
-        const bv = String(b?.[sortState.col] ?? "");
+        const av = resolveLedgerPreviewFilterValue(
+          a as Record<string, unknown>,
+          sortState.col,
+          normalizeFilterValue,
+          isSplitEntryView ? splitEntryEdoxIdByRowId : undefined,
+        );
+        const bv = resolveLedgerPreviewFilterValue(
+          b as Record<string, unknown>,
+          sortState.col,
+          normalizeFilterValue,
+          isSplitEntryView ? splitEntryEdoxIdByRowId : undefined,
+        );
         return sortState.dir === "asc" ? av.localeCompare(bv, undefined, { numeric: true }) : bv.localeCompare(av, undefined, { numeric: true });
       });
       return sorted;
     }
+    if (isSplitEntryView) {
+      return sorted.sort((a: any, b: any) => {
+        const av = resolveLedgerPreviewFilterValue(
+          a as Record<string, unknown>,
+          "edox_id",
+          normalizeFilterValue,
+          splitEntryEdoxIdByRowId,
+        );
+        const bv = resolveLedgerPreviewFilterValue(
+          b as Record<string, unknown>,
+          "edox_id",
+          normalizeFilterValue,
+          splitEntryEdoxIdByRowId,
+        );
+        return av.localeCompare(bv, undefined, { numeric: true });
+      });
+    }
     return sorted.sort((a, b) => String(a?.voucher_no ?? "").localeCompare(String(b?.voucher_no ?? ""), undefined, { numeric: true }));
-  }, [isLedgerMode, isServerPagedLedgerPreview, serverPagedPreviewRows, previewRows, deferredTxSearch, txFilters, sortState]);
+  }, [isLedgerMode, isServerPagedLedgerPreview, serverPagedPreviewRows, isSplitEntryView, splitEntryRows, splitEntryEdoxIdByRowId, previewRows, deferredTxSearch, txFilters, sortState]);
   const ledgerVoucherSavedStatusByKey = useMemo(() => {
     const map = new Map<string, LedgerVoucherMappingStatus>();
     ledgerVoucherSavedMappings.forEach((row) => {
@@ -4167,7 +5127,33 @@ export default function DataIngestionPage() {
     () => (isServerPagedLedgerPreview ? ledgerRows : ledgerRows.slice((ledgerSafePage - 1) * ledgerPageSize, ledgerSafePage * ledgerPageSize)),
     [isServerPagedLedgerPreview, ledgerRows, ledgerSafePage],
   );
+  const visibleLedgerPagedRows = useMemo(() => {
+    if (!isSplitEntryView) return ledgerPagedRows;
+    const activeParentRowId = String(splitEntryActiveSession?.parent_row_id || "").trim();
+    return ledgerPagedRows.filter((row: any) => {
+      const parentRowId = String(row?.__split_parent_row_id || "").trim();
+      if (!parentRowId) return true;
+      if (activeParentRowId && parentRowId === activeParentRowId) return true;
+      return Boolean(splitEntryExpandedParents[parentRowId]);
+    });
+  }, [isSplitEntryView, ledgerPagedRows, splitEntryActiveSession, splitEntryExpandedParents]);
   const ledgerPreviewColumnKeys = useMemo<LedgerPreviewColumnKey[]>(() => ledgerPreviewColumns.map((column) => column.key), []);
+  const splitEntryPreviewColumns = useMemo<Array<{ key: SplitEntryPreviewColumnKey; label: string }>>(
+    () => ledgerPreviewColumns.flatMap((column) => (
+      column.key === "branch"
+        ? [column, { key: "edox_id", label: "edox ID" }]
+        : [column]
+    )),
+    [],
+  );
+  const activeLedgerPreviewColumns = useMemo<Array<{ key: SplitEntryPreviewColumnKey; label: string }>>(
+    () => (isSplitEntryView ? splitEntryPreviewColumns : ledgerPreviewColumns),
+    [isSplitEntryView, splitEntryPreviewColumns],
+  );
+  const activeLedgerPreviewColumnKeys = useMemo<SplitEntryPreviewColumnKey[]>(
+    () => activeLedgerPreviewColumns.map((column) => column.key),
+    [activeLedgerPreviewColumns],
+  );
   const ledgerTransactionColumnKeys = useMemo<LedgerTransactionColumnKey[]>(() => ledgerTransactionColumns.map((column) => column.key), []);
   const ledgerBalanceRows = useMemo<LedgerBalanceRow[]>(() => {
     if (!isLedgerMode || ledgerViewTab !== "balance") return [];
@@ -4213,15 +5199,35 @@ export default function DataIngestionPage() {
   }, [ledgerBalanceRows, ledgerBalanceFilters, sortState]);
   const ledgerTotals = useMemo(
     () => {
-      const debit = ledgerRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.debit_amount ?? r?.["Debit Amount"])), 0);
-      const credit = ledgerRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.credit_amount ?? r?.["Credit Amount"])), 0);
+      const activeSplitParents = isSplitEntryView
+        ? new Set(
+          (ledgerRows || [])
+            .filter((row: any) => !row?.__row_deleted)
+            .map((row: any) => String(row?.__split_parent_row_id || "").trim())
+            .filter(Boolean),
+        )
+        : new Set<string>();
+      const debit = ledgerRows.reduce((s, r: any) => {
+        if (r?.__row_deleted) return s;
+        const rowId = String(r?.__row_id || "").trim();
+        const isSplitChildRow = Boolean(String(r?.__split_parent_row_id || "").trim());
+        if (isSplitEntryView && !isSplitChildRow && activeSplitParents.has(rowId)) return s;
+        return s + toNumber(r?.debit_amount ?? r?.["Debit Amount"]);
+      }, 0);
+      const credit = ledgerRows.reduce((s, r: any) => {
+        if (r?.__row_deleted) return s;
+        const rowId = String(r?.__row_id || "").trim();
+        const isSplitChildRow = Boolean(String(r?.__split_parent_row_id || "").trim());
+        if (isSplitEntryView && !isSplitChildRow && activeSplitParents.has(rowId)) return s;
+        return s + toNumber(r?.credit_amount ?? r?.["Credit Amount"]);
+      }, 0);
       return {
         debit,
         credit,
         difference: debit - credit,
       };
     },
-    [ledgerRows],
+    [ledgerRows, isSplitEntryView],
   );
   const ledgerPreviewedRows = useMemo(
     () => ledgerRows.filter((row: any) => !row?.__row_deleted).length,
@@ -4393,7 +5399,7 @@ export default function DataIngestionPage() {
     if (tdsLedgerPage !== tdsLedgerSafePage) setTdsLedgerPage(tdsLedgerSafePage);
   }, [isChartOfAccountsMode, coaViewTab, tdsLedgerPage, tdsLedgerSafePage]);
   const txSummaryCounts = useMemo(() => {
-    const base: Record<TxSaveSummaryCategory, number> = { new: 0, modified: 0, deleted: 0, duplicate: 0, invalid: 0 };
+    const base: Record<TxSaveSummaryCategory, number> = { new: 0, modified: 0, split: 0, deleted: 0, duplicate: 0, invalid: 0 };
     txSummaryItems.forEach((item) => {
       base[item.category] += 1;
     });
@@ -4411,6 +5417,7 @@ export default function DataIngestionPage() {
     const base: Record<TxSaveSummaryCategory, { total: number; selected: number; saveable: number; selectedSaveable: number }> = {
       new: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
       modified: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
+      split: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
       deleted: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
       duplicate: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
       invalid: { total: 0, selected: 0, saveable: 0, selectedSaveable: 0 },
@@ -4446,7 +5453,7 @@ export default function DataIngestionPage() {
     }
     data.sort((a, b) => {
       const direction = txSummarySortDir === "asc" ? 1 : -1;
-      const categoryOrder: Record<TxSaveSummaryCategory, number> = { new: 1, modified: 2, deleted: 3, duplicate: 4, invalid: 5 };
+      const categoryOrder: Record<TxSaveSummaryCategory, number> = { new: 1, split: 2, modified: 3, deleted: 4, duplicate: 5, invalid: 6 };
       if (txSummarySortBy === "category") return (categoryOrder[a.category] - categoryOrder[b.category]) * direction;
       if (txSummarySortBy === "voucher_no") return a.voucher_no.localeCompare(b.voucher_no) * direction;
       if (txSummarySortBy === "party_name") return a.party_name.localeCompare(b.party_name) * direction;
@@ -4660,7 +5667,7 @@ export default function DataIngestionPage() {
               defaultLastUpdatedAt: new Date().toISOString(),
             })
           : (() => {
-              const normalizedRows = withLedgerUiRows(remoteRows);
+              const normalizedRows = withLedgerUiRows(remoteRows, entityBranchFallback);
               const selectedBranch = selectedUploadBranch.trim();
               if (!selectedBranch || !shouldShowBranchSelector) return normalizedRows;
               return normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }));
@@ -4698,6 +5705,7 @@ export default function DataIngestionPage() {
     entityId,
     selectedUploadBranch,
     shouldShowBranchSelector,
+    entityBranchFallback,
     txPageSize,
     ledgerPageSize,
   ]);
@@ -4730,28 +5738,41 @@ export default function DataIngestionPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyFilterSelection, closeFilterPopup, filterPopup, filterTempSelection]);
 
-  const validateBranchWiseTallyUpload = async (): Promise<string | null> => {
+  const validateTallyUploadAgainstMasterConfig = async (): Promise<string | null> => {
     if ((!isChartOfAccountsMode && !isLedgerMode) || booksDataSource !== "tally") return null;
-    if (!isUploadConfigPerBranchMode) return null;
-    if (!uploadConfigBranchOptions.length) {
-      return "No branch-wise tally mapping found in Upload Config master.";
+    const hasActiveTallyConfig = activeTallyUploadConfigRows.length > 0;
+    if (!hasActiveTallyConfig) {
+      return "Tally source is selected, but no active Tally row exists in Upload Config master.";
     }
-    if (!selectedUploadBranch.trim()) {
-      return "Select branch name before upload.";
-    }
-    if (!selectedBranchExpectedTallyName) {
-      return "Selected branch does not have tally name in Upload Config master.";
+    if (isUploadConfigPerBranchMode) {
+      if (!uploadConfigBranchOptions.length) {
+        return "No branch-wise tally mapping found in Upload Config master.";
+      }
+      if (!selectedUploadBranch.trim()) {
+        return "Select branch name before upload.";
+      }
+      if (!selectedBranchExpectedTallyName) {
+        return "Selected branch does not have tally name in Upload Config master.";
+      }
+    } else if (!expectedTallyNameForCurrentUpload) {
+      return "Tally name is not configured in Upload Config master.";
     }
     if (!file) return "Choose a file first.";
 
+    const expectedTallyName = expectedTallyNameForCurrentUpload;
+    if (!expectedTallyName) {
+      return "Tally name is not configured in Upload Config master.";
+    }
+
     const companyNames = await extractCompanyNamesFromUploadFile(file);
-    const tallyMatched = companyNames.some((companyName) => isUploadConfigTallyMatch(companyName, selectedBranchExpectedTallyName));
+    const tallyMatched = companyNames.some((companyName) => isUploadConfigTallyMatch(companyName, expectedTallyName));
     if (tallyMatched) return null;
+    const uploadLabel = isLedgerMode ? "Ledger upload" : "Chart of Accounts upload";
     if (companyNames.length) {
       const detected = companyNames.slice(0, 5).join(" | ");
-      return `This tally upload is not config in master, add branch or check tally name. Detected company names: ${detected}`;
+      return `${uploadLabel} tally name is not matched with Upload Config master tally name. Expected: ${expectedTallyName}. Detected company names: ${detected}`;
     }
-    return "This tally upload is not config in master, add branch or check tally name. Could not detect company name from uploaded file header.";
+    return `${uploadLabel} tally name is not matched with Upload Config master tally name. Expected: ${expectedTallyName}. Could not detect company name from uploaded file header.`;
   };
 
   const runValidation = async () => {
@@ -4765,13 +5786,13 @@ export default function DataIngestionPage() {
     setValidationEtaSeconds(null);
     setMessage("");
     try {
-      const branchWiseTallyValidationError = await validateBranchWiseTallyUpload();
-      if (branchWiseTallyValidationError) {
+      const tallyValidationError = await validateTallyUploadAgainstMasterConfig();
+      if (tallyValidationError) {
         setProgress(0);
         setValidationProgressText("");
         setValidationEtaText("");
         setValidationEtaSeconds(null);
-        setMessage(branchWiseTallyValidationError);
+        setMessage(tallyValidationError);
         return;
       }
       setProgress(5);
@@ -4940,15 +5961,18 @@ export default function DataIngestionPage() {
         setValidation(responseWithJob);
         if (isLedgerMode) {
           const selectedBranch = selectedUploadBranch.trim();
-          const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || []);
-          setPreviewRows(
+          const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || [], entityBranchFallback);
+          const resolvedRows = (
             shouldShowBranchSelector && selectedBranch
               ? normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }))
-              : normalizedRows,
+              : normalizedRows
           );
+          setPreviewRows(resolvedRows);
+          setSplitEntryRows(resolvedRows.map((row) => ({ ...row })));
+          setSplitEntryDirty(false);
         }
         else if (isChartOfAccountsMode) {
-          setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || []));
+          setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || [], entityBranchFallback));
           setCoaViewTab("preview");
           setCoaSearch("");
           setCoaFilters({});
@@ -5405,7 +6429,7 @@ export default function DataIngestionPage() {
             return {};
           })();
           const normalizedSource = isLedgerMode
-            ? withLedgerUiRows([payloadSource])[0]
+            ? withLedgerUiRows([payloadSource], entityBranchFallback)[0]
             : withTxUiRows([payloadSource], {
                 defaultDataSource: resolveTransactionDataSource(active),
                 defaultLastUpdatedAt: new Date().toISOString(),
@@ -5524,6 +6548,7 @@ export default function DataIngestionPage() {
   const saveRows = async (
     mode: "prompt" | "overwrite" | "append" = "prompt",
     rowsToSave: Record<string, unknown>[] = previewRows,
+    options?: { useServerValidatedRows?: boolean },
   ) => {
     const scopedEntityId = getSelectedEntityContext() || entityId;
     if (!scopedEntityId) {
@@ -5535,7 +6560,8 @@ export default function DataIngestionPage() {
       return null;
     }
     const validationJobId = String((validation as any)?.validation_job_id || "").trim();
-    const shouldUseServerValidationRows = Boolean((validation as any)?.preview_truncated && validationJobId);
+    const autoUseServerValidationRows = Boolean((validation as any)?.preview_truncated && validationJobId);
+    const shouldUseServerValidationRows = Boolean((options?.useServerValidatedRows ?? autoUseServerValidationRows) && validationJobId);
     const preparedRows = shouldUseServerValidationRows
       ? []
       : (rowsToSave || [])
@@ -5602,8 +6628,14 @@ export default function DataIngestionPage() {
       return;
     }
     const validationJobId = String((validation as any)?.validation_job_id || "").trim();
-    const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId);
-    const summaryRows = previewRows as TxPreviewRow[];
+    const isLedgerSplitSummary = Boolean(isLedgerMode && isSplitEntryView);
+    const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId && !isLedgerSplitSummary);
+    const summaryRows = (isLedgerSplitSummary
+      ? buildEffectiveSplitEntryRowsForSave((splitEntryRows || []) as LedgerPreviewRow[], { includeReplacedParentDeletes: false })
+      : previewRows) as TxPreviewRow[];
+    const sourceUndoSnapshots = isLedgerSplitSummary
+      ? splitTxRowUndoSnapshots
+      : txRowUndoSnapshots;
     if (useServerSummaryRows) {
       const initialPageSize = Math.max(25, txSummaryPageSize || 25);
       setTxSummaryServerMode(true);
@@ -5663,9 +6695,18 @@ export default function DataIngestionPage() {
           validationErrorsByRecordKey.set(issueRecordKey, existing);
         }
       });
+      const splitSummaryParentRowIds = new Set(
+        isLedgerSplitSummary
+          ? ((summaryRows as LedgerPreviewRow[])
+              .map((row) => String((row as any)?.__split_parent_row_id || "").trim())
+              .filter(Boolean))
+          : [],
+      );
       const pairedItems = summaryRows.map((row, index) => {
         const rowId = String((row as any)?.__row_id || "");
-        const localBaseline = txRowUndoSnapshots[rowId];
+        const splitParentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+        const isSplitSummaryRow = Boolean(isLedgerSplitSummary && (splitParentRowId || splitSummaryParentRowIds.has(rowId)));
+        const localBaseline = sourceUndoSnapshots[rowId];
         const localCurrent = isLedgerMode ? stripLedgerUiRow(row as LedgerPreviewRow) : stripTxUiRow(row);
         const sourceItem = rawItems[index] || ({
           local_id: `${saveSummaryIngestionType}-summary-${index + 1}`,
@@ -5719,6 +6760,13 @@ export default function DataIngestionPage() {
           } else {
             resolvedItem = sourceItem;
           }
+          if (isSplitSummaryRow && resolvedItem.category !== "invalid" && resolvedItem.category !== "deleted") {
+            resolvedItem = {
+              ...resolvedItem,
+              category: "split" as TxSaveSummaryCategory,
+              row_status: "Split",
+            };
+          }
           if (mergedValidationErrors.length) {
             resolvedItem = { ...resolvedItem, validation_errors: mergedValidationErrors };
           }
@@ -5754,7 +6802,7 @@ export default function DataIngestionPage() {
               return {};
             })();
             const normalizedSource = isLedgerMode
-              ? withLedgerUiRows([payloadSource])[0]
+              ? withLedgerUiRows([payloadSource], entityBranchFallback)[0]
               : withTxUiRows([payloadSource], {
                   defaultDataSource: resolveTransactionDataSource(active),
                   defaultLastUpdatedAt: new Date().toISOString(),
@@ -5784,7 +6832,7 @@ export default function DataIngestionPage() {
           };
         });
       })();
-      const changedCategories = new Set<TxSaveSummaryCategory>(["modified", "deleted", "invalid"]);
+      const changedCategories = new Set<TxSaveSummaryCategory>(["modified", "split", "deleted", "invalid"]);
       const changedOnlyPairs = dedupedPairs.filter((entry) => changedCategories.has(entry.item.category));
       const effectivePairs = isLedgerMode ? dedupedPairs : (changedOnlyPairs.length ? changedOnlyPairs : dedupedPairs);
       setTxSummarySourceRows(effectivePairs.map((entry) => entry.row as TxPreviewRow));
@@ -5926,10 +6974,15 @@ export default function DataIngestionPage() {
     setTxSummaryItems((prev) =>
       prev.map((item, idx) => {
         if (idx !== sourceIndex) return item;
+        const nextCategory: TxSaveSummaryCategory = requiredErrors
+          ? "invalid"
+          : sourceItem.category === "split"
+            ? "split"
+            : "modified";
         return {
           ...item,
-          category: requiredErrors.length ? "invalid" : "modified",
-          row_status: requiredErrors.length ? "Invalid" : "Modified",
+          category: nextCategory,
+          row_status: requiredErrors.length ? "Invalid" : nextCategory === "split" ? "Split" : "Modified",
           saveable: !requiredErrors.length && sourceItem.category !== "deleted",
           changed_fields: changedFields,
           validation_errors: requiredErrors,
@@ -5947,23 +7000,28 @@ export default function DataIngestionPage() {
   };
 
   const clearTxRowInlineState = (rowId: string, keepUndo = false) => {
-    setTxRowEditing((prev) => {
+    const setEditing = isLedgerMode && isSplitEntryView ? setSplitTxRowEditing : setTxRowEditing;
+    const setDrafts = isLedgerMode && isSplitEntryView ? setSplitTxRowDrafts : setTxRowDrafts;
+    const setBaselines = isLedgerMode && isSplitEntryView ? setSplitTxRowBaselines : setTxRowBaselines;
+    const setUndo = isLedgerMode && isSplitEntryView ? setSplitTxRowUndoSnapshots : setTxRowUndoSnapshots;
+
+    setEditing((prev) => {
       const next = { ...prev };
       delete next[rowId];
       return next;
     });
-    setTxRowDrafts((prev) => {
+    setDrafts((prev) => {
       const next = { ...prev };
       delete next[rowId];
       return next;
     });
-    setTxRowBaselines((prev) => {
+    setBaselines((prev) => {
       const next = { ...prev };
       delete next[rowId];
       return next;
     });
     if (!keepUndo) {
-      setTxRowUndoSnapshots((prev) => {
+      setUndo((prev) => {
         const next = { ...prev };
         delete next[rowId];
         return next;
@@ -5971,17 +7029,67 @@ export default function DataIngestionPage() {
     }
   };
 
+  const isSplitEntryRowInActiveGroup = (rowId: string): boolean => {
+    if (!isSplitEntryView || !splitEntryActiveFirstLevelEdoxId) return true;
+    const rowEdoxId = splitEntryEdoxIdByRowId.get(String(rowId || "").trim()) || "";
+    return extractSplitEntryFirstLevelEdoxId(rowEdoxId) === splitEntryActiveFirstLevelEdoxId;
+  };
+
+  const saveSplitEntryGroup = (rowId: string) => {
+    if (!isLedgerMode || !isSplitEntryView) return;
+    if (!splitEntryActiveSession || splitEntryActiveSession.parent_row_id !== rowId) return;
+    if (!splitEntryActiveGroupSummary) return;
+    if (splitEntryActiveGroupSummary.hasOpenEdits) {
+      setMessage("Finish all split row edits (click Done) before saving this split group.");
+      return;
+    }
+    if (!splitEntryActiveGroupSummary.isBalanced) {
+      setMessage("Split group can be saved only when total debit equals total credit.");
+      return;
+    }
+    setSplitEntryExpandedParents((prev) => ({ ...prev, [rowId]: false }));
+    setSplitEntryActiveSession(null);
+    setMessage(`${splitEntryActiveGroupSummary.firstLevelEdoxId} split saved in working view.`);
+  };
+
+  const isSplitEntryParentExpanded = (parentRowId: string): boolean => {
+    if (splitEntryActiveSession && splitEntryActiveSession.parent_row_id === parentRowId) return true;
+    return Boolean(splitEntryExpandedParents[parentRowId]);
+  };
+
+  const toggleSplitEntryParentExpanded = (parentRowId: string) => {
+    setSplitEntryExpandedParents((prev) => ({
+      ...prev,
+      [parentRowId]: !Boolean(prev[parentRowId]),
+    }));
+  };
+
   const startTxRowEdit = (rowId: string) => {
-    const source = (previewRows as TxPreviewRow[]).find((row) => row.__row_id === rowId);
+    if (isLedgerMode && isSplitEntryView && !isSplitEntryRowInActiveGroup(rowId)) return;
+    const sourceRows = (isLedgerMode && isSplitEntryView
+      ? splitEntryRows
+      : previewRows) as TxPreviewRow[];
+    const source = sourceRows.find((row) => row.__row_id === rowId);
     if (!source || source.__row_deleted) return;
     const baseline = isLedgerMode ? stripLedgerUiRow(source) : stripTxUiRow(source);
-    setTxRowEditing((prev) => ({ ...prev, [rowId]: true }));
-    setTxRowBaselines((prev) => ({ ...prev, [rowId]: baseline }));
-    setTxRowDrafts((prev) => ({ ...prev, [rowId]: { ...baseline } }));
+    const setEditing = isLedgerMode && isSplitEntryView ? setSplitTxRowEditing : setTxRowEditing;
+    const setBaselines = isLedgerMode && isSplitEntryView ? setSplitTxRowBaselines : setTxRowBaselines;
+    const setDrafts = isLedgerMode && isSplitEntryView ? setSplitTxRowDrafts : setTxRowDrafts;
+    setEditing((prev) => ({ ...prev, [rowId]: true }));
+    setBaselines((prev) => ({ ...prev, [rowId]: baseline }));
+    setDrafts((prev) => ({ ...prev, [rowId]: { ...baseline } }));
   };
 
   const updateTxRowDraft = (rowId: string, key: string, value: string) => {
-    setTxRowDrafts((prev) => {
+    if (isLedgerMode && isSplitEntryView && !isSplitEntryRowInActiveGroup(rowId)) return;
+    if (isLedgerMode && isSplitEntryView && (key === "accounting_date" || key === "voucher_type" || key === "voucher_no")) return;
+    if (isLedgerMode && isSplitEntryView && key === "branch") {
+      const sourceRow = (splitEntryRows || []).find((row) => row.__row_id === rowId);
+      const isSplitChildRow = Boolean(String((sourceRow as any)?.__split_parent_row_id || "").trim());
+      if (isSplitChildRow) return;
+    }
+    const setDrafts = isLedgerMode && isSplitEntryView ? setSplitTxRowDrafts : setTxRowDrafts;
+    setDrafts((prev) => {
       const base = prev[rowId] || {};
       const next = isLedgerMode ? { ...(base || {}), [key]: value } : syncTxAliasField(base, key, value);
       return { ...prev, [rowId]: next };
@@ -5993,15 +7101,22 @@ export default function DataIngestionPage() {
   };
 
   const commitTxRowEdit = (rowId: string) => {
-    const source = (previewRows as TxPreviewRow[]).find((row) => row.__row_id === rowId);
-    const baseline = txRowBaselines[rowId] || (source ? (isLedgerMode ? stripLedgerUiRow(source) : stripTxUiRow(source)) : {});
-    const draft = txRowDrafts[rowId] || baseline;
+    if (isLedgerMode && isSplitEntryView && !isSplitEntryRowInActiveGroup(rowId)) return;
+    const sourceRows = (isLedgerMode && isSplitEntryView
+      ? splitEntryRows
+      : previewRows) as TxPreviewRow[];
+    const source = sourceRows.find((row) => row.__row_id === rowId);
+    const sourceBaselines = isLedgerMode && isSplitEntryView ? splitTxRowBaselines : txRowBaselines;
+    const sourceDrafts = isLedgerMode && isSplitEntryView ? splitTxRowDrafts : txRowDrafts;
+    const setUndo = isLedgerMode && isSplitEntryView ? setSplitTxRowUndoSnapshots : setTxRowUndoSnapshots;
+    const baseline = sourceBaselines[rowId] || (source ? (isLedgerMode ? stripLedgerUiRow(source) : stripTxUiRow(source)) : {});
+    const draft = sourceDrafts[rowId] || baseline;
     if (!hasTxEditableChanges(baseline, draft)) {
       clearTxRowInlineState(rowId, true);
       return;
     }
-    setPreviewRows((prev) =>
-      (prev as TxPreviewRow[]).map((row) =>
+    const updateRows = (rows: TxPreviewRow[]) =>
+      rows.map((row) =>
         row.__row_id === rowId
           ? ({
               ...row,
@@ -6010,17 +7125,24 @@ export default function DataIngestionPage() {
               last_updated_at: new Date().toISOString(),
             } as TxPreviewRow)
           : row,
-      ),
-    );
-    setTxRowUndoSnapshots((prev) => ({ ...prev, [rowId]: baseline }));
+      );
+    if (isLedgerMode && isSplitEntryView) {
+      setSplitEntryRows((prev) => updateRows(prev as TxPreviewRow[]) as LedgerPreviewRow[]);
+      setSplitEntryDirty(true);
+    } else {
+      setPreviewRows((prev) => updateRows(prev as TxPreviewRow[]));
+    }
+    setUndo((prev) => ({ ...prev, [rowId]: baseline }));
     clearTxRowInlineState(rowId, true);
   };
 
   const undoTxCommittedRowEdit = (rowId: string) => {
-    const snapshot = txRowUndoSnapshots[rowId];
+    if (isLedgerMode && isSplitEntryView && !isSplitEntryRowInActiveGroup(rowId)) return;
+    const sourceUndo = isLedgerMode && isSplitEntryView ? splitTxRowUndoSnapshots : txRowUndoSnapshots;
+    const snapshot = sourceUndo[rowId];
     if (!snapshot) return;
-    setPreviewRows((prev) =>
-      (prev as TxPreviewRow[]).map((row) =>
+    const updateRows = (rows: TxPreviewRow[]) =>
+      rows.map((row) =>
         row.__row_id === rowId
           ? ({
               ...row,
@@ -6029,15 +7151,21 @@ export default function DataIngestionPage() {
               last_updated_at: new Date().toISOString(),
             } as TxPreviewRow)
           : row,
-      ),
-    );
+      );
+    if (isLedgerMode && isSplitEntryView) {
+      setSplitEntryRows((prev) => updateRows(prev as TxPreviewRow[]) as LedgerPreviewRow[]);
+      setSplitEntryDirty(true);
+    } else {
+      setPreviewRows((prev) => updateRows(prev as TxPreviewRow[]));
+    }
     clearTxRowInlineState(rowId);
   };
 
   const toggleTxRowDelete = (rowId: string) => {
+    if (isLedgerMode && isSplitEntryView && !isSplitEntryRowInActiveGroup(rowId)) return;
     clearTxRowInlineState(rowId);
-    setPreviewRows((prev) =>
-      (prev as TxPreviewRow[]).map((row) =>
+    const updateRows = (rows: TxPreviewRow[]) =>
+      rows.map((row) =>
         row.__row_id === rowId
           ? ({
               ...row,
@@ -6046,8 +7174,70 @@ export default function DataIngestionPage() {
               __row_deleted: !row.__row_deleted,
             } as TxPreviewRow)
           : row,
-      ),
-    );
+      );
+    if (isLedgerMode && isSplitEntryView) {
+      setSplitEntryRows((prev) => updateRows(prev as TxPreviewRow[]) as LedgerPreviewRow[]);
+      setSplitEntryDirty(true);
+    } else {
+      setPreviewRows((prev) => updateRows(prev as TxPreviewRow[]));
+    }
+  };
+
+  const splitLedgerRow = (rowId: string) => {
+    if (!isLedgerMode || !isSplitEntryView) return;
+    if (!isSplitEntryRowInActiveGroup(rowId)) return;
+    const sourceRows = (splitEntryRows || []) as LedgerPreviewRow[];
+    const sourceIndex = sourceRows.findIndex((row) => row.__row_id === rowId);
+    if (sourceIndex < 0) return;
+    const sourceRow = sourceRows[sourceIndex];
+    if (!sourceRow || sourceRow.__row_deleted) return;
+    const splitParentRowId = String((sourceRow as any)?.__split_parent_row_id || "").trim();
+    if (splitParentRowId) return;
+    const rowEdoxId = splitEntryEdoxIdByRowId.get(rowId) || "";
+    const firstLevelEdoxId = extractSplitEntryFirstLevelEdoxId(rowEdoxId);
+    if (!firstLevelEdoxId) return;
+    if (splitEntryActiveSession && splitEntryActiveSession.first_level_edox_id && splitEntryActiveSession.first_level_edox_id !== firstLevelEdoxId) {
+      setMessage(`Finish and save ${splitEntryActiveSession.first_level_edox_id} split group first.`);
+      return;
+    }
+
+    const existingChildren = sourceRows.filter((row) => String((row as any)?.__split_parent_row_id || "").trim() === rowId);
+    const highestChildIndex = existingChildren.reduce((max, row) => {
+      const current = Number((row as any)?.__split_child_index || 0);
+      return Number.isFinite(current) && current > max ? current : max;
+    }, 0);
+    const rowsToCreate = existingChildren.length ? 1 : 2;
+    const newRows = createSplitEntryChildRows(sourceRow, highestChildIndex, rowsToCreate);
+    if (!newRows.length) return;
+
+    let insertAt = sourceIndex + 1;
+    while (insertAt < sourceRows.length && String((sourceRows[insertAt] as any)?.__split_parent_row_id || "").trim() === rowId) {
+      insertAt += 1;
+    }
+    const nextRows = [...sourceRows.slice(0, insertAt), ...newRows, ...sourceRows.slice(insertAt)];
+
+    setSplitEntryRows(nextRows);
+    setSplitEntryDirty(true);
+    setSplitTxRowEditing((prev) => {
+      const next = { ...prev };
+      newRows.forEach((row) => { next[row.__row_id] = true; });
+      return next;
+    });
+    setSplitTxRowBaselines((prev) => {
+      const next = { ...prev };
+      newRows.forEach((row) => { next[row.__row_id] = stripLedgerUiRow(row as Record<string, unknown>); });
+      return next;
+    });
+    setSplitTxRowDrafts((prev) => {
+      const next = { ...prev };
+      newRows.forEach((row) => { next[row.__row_id] = stripLedgerUiRow(row as Record<string, unknown>); });
+      return next;
+    });
+    setSplitEntryExpandedParents((prev) => ({ ...prev, [rowId]: true }));
+    setSplitEntryActiveSession({
+      parent_row_id: rowId,
+      first_level_edox_id: firstLevelEdoxId,
+    });
   };
 
   const clearCoaRowInlineState = (rowId: string, keepUndo = false) => {
@@ -6168,7 +7358,7 @@ export default function DataIngestionPage() {
           }
         }
         updateSaveProgressPopup(62, "Saving all validated rows to server...");
-        const response = await saveRows(txDuplicateSaveMode, []);
+        const response = await saveRows(txDuplicateSaveMode, [], { useServerValidatedRows: true });
         if (!response) return;
         const inserted = Number(response?.inserted || 0);
         const skipped = Number(response?.skipped || 0);
@@ -6219,7 +7409,7 @@ export default function DataIngestionPage() {
       const source = txSummarySourceRows[index] || (item.new_data as Record<string, unknown>) || {};
       if (source && Object.keys(source || {}).length) rowsToSave.push(source);
     });
-    const hasDuplicateSelection = selected.some((item) => item.category === "modified" || item.category === "duplicate");
+    const hasDuplicateSelection = selected.some((item) => item.category === "modified" || item.category === "split" || item.category === "duplicate");
     const mode: "prompt" | "overwrite" | "append" = hasDuplicateSelection ? txDuplicateSaveMode : "prompt";
     startSaveProgressPopup(`Saving ${selected.length} selected ${modeLabel} row(s)...`);
     updateSaveProgressPopup(18, "Preparing selected rows...");
@@ -6240,8 +7430,11 @@ export default function DataIngestionPage() {
       let skipped = 0;
       let deleted = 0;
       if (rowsToSave.length) {
+        const rowsForCommit = (isLedgerMode && isSplitEntryView)
+          ? addSplitEntryPersistenceMetadata(rowsToSave as LedgerPreviewRow[])
+          : rowsToSave;
         updateSaveProgressPopup(58, "Saving selected rows to server...");
-        const response = await saveRows(mode, rowsToSave);
+        const response = await saveRows(mode, rowsForCommit, { useServerValidatedRows: false });
         if (!response) return;
         inserted = Number(response?.inserted || 0);
         skipped = Number(response?.skipped || 0);
@@ -6256,15 +7449,22 @@ export default function DataIngestionPage() {
         deleted = Number(deleteResponse?.deleted || 0);
       }
       if (rowsToSave.length || recordKeysToDelete.size) {
-        updateSaveProgressPopup(90, "Refreshing saved preview...");
+        const preserveSplitViewAfterSave = Boolean(isLedgerMode && isSplitEntryView);
+        updateSaveProgressPopup(90, preserveSplitViewAfterSave ? "Finalizing split-entry save..." : "Refreshing saved preview...");
         setTxSummaryOpen(false);
         setTxSummarySelection({});
         setTxSummarySourceRows([]);
-        const refreshed = isLedgerMode
-          ? await loadSavedLedger({ silent: true, force: true })
-          : await loadSavedTransactions({ silent: true });
-        const refreshedRows = Number(refreshed?.count || 0);
-        setMessage(`Saved. Inserted ${inserted}, skipped ${skipped}, deleted ${deleted}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
+        setTxSummaryItems([]);
+        if (preserveSplitViewAfterSave) {
+          setSplitEntryDirty(true);
+          setMessage(`Saved. Inserted ${inserted}, skipped ${skipped}, deleted ${deleted}. Split Entry view is kept as-is, including old and split rows.`);
+        } else {
+          const refreshed = isLedgerMode
+            ? await loadSavedLedger({ silent: true, force: true })
+            : await loadSavedTransactions({ silent: true });
+          const refreshedRows = Number(refreshed?.count || 0);
+          setMessage(`Saved. Inserted ${inserted}, skipped ${skipped}, deleted ${deleted}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
+        }
       } else {
         setMessage(`Saved. Inserted ${inserted}, skipped ${skipped}, deleted ${deleted}.`);
       }
@@ -6354,6 +7554,8 @@ export default function DataIngestionPage() {
     const applyLedgerLoadResult = (result: LedgerSavedLoadResult) => {
       const loadedRows = result.loadedRows;
       setPreviewRows(loadedRows);
+      setSplitEntryRows(loadedRows.map((row) => ({ ...row })));
+      setSplitEntryDirty(false);
       if (loadedRows.length) {
         const invalidRows = loadedRows.filter((row: any) => String(row?.status || "").trim().toLowerCase() === "invalid").length;
         const totalRows = loadedRows.length;
@@ -6374,6 +7576,10 @@ export default function DataIngestionPage() {
       setTxRowDrafts({});
       setTxRowBaselines({});
       setTxRowUndoSnapshots({});
+      setSplitTxRowEditing({});
+      setSplitTxRowDrafts({});
+      setSplitTxRowBaselines({});
+      setSplitTxRowUndoSnapshots({});
       setTxLoadedKeys([]);
       setLedgerLoadedKeys(result.loadedKeys);
     };
@@ -6417,7 +7623,7 @@ export default function DataIngestionPage() {
         fy: ledgerFy || undefined,
         company_id: scopedEntityId || undefined,
       });
-      const loadedRows = withLedgerUiRows(data?.rows || []);
+      const loadedRows = withLedgerUiRows(data?.rows || [], entityBranchFallback);
       const loadedKeys = (data?.rows || [])
         .map((x: any) => String(x?.record_key || x?.voucher_no || x?.ref_no || "").trim())
         .filter(Boolean);
@@ -6464,7 +7670,7 @@ export default function DataIngestionPage() {
 
   const markAllLedgerPreviewRowsDeleted = async () => {
     if (!isLedgerMode) return;
-    const sourceRows = (previewRows || []) as LedgerPreviewRow[];
+    const sourceRows = (isSplitEntryView ? splitEntryRows : (previewRows || [])) as LedgerPreviewRow[];
     const activeRows = sourceRows.filter((row: any) => !row?.__row_deleted);
     if (!activeRows.length) {
       setMessage("No active ledger preview rows available to mark deleted.");
@@ -6487,14 +7693,22 @@ export default function DataIngestionPage() {
     setTxRowDrafts({});
     setTxRowBaselines({});
     setTxRowUndoSnapshots({});
+    setSplitTxRowEditing({});
+    setSplitTxRowDrafts({});
+    setSplitTxRowBaselines({});
+    setSplitTxRowUndoSnapshots({});
 
     if (!savedRecordKeys.length) {
-      setPreviewRows(
-        sourceRows.map((row) => ({
-          ...row,
-          __row_deleted: true,
-        })),
-      );
+      const nextRows = sourceRows.map((row) => ({
+        ...row,
+        __row_deleted: true,
+      }));
+      if (isSplitEntryView) {
+        setSplitEntryRows(nextRows);
+        setSplitEntryDirty(true);
+      } else {
+        setPreviewRows(nextRows);
+      }
       setMessage(`Marked ${activeRows.length} unsaved ledger preview row(s) as deleted.`);
       return;
     }
@@ -6508,12 +7722,16 @@ export default function DataIngestionPage() {
       ledgerVoucherMappingAutoloadCacheRef.current = null;
       const refreshed = await loadSavedLedger({ silent: true, force: true });
       if (!refreshed) {
-        setPreviewRows(
-          sourceRows.map((row) => ({
-            ...row,
-            __row_deleted: true,
-          })),
-        );
+        const nextRows = sourceRows.map((row) => ({
+          ...row,
+          __row_deleted: true,
+        }));
+        if (isSplitEntryView) {
+          setSplitEntryRows(nextRows);
+          setSplitEntryDirty(true);
+        } else {
+          setPreviewRows(nextRows);
+        }
         setMessage(`Deleted ${deleted} saved ledger row(s) from database. Preview refresh failed; please click Load Saved.`);
         return;
       }
@@ -6629,23 +7847,29 @@ export default function DataIngestionPage() {
       let filenamePrefix = "ledger";
       let viewLabel = "Ledger";
 
-      if (ledgerViewTab === "preview") {
+      if (isLedgerPreviewLikeTab) {
         const rowsToExport = ledgerRows.filter((row: any) => !row?.__row_deleted);
         if (!rowsToExport.length) {
           setMessage("No ledger preview rows are available to export.");
           return;
         }
-        const exportRows = rowsToExport.map((row) => {
+        const exportColumns = isSplitEntryView ? splitEntryPreviewColumns : ledgerPreviewColumns;
+        const exportRows = rowsToExport.map((row, index) => {
           const exportRow: Record<string, unknown> = {};
-          ledgerPreviewColumns.forEach((column) => {
-            exportRow[column.label] = getLedgerValue(row as Record<string, unknown>, column.key);
+          exportColumns.forEach((column) => {
+            if (column.key === "edox_id") {
+              const rowId = String((row as any)?.__row_id || `split-entry-export-${index + 1}`);
+              exportRow[column.label] = splitEntryEdoxIdByRowId.get(rowId) || "-";
+              return;
+            }
+            exportRow[column.label] = getLedgerValue(row as Record<string, unknown>, column.key as LedgerPreviewColumnKey);
           });
           return exportRow;
         });
-        exportedRows += appendSheet(exportRows, "Ledger Preview");
+        exportedRows += appendSheet(exportRows, isSplitEntryView ? "Split Entry" : "Ledger Preview");
         exportedSheets += 1;
-        filenamePrefix = "ledger_preview";
-        viewLabel = "Ledger Preview";
+        filenamePrefix = isSplitEntryView ? "ledger_split_entry" : "ledger_preview";
+        viewLabel = isSplitEntryView ? "Split Entry" : "Ledger Preview";
       } else if (ledgerViewTab === "balance") {
         if (!filteredLedgerBalanceRows.length) {
           setMessage("No ledger balance rows are available to export.");
@@ -6763,6 +7987,7 @@ export default function DataIngestionPage() {
             "Accounting date": getLedgerValue(current, "accounting_date"),
             "vch type": String(getLedgerValue(current, "voucher_type") || "-"),
             "vch no": String(getLedgerValue(current, "voucher_no") || "-"),
+            "Ref data": String(getLedgerValue(current, "ref_data") || "-"),
             "Ref no": String(getLedgerValue(current, "ref_no") || "-"),
             "Ledger name": String(getLedgerValue(current, "books_ledger_name") || "-"),
             "Debit amount": toNumber(getLedgerValue(current, "debit_amount")),
@@ -6816,7 +8041,7 @@ export default function DataIngestionPage() {
   const buildCoaRowsForSave = (): ChartOfAccountsPreviewRow[] => {
     const sourceRows = (previewRows || []) as ChartOfAccountsPreviewRow[];
     const mappedRows = applyMappingsToCoaRows(sourceRows, coaMappingRows);
-    return mappedRows.map((row) => normalizeChartOfAccountsRowShape(row) as ChartOfAccountsPreviewRow);
+    return mappedRows.map((row) => stripCoaUiRow(row) as ChartOfAccountsPreviewRow);
   };
 
   const normalizeCoaMappingsFromServer = (rows: Array<Record<string, unknown>> = []): CoaMappingRow[] =>
@@ -7010,7 +8235,8 @@ export default function DataIngestionPage() {
   };
 
   const loadSavedChartOfAccounts = async (options?: { silent?: boolean; search?: string; view?: "all" | "preview" | "mapping" }) => {
-    if (!entityId) {
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
       if (!options?.silent) setMessage("Select an entity/company first to load saved COA data.");
       return null;
     }
@@ -7021,10 +8247,10 @@ export default function DataIngestionPage() {
     try {
       const data = await tdsApi.loadSavedChartOfAccounts({
         search: options?.search,
-        company_id: entityId,
+        company_id: scopedEntityId,
         view: requestedView,
       });
-      const loadedRows = withChartOfAccountsUiRows(data?.rows || []);
+      const loadedRows = withChartOfAccountsUiRows(data?.rows || [], entityBranchFallback);
       const serverMappings = normalizeCoaMappingsFromServer(data?.mappings || []);
       if (shouldLoadMappings) {
         setCoaSavedMappings(serverMappings);
@@ -7326,6 +8552,102 @@ export default function DataIngestionPage() {
     }
   };
 
+  const requestDeleteSavedCoaRows = () => {
+    if (!entityId) {
+      setMessage("Select an entity/company first to delete saved COA data.");
+      return;
+    }
+    const sourceRows = buildCoaRowsForSave();
+    if (!sourceRows.length) {
+      setMessage("Load saved COA preview rows first, then delete.");
+      return;
+    }
+    const recordKeys = Array.from(
+      new Set(
+        sourceRows
+          .map((row: any) => String(row?.record_key || "").trim())
+          .filter(Boolean),
+      ),
+    );
+    if (!recordKeys.length) {
+      setMessage("No saved COA record keys found in current preview. Load saved COA rows first.");
+      return;
+    }
+    setCoaDeleteConfirm({
+      open: true,
+      record_keys: recordKeys,
+      total_rows: sourceRows.length,
+    });
+  };
+
+  const cancelDeleteSavedCoaRows = () => {
+    if (coaDeleting) return;
+    setCoaDeleteConfirm({
+      open: false,
+      record_keys: [],
+      total_rows: 0,
+    });
+  };
+
+  const confirmDeleteSavedCoaRows = async () => {
+    if (coaDeleting) return;
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setMessage("Select an entity/company first to delete saved COA data.");
+      setCoaDeleteConfirm({ open: false, record_keys: [], total_rows: 0 });
+      return;
+    }
+    const recordKeys = Array.from(new Set((coaDeleteConfirm.record_keys || []).map((key) => String(key || "").trim()).filter(Boolean)));
+    if (!recordKeys.length) {
+      setMessage("No COA record keys found for delete.");
+      setCoaDeleteConfirm({ open: false, record_keys: [], total_rows: 0 });
+      return;
+    }
+
+    setCoaDeleteConfirm({ open: false, record_keys: [], total_rows: 0 });
+    setCoaDeleting(true);
+    startDeleteProgressPopup(`Deleting ${recordKeys.length} Chart of Accounts row(s)...`);
+    updateDeleteProgressPopup(10, "Preparing delete request...");
+    try {
+      let deleted = 0;
+      let processed = 0;
+      for (let index = 0; index < recordKeys.length; index += COA_DELETE_CHUNK_SIZE) {
+        const chunk = recordKeys.slice(index, index + COA_DELETE_CHUNK_SIZE);
+        const chunkStart = processed + 1;
+        const chunkEnd = processed + chunk.length;
+        updateDeleteProgressPopup(
+          10 + Math.round((processed / recordKeys.length) * 80),
+          `Deleting saved rows ${chunkStart}-${chunkEnd} of ${recordKeys.length}...`,
+        );
+        const response = await tdsApi.deleteSavedTransactions("chart_of_accounts", chunk, {
+          company_id: scopedEntityId,
+        });
+        deleted += Number(response?.deleted || 0);
+        processed += chunk.length;
+        updateDeleteProgressPopup(
+          10 + Math.round((processed / recordKeys.length) * 80),
+          `Deleted ${processed} of ${recordKeys.length} rows...`,
+        );
+      }
+      updateDeleteProgressPopup(92, "Refreshing Chart of Accounts preview...");
+      const refreshed = await loadSavedChartOfAccounts({ silent: true, search: "", view: "all" });
+      await loadSavedTdsLedgerMappings({ silent: true });
+      completeDeleteProgressPopup();
+      const refreshedRows = Number(refreshed?.count || 0);
+      setMessage(`Deleted ${deleted} saved Chart of Accounts row(s) for selected entity/company. Preview refreshed (rows: ${refreshedRows}).`);
+    } catch (error: any) {
+      resetDeleteProgressPopup();
+      const status = Number(error?.response?.status || 0);
+      if (status === 401) {
+        setMessage("Session expired. Please login again, then retry deleting saved COA rows.");
+      } else {
+        setMessage(error?.response?.data?.detail || error?.message || "Failed to delete saved Chart of Accounts data.");
+      }
+    } finally {
+      setCoaDeleting(false);
+    }
+  };
+
   const updateCoaMappingRow = (primaryGroup: string, patch: Partial<CoaMappingRow>) => {
     setCoaMappingRows((prev) =>
       prev.map((row) =>
@@ -7532,7 +8854,7 @@ export default function DataIngestionPage() {
       const totalRows = Number((response as any)?.source_total_rows || scannedRows);
       const isSummaryPreviewTruncated = Boolean((response as any)?.preview_truncated);
       const sourceRows = useServerSummaryRows
-        ? withChartOfAccountsUiRows(items.map((item) => (item.new_data || {}) as Record<string, unknown>))
+        ? withChartOfAccountsUiRows(items.map((item) => (item.new_data || {}) as Record<string, unknown>), entityBranchFallback)
         : effectiveRows;
       setCoaSummaryItems(items);
       setCoaSummarySourceRows(sourceRows);
@@ -7904,6 +9226,8 @@ export default function DataIngestionPage() {
     setActive(nextTab);
     setValidation(null);
     setPreviewRows([]);
+    setSplitEntryRows([]);
+    setSplitEntryDirty(false);
     setCoaSearch("");
     setCoaFilters({});
     setTdsLedgerFilters({});
@@ -7918,6 +9242,8 @@ export default function DataIngestionPage() {
     setLedgerViewTab("preview");
     setLedgerTransactionMapEditing({});
     setLedgerTransactionMapDrafts({});
+    setLedgerNarrationExpanded({});
+    setSplitLedgerNarrationExpanded({});
     setKeywordMessage("");
     setKeywordError("");
     setKeywordInputDrafts({});
@@ -7933,10 +9259,18 @@ export default function DataIngestionPage() {
     setTxRowDrafts({});
     setTxRowBaselines({});
     setTxRowUndoSnapshots({});
+    setSplitTxRowEditing({});
+    setSplitTxRowDrafts({});
+    setSplitTxRowBaselines({});
+    setSplitTxRowUndoSnapshots({});
     setLedgerBalanceFilters({});
     setLedgerReportFilters({});
     setStructuredData(null);
     setMessage("");
+    setCoaDeleteConfirm({ open: false, record_keys: [], total_rows: 0 });
+    if (!coaDeleting) {
+      resetDeleteProgressPopup();
+    }
     setProgress(0);
     setValidationProgressText("");
     setValidationEtaText("");
@@ -7960,7 +9294,7 @@ export default function DataIngestionPage() {
         : txRows.length > 0;
   const canExportActiveLedgerView = useMemo(() => {
     if (!isLedgerMode) return false;
-    if (ledgerViewTab === "preview") return ledgerRows.length > 0;
+    if (isLedgerPreviewLikeTab) return ledgerRows.length > 0;
     if (ledgerViewTab === "balance") return filteredLedgerBalanceRows.length > 0;
     if (ledgerViewTab === "voucher_mapping") return ledgerVoucherRows.length > 0;
     if (ledgerViewTab === "transactions") return ledgerTransactionRows.length > 0;
@@ -8388,6 +9722,15 @@ export default function DataIngestionPage() {
                     : "Load Saved COA"}
             </button>
             <button
+              onClick={requestDeleteSavedCoaRows}
+              disabled={coaDeleting || coaLoadingSaved || !previewRows.length}
+              className={getActionButtonClass("danger", "disabled:border-rose-200 disabled:bg-rose-50 disabled:text-rose-400 disabled:opacity-100")}
+              title="Delete saved COA preview rows for selected entity/company"
+            >
+              <TdsIcon name="delete" className="h-4 w-4" />
+              {coaDeleting ? "Deleting..." : "Delete Saved COA"}
+            </button>
+            <button
               onClick={() => void saveCoaMappings()}
               disabled={coaSavingMappings || coaViewTab !== "mapping" || !coaMappingRows.length}
               className={getActionButtonClass("secondary", "disabled:border-slate-300 disabled:bg-slate-100 disabled:text-slate-600 disabled:opacity-100")}
@@ -8443,7 +9786,7 @@ export default function DataIngestionPage() {
         <PageCard title="TRACES Summary" subtitle="Live parsed summary and structured preview">
           <div className="mb-3 flex flex-wrap gap-2 text-xs">
             <StatusPill tone="emerald" label={`Challans: ${tracesSummary.challans}`} />
-            <StatusPill tone="emerald" label={`Deductees: ${tracesSummary.deductees}`} />
+            <StatusPill tone="emerald" label={`Deductions: ${tracesSummary.deductees}`} />
             <StatusPill tone="amber" label={`Total Tax: ${formatInr(tracesSummary.tax)}`} />
             <StatusPill tone="slate" label={`Warnings: ${validation?.warnings?.length || 0}`} />
           </div>
@@ -8458,7 +9801,7 @@ export default function DataIngestionPage() {
                     : "border-slate-300 bg-white text-slate-700 hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-800"
                 }`}
               >
-                {x === "deductor" ? "Deductor Info" : x.charAt(0).toUpperCase() + x.slice(1)}
+                {x === "deductor" ? "Deductor Info" : x === "deductees" ? "Deductions" : x.charAt(0).toUpperCase() + x.slice(1)}
               </button>
             ))}
           </div>
@@ -8543,7 +9886,7 @@ export default function DataIngestionPage() {
                         <td key={c.key} className="border-t border-slate-100 px-2 py-1">{formatCellValue(c.key, r?.[c.key])}</td>
                       ))}
                     </tr>
-                  )) : <tr><td className="px-2 py-2 text-slate-500" colSpan={deducteeColumns.length}>No deductees found for selected filters.</td></tr>}
+                  )) : <tr><td className="px-2 py-2 text-slate-500" colSpan={deducteeColumns.length}>No deductions found for selected filters.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -8576,6 +9919,14 @@ export default function DataIngestionPage() {
             >
               <TdsIcon name="preview" className="h-3.5 w-3.5" />
               Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => setLedgerViewTab("split_entry")}
+              className={getLedgerViewToggleClass(ledgerViewTab === "split_entry")}
+            >
+              <TdsIcon name="preview" className="h-3.5 w-3.5" />
+              Split Entry
             </button>
             <button
               type="button"
@@ -8691,7 +10042,7 @@ export default function DataIngestionPage() {
                 </span>
               ) : null}
             </div>
-            {ledgerViewTab === "preview" ? (
+            {isLedgerPreviewLikeTab ? (
               <div className="ml-auto flex flex-wrap justify-end gap-2">
                 <button
                   onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
@@ -8726,20 +10077,61 @@ export default function DataIngestionPage() {
               {serverPagedPreviewError ? ` ${serverPagedPreviewError}` : ""}
             </div>
           )}
-          {ledgerViewTab === "preview" ? (
+          {isSplitEntryView && splitEntryActiveGroupSummary ? (
+            <div className={`mb-2 rounded-lg border px-3 py-2 text-xs ${splitEntryActiveTone.panel_class}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded border px-2 py-1 text-[11px] font-semibold ${splitEntryActiveTone.pill_class}`}>
+                  Active Split Group: {splitEntryActiveGroupSummary.firstLevelEdoxId}
+                </span>
+                <span className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">
+                  Rows: {splitEntryActiveGroupSummary.activeRows} (Split rows: {splitEntryActiveGroupSummary.splitRows})
+                </span>
+                <span className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">
+                  Debit: {formatInr(splitEntryActiveGroupSummary.totalDebit)}
+                </span>
+                <span className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700">
+                  Credit: {formatInr(splitEntryActiveGroupSummary.totalCredit)}
+                </span>
+                <span
+                  className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                    splitEntryActiveGroupSummary.isBalanced
+                      ? "border-emerald-300 bg-emerald-100 text-emerald-700"
+                      : "border-rose-300 bg-rose-100 text-rose-700"
+                  }`}
+                >
+                  Difference: {formatInr(splitEntryActiveGroupSummary.difference)}
+                </span>
+                {splitEntryActiveGroupSummary.hasOpenEdits ? (
+                  <span className="text-[11px] font-semibold text-amber-700">Click Done on split rows before Save.</span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {isLedgerPreviewLikeTab ? (
             ledgerRows.length > 0 ? (
               <div className="overflow-auto overscroll-contain rounded border border-slate-200" style={previewTableHeightStyle}>
+                {isSplitEntryView ? (
+                  <>
+                    <datalist id="split-entry-voucher-type-options">
+                      {splitEntryVoucherTypeOptions.map((option) => <option key={`split-voucher-${option}`} value={option} />)}
+                    </datalist>
+                    <datalist id="split-entry-ledger-name-options">
+                      {splitEntryLedgerNameOptions.map((option) => <option key={`split-ledger-${option}`} value={option} />)}
+                    </datalist>
+                  </>
+                ) : null}
                 <table className="min-w-full border-separate border-spacing-0 text-xs tds-sticky-table">
                   <thead className="bg-slate-100">
                     <tr>
-                      {ledgerPreviewColumnKeys.map((c) => {
+                      {activeLedgerPreviewColumnKeys.map((c) => {
                         const isNarrationColumn = c === "narration";
                         const isBranchColumn = c === "branch";
+                        const isEdoxColumn = c === "edox_id";
                         return (
                           <th
                             key={c}
                             className={`px-2 py-2 text-left ${
-                              isNarrationColumn ? "min-w-[280px] max-w-[280px]" : isBranchColumn ? "min-w-[180px]" : ""
+                              isNarrationColumn ? "min-w-[220px] max-w-[220px]" : isBranchColumn ? "min-w-[140px]" : isEdoxColumn ? "min-w-[130px]" : ""
                             } sticky top-0 z-10 bg-slate-100`}
                           >
                             <button
@@ -8747,7 +10139,7 @@ export default function DataIngestionPage() {
                               className={`flex items-center gap-1 ${isColumnFiltered("tx", c) || sortDirForColumn("tx", c) ? "text-cyan-700" : "text-slate-700 hover:text-slate-900"}`}
                               onClick={(e) => openFilterPopup("tx", c, e.currentTarget)}
                             >
-                              <span>{ledgerPreviewColumns.find((col) => col.key === c)?.label || c}</span>
+                              <span>{activeLedgerPreviewColumns.find((col) => col.key === c)?.label || c}</span>
                               <FilterHeaderIcon active={isColumnFiltered("tx", c)} sortDir={sortDirForColumn("tx", c)} />
                             </button>
                           </th>
@@ -8757,48 +10149,147 @@ export default function DataIngestionPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {ledgerPagedRows.map((r: any, i) => {
+                    {visibleLedgerPagedRows.map((r: any, i) => {
                       const rowId = String(r?.__row_id || `ledger-${i}`);
+                      const rowEdoxId = splitEntryEdoxIdByRowId.get(rowId) || "-";
+                      const rowFirstLevelEdoxId = extractSplitEntryFirstLevelEdoxId(String(rowEdoxId || ""));
+                      const rowTone = getSplitEntryToneForLevel(rowFirstLevelEdoxId || splitEntryActiveFirstLevelEdoxId || "EDOX#1");
+                      const isInActiveSplitGroup = !isSplitEntryView
+                        || !splitEntryActiveFirstLevelEdoxId
+                        || rowFirstLevelEdoxId === splitEntryActiveFirstLevelEdoxId;
+                      const splitGroupLocked = isSplitEntryView && Boolean(splitEntryActiveFirstLevelEdoxId) && !isInActiveSplitGroup;
                       const isDeleted = Boolean(r?.__row_deleted);
-                      const isEditing = Boolean(txRowEditing[rowId]) && !isDeleted;
-                      const baseline = txRowBaselines[rowId] || stripLedgerUiRow(r || {});
-                      const draft = txRowDrafts[rowId] || baseline;
+                      const isSplitChildRow = Boolean(String(r?.__split_parent_row_id || "").trim());
+                      const hasSplitChildren = Boolean(
+                        isSplitEntryView
+                        && (splitEntryRows || []).some((row) => String((row as any)?.__split_parent_row_id || "").trim() === rowId),
+                      );
+                      const isParentExpanded = hasSplitChildren ? isSplitEntryParentExpanded(rowId) : false;
+                      const isEditing = Boolean(activeLedgerTxRowEditing[rowId]) && !isDeleted;
+                      const isActiveSplitParentRow = Boolean(splitEntryActiveSession && splitEntryActiveSession.parent_row_id === rowId);
+                      const showSaveSplitAction = Boolean(
+                        isSplitEntryView
+                        && isActiveSplitParentRow
+                        && splitEntryActiveGroupSummary
+                        && splitEntryActiveGroupSummary.isBalanced,
+                      );
+                      const disableSaveSplitAction = Boolean(
+                        splitEntryActiveGroupSummary && splitEntryActiveGroupSummary.hasOpenEdits,
+                      );
+                      const baseline = activeLedgerTxRowBaselines[rowId] || stripLedgerUiRow(r || {});
+                      const draft = activeLedgerTxRowDrafts[rowId] || baseline;
                       const isDraftChanged = hasTxEditableChanges(baseline, draft);
-                      const showUndoCommittedEdit = !isEditing && Boolean(txRowUndoSnapshots[rowId]);
+                      const showUndoCommittedEdit = !isEditing && Boolean(activeLedgerTxRowUndoSnapshots[rowId]);
                       return (
-                        <tr key={rowId} className={`${String(r?.status || "") === "invalid" ? "bg-rose-50" : "bg-white"} ${isDeleted ? "opacity-60" : ""}`}>
-                          {ledgerPreviewColumnKeys.map((c) => {
+                        <tr
+                          key={rowId}
+                          className={`${
+                            String(r?.status || "") === "invalid"
+                              ? "bg-rose-50"
+                              : isSplitEntryView && isInActiveSplitGroup && splitEntryActiveFirstLevelEdoxId
+                                ? rowTone.row_highlight_class
+                                : splitGroupLocked
+                                  ? `${rowTone.row_dim_class} select-none`
+                                  : isSplitChildRow
+                                    ? "bg-amber-50/30"
+                                    : "bg-white"
+                          } ${isDeleted ? "opacity-60" : ""} ${splitGroupLocked ? "pointer-events-none opacity-60" : ""}`}
+                          onCopyCapture={(event) => { if (splitGroupLocked) event.preventDefault(); }}
+                          onPasteCapture={(event) => { if (splitGroupLocked) event.preventDefault(); }}
+                        >
+                          {activeLedgerPreviewColumnKeys.map((c) => {
                             const isNarrationColumn = c === "narration";
-                            const rawValue = getLedgerValue(r || {}, c);
+                            const isBranchColumn = c === "branch";
+                            const isEdoxColumn = c === "edox_id";
+                            const isDateColumn = c === "accounting_date" || c === "ref_data";
+                            const isSplitLockedColumn = isSplitEntryView && (c === "accounting_date" || c === "voucher_type" || c === "voucher_no");
+                            const rawValue = isEdoxColumn
+                              ? rowEdoxId
+                              : getLedgerValue(r || {}, c as LedgerPreviewColumnKey);
                             return (
                               <td
                                 key={`${rowId}-${c}`}
-                                className={`border-t border-slate-100 px-2 py-1 align-top ${isNarrationColumn ? "min-w-[280px] max-w-[280px]" : ""}`}
+                                className={`border-t border-slate-100 px-2 ${isSplitChildRow ? "py-0.5" : "py-1"} align-top ${isNarrationColumn ? "min-w-[220px] max-w-[220px]" : isBranchColumn ? "min-w-[140px] max-w-[140px] break-words" : ""}`}
                               >
-                                {isEditing ? (
-                                  <input
-                                    value={String(draft?.[c] ?? rawValue ?? "")}
-                                    onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
-                                    className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[260px]" : "w-full"}`}
-                                  />
+                                {isEdoxColumn ? (
+                                  <span
+                                    className={`inline-flex rounded border px-2 py-1 text-[11px] font-semibold ${
+                                      isSplitEntryView && isInActiveSplitGroup && splitEntryActiveFirstLevelEdoxId
+                                        ? rowTone.badge_class
+                                        : "border-slate-300 bg-slate-100 text-slate-700"
+                                    }`}
+                                  >
+                                    {String(rawValue || "-")}
+                                  </span>
+                                ) : isEditing ? (
+                                  isSplitEntryView && isDateColumn ? (
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        value={toDdMmYyyyDateString(draft?.[c as LedgerPreviewColumnKey] ?? rawValue ?? "")}
+                                        placeholder="dd/mm/yyyy"
+                                        onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                        disabled={isSplitLockedColumn}
+                                        className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[200px]" : "w-full"}`}
+                                      />
+                                      <input
+                                        type="date"
+                                        value={toIsoDateString(draft?.[c as LedgerPreviewColumnKey] ?? rawValue ?? "")}
+                                        onChange={(e) => updateTxRowDraft(rowId, c, toDdMmYyyyDateString(e.target.value))}
+                                        disabled={isSplitLockedColumn}
+                                        className="h-7 w-9 cursor-pointer rounded border border-slate-300 px-1 py-0 text-[10px] text-slate-500"
+                                        title="Pick date"
+                                      />
+                                    </div>
+                                  ) : isSplitEntryView && isSplitChildRow && c === "voucher_type" ? (
+                                    <input
+                                      list="split-entry-voucher-type-options"
+                                      placeholder="Select vch type"
+                                      value={String(draft?.[c as LedgerPreviewColumnKey] ?? rawValue ?? "")}
+                                      onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                      disabled={isSplitLockedColumn}
+                                      className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[200px]" : "w-full"}`}
+                                    />
+                                  ) : isSplitEntryView && isSplitChildRow && c === "books_ledger_name" ? (
+                                    <input
+                                      list="split-entry-ledger-name-options"
+                                      placeholder="Search ledger name"
+                                      value={String(draft?.[c as LedgerPreviewColumnKey] ?? rawValue ?? "")}
+                                      onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                      className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[200px]" : "w-full"}`}
+                                    />
+                                  ) : (
+                                    <input
+                                      value={String(draft?.[c as LedgerPreviewColumnKey] ?? rawValue ?? "")}
+                                      onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                      disabled={(isSplitChildRow && c === "branch") || isSplitLockedColumn}
+                                      className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[200px]" : "w-full"}`}
+                                    />
+                                  )
                                 ) : isNarrationColumn ? (
                                   (() => {
                                     const narrationText = String(rawValue ?? "").trim();
                                     const shouldCollapse = narrationText.length > 90;
-                                    const expanded = Boolean(ledgerNarrationExpanded[rowId]);
+                                    const expanded = Boolean(activeLedgerNarrationExpanded[rowId]);
                                     const visibleText = shouldCollapse && !expanded ? `${narrationText.slice(0, 90)}...` : narrationText;
                                     return (
-                                      <div className="max-w-[260px] whitespace-normal break-words leading-4">
+                                      <div className="max-w-[200px] whitespace-normal break-words leading-4">
                                         <span>{visibleText || "-"}</span>
                                         {shouldCollapse ? (
                                           <button
                                             type="button"
-                                            onClick={() =>
+                                            onClick={() => {
+                                              if (isSplitEntryView) {
+                                                setSplitLedgerNarrationExpanded((prev) => ({
+                                                  ...prev,
+                                                  [rowId]: !Boolean(prev[rowId]),
+                                                }));
+                                                return;
+                                              }
                                               setLedgerNarrationExpanded((prev) => ({
                                                 ...prev,
                                                 [rowId]: !Boolean(prev[rowId]),
-                                              }))
-                                            }
+                                              }));
+                                            }}
                                             className="ml-1 text-[11px] font-semibold text-cyan-700 hover:underline"
                                           >
                                             {expanded ? "See less" : "See more"}
@@ -8825,13 +10316,44 @@ export default function DataIngestionPage() {
                                   </button>
                                 ) : showUndoCommittedEdit ? (
                                   <button onClick={() => undoTxCommittedRowEdit(rowId)} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Undo</button>
+                                ) : isLedgerMode && isSplitEntryView ? (
+                                  isSplitChildRow ? (
+                                    <span className="rounded border border-amber-200 bg-amber-100 px-2 py-1 text-[11px] font-semibold text-amber-700">Split row</span>
+                                  ) : showSaveSplitAction ? (
+                                    <button
+                                      onClick={() => saveSplitEntryGroup(rowId)}
+                                      disabled={disableSaveSplitAction}
+                                      className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                      Save Split
+                                    </button>
+                                  ) : hasSplitChildren ? (
+                                    <button
+                                      onClick={() => toggleSplitEntryParentExpanded(rowId)}
+                                      className="rounded border border-cyan-300 bg-cyan-50 px-2 py-1 text-[11px] font-semibold text-cyan-700"
+                                    >
+                                      {isParentExpanded ? "Hide split ▲" : "See more ▼"}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={() => splitLedgerRow(rowId)}
+                                      disabled={splitGroupLocked || (Boolean(splitEntryActiveFirstLevelEdoxId) && !isInActiveSplitGroup)}
+                                      className="rounded border border-orange-300 bg-orange-50 px-2 py-1 text-[11px] font-semibold text-orange-700 disabled:cursor-not-allowed disabled:opacity-45"
+                                    >
+                                      Split
+                                    </button>
+                                  )
                                 ) : (
                                   <button onClick={() => startTxRowEdit(rowId)} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
                                 )
                               ) : (
                                 <span className="text-[11px] text-slate-400">Deleted</span>
                               )}
-                              <button onClick={() => toggleTxRowDelete(rowId)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
+                              <button
+                                onClick={() => toggleTxRowDelete(rowId)}
+                                disabled={splitGroupLocked}
+                                className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
                                 {isDeleted ? "Undo Delete" : "Delete"}
                               </button>
                             </div>
@@ -9594,6 +11116,7 @@ export default function DataIngestionPage() {
                         <th className="px-2 py-2 text-left">Accounting date</th>
                         <th className="px-2 py-2 text-left">vch type</th>
                         <th className="px-2 py-2 text-left">vch no</th>
+                        <th className="px-2 py-2 text-left">Ref data</th>
                         <th className="px-2 py-2 text-left">Ref no</th>
                         <th className="px-2 py-2 text-left">Ledger name</th>
                         <th className="px-2 py-2 text-left">Debit amount</th>
@@ -9632,6 +11155,7 @@ export default function DataIngestionPage() {
                             <td className="px-2 py-2 text-slate-700">{formatCellValue("accounting_date", getLedgerValue(current, "accounting_date"))}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "voucher_type") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "voucher_no") || "-")}</td>
+                            <td className="px-2 py-2 text-slate-700">{formatCellValue("ref_data", getLedgerValue(current, "ref_data"))}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "ref_no") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "books_ledger_name") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{formatCellValue("debit_amount", getLedgerValue(current, "debit_amount"))}</td>
@@ -9768,6 +11292,15 @@ export default function DataIngestionPage() {
                   >
                     <TdsIcon name="save" className="h-4 w-4" />
                     {saving ? "Saving..." : "Save COA (Entity-wise)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={requestDeleteSavedCoaRows}
+                    disabled={coaDeleting || chartOfAccountsRows.length === 0}
+                    className={getActionButtonClass("danger", "disabled:border-rose-300 disabled:bg-rose-50 disabled:text-rose-500 disabled:opacity-100")}
+                  >
+                    <TdsIcon name="delete" className="h-4 w-4" />
+                    {coaDeleting ? "Deleting..." : "Delete Saved COA"}
                   </button>
                   <span className="text-xs text-slate-600">Saves current validated preview rows to selected entity/company.</span>
                 </div>
@@ -10017,7 +11550,7 @@ export default function DataIngestionPage() {
                             }}
                           />
                         </th>
-                        {["ledger_name", "hierarchy", "primary_group", "secondary_group", "branch", "ledger_mapping_category", "mapping_update", "row_count"].map((column) => (
+                        {["ledger_name", "hierarchy", "primary_group", "secondary_group", "category", "branch", "ledger_mapping_category", "mapping_update", "row_count"].map((column) => (
                           <th key={column} className="px-2 py-2 text-left">
                             <button
                               type="button"
@@ -10049,6 +11582,7 @@ export default function DataIngestionPage() {
                           <td className="px-2 py-1">{row.hierarchy || "-"}</td>
                           <td className="px-2 py-1">{row.primary_group || "-"}</td>
                           <td className="px-2 py-1">{row.secondary_group || "-"}</td>
+                          <td className="px-2 py-1">{row.category || "-"}</td>
                           <td className="px-2 py-1">{row.branch || "-"}</td>
                           <td className="px-2 py-1">
                             <span className={`rounded-full border px-2 py-0.5 ${row.ledger_mapping_category === "unmapped" ? "border-slate-300 bg-slate-50 text-slate-700" : "border-emerald-300 bg-emerald-50 text-emerald-800"}`}>
@@ -10422,7 +11956,7 @@ export default function DataIngestionPage() {
             </div>
             <div className="flex-1 overflow-auto p-4 md:p-5">
               <div className="grid gap-2 text-xs md:grid-cols-4">
-                {(["new", "modified", "deleted", "duplicate", "invalid"] as TxSaveSummaryCategory[]).map((category) => (
+                {(["new", "split", "modified", "deleted", "duplicate", "invalid"] as TxSaveSummaryCategory[]).map((category) => (
                   <div key={category} className={`rounded-lg border p-2 ${TX_SAVE_SUMMARY_CATEGORY_META[category].card}`}>
                     <p className="font-semibold">{TX_SAVE_SUMMARY_CATEGORY_META[category].label}: {txSummaryCounts[category]}</p>
                     {txSummaryServerMode ? (
@@ -10462,6 +11996,7 @@ export default function DataIngestionPage() {
                   <select value={txSummaryCategoryFilter} onChange={(e) => { setTxSummaryCategoryFilter(e.target.value as "all" | TxSaveSummaryCategory); setTxSummaryPage(1); }} className="rounded border border-slate-300 px-2 py-1 text-xs">
                     <option value="all">All Categories</option>
                     <option value="new">New</option>
+                    <option value="split">Split</option>
                     <option value="modified">Modified</option>
                     <option value="deleted">Deleted</option>
                     <option value="duplicate">Duplicate</option>
@@ -10504,6 +12039,7 @@ export default function DataIngestionPage() {
                         <th className="px-2 py-2">vch type</th>
                         <th className="px-2 py-2">vch no</th>
                         <th className="px-2 py-2">Ref type</th>
+                        <th className="px-2 py-2">Ref data</th>
                         <th className="px-2 py-2">Ref no</th>
                         <th className="px-2 py-2 min-w-[280px]">Narration</th>
                         <th className="px-2 py-2">Ledger name</th>
@@ -10624,7 +12160,7 @@ export default function DataIngestionPage() {
                                   </button>
                                 )}
                               </div>
-                              {item.category === "modified" && item.changed_fields.length ? (
+                              {(item.category === "modified" || item.category === "split") && item.changed_fields.length ? (
                                 <div className="overflow-auto rounded border border-amber-200 bg-amber-50">
                                   <table className="min-w-[420px] text-[11px]">
                                     <thead>
@@ -10645,6 +12181,8 @@ export default function DataIngestionPage() {
                                     </tbody>
                                   </table>
                                 </div>
+                              ) : item.category === "split" ? (
+                                <p className="text-sky-700">Split entry row ready to save.</p>
                               ) : item.category === "deleted" ? (
                                 <p className="text-rose-700">Marked for deletion from saved records.</p>
                               ) : item.category === "duplicate" ? (
@@ -10671,7 +12209,7 @@ export default function DataIngestionPage() {
                       })}
                       {!txSummaryPageRows.length ? (
                         <tr>
-                          <td colSpan={15} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
+                          <td colSpan={16} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
                         </tr>
                       ) : null}
                     </tbody>
@@ -10722,7 +12260,7 @@ export default function DataIngestionPage() {
                           <td className="px-2 py-2 text-slate-700">{formatInr(item.amount || 0)}</td>
                           <td className="px-2 py-2 text-slate-700">{item.row_status}</td>
                           <td className="px-2 py-2">
-                            {item.category === "modified" && item.changed_fields.length ? (
+                            {(item.category === "modified" || item.category === "split") && item.changed_fields.length ? (
                               <div className="overflow-auto rounded border border-amber-200 bg-amber-50">
                                 <table className="min-w-[420px] text-[11px]">
                                   <thead>
@@ -10743,6 +12281,8 @@ export default function DataIngestionPage() {
                                   </tbody>
                                 </table>
                               </div>
+                            ) : item.category === "split" ? (
+                              <p className="text-sky-700">Split entry row ready to save.</p>
                             ) : item.category === "deleted" ? (
                               <p className="text-rose-700">Marked for deletion from saved records.</p>
                             ) : item.category === "duplicate" ? (
@@ -10942,6 +12482,77 @@ export default function DataIngestionPage() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+      {coaDeleteConfirm.open && (
+        <div className="fixed inset-0 z-[118] flex items-center justify-center bg-slate-950/40 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-rose-100 text-rose-700">
+                <TdsIcon name="delete" className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-900">Confirm COA Delete</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  Delete saved Chart of Accounts data for the selected entity/company?
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+              <p>Saved rows in current preview: <span className="font-semibold">{coaDeleteConfirm.total_rows}</span></p>
+              <p>Record keys to delete from database: <span className="font-semibold">{coaDeleteConfirm.record_keys.length}</span></p>
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelDeleteSavedCoaRows}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeleteSavedCoaRows()}
+                className="rounded-lg border border-rose-600 bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+              >
+                Yes, Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {deleteProgressPopup.open && (
+        <div className="fixed inset-0 z-[119] flex items-center justify-center bg-slate-950/45 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-rose-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-center gap-3">
+              {deleteProgressPopup.stage === "deleted" ? (
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-rose-100 text-rose-700">
+                  <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth={2.3} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m6.8 12.6 3.5 3.5 6.9-7.2" />
+                  </svg>
+                </span>
+              ) : (
+                <span className="inline-flex h-10 w-10 animate-spin rounded-full border-4 border-rose-100 border-t-rose-600" />
+              )}
+              <div>
+                <p className={`text-sm font-semibold ${deleteProgressPopup.stage === "deleted" ? "text-rose-700" : "text-slate-900"}`}>
+                  {deleteProgressPopup.stage === "deleted" ? "Deleted" : "Deleting..."}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {deleteProgressPopup.stage === "deleted" ? "Deletion completed." : deleteProgressPopup.label}
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 h-2 overflow-hidden rounded-full bg-rose-100">
+              <div
+                className="h-full bg-rose-600 transition-all duration-300"
+                style={{ width: `${deleteProgressPopup.percent}%` }}
+              />
+            </div>
+            <p className="mt-2 text-right text-sm font-semibold text-rose-700">
+              {deleteProgressPopup.percent}%
+            </p>
           </div>
         </div>
       )}

@@ -868,6 +868,22 @@ MASTER_TYPES: dict[str, str] = {
     "person": "person_master",
     "keyword": "keyword_master",
 }
+DEDUCTOR_TYPE_OPTIONS: tuple[str, ...] = (
+    "Artificial Juridical Person",
+    "Association of Person (AOP)",
+    "Association of Person (Trust)",
+    "Autonomous body (Central Govt.)",
+    "Autonomous body (State Govt.)",
+    "Body of Individuals",
+    "Branch / Division of Company",
+    "Central Government",
+    "Company",
+    "Firm",
+    "Individual/HUF",
+    "Local Authority (Central Govt.)",
+    "Local Authority (State Govt.)",
+    "State Government",
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TRACES_PLAYWRIGHT_HELPER = Path(__file__).resolve().parent / "scripts" / "traces_playwright_login_helper.cjs"
@@ -2692,17 +2708,30 @@ def _build_tds_payable_balance_rows(entries: list[dict[str, Any]]) -> list[dict[
                 "month_bucket": "",
                 "explicit_opening_balance": None,
                 "explicit_closing_balance": None,
+                "opening_row_delta_total": 0.0,
+                "opening_row_count": 0,
             },
         )
         sort_value_dt = _parse_ledger_date(voucher_date)
+        delta_value = _safe_float(row.get("amount"))
         bucket["entries"].append(
             {
                 "date": voucher_date,
                 "sort_value": sort_value_dt or datetime.min,
                 "index": index,
-                "delta": _safe_float(row.get("amount")),
+                "delta": delta_value,
             }
         )
+        row_classification = _normalize_key(
+            row.get("classification")
+            or row.get("entry_type")
+            or row.get("manual_classification")
+            or row.get("auto_classification")
+            or row.get("tagging")
+        )
+        if row_classification == "opening" and abs(delta_value) > 1e-9:
+            bucket["opening_row_delta_total"] = round(_safe_float(bucket.get("opening_row_delta_total")) + delta_value, 2)
+            bucket["opening_row_count"] = int(bucket.get("opening_row_count") or 0) + 1
         if period_start and not bucket["period_start"]:
             bucket["period_start"] = period_start
         elif inferred_period and not bucket["period_start"]:
@@ -2739,10 +2768,9 @@ def _build_tds_payable_balance_rows(entries: list[dict[str, Any]]) -> list[dict[
         opening_balance = (
             round(_safe_float(bucket.get("explicit_opening_balance")), 2)
             if bucket.get("explicit_opening_balance") is not None
-            else round(
-                sum(_safe_float(item.get("delta")) for item in sorted_entries if str(item.get("date") or "") == opening_date),
-                2,
-            )
+            else round(_safe_float(bucket.get("opening_row_delta_total")), 2)
+            if int(bucket.get("opening_row_count") or 0) > 0
+            else 0.0
         )
         closing_balance = (
             round(_safe_float(bucket.get("explicit_closing_balance")), 2)
@@ -4644,20 +4672,86 @@ def _validate_master_payload(
     normalized = dict(payload)
 
     if area == "deductor":
-        tan = str(normalized.get("tan") or "").strip().upper()
-        name = str(normalized.get("name") or "").strip()
-        deductor_type = str(normalized.get("deductor_type") or normalized.get("deductorType") or "").strip()
+        tan = str(_payload_find_value(normalized, ["tan", "deductor_tan"], "")).strip().upper()
+        pan = _normalize_pan(_payload_find_value(normalized, ["pan", "deductor_pan"], ""))
+        name = str(_payload_find_value(normalized, ["name", "deductor_name"], "")).strip()
+        deductor_type_raw = str(_payload_find_value(normalized, ["deductor_type", "deductorType"], "")).strip()
+        type_lookup = {item.lower(): item for item in DEDUCTOR_TYPE_OPTIONS}
+        deductor_type = type_lookup.get(deductor_type_raw.lower(), deductor_type_raw)
         if not tan:
             raise HTTPException(status_code=400, detail="TAN is required")
+        if not TAN_REGEX.match(tan):
+            raise HTTPException(status_code=400, detail="Invalid TAN format")
+        if not pan:
+            raise HTTPException(status_code=400, detail="PAN is required")
+        if not PAN_REGEX.match(pan):
+            raise HTTPException(status_code=400, detail="Invalid PAN format")
         if not name:
             raise HTTPException(status_code=400, detail="Deductor name is required")
         if not deductor_type:
             raise HTTPException(status_code=400, detail="Deductor type is required")
+        if deductor_type not in DEDUCTOR_TYPE_OPTIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Deductor type is invalid. Allowed values: {', '.join(DEDUCTOR_TYPE_OPTIONS)}",
+            )
+
+        required_field_aliases: list[tuple[str, list[str]]] = [
+            ("Address", ["address"]),
+            ("City", ["city"]),
+            ("State", ["state"]),
+            ("Pin Code", ["pin_code", "pinCode", "pincode"]),
+            ("Phone Number", ["phone_number", "phoneNumber", "telephone"]),
+            ("Email", ["email"]),
+            ("Authorized Person Name", ["authorized_name", "authorizedName", "responsible_person_name"]),
+            ("Authorized Person Designation", ["authorized_designation", "authorizedDesignation", "responsible_person_designation"]),
+            ("Authorized Person Email", ["authorized_email", "authorizedEmail", "responsible_person_email"]),
+            ("Authorized Person Mobile", ["authorized_mobile", "authorizedMobile", "responsible_person_mobile"]),
+        ]
+        missing_fields = [
+            label
+            for label, aliases in required_field_aliases
+            if not str(_payload_find_value(normalized, aliases, "")).strip()
+        ]
+        if missing_fields:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Missing mandatory deductor fields: {', '.join(missing_fields)}",
+            )
+
+        responsible_person_name = str(
+            _payload_find_value(normalized, ["responsible_person_name", "authorized_name", "authorizedName"], "")
+        ).strip()
+        responsible_person_pan = _normalize_pan(
+            _payload_find_value(normalized, ["responsible_person_pan", "authorized_pan"], pan)
+        )
+        if not PAN_REGEX.match(responsible_person_pan):
+            raise HTTPException(status_code=400, detail="Invalid Authorized Person PAN format")
+
         normalized.update(
             {
                 "tan": tan,
+                "pan": pan,
                 "name": name,
                 "deductor_type": deductor_type,
+                "name_as_per_department_records": str(
+                    _payload_find_value(normalized, ["name_as_per_department_records", "name_as_per_department", "nameAsPerDepartment"], "")
+                ).strip(),
+                "responsible_person_name": responsible_person_name,
+                "responsible_person_pan": responsible_person_pan,
+                "responsible_person_designation": str(
+                    _payload_find_value(
+                        normalized,
+                        ["responsible_person_designation", "authorized_designation", "authorizedDesignation"],
+                        "",
+                    )
+                ).strip(),
+                "responsible_person_email": str(
+                    _payload_find_value(normalized, ["responsible_person_email", "authorized_email", "authorizedEmail"], "")
+                ).strip(),
+                "responsible_person_mobile": str(
+                    _payload_find_value(normalized, ["responsible_person_mobile", "authorized_mobile", "authorizedMobile"], "")
+                ).strip(),
             }
         )
 
@@ -5767,12 +5861,13 @@ def _parse_tally_ledger_excel_rows(rows: Iterable[tuple[Any, ...]]) -> list[dict
                 particulars_value,
                 against_ledger,
             )
-            if abs(balance_amount) > 0:
-                if balance_row_type == "opening":
-                    current_opening_balance = balance_amount
-                elif balance_row_type == "closing":
-                    current_closing_balance = balance_amount
-                _propagate_balance_context_to_current_ledger_rows()
+            # Keep explicit balance-section values even when amount is zero.
+            # A zero opening/closing balance is still a valid uploaded balance.
+            if balance_row_type == "opening":
+                current_opening_balance = balance_amount
+            elif balance_row_type == "closing":
+                current_closing_balance = balance_amount
+            _propagate_balance_context_to_current_ledger_rows()
             continue
 
         if current_voucher_base and not date_is_valid:
@@ -6627,6 +6722,233 @@ def _flatten_traces(structured_json: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
     return rows
+
+
+def _traces_collect_sheet_columns(rows: list[dict[str, Any]], preferred: list[str]) -> list[str]:
+    columns: list[str] = []
+    seen: set[str] = set()
+
+    def _register(key: Any) -> None:
+        text = str(key or "").strip()
+        if not text or text in seen:
+            return
+        seen.add(text)
+        columns.append(text)
+
+    for key in preferred:
+        _register(key)
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in row.keys():
+            _register(key)
+    return columns
+
+
+def _traces_append_sheet_rows(
+    workbook: Workbook,
+    sheet_name: str,
+    rows: list[dict[str, Any]],
+    preferred_columns: list[str],
+) -> None:
+    worksheet = workbook.create_sheet(title=sheet_name)
+    columns = _traces_collect_sheet_columns(rows, preferred_columns)
+    if not columns:
+        columns = ["value"]
+    worksheet.append([_coerce_export_cell_value(col, for_excel=True) for col in columns])
+    for row in rows:
+        payload = row if isinstance(row, dict) else {}
+        worksheet.append([_coerce_export_cell_value(payload.get(col, ""), for_excel=True) for col in columns])
+
+
+def _traces_sections_from_structured(structured_json: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    structured = _payload_as_dict(structured_json)
+    batch_header = _payload_as_dict(structured.get("batch_header"))
+    file_header = _payload_as_dict(structured.get("file_header"))
+
+    deductor_row: dict[str, Any] = {}
+    for key, value in batch_header.items():
+        key_text = str(key or "").strip()
+        if key_text:
+            deductor_row[key_text] = value
+    for key, value in file_header.items():
+        key_text = str(key or "").strip()
+        if not key_text:
+            continue
+        file_key = f"file_{key_text}"
+        if file_key not in deductor_row:
+            deductor_row[file_key] = value
+
+    deductor_rows: list[dict[str, Any]] = [deductor_row] if deductor_row else []
+    challan_rows: list[dict[str, Any]] = []
+    deduction_rows: list[dict[str, Any]] = []
+
+    challans = structured.get("challans")
+    if isinstance(challans, list):
+        for challan_item in challans:
+            challan_payload = _payload_as_dict(challan_item)
+            if not challan_payload:
+                continue
+
+            challan_details = _payload_as_dict(challan_payload.get("challan_details"))
+            challan_row: dict[str, Any] = dict(challan_details)
+            for key, value in challan_payload.items():
+                key_text = str(key or "").strip()
+                if not key_text or key_text in {"challan_details", "deductees"}:
+                    continue
+                if key_text not in challan_row:
+                    challan_row[key_text] = value
+            for key, value in batch_header.items():
+                key_text = str(key or "").strip()
+                if key_text and key_text not in challan_row:
+                    challan_row[key_text] = value
+
+            deductees = challan_payload.get("deductees")
+            if isinstance(deductees, list):
+                if "deductee_count" not in challan_row:
+                    challan_row["deductee_count"] = len(deductees)
+                for deductee in deductees:
+                    deductee_payload = _payload_as_dict(deductee)
+                    if not deductee_payload:
+                        continue
+                    deduction_row = dict(deductee_payload)
+                    for key, value in challan_row.items():
+                        if key not in deduction_row:
+                            deduction_row[key] = value
+                    for key, value in batch_header.items():
+                        key_text = str(key or "").strip()
+                        if key_text and key_text not in deduction_row:
+                            deduction_row[key_text] = value
+                    deduction_rows.append(deduction_row)
+            challan_rows.append(challan_row)
+
+    return deductor_rows, challan_rows, deduction_rows
+
+
+def _traces_sections_from_files(files: list[ComplianceTracesFile]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    deductor_rows: list[dict[str, Any]] = []
+    challan_rows: list[dict[str, Any]] = []
+    deduction_rows: list[dict[str, Any]] = []
+
+    for file_row in files:
+        raw = _payload_as_dict(file_row.raw_json or {})
+        batch_header = _payload_as_dict(raw.get("batch_header"))
+        file_header = _payload_as_dict(raw.get("file_header"))
+
+        if "tan" not in batch_header and file_row.tan:
+            batch_header["tan"] = file_row.tan
+        if "financial_year" not in batch_header and file_row.financial_year:
+            batch_header["financial_year"] = file_row.financial_year
+        if "assessment_year" not in batch_header and file_row.assessment_year:
+            batch_header["assessment_year"] = file_row.assessment_year
+        if "quarter" not in batch_header and file_row.quarter:
+            batch_header["quarter"] = file_row.quarter
+        if "return_type" not in batch_header and file_row.return_type:
+            batch_header["return_type"] = file_row.return_type
+
+        per_file_deductor, per_file_challan, per_file_deduction = _traces_sections_from_structured(
+            {
+                "batch_header": batch_header,
+                "file_header": file_header,
+                "challans": raw.get("challans") if isinstance(raw.get("challans"), list) else [],
+            }
+        )
+        deductor_rows.extend(per_file_deductor)
+        challan_rows.extend(per_file_challan)
+        deduction_rows.extend(per_file_deduction)
+
+    return deductor_rows, challan_rows, deduction_rows
+
+
+def _build_traces_export_workbook(
+    deductor_rows: list[dict[str, Any]],
+    challan_rows: list[dict[str, Any]],
+    deduction_rows: list[dict[str, Any]],
+) -> Workbook:
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    _traces_append_sheet_rows(
+        workbook,
+        "Deductor",
+        deductor_rows,
+        [
+            "tan",
+            "deductor_name",
+            "return_type",
+            "financial_year",
+            "assessment_year",
+            "quarter",
+            "email",
+            "mobile",
+            "responsible_person",
+            "responsible_person_designation",
+        ],
+    )
+    _traces_append_sheet_rows(
+        workbook,
+        "Challan",
+        challan_rows,
+        [
+            "financial_year",
+            "assessment_year",
+            "quarter",
+            "batch_no",
+            "challan_serial_index",
+            "challan_serial_no",
+            "challan_no",
+            "bsr_code",
+            "challan_date",
+            "booking_date",
+            "deductee_count",
+            "tds_amount",
+            "surcharge",
+            "cess",
+            "interest",
+            "fee",
+            "total_tax_deposit",
+            "batch_tan",
+            "deductor_name",
+            "return_type",
+        ],
+    )
+    _traces_append_sheet_rows(
+        workbook,
+        "Deduction",
+        deduction_rows,
+        [
+            "financial_year",
+            "assessment_year",
+            "quarter",
+            "batch_no",
+            "challan_serial_index",
+            "challan_serial_no",
+            "deductee_serial_no",
+            "deductee_code",
+            "pan",
+            "deductee_name",
+            "section_code",
+            "section",
+            "payment_amount",
+            "deduction_amount",
+            "tds_amount",
+            "total_tax_deducted",
+            "total_tax_deposited",
+            "payment_date",
+            "deduction_date",
+            "deposit_date",
+            "transaction_date",
+            "rate",
+            "challan_no",
+            "bsr_code",
+            "challan_date",
+            "booking_date",
+            "batch_tan",
+            "deductor_name",
+            "return_type",
+        ],
+    )
+    return workbook
 
 
 def _classify_ledger_entry(payload: dict[str, Any]) -> str:
@@ -8612,10 +8934,10 @@ def _validate_ledger(
             return
         if scope_key and scope_key not in scoped_voucher_value_by_scope:
             scoped_voucher_value_by_scope[scope_key] = str(voucher_value or "").strip()
-        edox_match = re.fullmatch(r"edox#\s*(\d+)", str(voucher_value or "").strip(), flags=re.IGNORECASE)
-        if edox_match:
+        generated_match = re.fullmatch(r"(?:blank|edox)#\s*(\d+)", str(voucher_value or "").strip(), flags=re.IGNORECASE)
+        if generated_match:
             existing_generated_voucher_tokens.add(token)
-            generated_voucher_sequence = max(generated_voucher_sequence, int(edox_match.group(1)))
+            generated_voucher_sequence = max(generated_voucher_sequence, int(generated_match.group(1)))
 
     def _voucher_scope_from_payload(payload: dict[str, Any]) -> str:
         accounting_date_value = _normalize_ymd_date(_payload_find_value(payload, accounting_date_aliases, ""))
@@ -8780,7 +9102,7 @@ def _validate_ledger(
                 if not generated_for_scope:
                     while True:
                         generated_voucher_sequence += 1
-                        candidate_generated_voucher = f"Edox#{generated_voucher_sequence}"
+                        candidate_generated_voucher = f"Blank#{generated_voucher_sequence}"
                         candidate_key = _normalize_key(candidate_generated_voucher)
                         if candidate_key and candidate_key not in existing_generated_voucher_tokens:
                             generated_for_scope = candidate_generated_voucher
@@ -10351,25 +10673,11 @@ async def export_traces_xlsx(
 ) -> StreamingResponse:
     _company_scope(company_id)
     raw = await file.read()
-    rows, _structured = _parse_traces_payload(file.filename or "upload.tds", raw)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "TRACES"
-    headers = [
-        "batch_tan",
-        "deductor_name",
-        "challan_no",
-        "booking_date",
-        "deductee_name",
-        "pan",
-        "section",
-        "transaction_date",
-        "deduction_amount",
-        "traces_tds",
-    ]
-    ws.append(headers)
-    for row in rows:
-        ws.append([row.get(x, "") for x in headers])
+    rows, structured = _parse_traces_payload(file.filename or "upload.tds", raw)
+    deductor_rows, challan_rows, deduction_rows = _traces_sections_from_structured(structured or {})
+    if not deduction_rows and rows:
+        deduction_rows = [dict(item) for item in rows if isinstance(item, dict)]
+    wb = _build_traces_export_workbook(deductor_rows, challan_rows, deduction_rows)
     stream = BytesIO()
     wb.save(stream)
     stream.seek(0)
@@ -10591,6 +10899,9 @@ def export_saved_traces(
 ) -> StreamingResponse:
     cid = _company_scope(company_id)
     structured = req.structured_data
+    deductor_rows: list[dict[str, Any]] = []
+    challan_rows: list[dict[str, Any]] = []
+    deduction_rows: list[dict[str, Any]] = []
     if not structured:
         q = db.query(ComplianceTracesFile).filter(ComplianceTracesFile.client_id == cid)
         if req.fy:
@@ -10610,9 +10921,13 @@ def export_saved_traces(
             ComplianceTracesDeductee.traces_file_id.in_(file_ids),
         ).order_by(ComplianceTracesDeductee.id.asc()).all()
         rows = [x.payload_json or {} for x in dd_rows]
+        deductor_rows, challan_rows, deduction_rows = _traces_sections_from_files(files)
         structured = files[0].raw_json or {}
     else:
         rows = _flatten_traces(structured or {})
+        deductor_rows, challan_rows, deduction_rows = _traces_sections_from_structured(structured or {})
+    if not deduction_rows and rows:
+        deduction_rows = [dict(item) for item in rows if isinstance(item, dict)]
     headers = [
         "batch_tan",
         "deductor_name",
@@ -10648,12 +10963,7 @@ def export_saved_traces(
             )
         content = _build_simple_pdf(text_lines)
         return StreamingResponse(BytesIO(content), media_type="application/pdf", headers={"Content-Disposition": "attachment; filename=traces_export.pdf"})
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "TRACES"
-    ws.append(headers)
-    for row in rows:
-        ws.append([row.get(x, "") for x in headers])
+    wb = _build_traces_export_workbook(deductor_rows, challan_rows, deduction_rows)
     out = BytesIO()
     wb.save(out)
     out.seek(0)

@@ -87,6 +87,13 @@ class TracesPanVerificationStoredTokenDetailsRequest(BaseModel):
     status: str = Field(default="", max_length=32)
 
 
+class TracesPanVerificationDeleteTokenRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    entity_id: int = Field(alias="entityId", ge=1)
+    token_number: str = Field(alias="tokenNumber", min_length=1, max_length=128)
+
+
 @router.post("/start")
 async def start_traces_session(
     req: TracesSessionStartRequest,
@@ -197,5 +204,17 @@ async def fetch_stored_pan_verification_token_details(
         entity_id=req.entity_id,
         token_number=req.token_number,
         status=req.status,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/token-delete")
+async def delete_pan_verification_token_detail(
+    req: TracesPanVerificationDeleteTokenRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.delete_pan_verification_token_detail(
+        entity_id=req.entity_id,
+        token_number=req.token_number,
         actor=_user_actor(user),
     )

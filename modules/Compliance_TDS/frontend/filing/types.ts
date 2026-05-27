@@ -15,7 +15,7 @@ export type FilingSetup = {
   filing_id: string;
   financial_year: string;
   quarter: string;
-  form_type: "24Q" | "26Q";
+  form_type: "24Q" | "26Q" | "27Q" | "27EQ";
   return_type: "Original" | "Correction";
   filing_status: FilingStatus;
   token_number: string;

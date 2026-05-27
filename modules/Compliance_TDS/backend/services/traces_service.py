@@ -33,6 +33,8 @@ INVALID_CAPTCHA_PATTERNS = (
     "captcha is not valid",
     "captcha mismatch",
     "enter valid captcha",
+    "verification code entered does not match with image data",
+    "verification code entered does not match",
 )
 INVALID_CREDENTIAL_PATTERNS = (
     "invalid user id",
@@ -139,6 +141,19 @@ TRACES_VIEW_TOKEN_DETAILS_BUTTON_SELECTOR = (
     "flt-semantics[role='button'][tabindex]:has-text('View Token Details'), "
     "flt-semantics[role='button']:has-text('View Token Details')"
 )
+TRACES_TOKEN_NUMBER_INPUT_SELECTOR = (
+    "input[data-semantics-role='text-field'][aria-label*='Token Number' i], "
+    "input[data-semantics-role='text-field'][aria-label*='Enter Token No' i], "
+    "input[aria-label*='Token Number' i], "
+    "input[placeholder*='Token Number' i], "
+    "input[placeholder*='Token No' i]"
+)
+TRACES_TOKEN_SEARCH_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Search')"
+TRACES_TOKEN_SEARCH_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable]:has-text('Search'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Search'), "
+    "flt-semantics[role='button']:has-text('Search')"
+)
 TRACES_DOWNLOAD_FILE_BUTTON_STRICT_SELECTOR = "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Download File')"
 TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR = (
     "flt-semantics[role='button'][flt-tappable]:has-text('Download File'), "
@@ -148,6 +163,7 @@ TRACES_DOWNLOAD_FILE_BUTTON_SELECTOR = (
 TRACES_PAN_UPLOAD_MAX_ATTEMPTS = 3
 TRACES_PAN_SUBMIT_MAX_ATTEMPTS = 4
 TRACES_VIEW_TOKEN_MAX_ATTEMPTS = 3
+TRACES_TOKEN_SEARCH_MAX_ATTEMPTS = 3
 TRACES_DOWNLOAD_FILE_MAX_ATTEMPTS = 3
 TRACES_DOWNLOAD_TIMEOUT_MS = 45000
 TRACES_DOWNLOAD_BASE64_MAX_BYTES = 20 * 1024 * 1024
@@ -495,7 +511,7 @@ class TracesAutomationService:
                     refreshed = await self._click_captcha_refresh(page, session=session)
                     if refreshed:
                         await page.wait_for_timeout(1200)
-                        payload["message"] = "Invalid captcha. A new captcha is ready; please retry."
+                        payload["message"] = "Invalid captcha. Refresh CAPTCHA and click Login again."
                 captcha_image = await self._capture_captcha_image(page, allow_missing=True, session=session)
                 if captcha_image:
                     session.captcha_image = captcha_image
@@ -825,6 +841,24 @@ class TracesAutomationService:
             if not opened:
                 raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
 
+            query_token = str(token_number or "").strip().upper()
+            if query_token:
+                token_search_clicked = await self._search_pan_verification_token_number(
+                    page=page,
+                    token_number=query_token,
+                    session=session,
+                )
+                if not token_search_clicked and session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Token search click was not confirmed for {query_token}; "
+                            "continuing with token extraction."
+                        ),
+                        page=page,
+                    )
+
             await page.wait_for_timeout(650)
             portal_rows = await self._extract_pan_verification_token_rows(page=page, session=session)
             if not portal_rows:
@@ -926,6 +960,24 @@ class TracesAutomationService:
             if not opened:
                 raise HTTPException(status_code=502, detail="View Token Details button was not detected in portal.")
 
+            query_token = str(token_number or "").strip().upper()
+            if query_token:
+                token_search_clicked = await self._search_pan_verification_token_number(
+                    page=page,
+                    token_number=query_token,
+                    session=session,
+                )
+                if not token_search_clicked and session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Token search click was not confirmed for {query_token}; "
+                            "continuing with token download flow."
+                        ),
+                        page=page,
+                    )
+
             self._push_session_event(
                 session,
                 state="downloading_pan_verification_file",
@@ -939,7 +991,7 @@ class TracesAutomationService:
                 token_number=token_number,
             )
             rows = await self._extract_pan_verification_token_rows(page=page, session=session)
-            query_token = str(token_number or "").strip().upper()
+            downloaded_file_name = str(download_result.get("fileName") or "").strip()
             if query_token and not any(str(row.get("tokenNumber") or "").strip().upper() == query_token for row in rows):
                 iso_now = utcnow().isoformat()
                 rows.append(
@@ -949,9 +1001,30 @@ class TracesAutomationService:
                         "submittedAt": iso_now,
                         "availableAt": iso_now,
                         "canDownload": True,
-                        "context": "Download completed in portal.",
+                        "context": (
+                            f"Download completed in portal ({downloaded_file_name})."
+                            if downloaded_file_name
+                            else "Download completed in portal."
+                        ),
                     }
                 )
+            elif query_token:
+                iso_now = utcnow().isoformat()
+                for row in rows:
+                    token = str(row.get("tokenNumber") or "").strip().upper()
+                    if token != query_token:
+                        continue
+                    row["status"] = "available"
+                    row["canDownload"] = True
+                    row["availableAt"] = str(row.get("availableAt") or row.get("submittedAt") or iso_now)
+                    base_context = str(row.get("context") or "").strip()
+                    note = (
+                        f"Downloaded file: {downloaded_file_name}"
+                        if downloaded_file_name
+                        else "Downloaded file in portal."
+                    )
+                    row["context"] = "; ".join([segment for segment in [base_context, note] if segment])[:480]
+                    break
             synced_rows = self._sync_pan_token_rows_for_entity(
                 entity_id=resolved_entity_id,
                 session_id=session.session_id,
@@ -1010,6 +1083,61 @@ class TracesAutomationService:
                 "available": available_count,
             },
         }
+
+    async def delete_pan_verification_token_detail(
+        self,
+        *,
+        entity_id: int,
+        token_number: str,
+        actor: str,
+    ) -> dict[str, Any]:
+        resolved_entity_id = self._normalize_entity_id(entity_id)
+        query_token = str(token_number or "").strip().upper()
+        if not query_token:
+            raise HTTPException(status_code=400, detail="tokenNumber is required.")
+
+        db = SessionLocal()
+        try:
+            existing = (
+                db.query(PanVerificationTokenRecord)
+                .filter(
+                    PanVerificationTokenRecord.entity_id == resolved_entity_id,
+                    PanVerificationTokenRecord.token_number == query_token,
+                )
+                .first()
+            )
+            if existing:
+                db.delete(existing)
+                db.commit()
+
+            rows = self._fetch_pan_token_rows_from_db(db=db, entity_id=resolved_entity_id)
+            pending_count = sum(1 for row in rows if str(row.get("status") or "").strip().lower() != "available")
+            available_count = len(rows) - pending_count
+            return {
+                "success": True,
+                "entityId": resolved_entity_id,
+                "state": "pan_token_deleted",
+                "message": (
+                    f"Token {query_token} deleted from entity {resolved_entity_id} history."
+                    if existing
+                    else f"Token {query_token} was already absent in entity {resolved_entity_id} history."
+                ),
+                "actor": str(actor or ""),
+                "tokenRows": rows,
+                "summary": {
+                    "total": len(rows),
+                    "pending": pending_count,
+                    "available": available_count,
+                },
+            }
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Failed to delete PAN token row: {exc}") from exc
+        finally:
+            db.close()
 
     async def get_status(self, session_id: str, actor: str) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
@@ -3652,12 +3780,34 @@ class TracesAutomationService:
                 password=password,
                 session=session,
             )
-            await self._fill_captcha(page, captcha_value, session=session)
+            captcha_fill_failed = False
+            try:
+                await self._fill_captcha(page, captcha_value, session=session)
+            except HTTPException as exc:
+                detail = self._extract_error_detail(exc)
+                if self._is_captcha_autofill_failure_detail(detail):
+                    captcha_fill_failed = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="captcha_autofill_attempt",
+                            message=(
+                                "Captcha autofill could not focus the verification field; "
+                                "attempting Login click to let TRACES return portal validation state."
+                            ),
+                            page=page,
+                        )
+                else:
+                    raise
             if session:
                 self._push_session_event(
                     session,
                     state="selector_probe",
-                    message="Waiting briefly before Login click so portal can enable the button.",
+                    message=(
+                        "Waiting briefly before Login click so portal can enable the button."
+                        if not captcha_fill_failed
+                        else "Waiting briefly before Login click after captcha autofill fallback."
+                    ),
                     page=page,
                 )
             await page.wait_for_timeout(360)
@@ -4701,6 +4851,145 @@ class TracesAutomationService:
                 await page.wait_for_timeout(650)
                 return True
             await page.wait_for_timeout(260)
+        return False
+
+    async def _search_pan_verification_token_number(
+        self,
+        *,
+        page: Any,
+        token_number: str,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        query_token = str(token_number or "").strip().upper()
+        if not query_token:
+            return False
+        if not hasattr(page, "locator"):
+            return False
+
+        await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        max_attempts = max(1, int(TRACES_TOKEN_SEARCH_MAX_ATTEMPTS))
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Token search attempt {attempt}/{max_attempts}: "
+                        f"filling Token Number with {query_token}."
+                    ),
+                    page=page,
+                )
+
+            try:
+                filled = await self._fill_by_exact_selector(
+                    page=page,
+                    selector=TRACES_TOKEN_NUMBER_INPUT_SELECTOR,
+                    value=query_token,
+                    field_name="Token Number",
+                    timeout_ms=1400,
+                    session=session,
+                )
+            except Exception:
+                filled = False
+            if not filled:
+                try:
+                    filled = await self._fill_selector_via_dom_scan(
+                        page=page,
+                        selector=TRACES_TOKEN_NUMBER_INPUT_SELECTOR,
+                        value=query_token,
+                    )
+                except Exception:
+                    filled = False
+                if session and filled:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message="Token Number filled through DOM scan fallback.",
+                        page=page,
+                    )
+            if not filled:
+                await page.wait_for_timeout(220)
+                continue
+
+            await page.wait_for_timeout(140)
+            try:
+                clicked = await self._click_by_exact_selector(
+                    page=page,
+                    selector=TRACES_TOKEN_SEARCH_BUTTON_STRICT_SELECTOR,
+                    timeout_ms=900,
+                    session=session,
+                    action_name="Token Search button",
+                    allow_aria_disabled=False,
+                )
+            except Exception:
+                clicked = False
+            if not clicked:
+                try:
+                    clicked = await self._click_by_exact_selector(
+                        page=page,
+                        selector=TRACES_TOKEN_SEARCH_BUTTON_SELECTOR,
+                        timeout_ms=900,
+                        session=session,
+                        action_name="Token Search button",
+                        allow_aria_disabled=False,
+                    )
+                except Exception:
+                    clicked = False
+            if not clicked:
+                try:
+                    semantics_result = await self._click_semantics_control_by_tokens(
+                        page=page,
+                        include_tokens=("search",),
+                        exclude_tokens=("view token details", "download file"),
+                    )
+                except Exception:
+                    semantics_result = None
+                if semantics_result:
+                    clicked = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="selector_probe",
+                            message=(
+                                "Selector matched [Token Search button]: semantics DOM dispatch "
+                                f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                            ),
+                            page=page,
+                        )
+            if not clicked:
+                try:
+                    clicked = await self._click_first(
+                        page,
+                        [
+                            page.locator(TRACES_TOKEN_SEARCH_BUTTON_SELECTOR),
+                            page.get_by_role("button", name=re.compile(r"^search$", re.IGNORECASE)),
+                            page.locator("button:has-text('Search')"),
+                            page.locator("flt-semantics:has-text('Search')"),
+                        ],
+                        action_name="Token Search button",
+                        required=False,
+                    )
+                except Exception:
+                    clicked = False
+            if clicked:
+                await page.wait_for_timeout(700)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=f"Token Search clicked for token {query_token}.",
+                        page=page,
+                    )
+                return True
+            await page.wait_for_timeout(220)
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=f"Token Search control was not clickable for token {query_token}.",
+                page=page,
+            )
         return False
 
     async def _extract_pan_verification_token_rows(
@@ -7045,6 +7334,16 @@ class TracesAutomationService:
         url_part = f"url={url}" if url else "url=unknown"
         title_part = f"title={title}" if title else "title=unknown"
         return f"{url_part}, {title_part}"
+
+    def _is_captcha_autofill_failure_detail(self, detail: str) -> bool:
+        text = str(detail or "").strip().lower()
+        if not text:
+            return False
+        return (
+            "unable to focus and type verification code" in text
+            or "unable to locate verification code" in text
+            or "verification code field" in text
+        )
 
     def _extract_error_detail(self, exc: HTTPException) -> str:
         detail = getattr(exc, "detail", "")

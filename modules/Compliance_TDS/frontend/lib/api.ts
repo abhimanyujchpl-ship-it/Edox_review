@@ -972,6 +972,17 @@ export const tdsApi = {
         { timeout: 120_000 },
       )
     ).data,
+  deletePanVerificationTokenDetail: async (
+    entityId: number,
+    tokenNumber: string,
+  ) =>
+    (
+      await api.post(
+        "/traces/session/pan-verification/token-delete",
+        { entityId, tokenNumber: String(tokenNumber || "").trim().toUpperCase() },
+        { timeout: 120_000 },
+      )
+    ).data,
   downloadPanVerificationFile: async (
     sessionId: string,
     entityId: number,

@@ -306,6 +306,23 @@ const personMaster = Array.from(
   ]),
 );
 
+const DEDUCTOR_TYPE_OPTIONS = [
+  "Artificial Juridical Person",
+  "Association of Person (AOP)",
+  "Association of Person (Trust)",
+  "Autonomous body (Central Govt.)",
+  "Autonomous body (State Govt.)",
+  "Body of Individuals",
+  "Branch / Division of Company",
+  "Central Government",
+  "Company",
+  "Firm",
+  "Individual/HUF",
+  "Local Authority (Central Govt.)",
+  "Local Authority (State Govt.)",
+  "State Government",
+];
+
 function normalizePersonType(value: string): string {
   const raw = String(value || "").trim();
   if (!raw) return "Unmapped Person";
@@ -609,6 +626,29 @@ function getEmptyDeductorForm(): DeductorForm {
     authorizedEmail: "",
     authorizedMobile: "",
   };
+}
+
+const DEDUCTOR_MASTER_MANDATORY_FIELDS: Array<{ key: keyof DeductorForm; label: string }> = [
+  { key: "tan", label: "TAN" },
+  { key: "pan", label: "PAN" },
+  { key: "name", label: "Deductor Name" },
+  { key: "deductorType", label: "Deductor Type" },
+  { key: "address", label: "Address" },
+  { key: "city", label: "City" },
+  { key: "state", label: "State" },
+  { key: "pinCode", label: "Pin Code" },
+  { key: "phoneNumber", label: "Phone Number" },
+  { key: "email", label: "Email" },
+  { key: "authorizedName", label: "Authorized Person Name" },
+  { key: "authorizedDesignation", label: "Authorized Person Designation" },
+  { key: "authorizedEmail", label: "Authorized Person Email" },
+  { key: "authorizedMobile", label: "Authorized Person Mobile" },
+];
+
+function getDeductorMissingMandatoryFields(form: DeductorForm): string[] {
+  return DEDUCTOR_MASTER_MANDATORY_FIELDS
+    .filter((field) => !String(form[field.key] || "").trim())
+    .map((field) => field.label);
 }
 
 function getDefaultPersonConfigDraft(): PersonConfigDraft {
@@ -1410,7 +1450,7 @@ export default function MastersConfigPage() {
   }, [filterPopup, filterSearch, applicabilityFilterOptions]);
 
   const isDeductorConfigured = useMemo(() => {
-    return Boolean(deductorForm.tan.trim() && deductorForm.name.trim() && deductorForm.deductorType.trim());
+    return getDeductorMissingMandatoryFields(deductorForm).length === 0;
   }, [deductorForm]);
 
   const primaryUploadConfigRow = useMemo(
@@ -1488,7 +1528,7 @@ export default function MastersConfigPage() {
       pan: pick(payload, ["pan", "deductor_pan"]),
       gstin: pick(payload, ["gstin", "deductor_gstin"]),
       name: pick(payload, ["name", "deductor_name"]),
-      nameAsPerDepartment: pick(payload, ["name_as_per_department", "nameAsPerDepartment"]),
+      nameAsPerDepartment: pick(payload, ["name_as_per_department", "nameAsPerDepartment", "name_as_per_department_records"]),
       deductorType: pick(payload, ["deductor_type", "deductorType"]),
       address: pick(payload, ["address"]),
       city: pick(payload, ["city"]),
@@ -1512,8 +1552,9 @@ export default function MastersConfigPage() {
   async function saveDeductor() {
     setDeductorMessage("");
     setDeductorError("");
-    if (!deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()) {
-      setDeductorError("TAN, Name and Deductor Type are required.");
+    const missingFields = getDeductorMissingMandatoryFields(deductorForm);
+    if (missingFields.length > 0) {
+      setDeductorError(`Fill mandatory fields first: ${missingFields.join(", ")}`);
       return;
     }
     try {
@@ -1526,17 +1567,24 @@ export default function MastersConfigPage() {
           gstin: deductorForm.gstin.trim(),
           name: deductorForm.name.trim(),
           name_as_per_department: deductorForm.nameAsPerDepartment.trim(),
+          name_as_per_department_records: deductorForm.nameAsPerDepartment.trim(),
           deductor_type: deductorForm.deductorType.trim(),
           address: deductorForm.address.trim(),
           city: deductorForm.city.trim(),
           state: deductorForm.state.trim(),
           pin_code: deductorForm.pinCode.trim(),
           phone_number: deductorForm.phoneNumber.trim(),
+          telephone: deductorForm.phoneNumber.trim(),
           email: deductorForm.email.trim(),
           authorized_name: deductorForm.authorizedName.trim(),
           authorized_designation: deductorForm.authorizedDesignation.trim(),
           authorized_email: deductorForm.authorizedEmail.trim(),
           authorized_mobile: deductorForm.authorizedMobile.trim(),
+          responsible_person_name: deductorForm.authorizedName.trim(),
+          responsible_person_designation: deductorForm.authorizedDesignation.trim(),
+          responsible_person_email: deductorForm.authorizedEmail.trim(),
+          responsible_person_mobile: deductorForm.authorizedMobile.trim(),
+          responsible_person_pan: deductorForm.pan.trim().toUpperCase(),
         },
         "active",
         entity.entityId || undefined,
@@ -2191,7 +2239,7 @@ export default function MastersConfigPage() {
 
               <div className="grid gap-3 lg:grid-cols-3">
                 <Input value={deductorForm.tan} onChange={(v) => updateDeductorField("tan", v)} placeholder="TAN *" />
-                <Input value={deductorForm.pan} onChange={(v) => updateDeductorField("pan", v)} placeholder="PAN" />
+                <Input value={deductorForm.pan} onChange={(v) => updateDeductorField("pan", v)} placeholder="PAN *" />
                 <Input value={deductorForm.gstin} onChange={(v) => updateDeductorField("gstin", v)} placeholder="GSTIN" />
               </div>
 
@@ -2205,23 +2253,23 @@ export default function MastersConfigPage() {
                   value={deductorForm.deductorType}
                   onChange={(v) => updateDeductorField("deductorType", v)}
                   placeholder="Deductor Type *"
-                  options={["Company", "Firm", "Individual", "Trust", "Government", "Other"]}
+                  options={DEDUCTOR_TYPE_OPTIONS}
                 />
               </div>
 
               <div className="mt-3">
-                <TextArea value={deductorForm.address} onChange={(v) => updateDeductorField("address", v)} placeholder="Address" rows={3} />
+                <TextArea value={deductorForm.address} onChange={(v) => updateDeductorField("address", v)} placeholder="Address *" rows={3} />
               </div>
 
               <div className="mt-3 grid gap-3 lg:grid-cols-3">
-                <Input value={deductorForm.city} onChange={(v) => updateDeductorField("city", v)} placeholder="City" />
-                <Input value={deductorForm.state} onChange={(v) => updateDeductorField("state", v)} placeholder="State" />
-                <Input value={deductorForm.pinCode} onChange={(v) => updateDeductorField("pinCode", v)} placeholder="Pin Code" />
+                <Input value={deductorForm.city} onChange={(v) => updateDeductorField("city", v)} placeholder="City *" />
+                <Input value={deductorForm.state} onChange={(v) => updateDeductorField("state", v)} placeholder="State *" />
+                <Input value={deductorForm.pinCode} onChange={(v) => updateDeductorField("pinCode", v)} placeholder="Pin Code *" />
               </div>
 
               <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                <Input value={deductorForm.phoneNumber} onChange={(v) => updateDeductorField("phoneNumber", v)} placeholder="Phone Number" />
-                <Input value={deductorForm.email} onChange={(v) => updateDeductorField("email", v)} placeholder="Email" />
+                <Input value={deductorForm.phoneNumber} onChange={(v) => updateDeductorField("phoneNumber", v)} placeholder="Phone Number *" />
+                <Input value={deductorForm.email} onChange={(v) => updateDeductorField("email", v)} placeholder="Email *" />
               </div>
 
               <div className="mt-6">
@@ -2231,21 +2279,21 @@ export default function MastersConfigPage() {
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-2">
-                  <Input value={deductorForm.authorizedName} onChange={(v) => updateDeductorField("authorizedName", v)} placeholder="Name" />
-                  <Input value={deductorForm.authorizedDesignation} onChange={(v) => updateDeductorField("authorizedDesignation", v)} placeholder="Designation" />
+                  <Input value={deductorForm.authorizedName} onChange={(v) => updateDeductorField("authorizedName", v)} placeholder="Name *" />
+                  <Input value={deductorForm.authorizedDesignation} onChange={(v) => updateDeductorField("authorizedDesignation", v)} placeholder="Designation *" />
                 </div>
                 <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                  <Input value={deductorForm.authorizedEmail} onChange={(v) => updateDeductorField("authorizedEmail", v)} placeholder="Email-ID" />
-                  <Input value={deductorForm.authorizedMobile} onChange={(v) => updateDeductorField("authorizedMobile", v)} placeholder="Mobile Number" />
+                  <Input value={deductorForm.authorizedEmail} onChange={(v) => updateDeductorField("authorizedEmail", v)} placeholder="Email-ID *" />
+                  <Input value={deductorForm.authorizedMobile} onChange={(v) => updateDeductorField("authorizedMobile", v)} placeholder="Mobile Number *" />
                 </div>
               </div>
 
               <div className="mt-5 flex flex-wrap items-center gap-2">
                 <button
                   onClick={saveDeductor}
-                  disabled={!deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()}
+                  disabled={!isDeductorConfigured}
                   className={`rounded-full border px-5 py-2 text-xs font-semibold shadow-sm transition ${
-                    !deductorForm.tan.trim() || !deductorForm.name.trim() || !deductorForm.deductorType.trim()
+                    !isDeductorConfigured
                       ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-500"
                       : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
                   }`}
@@ -4843,13 +4891,13 @@ function DeducteeManagementPanel() {
         captchaAutoSubmitKeyRef.current = "";
         setPanAuthStage("captcha");
         if (nextState === "captcha_invalid") {
-          setError("Invalid CAPTCHA. A new CAPTCHA has been loaded. Please try again.");
+          setError("Invalid CAPTCHA. Refresh CAPTCHA and click Login again.");
           if (!nextCaptchaImage) {
             await refreshTracesCaptcha({ silent: true });
           }
           return;
         }
-        setError(String(res?.message || "Authentication did not complete. Please retry CAPTCHA."));
+        setError(String(res?.message || "Authentication did not complete. Refresh CAPTCHA and click Login again."));
       }
     } catch (e: any) {
       setError(e?.response?.data?.detail || e?.message || "Unable to continue TRACES authentication");

@@ -31,7 +31,7 @@ export const ENTITY_GROUPS = {
   challan: ["challans", "challan_allocations"],
 };
 
-export const FORM_TYPES = ["24Q", "26Q"] as const;
+export const FORM_TYPES = ["24Q", "26Q", "27Q", "27EQ"] as const;
 export const RETURN_TYPES = ["Original", "Correction"] as const;
 export const QUARTERS = ["Q1", "Q2", "Q3", "Q4"] as const;
 

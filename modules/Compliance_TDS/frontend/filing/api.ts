@@ -16,7 +16,7 @@ export const tdsFilingApi = {
     filing_id?: string;
     financial_year: string;
     quarter: string;
-    form_type: "24Q" | "26Q";
+    form_type: "24Q" | "26Q" | "27Q" | "27EQ";
     return_type: "Original" | "Correction";
     token_number?: string;
     previous_token_number?: string;
@@ -153,7 +153,7 @@ export const tdsFilingApi = {
 
   generateReturn: async (payload: {
     filing_id: string;
-    form_type: "24Q" | "26Q";
+    form_type: "24Q" | "26Q" | "27Q" | "27EQ";
     return_kind?: "Original" | "Correction";
     force_generate?: boolean;
   }) => (await api.post("/compliance/tds/filing/generation/return", payload)).data,

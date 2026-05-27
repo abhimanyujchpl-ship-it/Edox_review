@@ -110,6 +110,7 @@ type LedgerPreviewColumnKey =
   | "voucher_type"
   | "voucher_no"
   | "ref_type"
+  | "ref_data"
   | "ref_no"
   | "party_name"
   | "party_pan"
@@ -203,6 +204,7 @@ type TdsPayableLedgerMappingRow = {
   hierarchy: string;
   primary_group: string;
   secondary_group: string;
+  category: CoaCategory;
   branch: string;
   ledger_mapping_category: LedgerMappingCategory;
   treat_as_tds_payable: boolean;
@@ -459,6 +461,7 @@ const LEDGER_SUMMARY_EDITABLE_COLUMNS: LedgerPreviewColumnKey[] = [
   "voucher_type",
   "voucher_no",
   "ref_type",
+  "ref_data",
   "ref_no",
   "narration",
   "books_ledger_name",
@@ -635,6 +638,7 @@ const ledgerPreviewColumns: Array<{ key: LedgerPreviewColumnKey; label: string }
   { key: "voucher_type", label: "vch type" },
   { key: "voucher_no", label: "vch no" },
   { key: "ref_type", label: "Ref type" },
+  { key: "ref_data", label: "Ref data" },
   { key: "ref_no", label: "Ref no" },
   { key: "party_name", label: "Party name" },
   { key: "party_pan", label: "PAN" },
@@ -745,6 +749,7 @@ const ledgerColumnLabels: Record<string, string> = {
   voucher_type: "vch type",
   voucher_no: "vch no",
   ref_type: "Ref type",
+  ref_data: "Ref data",
   ref_no: "Ref no",
   narration: "Narration",
   debit_amount: "Debit amount",
@@ -784,6 +789,7 @@ const tdsLedgerMappingColumnLabels: Record<string, string> = {
   hierarchy: "Hierarchy",
   primary_group: "Primary Group",
   secondary_group: "Secondary Group",
+  category: "Category",
   branch: "Branch",
   ledger_mapping_category: "Ledger Mapping",
   treat_as_tds_payable: "TDS Payable",
@@ -957,6 +963,7 @@ function getLedgerValue(
   if (key === "voucher_type") return row?.voucher_type ?? row?.["Voucher type"] ?? row?.["Voucher Type"] ?? row?.["vch type"] ?? row?.["Vch type"] ?? row?.["Vch Type"] ?? row?.vch_typ ?? row?.vchtype ?? "";
   if (key === "voucher_no") return row?.voucher_no ?? row?.["vch no"] ?? row?.["vch no."] ?? row?.["Vch no"] ?? row?.["Vch No"] ?? row?.["Vch No."] ?? row?.["Voucher No"] ?? row?.["Voucher no"] ?? row?.["Voucher Number"] ?? row?.vch_no ?? row?.vchno ?? "";
   if (key === "ref_type") return row?.ref_type ?? row?.["Ref Type"] ?? row?.["Ref type"] ?? row?.reference_type ?? "";
+  if (key === "ref_data") return row?.ref_data ?? row?.["Ref Data"] ?? row?.["Ref data"] ?? row?.ref_date ?? row?.["Ref Date"] ?? row?.["Ref date"] ?? row?.reference_date ?? row?.["Reference Date"] ?? row?.["reference date"] ?? "";
   if (key === "ref_no") return row?.ref_no ?? row?.["Ref No"] ?? row?.["Ref no"] ?? row?.["ref no"] ?? row?.reference ?? "";
   if (key === "party_name") return row?.party_name ?? row?.["Party name"] ?? row?.["A/c name"] ?? row?.against_ledger ?? row?.["Against Ledger"] ?? "";
   if (key === "party_pan") return row?.party_pan ?? row?.pan ?? row?.["Party PAN"] ?? row?.PAN ?? "";
@@ -1177,6 +1184,7 @@ function buildLedgerDuplicateDataLabel(row: Record<string, unknown>): string {
     ["Voucher type", String(getLedgerValue(row, "voucher_type") ?? "").trim()],
     ["Voucher no", String(getLedgerValue(row, "voucher_no") ?? "").trim()],
     ["Ref type", String(getLedgerValue(row, "ref_type") ?? "").trim()],
+    ["Ref data", String(getLedgerValue(row, "ref_data") ?? "").trim()],
     ["Ref no", String(getLedgerValue(row, "ref_no") ?? "").trim()],
     ["Branch", String(getLedgerValue(row, "branch") ?? "").trim()],
     ["Ledger name", String(getLedgerValue(row, "books_ledger_name") ?? "").trim()],
@@ -1297,6 +1305,7 @@ function formatCellValue(key: string, value: unknown): string {
   if (value === null || value === undefined) return "-";
   if (key === "last_updated_at") return formatDateTimeDisplay(value);
   if (key === "accounting_date") return formatDateDisplay(value);
+  if (key === "ref_data") return formatDateDisplay(value);
   if (key === "ledger_mapping_category") {
     const raw = String(value ?? "").trim();
     if (!raw) return "-";
@@ -1380,6 +1389,7 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   const againstLedger = normalized.against_ledger ?? normalized["Against Ledger"] ?? normalized["against ledger"] ?? normalized.particulars ?? normalized.Particulars ?? normalized.party_name ?? normalized["partname/A/c name"] ?? normalized["Party name"] ?? normalized["A/c name"] ?? "";
   const voucherType = normalized.voucher_type ?? normalized["Voucher type"] ?? normalized["Voucher Type"] ?? normalized["vch type"] ?? normalized["Vch type"] ?? normalized["Vch Type"] ?? normalized.vch_typ ?? normalized.vchtype ?? "";
   const referenceType = normalized.ref_type ?? normalized["Ref Type"] ?? normalized["Ref type"] ?? normalized.reference_type ?? normalized["reference type"] ?? "";
+  const referenceData = normalized.ref_data ?? normalized["Ref Data"] ?? normalized["Ref data"] ?? normalized.ref_date ?? normalized["Ref Date"] ?? normalized["Ref date"] ?? normalized.reference_date ?? normalized["Reference Date"] ?? normalized["reference date"] ?? "";
   const referenceValue = normalized.reference ?? normalized.Reference ?? "";
   const refNo = normalized.ref_no ?? normalized["Ref No"] ?? normalized["Ref no"] ?? normalized["ref no"] ?? normalized.reference_no ?? normalized["reference no"] ?? referenceValue ?? "";
   const voucherNo = normalized.voucher_no ?? normalized["vch no"] ?? normalized["vch no."] ?? normalized["Vch no"] ?? normalized["Vch No"] ?? normalized["Vch No."] ?? normalized["Voucher No"] ?? normalized["Voucher no"] ?? normalized["Voucher Number"] ?? normalized.vch_no ?? normalized.vchno ?? "";
@@ -1402,6 +1412,7 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   normalized.voucher_type = voucherType;
   normalized.voucher_no = voucherNo;
   normalized.ref_type = referenceType;
+  normalized.ref_data = referenceData;
   normalized.ref_no = refNo || referenceValue || "";
   normalized.reference = referenceValue || normalized.ref_no;
   normalized.party_name = partyName || againstLedger;
@@ -1418,9 +1429,23 @@ function normalizeLedgerRowShape(row: Record<string, unknown>): Record<string, u
   return normalized;
 }
 
-function withLedgerUiRows(rows: Record<string, unknown>[]): LedgerPreviewRow[] {
+function withLedgerUiRows(rows: Record<string, unknown>[], fallbackBranchName = ""): LedgerPreviewRow[] {
+  const fallbackBranch = String(fallbackBranchName || "").trim();
   return (rows || []).map((row, index) => {
     const normalized = normalizeLedgerRowShape(row || {});
+    const existingBranch = String(
+      (normalized as any)?.branch
+      ?? (normalized as any)?.Branch
+      ?? (normalized as any)?.["Branch Name"]
+      ?? (normalized as any)?.branch_name
+      ?? "",
+    ).trim();
+    if (!existingBranch && fallbackBranch) {
+      normalized.branch = fallbackBranch;
+      normalized.Branch = fallbackBranch;
+      normalized["Branch Name"] = fallbackBranch;
+      normalized.branch_name = fallbackBranch;
+    }
     const existing = String((row as any)?.__row_id || "").trim();
     return {
       ...normalized,
@@ -1736,6 +1761,9 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
       const hierarchy = String(normalized.hierarchy || "").trim();
       const primary_group = String(normalized.primary_group || "").trim();
       const secondary_group = String(normalized.secondary_group || "").trim();
+      const category = normalizeCoaCategory((normalized as any)?.category)
+        || inferCoaCategory({ ledger_name, hierarchy, primary_group, secondary_group })
+        || "Expense";
       const branch = resolveCoaBranch(normalized);
       const row_key = buildTdsLedgerMappingKey(ledger_name, hierarchy, branch);
       if (!row_key) return null;
@@ -1760,6 +1788,7 @@ function normalizeTdsLedgerMappingsFromServer(rows: Array<Record<string, unknown
         hierarchy,
         primary_group,
         secondary_group,
+        category: category as CoaCategory,
         branch,
         ledger_mapping_category,
         treat_as_tds_payable: resolvedTreatAsTdsPayable,
@@ -1800,11 +1829,20 @@ function mergeTdsLedgerMappings(
   [...savedMappings, ...existingMappings].forEach((row) => {
     const key = row.row_key || buildTdsLedgerMappingKey(row.ledger_name, row.hierarchy, row.branch);
     if (!key) return;
+    const category = normalizeCoaCategory((row as any)?.category)
+      || inferCoaCategory({
+        ledger_name: String(row.ledger_name || "").trim(),
+        hierarchy: String(row.hierarchy || "").trim(),
+        primary_group: String(row.primary_group || "").trim(),
+        secondary_group: String(row.secondary_group || "").trim(),
+      })
+      || "Expense";
     const rowCategory = normalizeLedgerMappingCategory(row.ledger_mapping_category)
       || (row.treat_as_tds_payable ? "tds_payable" : "unmapped");
     const normalizedOverride: TdsPayableLedgerMappingRow = {
       ...row,
       row_key: key,
+      category: category as CoaCategory,
       ledger_mapping_category: rowCategory,
       treat_as_tds_payable: isTdsPayableLedgerCategory(rowCategory) || Boolean(row.treat_as_tds_payable),
       mapping_update: row.mapping_update === "manual" ? "manual" : (rowCategory === "unmapped" ? "auto" : "manual"),
@@ -1840,6 +1878,10 @@ function mergeTdsLedgerMappings(
     }
     const identityKey = buildTdsLedgerMappingIdentityKey(ledger_name, branch);
     const override = overridesByExactKey.get(row_key) || overridesByIdentity.get(identityKey);
+    const category = normalizeCoaCategory((normalized as any)?.category)
+      || normalizeCoaCategory((override as any)?.category)
+      || inferCoaCategory({ ledger_name, hierarchy, primary_group, secondary_group })
+      || "Expense";
     const overrideCategory = normalizeLedgerMappingCategory(override?.ledger_mapping_category)
       || (override?.treat_as_tds_payable ? "tds_payable" : "unmapped");
     const treatAsTdsPayable = isTdsPayableLedgerCategory(overrideCategory) || Boolean(override?.treat_as_tds_payable);
@@ -1849,6 +1891,7 @@ function mergeTdsLedgerMappings(
       hierarchy,
       primary_group: String(primary_group || override?.primary_group || "").trim(),
       secondary_group: String(secondary_group || override?.secondary_group || "").trim(),
+      category: category as CoaCategory,
       branch: String(branch || override?.branch || "").trim(),
       ledger_mapping_category: overrideCategory,
       treat_as_tds_payable: treatAsTdsPayable,
@@ -2034,9 +2077,23 @@ function normalizeChartOfAccountsRowShape(row: Record<string, unknown>): Record<
   return normalized;
 }
 
-function withChartOfAccountsUiRows(rows: Record<string, unknown>[]): ChartOfAccountsPreviewRow[] {
+function withChartOfAccountsUiRows(rows: Record<string, unknown>[], fallbackBranchName = ""): ChartOfAccountsPreviewRow[] {
+  const fallbackBranch = String(fallbackBranchName || "").trim();
   return (rows || []).map((row, index) => {
     const normalized = normalizeChartOfAccountsRowShape(row || {});
+    const existingBranch = String(
+      (normalized as any)?.branch
+      ?? (normalized as any)?.Branch
+      ?? (normalized as any)?.["Branch Name"]
+      ?? (normalized as any)?.branch_name
+      ?? "",
+    ).trim();
+    if (!existingBranch && fallbackBranch) {
+      normalized.branch = fallbackBranch;
+      normalized.Branch = fallbackBranch;
+      normalized["Branch Name"] = fallbackBranch;
+      normalized.branch_name = fallbackBranch;
+    }
     const existing = String((row as any)?.__row_id || "").trim();
     return {
       ...normalized,
@@ -2284,14 +2341,25 @@ function normalizeUploadMatchValue(value: unknown): string {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+function deriveBranchNameFromEntityName(entityName: unknown): string {
+  const words = String(entityName || "")
+    .replace(/[^a-z0-9]+/gi, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return "";
+  return words.map((word) => word[0]).join("").toUpperCase();
+}
+
 function isUploadConfigTallyMatch(uploadedCompanyName: string, configuredTallyName: string): boolean {
   const uploaded = normalizeUploadMatchValue(uploadedCompanyName);
   const configured = normalizeUploadMatchValue(configuredTallyName);
   if (!uploaded || !configured) return false;
-  return uploaded === configured || uploaded.includes(configured) || configured.includes(uploaded);
+  return uploaded === configured;
 }
 
-function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>): UploadConfigMasterRow[] {
+function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>, entityName: string): UploadConfigMasterRow[] {
+  const fallbackBranchName = deriveBranchNameFromEntityName(entityName);
   return (rows || []).map((row) => {
     const payload = (row?.payload || {}) as Record<string, unknown>;
     const source = normalizeUploadConfigSource(payload.source ?? payload.data_source ?? "tally");
@@ -2310,6 +2378,8 @@ function normalizeUploadConfigMasterRows(rows: Array<Record<string, any>>): Uplo
       branchName = "";
     } else if (tallyBranchMode !== "multiple_tally_per_branch") {
       branchName = "";
+    } else if (!branchName && fallbackBranchName) {
+      branchName = fallbackBranchName;
     }
 
     return {
@@ -2495,6 +2565,7 @@ export default function DataIngestionPage() {
   const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigMasterRow[]>([]);
   const [uploadConfigLoading, setUploadConfigLoading] = useState(false);
   const [selectedUploadBranch, setSelectedUploadBranch] = useState("");
+  const previousSelectedUploadBranchRef = useRef("");
   const [active, setActive] = useState<IngestionType>("transactions");
   const [booksDataSource, setBooksDataSource] = useState<BooksDataSource>("tally");
   const [booksDataWrapperExpanded, setBooksDataWrapperExpanded] = useState(true);
@@ -2677,6 +2748,7 @@ export default function DataIngestionPage() {
   const activeGroup = getIngestionGroup(active);
   const activeGroupLabel = ingestionGroupTabs.find((tab) => tab.key === activeGroup)?.label || "Data Ingestion";
   const entityDisplayName = entityName || (entityId ? `Entity ${entityId}` : "Select Entity / Company");
+  const entityBranchFallback = useMemo(() => deriveBranchNameFromEntityName(entityName), [entityName]);
   const isBooksDataGroup = activeGroup === "books_data";
   const canUploadBooksData = supportsBooksUpload(booksDataSource);
   const showBooksUploadTabs = isBooksDataGroup && canUploadBooksData;
@@ -2729,6 +2801,41 @@ export default function DataIngestionPage() {
   const selectedBranchExpectedTallyName = useMemo(
     () => String(selectedBranchUploadConfigRow?.tally_name || "").trim(),
     [selectedBranchUploadConfigRow],
+  );
+  const activeTallyUploadConfigRows = useMemo(
+    () => activeUploadConfigRows.filter((row) => row.source === "tally"),
+    [activeUploadConfigRows],
+  );
+  const branchNoExpectedTallyName = useMemo(() => {
+    const row = activeTallyUploadConfigRows.find((item) =>
+      !item.has_multiple_branches && String(item.tally_name || "").trim());
+    return String(row?.tally_name || "").trim();
+  }, [activeTallyUploadConfigRows]);
+  const primaryExpectedTallyName = useMemo(
+    () => {
+      if (primaryUploadConfigRow?.source === "tally") {
+        return String(primaryUploadConfigRow?.tally_name || "").trim();
+      }
+      const fallback = activeTallyUploadConfigRows.find((row) => String(row.tally_name || "").trim());
+      return String(fallback?.tally_name || "").trim();
+    },
+    [primaryUploadConfigRow, activeTallyUploadConfigRows],
+  );
+  const expectedTallyNameForCurrentUpload = useMemo(
+    () => {
+      if (isUploadConfigPerBranchMode) return selectedBranchExpectedTallyName;
+      if (branchNoExpectedTallyName) return branchNoExpectedTallyName;
+      if (primaryExpectedTallyName) return primaryExpectedTallyName;
+      const fallback = activeTallyUploadConfigRows.find((row) => String(row.tally_name || "").trim());
+      return String(fallback?.tally_name || "").trim();
+    },
+    [
+      isUploadConfigPerBranchMode,
+      selectedBranchExpectedTallyName,
+      branchNoExpectedTallyName,
+      primaryExpectedTallyName,
+      activeTallyUploadConfigRows,
+    ],
   );
   const shouldShowBranchSelector = booksDataSource === "tally" && isUploadConfigPerBranchMode && (isChartOfAccountsMode || isLedgerMode);
   const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
@@ -2854,7 +2961,7 @@ export default function DataIngestionPage() {
       try {
         const response = await tdsApi.listMaster("upload_config", { entity_id: entityId || undefined });
         if (cancelled) return;
-        const normalized = normalizeUploadConfigMasterRows(response?.rows || []);
+        const normalized = normalizeUploadConfigMasterRows(response?.rows || [], entityName);
         setUploadConfigRows(normalized.filter((row) => row.status !== "deleted"));
       } catch {
         if (cancelled) return;
@@ -2867,7 +2974,7 @@ export default function DataIngestionPage() {
     return () => {
       cancelled = true;
     };
-  }, [booksDataSource, entityId]);
+  }, [booksDataSource, entityId, entityName]);
 
   useEffect(() => {
     if (!shouldShowBranchSelector) {
@@ -2881,6 +2988,63 @@ export default function DataIngestionPage() {
       return uploadConfigBranchOptions[0] || "";
     });
   }, [shouldShowBranchSelector, uploadConfigBranchOptions]);
+
+  useEffect(() => {
+    previousSelectedUploadBranchRef.current = "";
+  }, [entityId, entityName]);
+
+  useEffect(() => {
+    const currentBranch = (selectedUploadBranch.trim() || deriveBranchNameFromEntityName(entityName)).trim();
+    const previousBranch = previousSelectedUploadBranchRef.current.trim();
+    previousSelectedUploadBranchRef.current = currentBranch;
+    if (!currentBranch) return;
+    if (!isLedgerMode && !isChartOfAccountsMode) return;
+
+    const currentToken = normalizeUploadMatchValue(currentBranch);
+    const previousToken = normalizeUploadMatchValue(previousBranch);
+    const shouldForceCurrentBranch =
+      !shouldShowBranchSelector
+      && booksDataSource === "tally"
+      && Boolean(currentToken);
+
+    setPreviewRows((prevRows) => {
+      if (!prevRows.length) return prevRows;
+      let changed = false;
+      const nextRows = prevRows.map((row) => {
+        const existingBranch = String(
+          (row as any)?.branch
+          ?? (row as any)?.Branch
+          ?? (row as any)?.["Branch Name"]
+          ?? (row as any)?.branch_name
+          ?? "",
+        ).trim();
+        const branchToken = normalizeUploadMatchValue(existingBranch);
+        const shouldReplace =
+          shouldForceCurrentBranch
+          || shouldShowBranchSelector
+          || !branchToken
+          || (previousToken && branchToken === previousToken);
+        if (!shouldReplace) return row;
+
+        const alreadySet =
+          branchToken === currentToken
+          && String((row as any)?.Branch || "").trim() === currentBranch
+          && String((row as any)?.["Branch Name"] || "").trim() === currentBranch
+          && String((row as any)?.branch_name || "").trim() === currentBranch;
+        if (alreadySet) return row;
+
+        changed = true;
+        return {
+          ...row,
+          branch: currentBranch,
+          Branch: currentBranch,
+          "Branch Name": currentBranch,
+          branch_name: currentBranch,
+        };
+      });
+      return changed ? nextRows : prevRows;
+    });
+  }, [selectedUploadBranch, entityName, isLedgerMode, isChartOfAccountsMode, shouldShowBranchSelector, booksDataSource, previewRows]);
 
   async function loadLedgerKeywordMasters(options?: { silent?: boolean }) {
     const scopedEntityId = getSelectedEntityContext() || entityId || undefined;
@@ -4405,7 +4569,7 @@ export default function DataIngestionPage() {
               defaultLastUpdatedAt: new Date().toISOString(),
             })
           : (() => {
-              const normalizedRows = withLedgerUiRows(remoteRows);
+              const normalizedRows = withLedgerUiRows(remoteRows, entityBranchFallback);
               const selectedBranch = selectedUploadBranch.trim();
               if (!selectedBranch || !shouldShowBranchSelector) return normalizedRows;
               return normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }));
@@ -4442,6 +4606,7 @@ export default function DataIngestionPage() {
     active,
     selectedUploadBranch,
     shouldShowBranchSelector,
+    entityBranchFallback,
     txPageSize,
     ledgerPageSize,
   ]);
@@ -4474,28 +4639,41 @@ export default function DataIngestionPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [applyFilterSelection, closeFilterPopup, filterPopup, filterTempSelection]);
 
-  const validateBranchWiseTallyUpload = async (): Promise<string | null> => {
+  const validateTallyUploadAgainstMasterConfig = async (): Promise<string | null> => {
     if ((!isChartOfAccountsMode && !isLedgerMode) || booksDataSource !== "tally") return null;
-    if (!isUploadConfigPerBranchMode) return null;
-    if (!uploadConfigBranchOptions.length) {
-      return "No branch-wise tally mapping found in Upload Config master.";
+    const hasActiveTallyConfig = activeTallyUploadConfigRows.length > 0;
+    if (!hasActiveTallyConfig) {
+      return "Tally source is selected, but no active Tally row exists in Upload Config master.";
     }
-    if (!selectedUploadBranch.trim()) {
-      return "Select branch name before upload.";
-    }
-    if (!selectedBranchExpectedTallyName) {
-      return "Selected branch does not have tally name in Upload Config master.";
+    if (isUploadConfigPerBranchMode) {
+      if (!uploadConfigBranchOptions.length) {
+        return "No branch-wise tally mapping found in Upload Config master.";
+      }
+      if (!selectedUploadBranch.trim()) {
+        return "Select branch name before upload.";
+      }
+      if (!selectedBranchExpectedTallyName) {
+        return "Selected branch does not have tally name in Upload Config master.";
+      }
+    } else if (!expectedTallyNameForCurrentUpload) {
+      return "Tally name is not configured in Upload Config master.";
     }
     if (!file) return "Choose a file first.";
 
+    const expectedTallyName = expectedTallyNameForCurrentUpload;
+    if (!expectedTallyName) {
+      return "Tally name is not configured in Upload Config master.";
+    }
+
     const companyNames = await extractCompanyNamesFromUploadFile(file);
-    const tallyMatched = companyNames.some((companyName) => isUploadConfigTallyMatch(companyName, selectedBranchExpectedTallyName));
+    const tallyMatched = companyNames.some((companyName) => isUploadConfigTallyMatch(companyName, expectedTallyName));
     if (tallyMatched) return null;
+    const uploadLabel = isLedgerMode ? "Ledger upload" : "Chart of Accounts upload";
     if (companyNames.length) {
       const detected = companyNames.slice(0, 5).join(" | ");
-      return `This tally upload is not config in master, add branch or check tally name. Detected company names: ${detected}`;
+      return `${uploadLabel} tally name is not matched with Upload Config master tally name. Expected: ${expectedTallyName}. Detected company names: ${detected}`;
     }
-    return "This tally upload is not config in master, add branch or check tally name. Could not detect company name from uploaded file header.";
+    return `${uploadLabel} tally name is not matched with Upload Config master tally name. Expected: ${expectedTallyName}. Could not detect company name from uploaded file header.`;
   };
 
   const runValidation = async () => {
@@ -4509,13 +4687,13 @@ export default function DataIngestionPage() {
     setValidationEtaSeconds(null);
     setMessage("");
     try {
-      const branchWiseTallyValidationError = await validateBranchWiseTallyUpload();
-      if (branchWiseTallyValidationError) {
+      const tallyValidationError = await validateTallyUploadAgainstMasterConfig();
+      if (tallyValidationError) {
         setProgress(0);
         setValidationProgressText("");
         setValidationEtaText("");
         setValidationEtaSeconds(null);
-        setMessage(branchWiseTallyValidationError);
+        setMessage(tallyValidationError);
         return;
       }
       setProgress(5);
@@ -4684,7 +4862,7 @@ export default function DataIngestionPage() {
         setValidation(responseWithJob);
         if (isLedgerMode) {
           const selectedBranch = selectedUploadBranch.trim();
-          const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || []);
+          const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || [], entityBranchFallback);
           setPreviewRows(
             shouldShowBranchSelector && selectedBranch
               ? normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }))
@@ -4692,7 +4870,7 @@ export default function DataIngestionPage() {
           );
         }
         else if (isChartOfAccountsMode) {
-          setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || []));
+          setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || [], entityBranchFallback));
           setCoaViewTab("preview");
           setCoaSearch("");
           setCoaFilters({});
@@ -5160,7 +5338,7 @@ export default function DataIngestionPage() {
             return {};
           })();
           const normalizedSource = isLedgerMode
-            ? withLedgerUiRows([payloadSource])[0]
+            ? withLedgerUiRows([payloadSource], entityBranchFallback)[0]
             : withTxUiRows([payloadSource], {
                 defaultDataSource: resolveTransactionDataSource(active),
                 defaultLastUpdatedAt: new Date().toISOString(),
@@ -5239,7 +5417,7 @@ export default function DataIngestionPage() {
   }, [isChartOfAccountsMode, previewRows, coaSavedMappings]);
   useEffect(() => {
     if (!isChartOfAccountsMode) return;
-    const rows = withChartOfAccountsUiRows((previewRows || []) as ChartOfAccountsPreviewRow[]);
+    const rows = withChartOfAccountsUiRows((previewRows || []) as ChartOfAccountsPreviewRow[], entityBranchFallback);
     if (!rows.length) return;
     setLedgerCoaPanRows(rows);
   }, [isChartOfAccountsMode, previewRows]);
@@ -5521,7 +5699,7 @@ export default function DataIngestionPage() {
               return {};
             })();
             const normalizedSource = isLedgerMode
-              ? withLedgerUiRows([payloadSource])[0]
+              ? withLedgerUiRows([payloadSource], entityBranchFallback)[0]
               : withTxUiRows([payloadSource], {
                   defaultDataSource: resolveTransactionDataSource(active),
                   defaultLastUpdatedAt: new Date().toISOString(),
@@ -6134,7 +6312,7 @@ export default function DataIngestionPage() {
         company_id: scopedEntityId || undefined,
       });
       if (!isLatestRequest()) return null;
-      const loadedRows = withLedgerUiRows(data?.rows || []);
+      const loadedRows = withLedgerUiRows(data?.rows || [], entityBranchFallback);
       setPreviewRows(loadedRows);
       if (loadedRows.length) {
         const invalidRows = loadedRows.filter((row: any) => String(row?.status || "").trim().toLowerCase() === "invalid").length;
@@ -6475,6 +6653,7 @@ export default function DataIngestionPage() {
             "Accounting date": getLedgerValue(current, "accounting_date"),
             "vch type": String(getLedgerValue(current, "voucher_type") || "-"),
             "vch no": String(getLedgerValue(current, "voucher_no") || "-"),
+            "Ref data": String(getLedgerValue(current, "ref_data") || "-"),
             "Ref no": String(getLedgerValue(current, "ref_no") || "-"),
             "Ledger name": String(getLedgerValue(current, "books_ledger_name") || "-"),
             "Debit amount": toNumber(getLedgerValue(current, "debit_amount")),
@@ -6545,7 +6724,7 @@ export default function DataIngestionPage() {
       ]);
       const coaMappings = normalizeCoaMappingsFromServer(coaMappingsResponse?.rows || []);
       const ledgerMappings = normalizeTdsLedgerMappingsFromServer(tdsLedgerMappingsResponse?.rows || []);
-      const coaPreviewRows = withChartOfAccountsUiRows(coaPreviewResponse?.rows || []);
+      const coaPreviewRows = withChartOfAccountsUiRows(coaPreviewResponse?.rows || [], entityBranchFallback);
       setCoaSavedMappings(coaMappings);
       setTdsLedgerSavedMappings(ledgerMappings);
       setLedgerCoaPanRows(coaPreviewRows);
@@ -6687,7 +6866,7 @@ export default function DataIngestionPage() {
         company_id: entityId,
         view: requestedView,
       });
-      const loadedRows = withChartOfAccountsUiRows(data?.rows || []);
+      const loadedRows = withChartOfAccountsUiRows(data?.rows || [], entityBranchFallback);
       const serverMappings = normalizeCoaMappingsFromServer(data?.mappings || []);
       if (shouldLoadMappings) {
         setCoaSavedMappings(serverMappings);
@@ -7169,7 +7348,7 @@ export default function DataIngestionPage() {
       const totalRows = Number((response as any)?.source_total_rows || scannedRows);
       const isSummaryPreviewTruncated = Boolean((response as any)?.preview_truncated);
       const sourceRows = useServerSummaryRows
-        ? withChartOfAccountsUiRows(items.map((item) => (item.new_data || {}) as Record<string, unknown>))
+        ? withChartOfAccountsUiRows(items.map((item) => (item.new_data || {}) as Record<string, unknown>), entityBranchFallback)
         : effectiveRows;
       setCoaSummaryItems(items);
       setCoaSummarySourceRows(sourceRows);
@@ -8046,7 +8225,7 @@ export default function DataIngestionPage() {
         <PageCard title="TRACES Summary" subtitle="Live parsed summary and structured preview">
           <div className="mb-3 flex flex-wrap gap-2 text-xs">
             <StatusPill tone="emerald" label={`Challans: ${tracesSummary.challans}`} />
-            <StatusPill tone="emerald" label={`Deductees: ${tracesSummary.deductees}`} />
+            <StatusPill tone="emerald" label={`Deductions: ${tracesSummary.deductees}`} />
             <StatusPill tone="amber" label={`Total Tax: ${formatInr(tracesSummary.tax)}`} />
             <StatusPill tone="slate" label={`Warnings: ${validation?.warnings?.length || 0}`} />
           </div>
@@ -8061,7 +8240,7 @@ export default function DataIngestionPage() {
                     : "border-slate-300 bg-white text-slate-700 hover:border-cyan-300 hover:bg-cyan-50 hover:text-cyan-800"
                 }`}
               >
-                {x === "deductor" ? "Deductor Info" : x.charAt(0).toUpperCase() + x.slice(1)}
+                {x === "deductor" ? "Deductor Info" : x === "deductees" ? "Deductions" : x.charAt(0).toUpperCase() + x.slice(1)}
               </button>
             ))}
           </div>
@@ -8146,7 +8325,7 @@ export default function DataIngestionPage() {
                         <td key={c.key} className="border-t border-slate-100 px-2 py-1">{formatCellValue(c.key, r?.[c.key])}</td>
                       ))}
                     </tr>
-                  )) : <tr><td className="px-2 py-2 text-slate-500" colSpan={deducteeColumns.length}>No deductees found for selected filters.</td></tr>}
+                  )) : <tr><td className="px-2 py-2 text-slate-500" colSpan={deducteeColumns.length}>No deductions found for selected filters.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -9076,6 +9255,7 @@ export default function DataIngestionPage() {
                         <th className="px-2 py-2 text-left">Accounting date</th>
                         <th className="px-2 py-2 text-left">vch type</th>
                         <th className="px-2 py-2 text-left">vch no</th>
+                        <th className="px-2 py-2 text-left">Ref data</th>
                         <th className="px-2 py-2 text-left">Ref no</th>
                         <th className="px-2 py-2 text-left">Ledger name</th>
                         <th className="px-2 py-2 text-left">Debit amount</th>
@@ -9114,6 +9294,7 @@ export default function DataIngestionPage() {
                             <td className="px-2 py-2 text-slate-700">{formatCellValue("accounting_date", getLedgerValue(current, "accounting_date"))}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "voucher_type") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "voucher_no") || "-")}</td>
+                            <td className="px-2 py-2 text-slate-700">{formatCellValue("ref_data", getLedgerValue(current, "ref_data"))}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "ref_no") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{String(getLedgerValue(current, "books_ledger_name") || "-")}</td>
                             <td className="px-2 py-2 text-slate-700">{formatCellValue("debit_amount", getLedgerValue(current, "debit_amount"))}</td>
@@ -9465,7 +9646,7 @@ export default function DataIngestionPage() {
                             }}
                           />
                         </th>
-                        {["ledger_name", "hierarchy", "primary_group", "secondary_group", "branch", "ledger_mapping_category", "mapping_update", "row_count"].map((column) => (
+                        {["ledger_name", "hierarchy", "primary_group", "secondary_group", "category", "branch", "ledger_mapping_category", "mapping_update", "row_count"].map((column) => (
                           <th key={column} className="px-2 py-2 text-left">
                             <button
                               type="button"
@@ -9497,6 +9678,7 @@ export default function DataIngestionPage() {
                           <td className="px-2 py-1">{row.hierarchy || "-"}</td>
                           <td className="px-2 py-1">{row.primary_group || "-"}</td>
                           <td className="px-2 py-1">{row.secondary_group || "-"}</td>
+                          <td className="px-2 py-1">{row.category || "-"}</td>
                           <td className="px-2 py-1">{row.branch || "-"}</td>
                           <td className="px-2 py-1">
                             <span className={`rounded-full border px-2 py-0.5 ${row.ledger_mapping_category === "unmapped" ? "border-slate-300 bg-slate-50 text-slate-700" : "border-emerald-300 bg-emerald-50 text-emerald-800"}`}>
@@ -9931,6 +10113,7 @@ export default function DataIngestionPage() {
                         <th className="px-2 py-2">vch type</th>
                         <th className="px-2 py-2">vch no</th>
                         <th className="px-2 py-2">Ref type</th>
+                        <th className="px-2 py-2">Ref data</th>
                         <th className="px-2 py-2">Ref no</th>
                         <th className="px-2 py-2 min-w-[280px]">Narration</th>
                         <th className="px-2 py-2">Ledger name</th>
@@ -10098,7 +10281,7 @@ export default function DataIngestionPage() {
                       })}
                       {!txSummaryPageRows.length ? (
                         <tr>
-                          <td colSpan={15} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
+                          <td colSpan={16} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
                         </tr>
                       ) : null}
                     </tbody>

@@ -34,6 +34,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     items: [
       { to: "/module/compliance/tds/landing", label: "TDS Overview", icon: LayoutGrid },
       { to: "/module/compliance/tds/masters", label: "Master", icon: BookOpen },
+      { to: "/module/compliance/tds/portal-session-manager", label: "Portal Session Manager", icon: BookCheck },
       { to: "/module/compliance/tds/ingestion", label: "Data Ingestion", icon: BookOpen },
       { to: "/module/compliance/tds/accounted", label: "TDS Accounted", icon: BookOpen },
       { to: "/module/compliance/tds/computation", label: "Computation Engine", icon: Calculator },
