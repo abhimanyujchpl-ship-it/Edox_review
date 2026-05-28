@@ -1,3 +1,4 @@
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$BindHost = "127.0.0.1",
     [int]$PlatformPort = 8016,
@@ -9,7 +10,7 @@ param(
     [int]$StartupTimeoutSeconds = 180,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
-    [bool]$AllowTrackerFailure = $true,
+    [bool]$AllowTrackerFailure = $false,
     [bool]$StartCompliance26As = $true,
     [switch]$Watch,
     [ValidateSet("start", "dev")]
@@ -23,6 +24,50 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+function Resolve-BindHost {
+    param([string]$RawHost)
+
+    $candidate = [string]$RawHost
+    $candidate = [regex]::Replace($candidate, "[\u0000-\u001F\u007F]", "")
+    $candidate = $candidate.Trim().Trim("'").Trim('"')
+
+    if ([string]::IsNullOrWhiteSpace($candidate)) { return "127.0.0.1" }
+    if ($candidate -eq "." -or $candidate -eq "..") { return "127.0.0.1" }
+
+    if ($candidate.EndsWith(".")) {
+        $candidate = $candidate.TrimEnd(".")
+        if ([string]::IsNullOrWhiteSpace($candidate)) { return "127.0.0.1" }
+    }
+
+    if ($candidate -ieq "localhost") { return "localhost" }
+
+    $parsedIp = $null
+    if ([System.Net.IPAddress]::TryParse($candidate, [ref]$parsedIp)) {
+        return $candidate
+    }
+
+    $hostType = [System.Uri]::CheckHostName($candidate)
+    if (
+        $hostType -eq [System.UriHostNameType]::Dns -or
+        $hostType -eq [System.UriHostNameType]::IPv4 -or
+        $hostType -eq [System.UriHostNameType]::IPv6
+    ) {
+        return $candidate
+    }
+
+    return "127.0.0.1"
+}
+
+$rawBindHost = [string]$BindHost
+$BindHost = Resolve-BindHost -RawHost $rawBindHost
+if ($BindHost -ne $rawBindHost) {
+    Write-Warning "Invalid BindHost '$rawBindHost' detected. Using '$BindHost'. Use -Watch (without trailing dot)."
+}
+if ($MyInvocation.UnboundArguments -and $MyInvocation.UnboundArguments.Count -gt 0) {
+    Write-Warning ("Ignoring unexpected arguments: " + (($MyInvocation.UnboundArguments | ForEach-Object { "'$_'" }) -join ", "))
+}
+Write-Host "Using bind host: $BindHost"
 
 function Get-PidsByPort {
     param([int]$Port)
@@ -641,10 +686,17 @@ if ($Watch) {
     Write-Host ""
     Write-Host "Watching backend status every $WatchIntervalSeconds second(s). Press Ctrl+C to stop watching."
     while ($true) {
-        $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+        $tdsStatus = "N/A"
+        if ($hasTdsBackend) {
+            $tdsStatus = if (@(Get-PidsByPort -Port $TdsPort).Count -gt 0) { "UP" } else { "DOWN" }
+        }
         $gstUp = $true
         if ($hasGstBackend) {
             $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
+        }
+        $trackerUp = $true
+        if ($hasTrackerBackend) {
+            $trackerUp = (@(Get-PidsByPort -Port $TrackerPort).Count -gt 0)
         }
         $builderUp = $true
         if ($hasBuilderBackend) {
@@ -656,10 +708,11 @@ if ($Watch) {
         }
         $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
 
-        $statusLine = "[{0}] TDS:{1} GST:{2} Builder:{3} 26AS:{4} Platform:{5}" -f `
+        $statusLine = "[{0}] TDS:{1} GST:{2} Tracker:{3} Builder:{4} 26AS:{5} Platform:{6}" -f `
             (Get-Date -Format "HH:mm:ss"), `
-            $(if ($tdsUp) { "UP" } else { "DOWN" }), `
+            $tdsStatus, `
             $(if ($gstUp) { "UP" } else { "DOWN" }), `
+            $(if ($trackerUp) { "UP" } else { "DOWN" }), `
             $(if ($builderUp) { "UP" } else { "DOWN" }), `
             $(if ($compliance26AsUp) { "UP" } else { "DOWN" }), `
             $(if ($platformUp) { "UP" } else { "DOWN" })

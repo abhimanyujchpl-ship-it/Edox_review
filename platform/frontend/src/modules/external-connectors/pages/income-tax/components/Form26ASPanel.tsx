@@ -145,7 +145,7 @@ export default function Form26ASPanel({
 
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <p className="text-xs text-slate-500">
-          TRACES options are loaded from active Income Tax session and reused for download.
+          Assessment Year and View As options are fixed for faster selection.
         </p>
         <button
           type="button"

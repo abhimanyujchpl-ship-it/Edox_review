@@ -56,6 +56,16 @@ const CAPTCHA_REFRESH_CLICK = {
   x: 580,
   y: 729
 };
+const CAPTCHA_DOM_SELECTORS = {
+  deductor: [
+    'flt-semantics#flt-semantic-node-133[role="img"]',
+    'flt-semantics[role="img"][style*="width: 367px"][style*="height: 52px"]'
+  ],
+  taxpayer: [
+    'flt-semantics#flt-semantic-node-98[role="img"]',
+    'flt-semantics[role="img"][style*="width: 367px"][style*="height: 52px"]'
+  ]
+};
 const CAPTCHA_CAPTURE_AFTER_LOAD_DELAY_MS = Number.parseInt(process.env.TRACES_CAPTCHA_CAPTURE_AFTER_LOAD_DELAY_MS || '400', 10) || 400;
 const CAPTCHA_READY_WAIT_TIMEOUT_MS = Number.parseInt(process.env.TRACES_CAPTCHA_READY_WAIT_TIMEOUT_MS || '6000', 10) || 6000;
 const LOGIN_USER_ID_BACKSPACE_COUNT = 16;
@@ -67,6 +77,16 @@ const SESSION_TYPES = {
 };
 const TAXPAYER_PROFILE_ALERT_MESSAGE = "Alert : Kindly ‘Verify and Update Profile’ information to ensure that you’re able to login to TRACES Portal and to avoid any inconvenience.";
 const TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE = `${TAXPAYER_PROFILE_ALERT_MESSAGE}\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.`;
+const INVALID_PASSWORD_FRONTEND_MESSAGE = 'Entered password is Incorrect';
+const INVALID_PASSWORD_DOM_SELECTORS = [
+  'flt-semantics#flt-semantic-node-45',
+  'flt-semantics#flt-semantic-node-133'
+];
+const INVALID_CAPTCHA_FRONTEND_MESSAGE = 'Entered Incorrect Captcha';
+const INVALID_CAPTCHA_DOM_SELECTORS = [
+  'flt-semantics#flt-semantic-node-21',
+  'flt-semantics#flt-semantic-node-22'
+];
 const TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE = "Alert : Kindly 'Verify and Update Profile' information to ensure that you're able to login to TRACES Portal and to avoid any inconvenience.";
 const TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE_SAFE = `${TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE}\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.`;
 
@@ -766,14 +786,17 @@ class TracesPlaywrightService {
   async captureCaptchaImage(userId) {
     const session = await this.requireSession(userId);
     const { page } = session;
-    const captchaClip = this.normalizeSessionType(session.sessionType) === SESSION_TYPES.TAXPAYER
+    const normalizedSessionType = this.normalizeSessionType(session.sessionType);
+    const captchaClip = normalizedSessionType === SESSION_TYPES.TAXPAYER
       ? TAXPAYER_CAPTCHA_CLIP
       : CAPTCHA_CLIP;
     const debugDir = path.resolve(process.cwd(), 'downloads', 'debug');
     await fs.promises.mkdir(debugDir, { recursive: true });
-    const captchaPath = path.join(debugDir, `traces-captcha-${this.toSafePathPart(userId)}-${Date.now()}.png`);
+    const captureTimestamp = Date.now();
+    const fallbackCaptchaPath = path.join(debugDir, `traces-captcha-${this.toSafePathPart(userId)}-${captureTimestamp}.png`);
 
     await page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {});
+    await this.enableAccessibilityIfPresent(page).catch(() => false);
     await page.waitForFunction(() => {
       const hasFlutter = Boolean(document.querySelector('flutter-view'));
       const hasPasswordInput = Boolean(
@@ -793,16 +816,68 @@ class TracesPlaywrightService {
     }, null, { timeout: CAPTCHA_READY_WAIT_TIMEOUT_MS }).catch(() => {});
     await page.waitForTimeout(CAPTCHA_CAPTURE_AFTER_LOAD_DELAY_MS);
 
+    const domCaptcha = await this.captureCaptchaImageFromDom({
+      page,
+      userId,
+      sessionType: normalizedSessionType,
+      debugDir,
+      timestamp: captureTimestamp
+    });
+    if (domCaptcha) {
+      return domCaptcha;
+    }
+
     await page.screenshot({
-      path: captchaPath,
+      path: fallbackCaptchaPath,
       clip: captchaClip
     });
-    const image = await fs.promises.readFile(captchaPath);
+    const image = await fs.promises.readFile(fallbackCaptchaPath);
     return {
       success: true,
-      captchaPath,
+      captchaPath: fallbackCaptchaPath,
+      captureMode: 'screenshot-fallback',
       captchaImage: `data:image/png;base64,${image.toString('base64')}`
     };
+  }
+
+  async captureCaptchaImageFromDom({ page, userId, sessionType, debugDir, timestamp }) {
+    const selectors = CAPTCHA_DOM_SELECTORS[sessionType] || [];
+    for (const selector of selectors) {
+      const locator = page.locator(selector).first();
+      const visible = await locator.isVisible({ timeout: 1200 }).catch(() => false);
+      if (!visible) {
+        continue;
+      }
+
+      const box = await locator.boundingBox().catch(() => null);
+      if (!box || box.width < 20 || box.height < 20) {
+        continue;
+      }
+
+      const domCaptchaPath = path.join(
+        debugDir,
+        `traces-captcha-dom-${sessionType}-${this.toSafePathPart(userId)}-${timestamp}.png`
+      );
+
+      try {
+        await locator.screenshot({ path: domCaptchaPath });
+        const image = await fs.promises.readFile(domCaptchaPath);
+        return {
+          success: true,
+          captchaPath: domCaptchaPath,
+          captureMode: 'dom',
+          captchaImage: `data:image/png;base64,${image.toString('base64')}`
+        };
+      } catch (error) {
+        console.log('[traces][captcha] DOM capture failed, trying next selector', {
+          sessionType,
+          selector,
+          error: error?.message || String(error)
+        });
+      }
+    }
+
+    return null;
   }
 
   async refreshCaptcha(userId) {
@@ -856,7 +931,7 @@ class TracesPlaywrightService {
       console.log('[traces][captcha-refresh] Waiting for captcha update');
       await page.waitForTimeout(800);
       const captcha = await this.captureCaptchaImage(userId);
-      console.log('[traces][captcha-refresh] Refreshed captcha screenshot captured');
+      console.log('[traces][captcha-refresh] Refreshed captcha captured');
       console.log('[traces][captcha-refresh] Refreshed captcha returned to frontend');
       return captcha;
     } else {
@@ -917,7 +992,7 @@ class TracesPlaywrightService {
       console.log('[traces][captcha-refresh] Waiting for captcha update');
       await page.waitForTimeout(800);
       const captcha = await this.captureCaptchaImage(userId);
-      console.log('[traces][captcha-refresh] Refreshed captcha screenshot captured');
+      console.log('[traces][captcha-refresh] Refreshed captcha captured');
       console.log('[traces][captcha-refresh] Refreshed captcha returned to frontend');
       return captcha;
     }
@@ -1697,6 +1772,46 @@ class TracesPlaywrightService {
   }
 
   async getLoginFailureFromPage(page) {
+    const invalidCaptchaDetected = await page.evaluate((selectors) => {
+      const hasInvalidCaptcha = (value = '') => {
+        const text = String(value || '').toLowerCase();
+        return text.includes('verification code entered does not match with image data')
+          || text.includes('invalid captcha')
+          || text.includes('captcha is incorrect')
+          || text.includes('captcha entered');
+      };
+      for (const selector of selectors) {
+        const node = document.querySelector(selector);
+        if (node && hasInvalidCaptcha(node.textContent || '')) {
+          return true;
+        }
+      }
+
+      return Array.from(document.querySelectorAll('flt-semantics, span, div'))
+        .some((node) => hasInvalidCaptcha(node.textContent || ''));
+    }, INVALID_CAPTCHA_DOM_SELECTORS).catch(() => false);
+
+    if (invalidCaptchaDetected) {
+      return { code: 'INVALID_CAPTCHA', error: INVALID_CAPTCHA_FRONTEND_MESSAGE };
+    }
+
+    const invalidPasswordDetected = await page.evaluate((selectors) => {
+      const hasInvalidPassword = (value = '') => String(value || '').toLowerCase().includes('invalid password');
+      for (const selector of selectors) {
+        const node = document.querySelector(selector);
+        if (node && hasInvalidPassword(node.textContent || '')) {
+          return true;
+        }
+      }
+
+      return Array.from(document.querySelectorAll('flt-semantics, span, div'))
+        .some((node) => hasInvalidPassword(node.textContent || ''));
+    }, INVALID_PASSWORD_DOM_SELECTORS).catch(() => false);
+
+    if (invalidPasswordDetected) {
+      return { code: 'INVALID_PASSWORD', error: INVALID_PASSWORD_FRONTEND_MESSAGE };
+    }
+
     const text = await page.evaluate(() => String(document.body?.innerText || '')).catch(() => '');
     const lowerText = text.toLowerCase();
     if (
@@ -1704,10 +1819,14 @@ class TracesPlaywrightService {
       || lowerText.includes('valid captcha')
       || lowerText.includes('captcha is incorrect')
       || lowerText.includes('captcha entered')
+      || lowerText.includes('verification code entered does not match with image data')
     ) {
-      return { code: 'INVALID_CAPTCHA', error: 'Invalid CAPTCHA. Please try again.' };
+      return { code: 'INVALID_CAPTCHA', error: INVALID_CAPTCHA_FRONTEND_MESSAGE };
     }
-    if (lowerText.includes('invalid user') || lowerText.includes('invalid password') || lowerText.includes('invalid pan')) {
+    if (lowerText.includes('invalid password')) {
+      return { code: 'INVALID_PASSWORD', error: INVALID_PASSWORD_FRONTEND_MESSAGE };
+    }
+    if (lowerText.includes('invalid user') || lowerText.includes('invalid pan')) {
       return { code: 'INVALID_CREDENTIALS', error: 'Invalid TRACES login credentials.' };
     }
     return null;
@@ -2459,6 +2578,8 @@ class TracesPlaywrightService {
         return {
           sessionId: existingSession.sessionId,
           captchaImage: captcha.captchaImage,
+          captureMode: captcha.captureMode || null,
+          captchaPath: captcha.captchaPath || null,
           message: 'Reused existing Playwright session. Complete password and captcha manually in the launched browser.'
         };
       } catch (error) {
@@ -2509,6 +2630,8 @@ class TracesPlaywrightService {
     return {
       sessionId: session.sessionId,
       captchaImage: captcha.captchaImage,
+      captureMode: captcha.captureMode || null,
+      captchaPath: captcha.captchaPath || null,
       message: 'TRACES login session opened. Complete password and captcha manually in the launched browser.'
     };
   }

@@ -471,14 +471,28 @@ export async function submitPortalUserId(page, portalUserId) {
   }
   await showClickMarker(page, continueButton, "Continue");
   await clickPortalElement(continueButton);
+
+  // Fail fast when portal rejects the entered User ID.
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    if (await hasPortalInvalidUserIdSignal(page)) {
+      throw buildPortalError("PORTAL_INVALID_USER_ID", "The portal rejected the provided user ID.");
+    }
+    const passwordField = await findVisiblePortalLocator(page, getPortalPasswordSelectors());
+    if (passwordField) {
+      return;
+    }
+    await pause(250);
+  }
 }
 
 export async function waitForPortalPasswordPage(page) {
   let activePage = page;
   const PASSWORD_STEP_TIMEOUT_MS = 180000;
+  const USER_ID_STUCK_TIMEOUT_MS = 30000;
   const deadline = Date.now() + Math.max(LOGIN_NAVIGATION_TIMEOUT_MS, PASSWORD_STEP_TIMEOUT_MS);
   let continueNudges = 0;
   let nextContinueNudgeAt = Date.now() + 4500;
+  let userIdStuckSinceMs = 0;
   while (Date.now() < deadline) {
     try {
       activePage = (await resolveActivePortalPage(activePage)) || activePage;
@@ -493,6 +507,10 @@ export async function waitForPortalPasswordPage(page) {
           "PORTAL_REQUEST_NOT_AUTHENTICATED",
           "The official portal returned 'Request is not authenticated' before the password step completed."
         );
+      }
+
+      if (await hasPortalInvalidUserIdSignal(activePage)) {
+        throw buildPortalError("PORTAL_INVALID_USER_ID", "The portal rejected the provided user ID.");
       }
 
       const currentUrl = String(activePage.url() || "").toLowerCase();
@@ -525,11 +543,21 @@ export async function waitForPortalPasswordPage(page) {
         return activePage;
       }
 
+      const userIdField = await resolveLocatorByStrategies(activePage, getPortalUserIdSelectors());
+      const userIdValue = String(await userIdField?.inputValue().catch(() => "") || "").trim();
+      if (userIdField && userIdValue) {
+        if (!userIdStuckSinceMs) {
+          userIdStuckSinceMs = Date.now();
+        } else if ((Date.now() - userIdStuckSinceMs) >= USER_ID_STUCK_TIMEOUT_MS) {
+          throw buildPortalError("PORTAL_INVALID_USER_ID", "The portal rejected the provided user ID.");
+        }
+      } else {
+        userIdStuckSinceMs = 0;
+      }
+
       // Portal sometimes ignores the first Continue click on slow sessions.
       // If still on user-id step, re-trigger Continue a few times before timing out.
       if (Date.now() >= nextContinueNudgeAt && continueNudges < 3) {
-        const userIdField = await resolveLocatorByStrategies(activePage, getPortalUserIdSelectors());
-        const userIdValue = String(await userIdField?.inputValue().catch(() => "") || "").trim();
         if (userIdField && userIdValue) {
           const continueButton = await resolveLocatorByStrategies(activePage, [
             "button.large-button-primary.width.marTop16",
@@ -559,6 +587,20 @@ export async function waitForPortalPasswordPage(page) {
         continue;
       }
       throw error;
+    }
+  }
+
+  const finalInvalidUserIdSignal = await hasPortalInvalidUserIdSignal(activePage).catch(() => false);
+  if (finalInvalidUserIdSignal) {
+    throw buildPortalError("PORTAL_INVALID_USER_ID", "The portal rejected the provided user ID.");
+  }
+
+  const finalPasswordField = await resolveLocatorByStrategies(activePage, getPortalPasswordSelectors());
+  if (!finalPasswordField) {
+    const finalUserIdField = await resolveLocatorByStrategies(activePage, getPortalUserIdSelectors());
+    const finalUserIdValue = String(await finalUserIdField?.inputValue().catch(() => "") || "").trim();
+    if (finalUserIdField && finalUserIdValue) {
+      throw buildPortalError("PORTAL_INVALID_USER_ID", "The portal rejected the provided user ID.");
     }
   }
 
@@ -756,6 +798,20 @@ async function waitForPostPasswordContinueSignal(page, timeoutMs = 4500) {
   return false;
 }
 
+async function hasPortalInvalidPasswordSignal(page) {
+  const visibleErrorText = await getVisiblePortalErrorText(page);
+  return /invalid password|incorrect password/i.test(visibleErrorText);
+}
+
+async function hasPortalInvalidUserIdSignal(page) {
+  const visibleErrorText = await getVisiblePortalErrorText(page);
+  if (/invalid\s+user\s*id/i.test(visibleErrorText)) {
+    return true;
+  }
+  const bodyText = String((await page.textContent("body").catch(() => "")) || "").toLowerCase();
+  return /invalid\s+user\s*id/i.test(bodyText);
+}
+
 export async function clickPasswordContinueAndAdvance(page) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const passwordContinueButton = await waitForPasswordContinueButton(page, 7000);
@@ -770,6 +826,10 @@ export async function clickPasswordContinueAndAdvance(page) {
       return true;
     }
 
+    if (await hasPortalInvalidPasswordSignal(page)) {
+      throw buildPortalError("PORTAL_INVALID_PASSWORD", "The portal rejected the provided password.");
+    }
+
     await passwordContinueButton.focus().catch(() => {});
     await passwordContinueButton.press("Enter").catch(async () => {
       await page.keyboard.press("Enter").catch(() => {});
@@ -777,6 +837,10 @@ export async function clickPasswordContinueAndAdvance(page) {
 
     if (await waitForPostPasswordContinueSignal(page, 2600)) {
       return true;
+    }
+
+    if (await hasPortalInvalidPasswordSignal(page)) {
+      throw buildPortalError("PORTAL_INVALID_PASSWORD", "The portal rejected the provided password.");
     }
 
     if (attempt < 3) {
@@ -909,7 +973,9 @@ export async function waitForPortalLoginCompletion(page, options = {}) {
         );
       }
 
-      if (/invalid password|incorrect password/i.test(visibleErrorText)) {
+      const hasInvalidPasswordSignal = /invalid password|incorrect password/i.test(visibleErrorText);
+
+      if (hasInvalidPasswordSignal) {
         throw buildPortalError("PORTAL_INVALID_PASSWORD", "The portal rejected the provided password.");
       }
 

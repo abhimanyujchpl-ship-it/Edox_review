@@ -37,6 +37,14 @@ import { getMimeTypeByFileName } from "../../utils/mimeTypes.js";
 const FORM26AS_ALLOWED_VIEW_AS = new Set(["HTML", "TEXT", "PDF"]);
 const FORM26AS_DEFAULT_TIMEOUT_MS = 120000;
 const FORM26AS_TRACES_TIMEOUT_MS = 180000;
+const FORM26AS_LARGE_ON_DEMAND_CODE = "FORM26AS_LARGE_ON_DEMAND_REQUIRED";
+const FORM26AS_LARGE_ON_DEMAND_MESSAGE = "This Form 26AS is too large to download directly. Please login to TRACES and submit an on-demand Text download request.";
+const FORM26AS_LARGE_ON_DEMAND_PATTERNS = [
+  /Due to large size of Annual Tax Statement\/Form 26AS/i,
+  /processed on-demand/i,
+  /submit download request/i,
+  /made available to you in text format/i,
+];
 
 function normalizeAssessmentYearLabel(value = "") {
   const compact = String(value || "").replace(/^A\.Y\.\s*/i, "").trim();
@@ -192,21 +200,50 @@ async function selectOptionByValueInFrame(frame, selector, value) {
   const markerPage = frame.page();
   await showClickMarker(markerPage, locator, "Select").catch(() => {});
 
+  const targetRaw = String(value || "").trim();
+  const resolvedValue = await frame.evaluate(({ targetSelector, targetValue }) => {
+    const select = document.querySelector(targetSelector);
+    if (!(select instanceof HTMLSelectElement)) return null;
+    const normalizedTarget = String(targetValue || "").trim().toLowerCase();
+    if (!normalizedTarget) return null;
+    const option = Array.from(select.options || []).find((candidate) => {
+      const candidateValue = String(candidate.value || "").trim();
+      const candidateLabel = String(candidate.textContent || candidate.label || "").trim();
+      return (
+        candidateValue === targetValue
+        || candidateValue.toLowerCase() === normalizedTarget
+        || candidateLabel.toLowerCase() === normalizedTarget
+      );
+    });
+    return option ? String(option.value || "") : null;
+  }, { targetSelector: selector, targetValue: targetRaw }).catch(() => null);
+  const selectionValue = String(resolvedValue || targetRaw).trim();
+  if (!selectionValue) return false;
+
   try {
-    await frame.selectOption(selector, { value: String(value || "").trim() });
+    await frame.selectOption(selector, { value: selectionValue });
     await safeWaitForTimeout(frame, 500);
     return true;
   } catch {
     const changed = await frame.evaluate(({ targetSelector, targetValue }) => {
       const select = document.querySelector(targetSelector);
       if (!(select instanceof HTMLSelectElement)) return false;
-      const option = Array.from(select.options || []).find((candidate) => String(candidate.value || "").trim() === String(targetValue || "").trim());
+      const normalizedTarget = String(targetValue || "").trim().toLowerCase();
+      const option = Array.from(select.options || []).find((candidate) => {
+        const candidateValue = String(candidate.value || "").trim();
+        const candidateLabel = String(candidate.textContent || candidate.label || "").trim();
+        return (
+          candidateValue === String(targetValue || "").trim()
+          || candidateValue.toLowerCase() === normalizedTarget
+          || candidateLabel.toLowerCase() === normalizedTarget
+        );
+      });
       if (!option) return false;
       select.value = String(option.value || "");
       select.dispatchEvent(new Event("input", { bubbles: true }));
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return true;
-    }, { targetSelector: selector, targetValue: String(value || "").trim() }).catch(() => false);
+    }, { targetSelector: selector, targetValue: selectionValue }).catch(() => false);
     if (changed) {
       await safeWaitForTimeout(frame, 500);
       return true;
@@ -1708,6 +1745,182 @@ async function responseToGenericDownloadLike(response, fallbackName = "form26as-
   };
 }
 
+function isLargeForm26AsPortalMessage(text = "") {
+  const normalized = String(text || "").replace(/\s+/g, " ").trim();
+  if (!normalized) return false;
+  return FORM26AS_LARGE_ON_DEMAND_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+function buildLargeForm26AsOnDemandResult({ portalMessage = "", assessmentYearLabel = "", viewType = "" } = {}) {
+  return {
+    success: false,
+    status: "on_demand_required",
+    code: FORM26AS_LARGE_ON_DEMAND_CODE,
+    error: FORM26AS_LARGE_ON_DEMAND_MESSAGE,
+    data: {
+      modal: {
+        title: "Large Form 26AS Request",
+        message: FORM26AS_LARGE_ON_DEMAND_MESSAGE,
+        buttonText: "OK",
+      },
+      portalMessage: String(portalMessage || "").trim(),
+      assessmentYearLabel: String(assessmentYearLabel || "").trim(),
+      viewType: String(viewType || "").trim(),
+      status: "on_demand_required",
+    },
+  };
+}
+
+async function clickLargeForm26AsOnDemandOkButton(page, timeoutMs = 5000) {
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) return false;
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  const selectors = [
+    ".ui-dialog[aria-describedby='sbmt_modal'] .ui-dialog-buttonset button:has-text('OK')",
+    "div[role='dialog'][aria-describedby='sbmt_modal'] .ui-dialog-buttonset button:has-text('OK')",
+    "div[role='dialog'][aria-describedby='sbmt_modal'] button:has-text('OK')",
+    ".ui-dialog[aria-describedby='sbmt_modal'] button:has-text('OK')",
+  ];
+  const dialogSelectors = [
+    ".ui-dialog[aria-describedby='sbmt_modal']",
+    "div[role='dialog'][aria-describedby='sbmt_modal']",
+  ];
+
+  const isDialogVisible = async () => {
+    const dialogControl = await findVisiblePortalLocator(page, dialogSelectors).catch(() => null);
+    return Boolean(dialogControl);
+  };
+
+  const clickByDomFallback = async () => {
+    const roots = [page.mainFrame(), ...page.frames().filter((frame) => frame !== page.mainFrame())];
+    for (const root of roots) {
+      const clicked = await root.evaluate(() => {
+        const dialogs = Array.from(
+          document.querySelectorAll(".ui-dialog[aria-describedby='sbmt_modal'], div[role='dialog'][aria-describedby='sbmt_modal']"),
+        );
+        const isVisible = (node) => {
+          if (!(node instanceof HTMLElement)) return false;
+          const style = window.getComputedStyle(node);
+          return style.display !== "none"
+            && style.visibility !== "hidden"
+            && node.getClientRects().length > 0;
+        };
+
+        for (const dialog of dialogs) {
+          if (!isVisible(dialog)) continue;
+          const buttons = Array.from(dialog.querySelectorAll("button"));
+          for (const button of buttons) {
+            const text = String(button.innerText || button.textContent || "").replace(/\s+/g, " ").trim().toUpperCase();
+            if (text !== "OK") continue;
+            (button instanceof HTMLElement ? button : dialog).click();
+            return true;
+          }
+        }
+        return false;
+      }).catch(() => false);
+
+      if (clicked) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  while (Date.now() <= deadline) {
+    const okControl = await findVisiblePortalLocator(page, selectors).catch(() => null);
+    if (okControl) {
+      await showClickMarker(page, okControl, "Form 26AS On-demand OK").catch(() => {});
+      await clickPortalElement(okControl).catch(async () => {
+        await okControl.click({ timeout: 2000, force: true }).catch(async () => {
+          await okControl.press("Enter").catch(() => {});
+        });
+      });
+      await safeWaitForTimeout(page, 500);
+      if (!(await isDialogVisible())) return true;
+    }
+
+    const clickedViaDom = await clickByDomFallback().catch(() => false);
+    if (clickedViaDom) {
+      await safeWaitForTimeout(page, 500);
+      if (!(await isDialogVisible())) return true;
+    }
+    await safeWaitForTimeout(page, 200);
+  }
+
+  return !(await isDialogVisible());
+}
+
+async function buildLargeForm26AsOnDemandResultWithPortalCleanup(page, {
+  portalMessage = "",
+  assessmentYearLabel = "",
+  viewType = "",
+} = {}) {
+  await clickLargeForm26AsOnDemandOkButton(page, 5000).catch(() => {});
+  return buildLargeForm26AsOnDemandResult({
+    portalMessage,
+    assessmentYearLabel,
+    viewType,
+  });
+}
+
+async function readLargeForm26AsMessageFromRoot(root) {
+  return root.evaluate(() => {
+    const isVisible = (node) => {
+      if (!(node instanceof HTMLElement)) return false;
+      const style = window.getComputedStyle(node);
+      return style.display !== "none"
+        && style.visibility !== "hidden"
+        && node.getClientRects().length > 0;
+    };
+
+    const collectText = (selector) => {
+      const nodes = Array.from(document.querySelectorAll(selector));
+      for (const node of nodes) {
+        if (!isVisible(node)) continue;
+        const text = String(node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+        if (text) return text;
+      }
+      return "";
+    };
+
+    const selectors = [
+      "#message",
+      "#sbmt_modal #subcontent_amt p",
+      "#sbmt_modal p",
+      "#sbmt_modal",
+      "#subcontent_amt p",
+      ".ui-dialog[aria-describedby='sbmt_modal'] .ui-dialog-content p",
+      ".ui-dialog[aria-describedby='sbmt_modal'] .ui-dialog-content",
+      "div[role='dialog'][aria-describedby='sbmt_modal'] .ui-dialog-content p",
+      "div[role='dialog'][aria-describedby='sbmt_modal'] .ui-dialog-content",
+      ".ui-dialog .ui-dialog-content p",
+      ".ui-dialog .ui-dialog-content",
+    ];
+
+    for (const selector of selectors) {
+      const text = collectText(selector);
+      if (text) return text;
+    }
+    return null;
+  }).catch(() => null);
+}
+
+async function detectLargeForm26AsMessage(page, timeoutMs = 5000) {
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  while (Date.now() <= deadline) {
+    if (!page || (typeof page.isClosed === "function" && page.isClosed())) return null;
+    const roots = [page.mainFrame(), ...page.frames().filter((frame) => frame !== page.mainFrame())];
+    for (const root of roots) {
+      const messageText = await readLargeForm26AsMessageFromRoot(root);
+      if (!messageText) continue;
+      if (isLargeForm26AsPortalMessage(messageText)) {
+        return messageText;
+      }
+    }
+    await safeWaitForTimeout(page, 250);
+  }
+  return null;
+}
+
 function toPrepareAssessmentYears(options = []) {
   return options.map((option) => ({
     value: String(option.value || "").trim(),
@@ -1852,7 +2065,7 @@ async function applySelectionByDropdownIds({
   await safeWaitForTimeout(page, 1200);
 }
 
-async function runTextDownloadFromSelectionPage(page, assessmentYearLabel) {
+async function runTextDownloadFromSelectionPage(page, assessmentYearLabel, selectedViewType = "TEXT") {
   const downloadPromise = page.waitForEvent("download", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
   const popupPromise = page.waitForEvent("popup", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
   const contextPagePromise = page.context().waitForEvent("page", { timeout: FORM26AS_TRACES_TIMEOUT_MS }).catch(() => null);
@@ -1862,8 +2075,30 @@ async function runTextDownloadFromSelectionPage(page, assessmentYearLabel) {
 
   await clickViewDownloadControl(page);
   await safeWaitForTimeout(page, 1200);
+  const immediateLargeMessage = await detectLargeForm26AsMessage(page, 5000);
+  if (immediateLargeMessage) {
+    return {
+      onDemandRequired: true,
+      result: await buildLargeForm26AsOnDemandResultWithPortalCleanup(page, {
+        portalMessage: immediateLargeMessage,
+        assessmentYearLabel,
+        viewType: selectedViewType,
+      }),
+    };
+  }
   await handlePortalPopup(page).catch(() => {});
   await dismissPortalInterruptions(page).catch(() => {});
+  const largeMessage = await detectLargeForm26AsMessage(page, 5000);
+  if (largeMessage) {
+    return {
+      onDemandRequired: true,
+      result: await buildLargeForm26AsOnDemandResultWithPortalCleanup(page, {
+        portalMessage: largeMessage,
+        assessmentYearLabel,
+        viewType: selectedViewType,
+      }),
+    };
+  }
 
   const firstEvent = await waitForFirstPortalEvent(page, [
     { kind: "download", promise: downloadPromise },
@@ -1873,19 +2108,37 @@ async function runTextDownloadFromSelectionPage(page, assessmentYearLabel) {
   ], 10000);
 
   if (firstEvent?.kind === "download" && firstEvent.value) {
-    return extractPortalDownloadBuffer(firstEvent.value, assessmentYearLabel);
+    return {
+      onDemandRequired: false,
+      downloadedFile: await extractPortalDownloadBuffer(firstEvent.value, assessmentYearLabel),
+    };
   }
   if (firstEvent?.kind === "popup" && firstEvent.value) {
     const popupDownload = await resolveDownloadFromSecondaryPage(firstEvent.value).catch(() => null);
-    if (popupDownload) return extractPortalDownloadBuffer(popupDownload, assessmentYearLabel);
+    if (popupDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(popupDownload, assessmentYearLabel),
+      };
+    }
   }
   if (firstEvent?.kind === "page" && firstEvent.value && firstEvent.value !== page) {
     const pageDownload = await resolveDownloadFromSecondaryPage(firstEvent.value).catch(() => null);
-    if (pageDownload) return extractPortalDownloadBuffer(pageDownload, assessmentYearLabel);
+    if (pageDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(pageDownload, assessmentYearLabel),
+      };
+    }
   }
   if (firstEvent?.kind === "response" && firstEvent.value) {
     const responseDownload = await responseToGenericDownloadLike(firstEvent.value, `form26as-${Date.now()}-text.zip`);
-    if (responseDownload) return extractPortalDownloadBuffer(responseDownload, assessmentYearLabel);
+    if (responseDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(responseDownload, assessmentYearLabel),
+      };
+    }
   }
 
   const [download, popup, contextPage, response] = await Promise.all([
@@ -1895,18 +2148,50 @@ async function runTextDownloadFromSelectionPage(page, assessmentYearLabel) {
     responsePromise,
   ]);
 
-  if (download) return extractPortalDownloadBuffer(download, assessmentYearLabel);
+  if (download) {
+    return {
+      onDemandRequired: false,
+      downloadedFile: await extractPortalDownloadBuffer(download, assessmentYearLabel),
+    };
+  }
   if (popup) {
     const popupDownload = await resolveDownloadFromSecondaryPage(popup).catch(() => null);
-    if (popupDownload) return extractPortalDownloadBuffer(popupDownload, assessmentYearLabel);
+    if (popupDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(popupDownload, assessmentYearLabel),
+      };
+    }
   }
   if (contextPage && contextPage !== page) {
     const contextDownload = await resolveDownloadFromSecondaryPage(contextPage).catch(() => null);
-    if (contextDownload) return extractPortalDownloadBuffer(contextDownload, assessmentYearLabel);
+    if (contextDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(contextDownload, assessmentYearLabel),
+      };
+    }
   }
   if (response) {
     const responseDownload = await responseToGenericDownloadLike(response, `form26as-${Date.now()}-text.zip`);
-    if (responseDownload) return extractPortalDownloadBuffer(responseDownload, assessmentYearLabel);
+    if (responseDownload) {
+      return {
+        onDemandRequired: false,
+        downloadedFile: await extractPortalDownloadBuffer(responseDownload, assessmentYearLabel),
+      };
+    }
+  }
+
+  const delayedLargeMessage = await detectLargeForm26AsMessage(page, 3000);
+  if (delayedLargeMessage) {
+    return {
+      onDemandRequired: true,
+      result: await buildLargeForm26AsOnDemandResultWithPortalCleanup(page, {
+        portalMessage: delayedLargeMessage,
+        assessmentYearLabel,
+        viewType: selectedViewType,
+      }),
+    };
   }
 
   throw buildForm26AsError("Form 26AS download failed. Please try again.", "FORM26AS_DOWNLOAD_FAILED");
@@ -1969,6 +2254,14 @@ export async function downloadForm26AsFromSession(payload = {}) {
       viewType: selectedView.value,
     });
     await clickViewDownloadControl(prepared.page);
+    const largeMessage = await detectLargeForm26AsMessage(prepared.page, 5000);
+    if (largeMessage) {
+      return buildLargeForm26AsOnDemandResultWithPortalCleanup(prepared.page, {
+        portalMessage: largeMessage,
+        assessmentYearLabel: selectedYear.label,
+        viewType: selectedView.value,
+      });
+    }
     await waitFor26AsPortalPdfReady(prepared.page, FORM26AS_TRACES_TIMEOUT_MS);
 
     const pdfControl = await waitForEnabledPortalLocator(prepared.page, ["#pdfBtn"], FORM26AS_TRACES_TIMEOUT_MS);
@@ -1985,7 +2278,14 @@ export async function downloadForm26AsFromSession(payload = {}) {
       assessmentYearLabel: selectedYear.label,
       viewType: selectedView.value,
     });
-    downloadedFile = await runTextDownloadFromSelectionPage(prepared.page, selectedYear.label);
+    const textResult = await runTextDownloadFromSelectionPage(prepared.page, selectedYear.label, selectedView.value);
+    if (textResult?.onDemandRequired) {
+      return textResult.result;
+    }
+    downloadedFile = textResult?.downloadedFile || null;
+    if (!downloadedFile?.buffer || !downloadedFile?.fileName) {
+      throw buildForm26AsError("Form 26AS text download failed. Please try again.", "FORM26AS_DOWNLOAD_FAILED");
+    }
   }
 
   const saved = await saveForm26AsFile({

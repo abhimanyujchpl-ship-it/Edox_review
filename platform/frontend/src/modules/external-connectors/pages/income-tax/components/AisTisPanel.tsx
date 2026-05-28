@@ -1,5 +1,20 @@
 import IncomeTaxStatusBadge from "./IncomeTaxStatusBadge";
 
+const AIS_FINANCIAL_YEAR_OPTIONS = [
+  "F.Y. 2026-27",
+  "F.Y. 2025-26",
+  "F.Y. 2024-25",
+  "F.Y. 2023-24",
+  "F.Y. 2022-23",
+  "F.Y. 2021-22",
+  "F.Y. 2021-22",
+];
+
+const AIS_STATEMENT_TYPE_OPTIONS: Array<{ value: "TIS" | "AIS"; label: string }> = [
+  { value: "TIS", label: "Taxpayer Information Summary" },
+  { value: "AIS", label: "Annual Information Statement" },
+];
+
 type AisTisPanelProps = {
   financialYear: string;
   documentType: "AIS" | "TIS";
@@ -35,41 +50,38 @@ export default function AisTisPanel({
         <IncomeTaxStatusBadge status={sessionStatus} sessionTime={sessionTime} />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="space-y-4">
         <label className="block space-y-1">
           <span className="text-sm text-slate-700">Financial Year</span>
-          <input
-            type="text"
+          <select
             value={financialYear}
             onChange={(event) => onFinancialYearChange(event.target.value)}
-            placeholder="FY 2024-25"
-            className="w-full h-11 rounded-lg border border-slate-300 px-3 text-sm"
-          />
+            className="w-full h-11 rounded-lg border border-slate-300 px-3 text-sm bg-white text-slate-800"
+            aria-label="Financial Year"
+          >
+            {AIS_FINANCIAL_YEAR_OPTIONS.map((option, index) => (
+              <option key={`${option}-${index}`} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
         </label>
 
-        <div className="space-y-1">
-          <span className="text-sm text-slate-700">Document Type</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => onDocumentTypeChange("AIS")}
-              className={`h-11 px-4 rounded-lg border text-sm ${
-                documentType === "AIS" ? "bg-slate-900 text-white border-slate-900" : "bg-white border-slate-300 text-slate-700"
-              }`}
-            >
-              AIS
-            </button>
-            <button
-              type="button"
-              onClick={() => onDocumentTypeChange("TIS")}
-              className={`h-11 px-4 rounded-lg border text-sm ${
-                documentType === "TIS" ? "bg-slate-900 text-white border-slate-900" : "bg-white border-slate-300 text-slate-700"
-              }`}
-            >
-              TIS
-            </button>
-          </div>
-        </div>
+        <label className="block space-y-1">
+          <span className="text-sm text-slate-700">Select Statement Type</span>
+          <select
+            value={documentType}
+            onChange={(event) => onDocumentTypeChange(event.target.value as "AIS" | "TIS")}
+            className="w-full h-11 rounded-lg border border-slate-300 px-3 text-sm bg-white text-slate-800"
+            aria-label="Select Statement Type"
+          >
+            {AIS_STATEMENT_TYPE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -80,7 +92,7 @@ export default function AisTisPanel({
           disabled={!financialYear || loading}
           className="h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
         >
-          {loading ? "Submitting..." : "Export"}
+          {loading ? "Downloading..." : "Download"}
         </button>
       </div>
 

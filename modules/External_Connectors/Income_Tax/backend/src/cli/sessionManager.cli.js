@@ -2,7 +2,10 @@ import readline from "readline";
 import process from "process";
 import {
   closeIncomeTaxSession,
+  downloadFiledFormsDetailsDocumentFromSession,
   continueEpayTaxFromSession,
+  downloadEpayPaymentHistoryFromSession,
+  filedFormsViewAllFromSession,
   getRequiredActiveIncomeTaxSession,
   getIncomeTaxSessionInactiveMessage,
   refreshIncomeTaxSession,
@@ -15,6 +18,8 @@ import {
   runForm26AsExportWithSession,
   runItrBulkDownloadWithSession,
   runItrDownloadWithSession,
+  syncEpayTaxFromSession,
+  syncFiledFormsFromSession,
   startIncomeTaxSession,
 } from "../services/portal/incomeTaxSessionManager.service.js";
 
@@ -147,6 +152,41 @@ async function runCommand(command = {}) {
 
   if (action === "epay_tax_continue") {
     return continueEpayTaxFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "epay_tax_sync") {
+    return syncEpayTaxFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "epay_tax_payment_history_download") {
+    return downloadEpayPaymentHistoryFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "filed_forms_sync") {
+    return syncFiledFormsFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "filed_forms_view_all") {
+    return filedFormsViewAllFromSession({
+      ...payload,
+      onProgress,
+    });
+  }
+
+  if (action === "filed_forms_details_download") {
+    return downloadFiledFormsDetailsDocumentFromSession({
       ...payload,
       onProgress,
     });

@@ -131,22 +131,53 @@ export type IncomeTaxEpayTaxOpenResponse = {
 
 export type IncomeTaxEpayTaxTabKey = "saved_drafts" | "generated_challans" | "payment_history";
 
+export type IncomeTaxEpayApplicableAct = {
+  applicableActKey: string;
+  applicableActLabel: string;
+  portalOrder?: number | null;
+  fetchedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+};
+
 export type IncomeTaxEpayTaxRow = {
   id: string;
   tabKey: IncomeTaxEpayTaxTabKey;
   tabLabel?: string;
+  tabType?: string;
   rowKey: string;
-  crn?: string | null;
+  rowUid?: string | null;
+  rowHash?: string | null;
+  applicableActKey?: string | null;
+  applicableActLabel?: string | null;
+  assessmentYear?: string | null;
+  typeOfPayment?: string | null;
   paymentType?: string | null;
   taxYear?: string | null;
+  savedOn?: string | null;
+  crn?: string | null;
+  cin?: string | null;
+  bankReferenceNumber?: string | null;
+  paymentDateTime?: string | null;
   amount?: string | null;
   mode?: string | null;
   status?: string | null;
   createdOn?: string | null;
   validTill?: string | null;
-  savedOn?: string | null;
+  fileId?: string | null;
+  originalFileName?: string | null;
+  storedFileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+  storageKey?: string | null;
+  downloadStatus?: string | null;
+  downloadedAt?: string | null;
+  hasStoredFile?: boolean;
   sourceUrl?: string | null;
   sourceCapturedAt?: string | null;
+  portalRowIndex?: number | null;
+  portalPageNumber?: number | null;
+  lastSeenAt?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   portalRow?: Record<string, unknown> | null;
@@ -165,14 +196,44 @@ export type IncomeTaxEpayTaxRowsResponse = {
   page: number;
   pageSize: number;
   tabKey: IncomeTaxEpayTaxTabKey;
+  tabType?: string;
   tabLabel: string;
   tabs: IncomeTaxEpayTaxTabSummary[];
   filterOptions?: {
     taxYears?: string[];
     paymentTypes?: string[];
   };
+  applicableActKey?: string | null;
+  applicableActLabel?: string | null;
   entity_id?: string;
   workflowType?: IncomeTaxWorkflowType;
+};
+
+export type IncomeTaxEpaySyncResponse = {
+  status?: string;
+  syncStatus?: "success" | "partial" | "failed" | string;
+  acts?: IncomeTaxEpayApplicableAct[];
+  results?: Array<Record<string, unknown>>;
+  tableSync?: {
+    persisted?: boolean;
+    rowsPersisted?: number;
+    actsPersisted?: number;
+    syncStatus?: string;
+    tabs?: Array<Record<string, unknown>>;
+    error?: string;
+  };
+  workflowType?: IncomeTaxWorkflowType;
+  entity_id?: string;
+};
+
+export type IncomeTaxEpayPaymentHistoryDownloadResponse = {
+  status?: string;
+  workflowType?: IncomeTaxWorkflowType;
+  entity_id?: string;
+  applicableActKey?: string;
+  applicableActLabel?: string;
+  file?: IncomeTaxFileItem | Record<string, unknown>;
+  row?: IncomeTaxEpayTaxRow | Record<string, unknown>;
 };
 
 export type IncomeTaxForm26AsOption = {
@@ -185,6 +246,8 @@ export type IncomeTaxForm26AsPrepareResponse = {
   status?: string;
   assessmentYears: IncomeTaxForm26AsOption[];
   viewTypes: IncomeTaxForm26AsOption[];
+  source?: "portal" | "cache" | string;
+  cached?: boolean;
 };
 
 export type IncomeTaxForm26AsDownloadResponse = {
@@ -194,6 +257,26 @@ export type IncomeTaxForm26AsDownloadResponse = {
   assessmentYearLabel?: string;
   viewType?: string;
   file?: IncomeTaxFileItem | Record<string, unknown>;
+};
+
+export type IncomeTaxLogoutWorkflowResult = {
+  workflowType?: IncomeTaxWorkflowType;
+  status?: string;
+  loggedOut?: boolean;
+  message?: string;
+  code?: string;
+  error?: string;
+  session?: Record<string, unknown>;
+};
+
+export type IncomeTaxLogoutResponse = {
+  message?: string;
+  workflowType?: IncomeTaxWorkflowType;
+  workflowTypes?: IncomeTaxWorkflowType[];
+  status?: string;
+  loggedOut?: boolean;
+  session?: Record<string, unknown>;
+  results?: IncomeTaxLogoutWorkflowResult[];
 };
 
 export type IncomeTaxApiEnvelope<T> = {
@@ -261,11 +344,12 @@ export async function refreshIncomeTaxSession(companyId: string, workflowType: I
   return unwrap(response.data);
 }
 
-export async function logoutIncomeTaxSession(companyId: string, workflowType: IncomeTaxWorkflowType) {
-  const response = await api.post<ApiResponse<Record<string, unknown>>>(`${BASE_PATH}/session/logout`, {
-    company_id: companyId,
-    workflowType,
-  });
+export async function logoutIncomeTaxSession(payload: {
+  company_id: string;
+  workflowType?: IncomeTaxWorkflowType;
+  workflowTypes?: IncomeTaxWorkflowType[];
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxLogoutResponse>>(`${BASE_PATH}/session/logout`, payload);
   return unwrap(response.data);
 }
 
@@ -418,6 +502,8 @@ export async function listEpayTaxRows(
   workflowType: IncomeTaxWorkflowType,
   filters: {
     tabKey?: IncomeTaxEpayTaxTabKey | string;
+    tabType?: IncomeTaxEpayTaxTabKey | string;
+    applicableActKey?: string;
     taxYear?: string;
     typeOfPayment?: string;
     status?: string;
@@ -427,12 +513,243 @@ export async function listEpayTaxRows(
     pageSize?: number;
   } = {},
 ) {
-  const response = await api.get<ApiResponse<IncomeTaxEpayTaxRowsResponse>>(`${BASE_PATH}/epay-tax/rows`, {
+  const response = await api.get<ApiResponse<IncomeTaxEpayTaxRowsResponse>>(`${BASE_PATH}/epay/rows`, {
     params: {
       company_id: companyId,
       workflowType,
+      applicableActKey: filters.applicableActKey || undefined,
+      tabType: filters.tabType || filters.tabKey || undefined,
       ...filters,
     },
   });
+  return unwrap(response.data);
+}
+
+export async function listEpayApplicableActs(companyId: string, workflowType: IncomeTaxWorkflowType) {
+  const response = await api.get<ApiResponse<{ acts: IncomeTaxEpayApplicableAct[] }>>(`${BASE_PATH}/epay/acts`, {
+    params: {
+      company_id: companyId,
+      workflowType,
+    },
+  });
+  return unwrap(response.data);
+}
+
+export async function syncEpayTaxRows(payload: {
+  company_id: string;
+  workflowType: IncomeTaxWorkflowType;
+  applicableActKey?: string;
+  applicableActLabel?: string;
+  tabs?: string[];
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxEpaySyncResponse>>(`${BASE_PATH}/epay/sync`, payload);
+  return unwrap(response.data);
+}
+
+export async function downloadEpayPaymentHistoryRow(payload: {
+  company_id: string;
+  workflowType: IncomeTaxWorkflowType;
+  rowId: string;
+  applicableActKey?: string;
+  applicableActLabel?: string;
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxEpayPaymentHistoryDownloadResponse>>(
+    `${BASE_PATH}/epay/payment-history/download`,
+    payload,
+  );
+  return unwrap(response.data);
+}
+
+export function buildIncomeTaxEpayFileUrl(
+  fileId: string,
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  mode: "view" | "download" = "download",
+) {
+  const params = new URLSearchParams({
+    company_id: String(companyId || "").trim(),
+    workflowType: String(workflowType || "").trim(),
+    mode,
+  });
+  return `${BASE_PATH}/epay/files/${encodeURIComponent(String(fileId || "").trim())}?${params.toString()}`;
+}
+
+async function fetchEpayFileBlob(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType, mode: "view" | "download") {
+  const response = await api.get<Blob>(buildIncomeTaxEpayFileUrl(fileId, companyId, workflowType, mode), {
+    responseType: "blob",
+  });
+  const fileName = extractFileName(response.headers["content-disposition"], `income-tax-epay-${fileId}`);
+  const mimeType = String(response.headers["content-type"] || "application/octet-stream");
+  const blob = new Blob([response.data], { type: mimeType });
+  return { fileName, mimeType, blob };
+}
+
+export async function viewEpayFile(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType) {
+  return fetchEpayFileBlob(fileId, companyId, workflowType, "view");
+}
+
+export async function downloadEpayFile(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType) {
+  return fetchEpayFileBlob(fileId, companyId, workflowType, "download");
+}
+
+export async function deleteEpayFile(fileId: string, companyId: string, workflowType: IncomeTaxWorkflowType) {
+  const response = await api.delete<ApiResponse<{ deleted: boolean; fileId: string }>>(`${BASE_PATH}/epay/files/${fileId}`, {
+    params: { company_id: companyId, workflowType },
+  });
+  return unwrap(response.data);
+}
+
+export type IncomeTaxFiledFormsActKey = "income_tax_act_2025" | "income_tax_act_1961" | "other_acts";
+
+export type IncomeTaxFiledFormRow = {
+  id: string;
+  applicableFormActKey: IncomeTaxFiledFormsActKey | string;
+  applicableFormActLabel: string;
+  formType: string;
+  formName: string;
+  statementDescription: string;
+  filingsTillDate: string;
+  recentlyFiledAssessmentYears: string[];
+  hasViewAll: boolean;
+  portalCardIndex?: number | null;
+  portalPageNumber?: number | null;
+  rowUid?: string | null;
+  lastSyncedAt?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+};
+
+export type IncomeTaxFiledFormDetailRow = {
+  id: string;
+  filedFormId: string;
+  applicableFormActKey: IncomeTaxFiledFormsActKey | string;
+  formType?: string | null;
+  formName?: string | null;
+  assessmentYear?: string | null;
+  assessmentYearDisplay?: string | null;
+  filingType?: string | null;
+  latestStatus?: string | null;
+  latestStatusDate?: string | null;
+  acknowledgementNo?: string | null;
+  filingDate?: string | null;
+  filedBy?: string | null;
+  documentType?: "form" | "receipt" | "attachments" | string;
+  availableDocuments?: Array<"form" | "receipt" | "attachments" | string>;
+  statusHistory?: Array<Record<string, unknown>>;
+  fileId?: string | null;
+  originalFileName?: string | null;
+  storedFileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+  storageKey?: string | null;
+  downloadedAt?: string | null;
+  downloadStatus?: string | null;
+  portalCardIndex?: number | null;
+  rowUid?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+};
+
+export type IncomeTaxFiledFormsListResponse = {
+  items: IncomeTaxFiledFormRow[];
+  total: number;
+  applicableFormActKey: IncomeTaxFiledFormsActKey | string;
+  applicableFormActLabel: string;
+  entity_id?: string;
+  workflowType?: IncomeTaxWorkflowType;
+};
+
+export type IncomeTaxFiledFormsSyncResponse = {
+  status?: string;
+  syncStatus?: "success" | "partial" | "failed" | string;
+  applicableFormActKey?: IncomeTaxFiledFormsActKey | string;
+  applicableFormActLabel?: string;
+  rows?: IncomeTaxFiledFormRow[];
+  tableSync?: {
+    persisted?: boolean;
+    rowsPersisted?: number;
+    capturedAt?: string;
+    applicableFormActKey?: string;
+    applicableFormActLabel?: string;
+  };
+  entity_id?: string;
+  workflowType?: IncomeTaxWorkflowType;
+};
+
+export type IncomeTaxFiledFormsDetailsResponse = {
+  filedForm?: IncomeTaxFiledFormRow | Record<string, unknown>;
+  details: IncomeTaxFiledFormDetailRow[];
+  entity_id?: string;
+  workflowType?: IncomeTaxWorkflowType;
+  status?: string;
+};
+
+export type IncomeTaxFiledFormsDetailDownloadResponse = {
+  status?: string;
+  documentType?: "form" | "receipt" | "attachments" | string;
+  file?: IncomeTaxFileItem | Record<string, unknown>;
+  detail?: IncomeTaxFiledFormDetailRow | Record<string, unknown>;
+  entity_id?: string;
+  workflowType?: IncomeTaxWorkflowType;
+};
+
+export async function listFiledFormsRows(
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  applicableFormActKey: string,
+) {
+  const response = await api.get<ApiResponse<IncomeTaxFiledFormsListResponse>>(`${BASE_PATH}/filed-forms/list`, {
+    params: {
+      company_id: companyId,
+      workflowType,
+      applicableFormActKey,
+    },
+  });
+  return unwrap(response.data);
+}
+
+export async function syncFiledFormsRows(payload: {
+  company_id: string;
+  workflowType: IncomeTaxWorkflowType;
+  applicableFormActKey: string;
+  applicableFormActLabel?: string;
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxFiledFormsSyncResponse>>(`${BASE_PATH}/filed-forms/sync`, payload);
+  return unwrap(response.data);
+}
+
+export async function viewAllFiledFormRows(payload: {
+  company_id: string;
+  workflowType: IncomeTaxWorkflowType;
+  filedFormId: string;
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxFiledFormsDetailsResponse>>(`${BASE_PATH}/filed-forms/view-all`, payload);
+  return unwrap(response.data);
+}
+
+export async function listFiledFormDetails(
+  companyId: string,
+  workflowType: IncomeTaxWorkflowType,
+  filedFormId: string,
+) {
+  const response = await api.get<ApiResponse<IncomeTaxFiledFormsDetailsResponse>>(`${BASE_PATH}/filed-forms/${encodeURIComponent(filedFormId)}/details`, {
+    params: {
+      company_id: companyId,
+      workflowType,
+    },
+  });
+  return unwrap(response.data);
+}
+
+export async function downloadFiledFormDetailRow(payload: {
+  company_id: string;
+  workflowType: IncomeTaxWorkflowType;
+  detailRowId: string;
+  documentType?: "form" | "receipt" | "attachments" | string;
+}) {
+  const response = await api.post<ApiResponse<IncomeTaxFiledFormsDetailDownloadResponse>>(
+    `${BASE_PATH}/filed-forms/details/download`,
+    payload,
+  );
   return unwrap(response.data);
 }

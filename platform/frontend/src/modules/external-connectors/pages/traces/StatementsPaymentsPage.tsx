@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { fetchTraceStatements } from "../../services/tracesApi";
 import { useTracesSessionStatus } from "../../components/traces/useTracesSessionStatus";
 import { getTracesEntityStore, patchTracesEntityStore } from "../../services/tracesStore";
@@ -85,6 +86,53 @@ function normalizeStatementFetchError(rawMessage: string) {
   return rawMessage || "Failed to fetch statements.";
 }
 
+function hasStatementValue(value: unknown) {
+  const text = String(value ?? "").trim();
+  return text !== "" && text !== "-";
+}
+
+function buildStatementRowKey(row: StatementRow) {
+  const token = String(row.token_number || "").trim();
+  if (token) {
+    return `token:${token.toUpperCase()}`;
+  }
+  const fallback = [
+    row.statement_type,
+    row.financial_year,
+    row.quarter,
+    row.form_type,
+    row.filing_date,
+    row.status_as_on_date,
+    row.remarks,
+  ].map((value) => String(value || "").trim().toUpperCase());
+  return `row:${fallback.join("|")}`;
+}
+
+function mergeStatementRows(...groups: StatementRow[][]) {
+  const merged = new Map<string, StatementRow>();
+  for (const group of groups) {
+    for (const row of group || []) {
+      const key = buildStatementRowKey(row);
+      const existing = merged.get(key);
+      if (!existing) {
+        merged.set(key, { ...row });
+        continue;
+      }
+      const next: StatementRow = { ...existing };
+      for (const field of Object.keys(row) as (keyof StatementRow)[]) {
+        if (field === "id") continue;
+        const existingValue = next[field];
+        const incomingValue = row[field];
+        if (!hasStatementValue(existingValue) && hasStatementValue(incomingValue)) {
+          next[field] = incomingValue;
+        }
+      }
+      merged.set(key, next);
+    }
+  }
+  return Array.from(merged.values());
+}
+
 export default function TracesStatementsPaymentsPage() {
   const currentEntityId = useSelectedCompanyId();
   const { isTraceActive: sessionActive } = useTracesSessionStatus(currentEntityId);
@@ -114,11 +162,18 @@ export default function TracesStatementsPaymentsPage() {
       last3Months: (Array.isArray(cachedByMode.last3Months) ? cachedByMode.last3Months : []) as StatementRow[],
       viewAll: (Array.isArray(cachedByMode.viewAll) ? cachedByMode.viewAll : []) as StatementRow[],
     };
-    if (nextRowsByMode.viewAll.length === 0) {
-      nextRowsByMode.viewAll = Array.isArray(contextRows) && contextRows.length
-        ? contextRows
-        : (Array.isArray(cachedState.statementRows) ? cachedState.statementRows as StatementRow[] : []);
-    }
+    const existingViewAllRows = nextRowsByMode.viewAll.length
+      ? nextRowsByMode.viewAll
+      : (
+        Array.isArray(contextRows) && contextRows.length
+          ? contextRows
+          : (Array.isArray(cachedState.statementRows) ? cachedState.statementRows as StatementRow[] : [])
+      );
+    nextRowsByMode.viewAll = mergeStatementRows(
+      nextRowsByMode.statementStatus,
+      nextRowsByMode.last3Months,
+      existingViewAllRows,
+    );
     setRowsByMode(nextRowsByMode);
     setRows(nextRowsByMode[mode] || []);
     setPage(1);
@@ -168,14 +223,25 @@ export default function TracesStatementsPaymentsPage() {
       const resolved = data?.rows ? data : (data?.data || {});
       const nextRows = Array.isArray(resolved?.rows) ? resolved.rows : [];
       console.log("[traces][statements] rows length", nextRows.length);
-      setRows(nextRows);
-      const nextRowsByMode = { ...rowsByMode, [mode]: nextRows };
+      const byMode = { ...rowsByMode, [mode]: nextRows };
+      const mergedViewAll = mergeStatementRows(
+        byMode.statementStatus,
+        byMode.last3Months,
+        mode === "viewAll" ? nextRows : byMode.viewAll,
+      );
+      const nextRowsByMode = { ...byMode, viewAll: mergedViewAll };
+      const rowsForSelectedMode = mode === "viewAll" ? mergedViewAll : nextRows;
+      setRows(rowsForSelectedMode);
       setRowsByMode(nextRowsByMode);
-      tracesModule?.setStatementRows(currentEntityId, nextRows);
-      patchTracesEntityStore(currentEntityId, { statementRows: nextRows, statementRowsByMode: nextRowsByMode });
+      tracesModule?.setStatementRows(currentEntityId, mergedViewAll);
+      patchTracesEntityStore(currentEntityId, { statementRows: mergedViewAll, statementRowsByMode: nextRowsByMode });
       setPage(1);
-      setMessage(`Fetched ${nextRows.length} statement rows.`);
-      if (nextRows.length) {
+      setMessage(
+        mode === "viewAll"
+          ? `Showing ${rowsForSelectedMode.length} combined statement rows.`
+          : `Fetched ${nextRows.length} statement rows.`,
+      );
+      if (rowsForSelectedMode.length) {
         showSuccess("Statement rows fetched successfully.");
       } else {
         showError("No statement rows found for selected filters.");
@@ -244,7 +310,13 @@ export default function TracesStatementsPaymentsPage() {
           </div>
         ) : null}
 
-        <button id="statusClick" onClick={handleFetch} disabled={loading} className="mt-4 h-10 px-4 rounded-lg border border-blue-500 bg-white text-sm hover:bg-blue-600 hover:text-white transition">
+        <button
+          id="statusClick"
+          onClick={handleFetch}
+          disabled={loading}
+          className="mt-4 h-10 px-4 rounded-lg border border-blue-500 bg-white text-sm hover:bg-blue-600 hover:text-white transition disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center gap-2"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
           {loading ? "Fetching statement status..." : "View Statement Status"}
         </button>
         {message ? <p className="mt-2 text-sm text-emerald-700">{message}</p> : null}

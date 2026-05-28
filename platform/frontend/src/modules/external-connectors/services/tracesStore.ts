@@ -2,6 +2,7 @@ const TRACES_STORE_KEY = "traces_entity_store_v1";
 
 type TracesEntityStore = {
   rows?: unknown[];
+  downloadRowsByMode?: Record<string, unknown[]>;
   statementRows?: unknown[];
   statementRowsByMode?: Record<string, unknown[]>;
   downloadHistory?: unknown[];

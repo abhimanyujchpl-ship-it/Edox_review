@@ -65,6 +65,16 @@ def _download_archive_dir(user_id: int | str, entity_id: str, session_type: str 
     return root if normalized_session_type == SESSION_TYPE_DEDUCTOR else root / normalized_session_type
 
 
+def _is_file_available(file_path: str | None) -> bool:
+    resolved = str(file_path or "").strip()
+    if not resolved:
+        return False
+    try:
+        return Path(resolved).exists()
+    except Exception:
+        return False
+
+
 def _node_user_id(entity_id: str) -> str:
     # Traces backend contract expects userId aligned with the Traces workspace/entity context.
     return str(entity_id).strip()
@@ -1426,9 +1436,10 @@ def get_taxpayer_tax_credit_history(entity_id: str, user_id: int | None = None) 
             {"entity_id": entity_id, "user_id": user_id},
         ).mappings().all()
 
-    return {
-        "success": True,
-        "rows": [
+    normalized_rows: list[dict] = []
+    for row in rows:
+        has_file = _is_file_available(row["storage_path"])
+        normalized_rows.append(
             {
                 "id": row["id"],
                 "entity_id": row["entity_id"],
@@ -1437,11 +1448,15 @@ def get_taxpayer_tax_credit_history(entity_id: str, user_id: int | None = None) 
                 "file_format": row["view_type"],
                 "file_name": row["file_name"],
                 "mime_type": row["mime_type"],
-                "has_file": bool(row["storage_path"]),
+                "has_file": has_file,
+                "file_available": has_file,
                 "downloaded_at": row["downloaded_at"].isoformat() if row["downloaded_at"] else None,
             }
-            for row in rows
-        ],
+        )
+
+    return {
+        "success": True,
+        "rows": normalized_rows,
     }
 
 
@@ -1941,6 +1956,8 @@ def fetch_downloads(entity_id: str, payload: dict, user_id: int | None = None) -
         }
 
     filtered_rows = [dict(r) for r in rows]
+    for row in filtered_rows:
+        row["file_available"] = _is_file_available(row.get("file_path"))
     if traces_active and bool(result.get("success")):
         if live_request_numbers:
             filtered_rows = [
@@ -2582,7 +2599,10 @@ def get_downloads_cache(entity_id: str, user_id: int | None = None, skip_access_
     except Exception as error:
         print(f"[traces][downloads-cache] failed, returning empty cache: entity={entity_id}, user={user_id}, error={error}")
         rows = []
-    return {"success": True, "rows": [dict(r) for r in rows]}
+    normalized_rows = [dict(r) for r in rows]
+    for row in normalized_rows:
+        row["file_available"] = False
+    return {"success": True, "rows": normalized_rows}
 
 
 def get_download_history(entity_id: str, user_id: int | None = None, session_type: str | None = None) -> dict:
@@ -2607,7 +2627,12 @@ def get_download_history(entity_id: str, user_id: int | None = None, session_typ
     except Exception as error:
         print(f"[traces][downloads-history] failed, returning empty history: entity={entity_id}, user={user_id}, error={error}")
         rows = []
-    return {"success": True, "rows": [dict(r) for r in rows]}
+    normalized_rows = [dict(r) for r in rows]
+    for row in normalized_rows:
+        has_file = _is_file_available(row.get("file_path"))
+        row["has_file"] = has_file
+        row["file_available"] = has_file
+    return {"success": True, "rows": normalized_rows}
 
 
 def get_statement_cache(entity_id: str, user_id: int | None = None) -> dict:

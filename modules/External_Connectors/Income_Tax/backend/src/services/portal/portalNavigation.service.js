@@ -73,6 +73,13 @@ async function findLogoutConfirmationNoControl(page) {
 }
 
 export async function dismissPortalLogoutConfirmationPopup(page) {
+  const allowLogoutConfirmation = await page.evaluate(() => (
+    Boolean((window && window.__itxAllowLogoutConfirmation) || (window && window.__itxDisableAutoLogoutNoGuard))
+  )).catch(() => false);
+  if (allowLogoutConfirmation) {
+    return false;
+  }
+
   const logoutNoButton = await findLogoutConfirmationNoControl(page).catch(() => null);
   if (!logoutNoButton) return false;
   await clickLocator(logoutNoButton);

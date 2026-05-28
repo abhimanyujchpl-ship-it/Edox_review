@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileCheck2, Trash2 } from "lucide-react";
+import { Download, FileCheck2, Loader2, Trash2 } from "lucide-react";
 import {
   deleteTaxpayerTraceFile,
   deleteTaxpayerTraceHistoryDocument,
@@ -31,13 +31,18 @@ type DownloadRow = {
   status?: string | null;
   remarks: string | null;
   local_file_status: string | null;
+  file_available?: boolean | null;
 };
 type DownloadHistoryRow = {
   id: number;
   request_number: string | null;
   original_file_name: string | null;
   downloaded_at: string | null;
+  has_file?: boolean | null;
+  file_available?: boolean | null;
 };
+
+type DownloadMode = "requestNumber" | "dateRange" | "viewAll";
 
 const PAGE_SIZE = 10;
 const DOWNLOADS_PAN_SESSION_TYPE: TracesSessionType = TRACES_TAXPAYER_SESSION_TYPE;
@@ -81,12 +86,17 @@ function toTracesDate(inputDate: string) {
 export default function TracesDownloadsPanPage() {
   const currentEntityId = useSelectedCompanyId();
   const scopedEntityKey = currentEntityId ? `${currentEntityId}:taxpayer` : "";
-  const [mode, setMode] = useState<"requestNumber" | "dateRange" | "viewAll">("viewAll");
+  const [mode, setMode] = useState<DownloadMode>("viewAll");
   const [requestNumber, setRequestNumber] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<DownloadRow[]>([]);
+  const [rowsByMode, setRowsByMode] = useState<Record<DownloadMode, DownloadRow[]>>({
+    requestNumber: [],
+    dateRange: [],
+    viewAll: [],
+  });
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [page, setPage] = useState(1);
@@ -95,6 +105,9 @@ export default function TracesDownloadsPanPage() {
   const [cachedOnly, setCachedOnly] = useState(false);
   const [historyRows, setHistoryRows] = useState<DownloadHistoryRow[]>([]);
   const [downloadingRowId, setDownloadingRowId] = useState<number | null>(null);
+  const [savedDownloadRowId, setSavedDownloadRowId] = useState<number | null>(null);
+  const [deletingRowId, setDeletingRowId] = useState<number | null>(null);
+  const [confirmActionLoading, setConfirmActionLoading] = useState(false);
   const [confirmAction, setConfirmAction] = useState<null | {
     type: "downloadSaved" | "deleteRow";
     rowId: number;
@@ -114,14 +127,24 @@ export default function TracesDownloadsPanPage() {
     const contextRows = tracesModule?.getDownloadsRows(scopedEntityKey) as DownloadRow[] | undefined;
     const contextHistory = tracesModule?.getDownloadHistory(scopedEntityKey) as DownloadHistoryRow[] | undefined;
     const cachedState = getTracesEntityStore(scopedEntityKey);
+    const cachedByMode = cachedState.downloadRowsByMode || {};
     const cachedRows = onlyDownloadsPanRows(Array.isArray(contextRows) && contextRows.length
       ? contextRows
       : cachedState.rows);
     const cachedHistory = Array.isArray(contextHistory) && contextHistory.length
       ? contextHistory
       : (Array.isArray(cachedState.downloadHistory) ? cachedState.downloadHistory as DownloadHistoryRow[] : []);
+    const nextRowsByMode: Record<DownloadMode, DownloadRow[]> = {
+      requestNumber: onlyDownloadsPanRows(cachedByMode.requestNumber),
+      dateRange: onlyDownloadsPanRows(cachedByMode.dateRange),
+      viewAll: onlyDownloadsPanRows(cachedByMode.viewAll),
+    };
+    if (nextRowsByMode.viewAll.length === 0) {
+      nextRowsByMode.viewAll = cachedRows;
+    }
 
-    setRows(cachedRows);
+    setRowsByMode(nextRowsByMode);
+    setRows(nextRowsByMode[mode] || []);
     setHistoryRows(cachedHistory);
     setPage(1);
     setSelectedRequestNumber("");
@@ -132,6 +155,12 @@ export default function TracesDownloadsPanPage() {
     });
   }, [currentEntityId, scopedEntityKey]);
 
+  useEffect(() => {
+    setRows(rowsByMode[mode] || []);
+    setPage(1);
+    setSelectedRequestNumber("");
+  }, [mode, rowsByMode]);
+
   async function loadInitialData(options: { loadRows?: boolean; loadHistoryRows?: boolean } = {}) {
     if (!currentEntityId) return;
     const shouldLoadRows = options.loadRows !== false;
@@ -141,15 +170,22 @@ export default function TracesDownloadsPanPage() {
       try {
         const cache = await fetchTaxpayerTraceDownloadsCache();
         const cacheRows = onlyDownloadsPanRows(cache?.rows);
-        setRows(cacheRows);
-        tracesModule?.setDownloadsRows(scopedEntityKey, cacheRows);
-        patchTracesEntityStore(scopedEntityKey, { rows: cacheRows });
+        const nextRowsByMode = { ...rowsByMode, viewAll: cacheRows };
+        setRowsByMode(nextRowsByMode);
+        setRows(nextRowsByMode[mode] || []);
+        tracesModule?.setDownloadsRows(scopedEntityKey, nextRowsByMode[mode] || []);
+        patchTracesEntityStore(scopedEntityKey, {
+          rows: nextRowsByMode[mode] || [],
+          downloadRowsByMode: nextRowsByMode,
+        });
         setCachedOnly(true);
         setPage(1);
         setSelectedRequestNumber("");
         console.log("[traces][downloads] rows set to state from cache:", cacheRows.length);
         if (cacheRows.length) showSuccess("Cached download rows loaded successfully.");
       } catch {
+        const nextRowsByMode = { ...rowsByMode, viewAll: [] };
+        setRowsByMode(nextRowsByMode);
         setRows([]);
         setCachedOnly(true);
         setSelectedRequestNumber("");
@@ -209,9 +245,14 @@ export default function TracesDownloadsPanPage() {
       if (resolved?.source === "TRACES_LIVE") {
         console.log("[traces][downloads] live rows received:", liveRows.length);
       }
-      setRows(liveRows);
-      tracesModule?.setDownloadsRows(scopedEntityKey, liveRows);
-      patchTracesEntityStore(scopedEntityKey, { rows: liveRows });
+      const nextRowsByMode = { ...rowsByMode, [mode]: liveRows };
+      setRowsByMode(nextRowsByMode);
+      setRows(nextRowsByMode[mode] || []);
+      tracesModule?.setDownloadsRows(scopedEntityKey, nextRowsByMode[mode] || []);
+      patchTracesEntityStore(scopedEntityKey, {
+        rows: nextRowsByMode[mode] || [],
+        downloadRowsByMode: nextRowsByMode,
+      });
       console.log("[traces][downloads] rows set to state", liveRows.length);
       setCachedOnly(Boolean(resolved?.cachedOnly));
       setSelectedRequestNumber("");
@@ -242,9 +283,16 @@ export default function TracesDownloadsPanPage() {
       if (String(apiError).toLowerCase().includes("login required")) {
         const cache = await fetchTaxpayerTraceDownloadsCache();
         const cacheRows = onlyDownloadsPanRows(cache?.rows);
-        setRows(cacheRows);
-        tracesModule?.setDownloadsRows(scopedEntityKey, cacheRows);
-        patchTracesEntityStore(scopedEntityKey, { rows: cacheRows });
+        const nextRowsByMode = mode === "viewAll"
+          ? { ...rowsByMode, viewAll: cacheRows }
+          : { ...rowsByMode, [mode]: cacheRows };
+        setRowsByMode(nextRowsByMode);
+        setRows(nextRowsByMode[mode] || []);
+        tracesModule?.setDownloadsRows(scopedEntityKey, nextRowsByMode[mode] || []);
+        patchTracesEntityStore(scopedEntityKey, {
+          rows: nextRowsByMode[mode] || [],
+          downloadRowsByMode: nextRowsByMode,
+        });
         setCachedOnly(true);
         setSelectedRequestNumber("");
         if (!silent) showError("TRACES session is inactive. Showing cached data.");
@@ -289,7 +337,25 @@ export default function TracesDownloadsPanPage() {
       setDownloadingRowId(row.id);
       await (tracesModule?.runOperation(() => downloadTaxpayerTraceFile(row.id, row.request_number, row as unknown as Record<string, unknown>)) || downloadTaxpayerTraceFile(row.id, row.request_number, row as unknown as Record<string, unknown>));
       showSuccess("File downloaded successfully from TRACES.");
-      await Promise.all([handleFetch(true), loadHistory(true)]);
+      const nextRowsByMode: Record<DownloadMode, DownloadRow[]> = {
+        requestNumber: rowsByMode.requestNumber.map((item) => (
+          item.id === row.id ? { ...item, local_file_status: "DOWNLOADED", file_available: true } : item
+        )),
+        dateRange: rowsByMode.dateRange.map((item) => (
+          item.id === row.id ? { ...item, local_file_status: "DOWNLOADED", file_available: true } : item
+        )),
+        viewAll: rowsByMode.viewAll.map((item) => (
+          item.id === row.id ? { ...item, local_file_status: "DOWNLOADED", file_available: true } : item
+        )),
+      };
+      setRowsByMode(nextRowsByMode);
+      setRows(nextRowsByMode[mode] || []);
+      tracesModule?.setDownloadsRows(scopedEntityKey, nextRowsByMode[mode] || []);
+      patchTracesEntityStore(scopedEntityKey, {
+        rows: nextRowsByMode[mode] || [],
+        downloadRowsByMode: nextRowsByMode,
+      });
+      await loadHistory(true);
       showSuccess("Download history updated successfully.");
     } catch (e: any) {
       const message = e?.response?.data?.detail || e?.message || "Download failed.";
@@ -400,7 +466,12 @@ export default function TracesDownloadsPanPage() {
           </div>
         ) : null}
 
-        <button onClick={() => { void handleFetch(); }} disabled={loading} className="mt-4 h-10 px-4 rounded-lg border border-blue-500 bg-white text-sm hover:bg-blue-600 hover:text-white transition">
+        <button
+          onClick={() => { void handleFetch(); }}
+          disabled={loading}
+          className="mt-4 h-10 px-4 rounded-lg border border-blue-500 bg-white text-sm hover:bg-blue-600 hover:text-white transition disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center gap-2"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
           {loading ? "Loading..." : "Fetch New Data"}
         </button>
         {cachedOnly ? (
@@ -436,11 +507,21 @@ export default function TracesDownloadsPanPage() {
               {!loading && pagedRows.map((row, idx) => {
                 const tracesStatus = row.traces_status || row.status || "Failed";
                 const canDownload = tracesStatus.toLowerCase().includes("available") || tracesStatus.toLowerCase().includes("processed");
-                const hasLocal = row.local_file_status === "DOWNLOADED";
+                const hasLocal = row.local_file_status === "DOWNLOADED" && row.file_available === true;
                 const requestNumber = (row.request_number || "").trim();
                 const historyForRow = requestNumber ? (historyByRequest.get(requestNumber) || []) : [];
                 const latestHistory = historyForRow[0];
+                const historyFileAvailable = Boolean(
+                  latestHistory
+                  && (latestHistory.file_available === true || latestHistory.has_file === true)
+                );
+                const hasSavedFile = hasLocal || historyFileAvailable;
                 const canLiveDownload = sessionActive && canDownload;
+                const rowHasActionInProgress = (
+                  downloadingRowId === row.id
+                  || savedDownloadRowId === row.id
+                  || deletingRowId === row.id
+                );
                 return (
                   <tr
                     key={row.id}
@@ -459,18 +540,18 @@ export default function TracesDownloadsPanPage() {
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-3">
                         <button
-                          disabled={!canLiveDownload || downloadingRowId === row.id || !requestNumber}
+                          disabled={!canLiveDownload || rowHasActionInProgress || !requestNumber || confirmActionLoading}
                           onClick={(event) => {
                             event.stopPropagation();
                             void handleDownloadFromTraces(row);
                           }}
                           className="h-10 px-4 rounded-xl bg-[#9b8df2] text-white font-medium disabled:opacity-40 inline-flex items-center gap-2"
                         >
-                          <Download className="w-4 h-4" />
+                          {downloadingRowId === row.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                           {downloadingRowId === row.id ? "Downloading..." : "Download"}
                         </button>
                         <button
-                          disabled={!(hasLocal || latestHistory)}
+                          disabled={!hasSavedFile || rowHasActionInProgress || confirmActionLoading}
                           onClick={(event) => {
                             event.stopPropagation();
                             setConfirmAction({
@@ -484,9 +565,13 @@ export default function TracesDownloadsPanPage() {
                             });
                           }}
                           className="h-10 w-10 rounded-xl bg-emerald-100 text-emerald-600 disabled:opacity-40 flex items-center justify-center"
-                        ><FileCheck2 className="w-4 h-4" /></button>
+                        >
+                          {savedDownloadRowId === row.id
+                            ? <Loader2 className="w-4 h-4 animate-spin" />
+                            : <FileCheck2 className="w-4 h-4" />}
+                        </button>
                         <button
-                          disabled={!(hasLocal || latestHistory)}
+                          disabled={!hasSavedFile || rowHasActionInProgress || confirmActionLoading}
                           onClick={(event) => {
                             event.stopPropagation();
                             setConfirmAction({
@@ -500,7 +585,11 @@ export default function TracesDownloadsPanPage() {
                             });
                           }}
                           className="h-10 w-10 rounded-xl bg-rose-100 text-rose-600 disabled:opacity-40 flex items-center justify-center"
-                        ><Trash2 className="w-3.5 h-3.5" /></button>
+                        >
+                          {deletingRowId === row.id
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            : <Trash2 className="w-3.5 h-3.5" />}
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -525,30 +614,44 @@ export default function TracesDownloadsPanPage() {
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 onClick={() => setConfirmAction(null)}
-                className="h-10 px-4 rounded-xl border border-slate-300 text-slate-700"
+                disabled={confirmActionLoading}
+                className="h-10 px-4 rounded-xl border border-slate-300 text-slate-700 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 onClick={async () => {
                   const action = confirmAction;
-                  setConfirmAction(null);
-                  if (action.type === "downloadSaved") {
-                    if (action.historyId || action.requestNumber) {
-                      await handleDownloadSavedFile(action.historyId || action.rowId, action.requestNumber);
-                    } else {
-                      await onRedownload(action.rowId);
+                  if (!action) return;
+                  setConfirmActionLoading(true);
+                  try {
+                    if (action.type === "downloadSaved") {
+                      setSavedDownloadRowId(action.rowId);
+                      if (action.historyId || action.requestNumber) {
+                        await handleDownloadSavedFile(action.historyId || action.rowId, action.requestNumber);
+                      } else {
+                        await onRedownload(action.rowId);
+                      }
+                      setConfirmAction(null);
+                      return;
                     }
-                    return;
+                    setDeletingRowId(action.rowId);
+                    if (action.historyId) {
+                      await onDeleteHistory(action.historyId);
+                    } else {
+                      await handleDeleteDownloadRow(action.rowId);
+                    }
+                    setConfirmAction(null);
+                  } finally {
+                    setSavedDownloadRowId(null);
+                    setDeletingRowId(null);
+                    setConfirmActionLoading(false);
                   }
-                  if (action.historyId) {
-                    await onDeleteHistory(action.historyId);
-                    return;
-                  }
-                  await handleDeleteDownloadRow(action.rowId);
                 }}
-                className={`h-10 px-4 rounded-xl text-white ${confirmAction.type === "deleteRow" ? "bg-rose-600" : "bg-emerald-600"}`}
+                disabled={confirmActionLoading}
+                className={`h-10 px-4 rounded-xl text-white disabled:opacity-50 inline-flex items-center gap-2 ${confirmAction.type === "deleteRow" ? "bg-rose-600" : "bg-emerald-600"}`}
               >
+                {confirmActionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                 {confirmAction.confirmLabel}
               </button>
             </div>

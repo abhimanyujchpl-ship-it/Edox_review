@@ -99,7 +99,7 @@ export default function ItrDownloadsPanel({
                   key={year}
                   value={year}
                 >
-                  {selectedYears.includes(year) ? `Selected - ${year}` : year}
+                  {year}
                 </option>
               );
             })}

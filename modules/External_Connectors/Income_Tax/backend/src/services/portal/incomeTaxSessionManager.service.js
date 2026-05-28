@@ -1,9 +1,12 @@
 import { randomUUID } from "crypto";
 import { closeBrowserContext, openBrowserContext } from "./browserContext.service.js";
 import {
+  clickPortalElement,
+  findVisiblePortalLocator,
   hasPortalCaptchaOrOtpChallenge,
   isPortalAuthenticationErrorVisible,
   loginToPortal,
+  showClickMarker,
 } from "./portalLogin.service.js";
 import { capturePortalDiagnostics } from "./portalDiagnostics.service.js";
 import {
@@ -12,7 +15,17 @@ import {
   getVisibleFiledReturnStartYears,
   navigateToFiledReturns,
 } from "./filedReturns.service.js";
-import { continueEpayTaxSelection, openEpayTaxDashboard } from "./epayTax.service.js";
+import {
+  continueEpayTaxSelection,
+  downloadEpayPaymentHistoryDocument,
+  openEpayTaxDashboard,
+  syncEpayTaxData,
+} from "./epayTax.service.js";
+import {
+  downloadFiledFormDetailDocument,
+  fetchFiledFormsViewAllDetails,
+  syncFiledFormsData,
+} from "./filedForms.service.js";
 import {
   dismissPortalLogoutConfirmationPopup,
   dismissPortalInterruptions,
@@ -45,8 +58,10 @@ import { getIncomeTaxSessionHealth, isIncomeTaxSessionStatusActive } from "./inc
 
 const SESSION_INACTIVE_ERROR = "Income Tax session is inactive. Please login using Income TAX Session Manager.";
 const SESSION_BUSY_ERROR = "Income Tax session is currently busy. Please wait for the running process to finish.";
+const SESSION_EXPIRED_ERROR = "Income Tax session expired. Please login again using Income TAX Session Manager.";
 const SESSION_REQUIRED_CODE = "SESSION_REQUIRED";
 const SESSION_BUSY_CODE = "SESSION_BUSY";
+const SESSION_EXPIRED_CODE = "SESSION_EXPIRED";
 const SESSION_PORTAL_POPUP_WATCHERS = new Map();
 
 function nowIso() {
@@ -96,6 +111,178 @@ function buildSessionBusyError() {
   return error;
 }
 
+function buildSessionExpiredError(message = SESSION_EXPIRED_ERROR) {
+  const error = new Error(String(message || SESSION_EXPIRED_ERROR));
+  error.code = SESSION_EXPIRED_CODE;
+  return error;
+}
+
+function isSessionExpireUrl(url = "") {
+  const token = String(url || "").trim().toLowerCase();
+  return token.includes("/sessionexpire")
+    || token.includes("/feedback/logout");
+}
+
+export async function detectIncomeTaxSessionExpired(page = null) {
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+    return false;
+  }
+
+  const currentUrl = String(page.url() || "");
+  if (isSessionExpireUrl(currentUrl)) {
+    return true;
+  }
+
+  const bodyText = String((await page.textContent("body").catch(() => "")) || "").toLowerCase();
+  return (
+    bodyText.includes("session expired")
+    || bodyText.includes("your session has expired")
+  );
+}
+
+async function waitForIncomeTaxSessionExpireAfterLogout(page, timeoutMs = 120000) {
+  const deadline = Date.now() + Math.max(3000, Number(timeoutMs || 120000));
+  while (Date.now() < deadline) {
+    if (await detectIncomeTaxSessionExpired(page)) {
+      return true;
+    }
+
+    const confirmControl = await findVisiblePortalLocator(page, [
+      "[role='dialog'] button:has-text('Yes')",
+      "[role='dialog'] [role='button']:has-text('Yes')",
+      "[role='dialog'] button:has-text('Logout')",
+      "[role='dialog'] [role='button']:has-text('Logout')",
+      "[role='dialog'] button:has-text('Log Out')",
+      "[role='dialog'] [role='button']:has-text('Log Out')",
+      "[role='dialog'] button:has-text('OK')",
+      "[role='dialog'] [role='button']:has-text('OK')",
+      ".modal button:has-text('Yes')",
+      ".modal [role='button']:has-text('Yes')",
+      ".modal button:has-text('Logout')",
+      ".modal [role='button']:has-text('Logout')",
+      ".modal button:has-text('Log Out')",
+      ".modal [role='button']:has-text('Log Out')",
+      ".modal button:has-text('OK')",
+      ".modal [role='button']:has-text('OK')",
+      ".mat-mdc-dialog-container button:has-text('Yes')",
+      ".mat-mdc-dialog-container button:has-text('Logout')",
+      ".mat-mdc-dialog-container button:has-text('Log Out')",
+      ".mat-mdc-dialog-container button:has-text('OK')",
+      "button:has-text('Yes')",
+      "button:has-text('Logout')",
+      "button:has-text('Log Out')",
+      "button:has-text('OK')",
+      "[role='button']:has-text('Yes')",
+      "[role='button']:has-text('Logout')",
+      "[role='button']:has-text('Log Out')",
+      "[role='button']:has-text('OK')",
+    ]);
+    if (confirmControl) {
+      await showClickMarker(page, confirmControl, "Confirm Logout").catch(() => {});
+      await clickPortalElement(confirmControl).catch(() => {});
+      await page.waitForTimeout(500).catch(() => {});
+      continue;
+    }
+
+    await page.waitForTimeout(700).catch(() => {});
+  }
+  return false;
+}
+
+async function performIncomeTaxPortalLogout(page = null) {
+  if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+    const error = new Error("No active portal page available for logout.");
+    error.code = "SESSION_NOT_FOUND";
+    throw error;
+  }
+
+  await page.evaluate(() => {
+    window.__itxAllowLogoutConfirmation = true;
+    window.__itxDisableAutoLogoutNoGuard = true;
+  }).catch(() => {});
+
+  try {
+    if (await detectIncomeTaxSessionExpired(page)) {
+      return {
+        loggedOut: true,
+        status: INCOME_TAX_SESSION_STATUS.EXPIRED,
+        code: SESSION_EXPIRED_CODE,
+        message: SESSION_EXPIRED_ERROR,
+      };
+    }
+
+    await handlePortalPopup(page).catch(() => {});
+    await handlePortalExternalNavigationConfirm(page).catch(() => {});
+    await dismissPortalInterruptions(page).catch(() => {});
+
+    const profileTrigger = await findVisiblePortalLocator(page, [
+      "header button[aria-haspopup='menu']",
+      "button[aria-haspopup='menu']",
+      "[aria-haspopup='menu']",
+      "header .mat-mdc-menu-trigger",
+      ".mat-mdc-menu-trigger",
+      "button:has-text('My Profile')",
+      "button:has-text('Profile')",
+      "button:has-text('PAN')",
+    ]);
+    if (!profileTrigger) {
+      const error = new Error("Could not open profile menu.");
+      error.code = "LOGOUT_MENU_NOT_FOUND";
+      throw error;
+    }
+
+    await showClickMarker(page, profileTrigger, "Profile Menu").catch(() => {});
+    await clickPortalElement(profileTrigger).catch(async () => {
+      await profileTrigger.click({ timeout: 10000, force: true }).catch(async () => {
+        await profileTrigger.press("Enter").catch(() => {});
+      });
+    });
+    await page.waitForTimeout(600).catch(() => {});
+
+    const logoutControl = await findVisiblePortalLocator(page, [
+      "button[mat-menu-item]:has-text('Log Out')",
+      "button[mat-menu-item]:has-text('Logout')",
+      "[role='menuitem']:has-text('Log Out')",
+      "[role='menuitem']:has-text('Logout')",
+      ".profileMenuPanel button:has-text('Log Out')",
+      ".profileMenuPanel button:has-text('Logout')",
+      "button:has-text('Log Out')",
+      "button:has-text('Logout')",
+    ]);
+    if (!logoutControl) {
+      const error = new Error("Could not find Log Out button.");
+      error.code = "LOGOUT_BUTTON_NOT_FOUND";
+      throw error;
+    }
+
+    await showClickMarker(page, logoutControl, "Log Out").catch(() => {});
+    await clickPortalElement(logoutControl).catch(async () => {
+      await logoutControl.click({ timeout: 10000, force: true }).catch(async () => {
+        await logoutControl.press("Enter").catch(() => {});
+      });
+    });
+    await page.waitForTimeout(500).catch(() => {});
+    const reachedSessionExpire = await waitForIncomeTaxSessionExpireAfterLogout(page, 120000);
+    if (!reachedSessionExpire) {
+      const error = new Error("Logout click did not reach session expire page.");
+      error.code = "LOGOUT_NAVIGATION_TIMEOUT";
+      throw error;
+    }
+
+    return {
+      loggedOut: true,
+      status: INCOME_TAX_SESSION_STATUS.EXPIRED,
+      code: null,
+      message: "Income Tax portal logout completed.",
+    };
+  } finally {
+    await page.evaluate(() => {
+      window.__itxAllowLogoutConfirmation = false;
+      window.__itxDisableAutoLogoutNoGuard = false;
+    }).catch(() => {});
+  }
+}
+
 function stopPortalPopupWatcher(sessionKey = "") {
   const key = String(sessionKey || "").trim();
   if (!key) return;
@@ -136,6 +323,10 @@ function ensurePortalPopupWatcher(sessionKey = "") {
         if (handledByLocator) continue;
 
         await page.evaluate(() => {
+          if (Boolean((window && window.__itxAllowLogoutConfirmation) || (window && window.__itxDisableAutoLogoutNoGuard))) {
+            return false;
+          }
+
           const normalizeText = (value) => String(value || "")
             .replace(/\s+/g, " ")
             .trim()
@@ -289,6 +480,10 @@ async function evaluateSessionAuthentication(session = null, options = {}) {
   const portalSessionTime = await readPortalSessionTime(page);
 
   try {
+    if (await detectIncomeTaxSessionExpired(page)) {
+      return { status: INCOME_TAX_SESSION_STATUS.EXPIRED, reason: "session_expire", portalSessionTime };
+    }
+
     if (await hasPortalCaptchaOrOtpChallenge(page)) {
       return { status: INCOME_TAX_SESSION_STATUS.WAITING_FOR_USER, reason: "captcha_or_otp", portalSessionTime };
     }
@@ -352,7 +547,21 @@ export async function closeIncomeTaxSession(options = {}) {
   if (!existing) {
     return {
       success: true,
+      status: INCOME_TAX_SESSION_STATUS.INACTIVE,
+      code: "SESSION_NOT_FOUND",
+      message: "No active session found.",
       session: toPublicIncomeTaxSession(null, sessionKey),
+    };
+  }
+
+  const currentStatus = String(existing.status || "").trim().toLowerCase();
+  if (currentStatus === INCOME_TAX_SESSION_STATUS.BUSY) {
+    return {
+      success: false,
+      status: INCOME_TAX_SESSION_STATUS.BUSY,
+      code: SESSION_BUSY_CODE,
+      message: SESSION_BUSY_ERROR,
+      session: toPublicIncomeTaxSession(existing, sessionKey),
     };
   }
 
@@ -363,26 +572,89 @@ export async function closeIncomeTaxSession(options = {}) {
     challengeType: null,
   });
 
-  try {
-    await closeBrowserContext(existing.context, { profilePath: existing.profileDir }).catch(() => {});
-  } finally {
-    clearIncomeTaxSession(sessionKey);
-  }
+  let logoutResult = {
+    loggedOut: false,
+    status: INCOME_TAX_SESSION_STATUS.INACTIVE,
+    code: null,
+    message: "Income Tax portal session logged out.",
+  };
 
-  return {
-    success: true,
-    session: toPublicIncomeTaxSession({
-      ...existing,
-      status: INCOME_TAX_SESSION_STATUS.INACTIVE,
-      context: null,
-      page: null,
-      profileDir: "",
+  try {
+    const page = existing.page || null;
+    if (page && !(typeof page.isClosed === "function" && page.isClosed())) {
+      logoutResult = await performIncomeTaxPortalLogout(page);
+    } else {
+      logoutResult = {
+        loggedOut: false,
+        status: INCOME_TAX_SESSION_STATUS.EXPIRED,
+        code: SESSION_EXPIRED_CODE,
+        message: SESSION_EXPIRED_ERROR,
+      };
+    }
+
+    await closeBrowserContext(existing.context, { profilePath: existing.profileDir }).catch(() => {});
+    clearIncomeTaxSession(sessionKey);
+    return {
+      success: true,
+      status: logoutResult.status || INCOME_TAX_SESSION_STATUS.INACTIVE,
+      code: logoutResult.code || null,
+      message: logoutResult.message || "Income Tax portal session logged out.",
+      session: toPublicIncomeTaxSession({
+        ...existing,
+        status: logoutResult.status || INCOME_TAX_SESSION_STATUS.INACTIVE,
+        context: null,
+        page: null,
+        profileDir: "",
+        currentJobId: null,
+        error: null,
+        challengeType: null,
+        portalSessionTime: null,
+        lastActiveAt: nowIso(),
+      }, sessionKey),
+    };
+  } catch (error) {
+    const current = getIncomeTaxSession(sessionKey) || existing;
+    const code = toErrorCode(error, "LOGOUT_FAILED");
+    const message = toErrorMessage(error, "Income Tax logout failed.");
+
+    if (String(code || "").toUpperCase() === "LOGOUT_NAVIGATION_TIMEOUT") {
+      await closeBrowserContext(current?.context || null, { profilePath: current?.profileDir || "" }).catch(() => {});
+      clearIncomeTaxSession(sessionKey);
+      return {
+        success: false,
+        status: INCOME_TAX_SESSION_STATUS.INACTIVE,
+        code,
+        message,
+        session: toPublicIncomeTaxSession({
+          ...current,
+          status: INCOME_TAX_SESSION_STATUS.INACTIVE,
+          context: null,
+          page: null,
+          profileDir: "",
+          currentJobId: null,
+          error: message,
+          challengeType: null,
+          portalSessionTime: null,
+          lastActiveAt: nowIso(),
+        }, sessionKey),
+      };
+    }
+
+    upsertIncomeTaxSession(sessionKey, {
+      status: INCOME_TAX_SESSION_STATUS.ACTIVE,
+      error: message,
       currentJobId: null,
-      error: null,
       challengeType: null,
       lastActiveAt: nowIso(),
-    }, sessionKey),
-  };
+    });
+    return {
+      success: false,
+      status: INCOME_TAX_SESSION_STATUS.ACTIVE,
+      code,
+      message,
+      session: toPublicIncomeTaxSession(getIncomeTaxSession(sessionKey) || current, sessionKey),
+    };
+  }
 }
 
 export async function getIncomeTaxSessionStatus(options = {}) {
@@ -708,6 +980,9 @@ export async function getRequiredActiveIncomeTaxSession(options = {}) {
     }
     if (probe.status !== INCOME_TAX_SESSION_STATUS.ACTIVE) {
       await markSessionExpiredAndCleanup(sessionKey, session, probe.reason || "expired");
+      if (String(probe.reason || "").toLowerCase() === "session_expire") {
+        throw buildSessionExpiredError();
+      }
       throw buildSessionRequiredError();
     }
   }
@@ -753,7 +1028,16 @@ export async function runWithIncomeTaxSessionLock(options = {}) {
 
   try {
     const activeSession = getIncomeTaxSession(sessionKey) || latest;
+    if (await detectIncomeTaxSessionExpired(activeSession?.page || null)) {
+      await markSessionExpiredAndCleanup(sessionKey, activeSession, "session_expire");
+      throw buildSessionExpiredError();
+    }
+
     const result = await action({ sessionKey, session: activeSession });
+    if (await detectIncomeTaxSessionExpired((getIncomeTaxSession(sessionKey) || activeSession)?.page || null)) {
+      await markSessionExpiredAndCleanup(sessionKey, getIncomeTaxSession(sessionKey) || activeSession, "session_expire");
+      throw buildSessionExpiredError();
+    }
     const resultStatus = String(result?.status || "").toLowerCase();
     const resultError = String(result?.error || "").trim();
 
@@ -791,6 +1075,10 @@ export async function runWithIncomeTaxSessionLock(options = {}) {
         });
       } else {
         await markSessionExpiredAndCleanup(sessionKey, current || activeSession, probe.reason || "expired_after_action");
+        if (String(probe.reason || "").toLowerCase() === "session_expire") {
+          const expiredError = buildSessionExpiredError();
+          throw expiredError;
+        }
       }
       return result;
     }
@@ -807,6 +1095,12 @@ export async function runWithIncomeTaxSessionLock(options = {}) {
   } catch (error) {
     const code = toErrorCode(error);
     const message = toErrorMessage(error, "Income Tax session action failed");
+
+    if (String(code || "").toUpperCase() === SESSION_EXPIRED_CODE) {
+      const current = getIncomeTaxSession(sessionKey) || session;
+      await markSessionExpiredAndCleanup(sessionKey, current, "session_expire");
+      throw error;
+    }
 
     if (isWaitingChallengeCode(code) || /captcha|otp|verification/i.test(message)) {
       upsertIncomeTaxSession(sessionKey, {
@@ -859,6 +1153,10 @@ export async function runWithIncomeTaxSessionLock(options = {}) {
       });
     } else {
       await markSessionExpiredAndCleanup(sessionKey, current, probe.reason || "expired_after_failure");
+      if (String(probe.reason || "").toLowerCase() === "session_expire") {
+        const expiredError = buildSessionExpiredError();
+        throw expiredError;
+      }
     }
 
     throw error;
@@ -1080,6 +1378,9 @@ export async function openEpayTaxFromSession(options = {}) {
       }
 
       const opened = await openEpayTaxDashboard(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
         onProgress: async (event = {}) => {
           const step = String(event.step || "").trim() || "opening_efile_menu";
           await emitProgress(options.onProgress, { step });
@@ -1126,6 +1427,10 @@ export async function continueEpayTaxFromSession(options = {}) {
         selectedInputId,
         selectedTitle,
       }, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        tabs: Array.isArray(options.tabs) ? options.tabs : undefined,
         onProgress: async (event = {}) => {
           const step = String(event.step || "").trim() || "selecting_income_tax_act";
           await emitProgress(options.onProgress, { step });
@@ -1138,6 +1443,7 @@ export async function continueEpayTaxFromSession(options = {}) {
         workflowType,
         currentUrl: String(result?.currentUrl || page.url() || ""),
         message: String(result?.message || "Income Tax Act selection submitted."),
+        selectedAct: result?.selectedAct || null,
         content: {
           currentUrl: String(result?.currentUrl || page.url() || ""),
           tableData: result?.tableData || {
@@ -1148,6 +1454,207 @@ export async function continueEpayTaxFromSession(options = {}) {
             filterOptions: { taxYears: [], paymentTypes: [] },
           },
         },
+      };
+    },
+  });
+}
+
+export async function syncEpayTaxFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const result = await syncEpayTaxData(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        applicableActKey: String(options?.applicableActKey || "").trim() || undefined,
+        applicableActLabel: String(options?.applicableActLabel || "").trim() || undefined,
+        tabs: Array.isArray(options?.tabs) ? options.tabs : undefined,
+        onProgress: async (event = {}) => {
+          const step = String(event.step || "").trim() || "syncing_epay_tax";
+          await emitProgress(options.onProgress, { step });
+        },
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        syncStatus: String(result?.syncStatus || "success"),
+        acts: Array.isArray(result?.acts) ? result.acts : [],
+        results: Array.isArray(result?.results) ? result.results : [],
+        currentUrl: String(result?.currentUrl || page.url() || ""),
+      };
+    },
+  });
+}
+
+export async function downloadEpayPaymentHistoryFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const result = await downloadEpayPaymentHistoryDocument(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        edoxUserId: session.edoxUserId,
+        userId: session.edoxUserId,
+        portalUserId: session.portalUserIdMasked || "",
+        applicableActKey: String(options?.applicableActKey || "").trim() || undefined,
+        applicableActLabel: String(options?.applicableActLabel || "").trim() || undefined,
+        cin: String(options?.cin || "").trim() || undefined,
+        bankReferenceNumber: String(options?.bankReferenceNumber || "").trim() || undefined,
+        assessmentYear: String(options?.assessmentYear || "").trim() || undefined,
+        typeOfPayment: String(options?.typeOfPayment || "").trim() || undefined,
+        amount: String(options?.amount || "").trim() || undefined,
+        paymentDateTime: String(options?.paymentDateTime || "").trim() || undefined,
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        file: result?.file || null,
+        applicableActKey: String(result?.applicableActKey || options?.applicableActKey || ""),
+        applicableActLabel: String(result?.applicableActLabel || options?.applicableActLabel || ""),
+      };
+    },
+  });
+}
+
+export async function syncFiledFormsFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const result = await syncFiledFormsData(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        applicableFormActKey: String(options?.applicableFormActKey || "").trim() || undefined,
+        applicableFormActLabel: String(options?.applicableFormActLabel || "").trim() || undefined,
+        onProgress: async (event = {}) => {
+          const step = String(event.step || "").trim() || "syncing_filed_forms";
+          await emitProgress(options.onProgress, { step });
+        },
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        syncStatus: String(result?.syncStatus || "success"),
+        applicableFormActKey: String(result?.applicableFormActKey || options?.applicableFormActKey || ""),
+        applicableFormActLabel: String(result?.applicableFormActLabel || options?.applicableFormActLabel || ""),
+        rows: Array.isArray(result?.rows) ? result.rows : [],
+        currentUrl: String(result?.currentUrl || page.url() || ""),
+      };
+    },
+  });
+}
+
+export async function filedFormsViewAllFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const result = await fetchFiledFormsViewAllDetails(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        applicableFormActKey: String(options?.applicableFormActKey || "").trim() || undefined,
+        applicableFormActLabel: String(options?.applicableFormActLabel || "").trim() || undefined,
+        formType: String(options?.formType || "").trim() || undefined,
+        formName: String(options?.formName || "").trim() || undefined,
+        statementDescription: String(options?.statementDescription || "").trim() || undefined,
+        onProgress: async (event = {}) => {
+          const step = String(event.step || "").trim() || "reading_filed_form_details";
+          await emitProgress(options.onProgress, { step });
+        },
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        applicableFormActKey: String(result?.applicableFormActKey || options?.applicableFormActKey || ""),
+        applicableFormActLabel: String(result?.applicableFormActLabel || options?.applicableFormActLabel || ""),
+        details: Array.isArray(result?.details) ? result.details : [],
+        currentUrl: String(result?.currentUrl || page.url() || ""),
+      };
+    },
+  });
+}
+
+export async function downloadFiledFormsDetailsDocumentFromSession(options = {}) {
+  const workflowType = normalizeIncomeTaxWorkflowType(options.workflowType);
+  return runWithIncomeTaxSessionLock({
+    ...options,
+    workflowType,
+    action: async ({ session }) => {
+      const page = session?.page || null;
+      if (!page || (typeof page.isClosed === "function" && page.isClosed())) {
+        throw buildSessionRequiredError();
+      }
+
+      const result = await downloadFiledFormDetailDocument(page, {
+        companyId: session.companyId,
+        company_id: session.companyId,
+        workflowType,
+        edoxUserId: session.edoxUserId,
+        userId: session.edoxUserId,
+        portalUserId: session.portalUserIdMasked || "",
+        applicableFormActKey: String(options?.applicableFormActKey || "").trim() || undefined,
+        applicableFormActLabel: String(options?.applicableFormActLabel || "").trim() || undefined,
+        formType: String(options?.formType || "").trim() || undefined,
+        formName: String(options?.formName || "").trim() || undefined,
+        statementDescription: String(options?.statementDescription || "").trim() || undefined,
+        assessmentYear: String(options?.assessmentYear || "").trim() || undefined,
+        assessmentYearDisplay: String(options?.assessmentYearDisplay || "").trim() || undefined,
+        filingType: String(options?.filingType || "").trim() || undefined,
+        filingDate: String(options?.filingDate || "").trim() || undefined,
+        acknowledgementNo: String(options?.acknowledgementNo || "").trim() || undefined,
+        documentType: String(options?.documentType || "").trim() || "form",
+        onProgress: async (event = {}) => {
+          const step = String(event.step || "").trim() || "downloading_filed_form_document";
+          await emitProgress(options.onProgress, { step });
+        },
+      });
+
+      return {
+        success: true,
+        status: "completed",
+        workflowType,
+        documentType: String(result?.documentType || options?.documentType || "form"),
+        applicableFormActKey: String(result?.applicableFormActKey || options?.applicableFormActKey || ""),
+        applicableFormActLabel: String(result?.applicableFormActLabel || options?.applicableFormActLabel || ""),
+        file: result?.file || null,
       };
     },
   });

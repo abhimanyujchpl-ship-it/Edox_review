@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileCheck2, Trash2 } from "lucide-react";
+import { FileCheck2, Loader2, Trash2 } from "lucide-react";
 import {
   cancelTaxpayerForm26asRequest,
   confirmTaxpayerForm26asRequest,
@@ -40,6 +40,8 @@ type TaxCreditHistoryRow = {
   file_format?: string | null;
   file_name?: string | null;
   downloaded_at?: string | null;
+  has_file?: boolean | null;
+  file_available?: boolean | null;
 };
 
 type Form26AsConfirmation = {
@@ -67,6 +69,9 @@ export default function ViewVerifyTaxCreditPage() {
   const [confirmDelete, setConfirmDelete] = useState<TaxCreditHistoryRow | null>(null);
   const [form26AsConfirmation, setForm26AsConfirmation] = useState<Form26AsConfirmation | null>(null);
   const [confirmingRequest, setConfirmingRequest] = useState(false);
+  const [historyDownloadingId, setHistoryDownloadingId] = useState<string | null>(null);
+  const [historyDeletingId, setHistoryDeletingId] = useState<string | null>(null);
+  const [confirmDeleteLoading, setConfirmDeleteLoading] = useState(false);
 
   const tables = useMemo(() => (
     Array.isArray(rawPayload?.tables) ? rawPayload.tables.filter((table: any) => Array.isArray(table?.rows) && table.rows.length > 0) : []
@@ -92,17 +97,21 @@ export default function ViewVerifyTaxCreditPage() {
 
   async function handleDownloadSaved(row: TaxCreditHistoryRow) {
     try {
+      setHistoryDownloadingId(row.id);
       await downloadTaxpayerTaxCreditHistoryFile(row.id);
       showSuccess("Saved tax credit document downloaded successfully.");
     } catch (requestError: any) {
       const nextMessage = requestError?.response?.data?.message || requestError?.message || "Saved tax credit document not found.";
       setError(nextMessage);
       showError("Saved tax credit document not found.");
+    } finally {
+      setHistoryDownloadingId(null);
     }
   }
 
   async function handleDeleteSaved(row: TaxCreditHistoryRow) {
     try {
+      setHistoryDeletingId(row.id);
       await deleteTaxpayerTaxCreditHistoryDocument(row.id);
       setHistoryRows((current) => current.filter((item) => item.id !== row.id));
       showSuccess("Tax credit document deleted successfully.");
@@ -110,6 +119,8 @@ export default function ViewVerifyTaxCreditPage() {
       const nextMessage = requestError?.response?.data?.detail || requestError?.message || "Failed to delete tax credit document.";
       setError(nextMessage);
       showError("Failed to delete tax credit document.");
+    } finally {
+      setHistoryDeletingId(null);
     }
   }
 
@@ -271,8 +282,9 @@ export default function ViewVerifyTaxCreditPage() {
           type="button"
           onClick={handleViewDownload}
           disabled={loading}
-          className="mt-4 h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition disabled:opacity-60 disabled:cursor-not-allowed"
+          className="mt-4 h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center gap-2"
         >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
           {loading ? "Processing..." : "View / Download"}
         </button>
 
@@ -286,7 +298,12 @@ export default function ViewVerifyTaxCreditPage() {
             <h2 className="text-sm font-semibold text-slate-900">Downloaded Documents</h2>
             <p className="text-xs text-slate-500 mt-1">Saved Form 26AS / Annual Tax Statement files are available even when TRACES is inactive.</p>
           </div>
-          {historyLoading ? <span className="text-xs text-slate-500">Loading...</span> : null}
+          {historyLoading ? (
+            <span className="text-xs text-slate-500 inline-flex items-center gap-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Loading...
+            </span>
+          ) : null}
         </div>
 
         <div className="mt-4 overflow-x-auto border border-slate-200 rounded-xl">
@@ -304,32 +321,41 @@ export default function ViewVerifyTaxCreditPage() {
                   <td className="px-3 py-8 text-center text-slate-500" colSpan={3}>No downloaded documents found.</td>
                 </tr>
               ) : null}
-              {historyRows.map((row) => (
-                <tr key={row.id} className="border-t border-slate-100">
-                  <td className="px-3 py-2">{assessmentYearLabel(row.assessment_year)}</td>
-                  <td className="px-3 py-2">{row.file_format || row.view_type || "-"}</td>
-                  <td className="px-3 py-2">
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadSaved(row)}
-                        className="h-10 w-10 rounded-xl bg-emerald-100 text-emerald-600 disabled:opacity-40 flex items-center justify-center"
-                        title="Download saved document"
-                      >
-                        <FileCheck2 className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(row)}
-                        className="h-10 w-10 rounded-xl bg-rose-100 text-rose-600 disabled:opacity-40 flex items-center justify-center"
-                        title="Delete saved document"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {historyRows.map((row) => {
+                const hasSavedFile = row.has_file === true || row.file_available === true;
+                return (
+                  <tr key={row.id} className="border-t border-slate-100">
+                    <td className="px-3 py-2">{assessmentYearLabel(row.assessment_year)}</td>
+                    <td className="px-3 py-2">{row.file_format || row.view_type || "-"}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={!hasSavedFile || Boolean(historyDownloadingId || historyDeletingId)}
+                          onClick={() => void handleDownloadSaved(row)}
+                          className="h-10 w-10 rounded-xl bg-emerald-100 text-emerald-600 disabled:opacity-40 flex items-center justify-center"
+                          title="Download saved document"
+                        >
+                          {historyDownloadingId === row.id
+                            ? <Loader2 className="w-4 h-4 animate-spin" />
+                            : <FileCheck2 className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(historyDownloadingId || historyDeletingId)}
+                          onClick={() => setConfirmDelete(row)}
+                          className="h-10 w-10 rounded-xl bg-rose-100 text-rose-600 disabled:opacity-40 flex items-center justify-center"
+                          title="Delete saved document"
+                        >
+                          {historyDeletingId === row.id
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            : <Trash2 className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -372,8 +398,9 @@ export default function ViewVerifyTaxCreditPage() {
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={confirmDeleteLoading}
                 onClick={() => setConfirmDelete(null)}
-                className="h-10 px-4 rounded-xl border border-slate-300 text-slate-700"
+                className="h-10 px-4 rounded-xl border border-slate-300 text-slate-700 disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -381,11 +408,19 @@ export default function ViewVerifyTaxCreditPage() {
                 type="button"
                 onClick={async () => {
                   const row = confirmDelete;
-                  setConfirmDelete(null);
-                  await handleDeleteSaved(row);
+                  if (!row) return;
+                  setConfirmDeleteLoading(true);
+                  try {
+                    await handleDeleteSaved(row);
+                    setConfirmDelete(null);
+                  } finally {
+                    setConfirmDeleteLoading(false);
+                  }
                 }}
-                className="h-10 px-4 rounded-xl bg-rose-600 text-white"
+                disabled={confirmDeleteLoading}
+                className="h-10 px-4 rounded-xl bg-rose-600 text-white disabled:opacity-50 inline-flex items-center gap-2"
               >
+                {confirmDeleteLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                 Delete
               </button>
             </div>
@@ -411,8 +446,9 @@ export default function ViewVerifyTaxCreditPage() {
                 type="button"
                 disabled={confirmingRequest}
                 onClick={() => void handleConfirmForm26AsRequest()}
-                className="h-10 px-4 rounded-xl bg-blue-600 text-white disabled:opacity-50"
+                className="h-10 px-4 rounded-xl bg-blue-600 text-white disabled:opacity-50 inline-flex items-center gap-2"
               >
+                {confirmingRequest ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                 {confirmingRequest ? "Submitting..." : "Proceed"}
               </button>
             </div>

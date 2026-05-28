@@ -46,6 +46,29 @@ function isRowDownloadable(row: IncomeTaxFiledReturnRow | null) {
   return Boolean(fileId && (!normalizedStatus || normalizedStatus === "downloaded"));
 }
 
+function getActionButtonClass({
+  compact,
+  disabled,
+  tone,
+}: {
+  compact: boolean;
+  disabled: boolean;
+  tone: "neutral" | "brand" | "danger";
+}) {
+  const sizeClass = compact ? "h-7 px-2.5 text-xs" : "h-8 px-4 text-sm";
+  const baseClass = `${sizeClass} rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors`;
+  if (disabled) {
+    return `${baseClass} border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed`;
+  }
+  if (tone === "danger") {
+    return `${baseClass} border-rose-300 bg-white text-rose-700 hover:bg-rose-50`;
+  }
+  if (tone === "brand") {
+    return `${baseClass} border-blue-200 bg-white text-blue-700 hover:bg-blue-50`;
+  }
+  return `${baseClass} border-slate-300 bg-white text-slate-700 hover:bg-slate-50`;
+}
+
 function resolvePrimaryActionRow(group: IncomeTaxFiledReturnGroup, latestRow: IncomeTaxFiledReturnRow | null) {
   const candidates = [latestRow, ...(Array.isArray(group.otherRows) ? group.otherRows : [])];
   for (const row of candidates) {
@@ -112,43 +135,53 @@ export default function InactiveOfflineFilesTable({
     const downloading = Boolean(fileId) && fileId === String(downloadLoadingFileId || "");
     const deleting = Boolean(deleteFileId) && deleteFileId === String(deleteLoadingFileId || "");
     const disabled = viewing || downloading || deleting;
-    const baseButtonClass = compact
-      ? "h-7 px-2 rounded-lg border text-xs"
-      : "h-8 px-3 rounded-lg border text-xs";
-
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        {onView ? (
+      <div className={`flex flex-col items-start ${compact ? "gap-1.5" : "gap-2"}`}>
+        <div className={`flex items-center ${compact ? "gap-1.5" : "gap-2"}`}>
+          {onView ? (
+            <button
+              type="button"
+              disabled={!downloadable || disabled}
+              onClick={() => {
+                if (fileId && downloadable) onView(fileId);
+              }}
+              className={getActionButtonClass({
+                compact,
+                disabled: !downloadable || disabled,
+                tone: "neutral",
+              })}
+            >
+              {viewing ? <span className="inline-block h-3 w-3 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
+              {viewing ? "Opening..." : "View"}
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={!downloadable || disabled}
             onClick={() => {
-              if (fileId && downloadable) onView(fileId);
+              if (fileId && downloadable) onDownload(fileId);
             }}
-            className={`${baseButtonClass} border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5`}
+            className={getActionButtonClass({
+              compact,
+              disabled: !downloadable || disabled,
+              tone: "brand",
+            })}
           >
-            {viewing ? <span className="inline-block h-3 w-3 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
-            {viewing ? "Opening..." : "View"}
+            {downloading ? <span className="inline-block h-3 w-3 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
+            {downloading ? "Downloading..." : "Download"}
           </button>
-        ) : null}
-        <button
-          type="button"
-          disabled={!downloadable || disabled}
-          onClick={() => {
-            if (fileId && downloadable) onDownload(fileId);
-          }}
-          className={`${baseButtonClass} border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5`}
-        >
-          {downloading ? <span className="inline-block h-3 w-3 rounded-full border-2 border-slate-400/40 border-t-slate-600 animate-spin" aria-hidden="true" /> : null}
-          {downloading ? "Downloading..." : "Download"}
-        </button>
+        </div>
         <button
           type="button"
           disabled={!deletable || disabled}
           onClick={() => {
             if (deleteFileId && deletable) onDelete(deleteFileId);
           }}
-          className={`${baseButtonClass} border-rose-300 text-rose-700 hover:bg-rose-50 disabled:opacity-50 inline-flex items-center gap-1.5`}
+          className={getActionButtonClass({
+            compact,
+            disabled: !deletable || disabled,
+            tone: "danger",
+          })}
         >
           {deleting ? <span className="inline-block h-3 w-3 rounded-full border-2 border-rose-500/35 border-t-rose-700 animate-spin" aria-hidden="true" /> : null}
           {deleting ? "Deleting..." : "Delete"}
@@ -173,20 +206,20 @@ export default function InactiveOfflineFilesTable({
         />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200">
-          <table className="min-w-full text-sm">
-            <thead className="bg-slate-50 text-slate-600">
+          <table className="min-w-[1450px] w-full text-sm text-slate-700">
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
-                <th className="px-3 py-2 text-left font-medium">Sl. No</th>
-                <th className="px-3 py-2 text-left font-medium">Assessment Year</th>
-                <th className="px-3 py-2 text-left font-medium">Filing Type</th>
-                <th className="px-3 py-2 text-left font-medium">Latest Status</th>
-                <th className="px-3 py-2 text-left font-medium">Status Date</th>
-                <th className="px-3 py-2 text-left font-medium">Acknowledgement No</th>
-                <th className="px-3 py-2 text-left font-medium">Filing Date</th>
-                <th className="px-3 py-2 text-left font-medium">Document Type</th>
-                <th className="px-3 py-2 text-left font-medium">Downloaded Date</th>
-                <th className="px-3 py-2 text-left font-medium">Actions</th>
-                <th className="px-3 py-2 text-left font-medium">More</th>
+                <th className="px-3 py-3 text-left font-medium w-[70px]">Sl. No</th>
+                <th className="px-3 py-3 text-left font-medium w-[130px]">Assessment Year</th>
+                <th className="px-3 py-3 text-left font-medium w-[230px]">Filing Type</th>
+                <th className="px-3 py-3 text-left font-medium w-[330px]">Latest Status</th>
+                <th className="px-3 py-3 text-left font-medium w-[130px]">Status Date</th>
+                <th className="px-3 py-3 text-left font-medium w-[180px]">Acknowledgement No</th>
+                <th className="px-3 py-3 text-left font-medium w-[130px]">Filing Date</th>
+                <th className="px-3 py-3 text-left font-medium w-[130px]">Document Type</th>
+                <th className="px-3 py-3 text-left font-medium w-[175px]">Downloaded Date</th>
+                <th className="px-3 py-3 text-left font-medium w-[220px]">Actions</th>
+                <th className="px-3 py-3 text-left font-medium w-[110px]">More</th>
               </tr>
             </thead>
             <tbody>
@@ -198,33 +231,33 @@ export default function InactiveOfflineFilesTable({
                 const expanded = Boolean(expandedRows[rowKey]);
                 return (
                   <Fragment key={rowKey}>
-                    <tr key={rowKey} className="border-t border-slate-100 align-top">
-                      <td className="px-3 py-2 text-slate-700">{serial}</td>
-                      <td className="px-3 py-2 text-slate-700">{resolveAssessmentYearDisplay(group, latestRow)}</td>
-                      <td className="px-3 py-2 text-slate-700 max-w-[18rem]">
+                    <tr key={rowKey} className="border-t border-slate-200 align-top">
+                      <td className="px-3 py-3 text-slate-700">{serial}</td>
+                      <td className="px-3 py-3 text-slate-700">{resolveAssessmentYearDisplay(group, latestRow)}</td>
+                      <td className="px-3 py-3 text-slate-700 max-w-[18rem]">
                         <span className="block" style={TWO_LINE_CLAMP_STYLE}>{latestRow?.filingType || "-"}</span>
                       </td>
-                      <td className="px-3 py-2 text-slate-700 max-w-[24rem]">
+                      <td className="px-3 py-3 text-slate-700 max-w-[24rem]">
                         <span className="block" style={TWO_LINE_CLAMP_STYLE}>{latestRow?.latestStatus || "-"}</span>
                       </td>
-                      <td className="px-3 py-2 text-slate-700">{latestRow?.latestStatusDate || "-"}</td>
-                      <td className="px-3 py-2 text-slate-700 max-w-[14rem]">
+                      <td className="px-3 py-3 text-slate-700">{latestRow?.latestStatusDate || "-"}</td>
+                      <td className="px-3 py-3 text-slate-700 max-w-[14rem]">
                         <span className="block" style={TWO_LINE_CLAMP_STYLE}>{latestRow?.acknowledgementNo || "-"}</span>
                       </td>
-                      <td className="px-3 py-2 text-slate-700">{latestRow?.filingDate || "-"}</td>
-                      <td className="px-3 py-2 text-slate-700 max-w-[10rem]">
+                      <td className="px-3 py-3 text-slate-700">{latestRow?.filingDate || "-"}</td>
+                      <td className="px-3 py-3 text-slate-700 max-w-[10rem]">
                         <span className="block" style={TWO_LINE_CLAMP_STYLE}>{resolveDocumentType(latestRow)}</span>
                       </td>
-                      <td className="px-3 py-2 text-slate-700">{formatDate(latestRow?.downloadedAt || latestRow?.createdAt)}</td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-3 text-slate-700">{formatDate(latestRow?.downloadedAt || latestRow?.createdAt)}</td>
+                      <td className="px-3 py-3">
                         {renderActions(primaryActionRow, false, latestRow || primaryActionRow)}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-3">
                         {group.hasMore ? (
                           <button
                             type="button"
                             onClick={() => toggleExpanded(rowKey)}
-                            className="h-8 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+                            className="h-8 min-w-[78px] px-3 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 leading-tight"
                           >
                             {expanded ? "Hide" : "See More"}
                           </button>

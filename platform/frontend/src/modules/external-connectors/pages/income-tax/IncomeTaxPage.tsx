@@ -5,10 +5,8 @@ import {
   download26As,
   deleteFile,
   downloadFile,
-  getIncomeTaxSessionStatus,
   getJob,
   openEpayTaxDashboard,
-  prepare26As,
   startAisExport,
   startItrBulkDownload,
   viewFile,
@@ -17,7 +15,7 @@ import {
   type IncomeTaxEpayTaxOption,
   type IncomeTaxJobItem,
 } from "./api/incomeTaxApi";
-import { useIncomeTaxYears } from "./hooks/useIncomeTaxYears";
+import { useIncomeTaxSessionStatus } from "./hooks/useIncomeTaxSessionStatus";
 import { useIncomeTaxFiles } from "./hooks/useIncomeTaxFiles";
 import { useIncomeTaxFiledReturns } from "./hooks/useIncomeTaxFiledReturns";
 import { useIncomeTaxJobs } from "./hooks/useIncomeTaxJobs";
@@ -26,6 +24,7 @@ import ItrDownloadsPanel, { type ItrDocumentKind, type ItrYearResult } from "./c
 import Form26ASPanel from "./components/Form26ASPanel";
 import AisTisPanel from "./components/AisTisPanel";
 import EpayTaxPanel from "./components/EpayTaxPanel";
+import FiledFormsPanel from "./components/FiledFormsPanel";
 import SavedFilesPanel from "./components/SavedFilesPanel";
 import InactiveOfflineFilesTable from "./components/InactiveOfflineFilesTable";
 import AutomationJobsPanel from "./components/AutomationJobsPanel";
@@ -35,6 +34,8 @@ import { useTracesToast } from "../../components/traces/useTracesToast";
 
 const INACTIVE_SESSION_MESSAGE = "Income Tax session is inactive. Please login using Income TAX Session Manager.";
 const SESSION_BUSY_MESSAGE = "Income Tax session is currently busy. Please wait for the running process to finish.";
+const FORM26AS_LARGE_ON_DEMAND_CODE = "FORM26AS_LARGE_ON_DEMAND_REQUIRED";
+const FORM26AS_LARGE_ON_DEMAND_MESSAGE = "This Form 26AS is too large to download directly. Please login to TRACES and submit an on-demand Text download request.";
 
 function isFinalStatus(status: string) {
   const normalized = String(status || "").toLowerCase();
@@ -44,15 +45,6 @@ function isFinalStatus(status: string) {
 function isSessionUsable(status: string) {
   const normalized = String(status || "").toLowerCase();
   return normalized === "active";
-}
-
-function shouldPollStatus(status: string) {
-  const normalized = String(status || "").toLowerCase();
-  return normalized === "starting"
-    || normalized === "logging_in"
-    || normalized === "waiting_for_user"
-    || normalized === "busy"
-    || normalized === "active";
 }
 
 function downloadBlob(fileName: string, blob: Blob) {
@@ -189,31 +181,51 @@ function buildBlobViewerHtml(objectUrl: string, mimeType: string, fileName: stri
 </html>`;
 }
 
-function toFinancialYearOptions(years: string[]) {
-  const options: string[] = [];
-  for (const ay of years) {
-    const match = String(ay).match(/(20\d{2})-(\d{2})/);
-    if (!match) continue;
-    const ayStart = Number(match[1]);
-    if (!Number.isFinite(ayStart)) continue;
-    const fyStart = ayStart - 1;
-    const fyEnd = String((fyStart + 1) % 100).padStart(2, "0");
-    options.push(`FY ${fyStart}-${fyEnd}`);
-  }
-  return Array.from(new Set(options));
-}
+const STATIC_FORM26AS_ASSESSMENT_YEAR_OPTIONS: IncomeTaxForm26AsOption[] = [
+  { value: "2026", label: "2026-27" },
+  { value: "2025", label: "2025-26" },
+  { value: "2024", label: "2024-25" },
+  { value: "2023", label: "2023-24" },
+  { value: "2022", label: "2022-23" },
+  { value: "2021", label: "2021-22" },
+  { value: "2020", label: "2020-21" },
+  { value: "2019", label: "2019-20" },
+  { value: "2018", label: "2018-19" },
+  { value: "2017", label: "2017-18" },
+  { value: "2016", label: "2016-17" },
+  { value: "2015", label: "2015-16" },
+  { value: "2014", label: "2014-15" },
+  { value: "2013", label: "2013-14" },
+  { value: "2012", label: "2012-13" },
+  { value: "2011", label: "2011-12" },
+  { value: "2010", label: "2010-11" },
+  { value: "2009", label: "2009-10" },
+];
 
-function sortForm26AsAssessmentYearOptions(options: IncomeTaxForm26AsOption[]) {
-  const rows = [...options];
-  rows.sort((left, right) => {
-    const leftMatch = String(left.label || "").match(/(20\d{2})\s*-\s*(\d{2})/);
-    const rightMatch = String(right.label || "").match(/(20\d{2})\s*-\s*(\d{2})/);
-    const leftYear = leftMatch ? Number(leftMatch[1]) : Number.NEGATIVE_INFINITY;
-    const rightYear = rightMatch ? Number(rightMatch[1]) : Number.NEGATIVE_INFINITY;
-    return rightYear - leftYear;
-  });
-  return rows;
-}
+const STATIC_FORM26AS_VIEW_TYPE_OPTIONS: IncomeTaxForm26AsOption[] = [
+  { value: "HTML", label: "HTML" },
+  { value: "TEXT", label: "Text" },
+];
+
+const STATIC_ITR_ASSESSMENT_YEARS = [
+  "A.Y. 2025-26",
+  "A.Y. 2024-25",
+  "A.Y. 2023-24",
+  "A.Y. 2022-23",
+  "A.Y. 2021-22",
+  "A.Y. 2020-21",
+  "A.Y. 2019-20",
+  "A.Y. 2018-19",
+  "A.Y. 2017-18",
+  "A.Y. 2016-17",
+  "A.Y. 2015-16",
+  "A.Y. 2014-15",
+  "A.Y. 2013-14",
+  "A.Y. 2012-13",
+  "A.Y. 2011-12",
+  "A.Y. 2010-11",
+  "A.Y. 2009-10",
+];
 
 function extractApiError(error: any, fallback: string) {
   return String(error?.response?.data?.error || error?.response?.data?.detail || error?.message || fallback);
@@ -221,13 +233,6 @@ function extractApiError(error: any, fallback: string) {
 
 function extractApiCode(error: any) {
   return String(error?.response?.data?.code || "");
-}
-
-function normalizeSessionTime(value: unknown) {
-  const text = String(value || "").trim();
-  const match = text.match(/(\d{1,2})\s*:\s*(\d{1,2})/);
-  if (!match) return "";
-  return `${String(match[1]).padStart(2, "0")}:${String(match[2]).padStart(2, "0")}`;
 }
 
 function normalizeItrRequestDocumentKind(value: ItrDocumentKind | string): ItrDocumentKind {
@@ -384,7 +389,8 @@ type IncomeTaxPageProps = {
 
 export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
   const entityId = useSelectedCompanyId();
-  const { years, loading: yearsLoading } = useIncomeTaxYears(entityId, workflowType);
+  const years = STATIC_ITR_ASSESSMENT_YEARS;
+  const yearsLoading = false;
   const { files, loading: filesLoading, refreshFiles } = useIncomeTaxFiles();
   const {
     groupedRows: filedReturnGroups,
@@ -399,22 +405,26 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
   const [selectedItrYears, setSelectedItrYears] = useState<string[]>([]);
   const [itrDocumentKind, setItrDocumentKind] = useState<ItrDocumentKind>("receipt");
   const [form26asYear, setForm26asYear] = useState("");
-  const [form26asAssessmentYearOptions, setForm26asAssessmentYearOptions] = useState<IncomeTaxForm26AsOption[]>([]);
-  const [form26asViewTypeOptions, setForm26asViewTypeOptions] = useState<IncomeTaxForm26AsOption[]>([]);
+  const [form26asAssessmentYearOptions, setForm26asAssessmentYearOptions] = useState<IncomeTaxForm26AsOption[]>(STATIC_FORM26AS_ASSESSMENT_YEAR_OPTIONS);
+  const [form26asViewTypeOptions, setForm26asViewTypeOptions] = useState<IncomeTaxForm26AsOption[]>(STATIC_FORM26AS_VIEW_TYPE_OPTIONS);
   const [form26asViewAs, setForm26asViewAs] = useState<"HTML" | "TEXT">("HTML");
-  const [aisFinancialYear, setAisFinancialYear] = useState("");
+  const [aisFinancialYear, setAisFinancialYear] = useState("F.Y. 2024-25");
   const [aisDocumentType, setAisDocumentType] = useState<"AIS" | "TIS">("AIS");
+  const [filedFormsApplicableAct, setFiledFormsApplicableAct] = useState("");
 
   const [actionLoading, setActionLoading] = useState<"itr" | "epay_tax" | "form26as" | "ais" | null>(null);
-  const [sessionStatus, setSessionStatus] = useState("inactive");
-  const [portalSessionTime, setPortalSessionTime] = useState("");
+  const {
+    status: sessionStatus,
+    sessionTimeLabel: portalSessionTime,
+    refreshSessionStatus,
+    patchSessionStatus,
+  } = useIncomeTaxSessionStatus(entityId, workflowType);
 
   const [itrMessage, setItrMessage] = useState("");
   const [itrError, setItrError] = useState("");
   const [itrYearResults, setItrYearResults] = useState<ItrYearResult[]>([]);
   const [form26asStep, setForm26asStep] = useState("");
   const [form26asError, setForm26asError] = useState("");
-  const [form26asPreparing, setForm26asPreparing] = useState(false);
   const [aisStep, setAisStep] = useState("");
   const [aisError, setAisError] = useState("");
   const [epayStep, setEpayStep] = useState("");
@@ -427,6 +437,7 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
 
   const [activeJobIds, setActiveJobIds] = useState<string[]>([]);
   const [downloadConfirmFileId, setDownloadConfirmFileId] = useState("");
+  const [form26asLargeModal, setForm26asLargeModal] = useState<{ title: string; message: string; buttonText: string } | null>(null);
   const [deleteFileId, setDeleteFileId] = useState("");
   const [viewingFileId, setViewingFileId] = useState("");
   const [downloadingFileId, setDownloadingFileId] = useState("");
@@ -434,7 +445,6 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
   const autoDownloadedFileIdsRef = useRef<Set<string>>(new Set());
   const completedJobToastKeysRef = useRef<Set<string>>(new Set());
   const epayAutoOpenAttemptAtRef = useRef<number>(0);
-  const sessionSyncSequenceRef = useRef(0);
 
   useEffect(() => {
     if (!entityId) return;
@@ -449,30 +459,23 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
     setViewingFileId("");
     setDownloadingFileId("");
     setDeletingFileId("");
-    setForm26asAssessmentYearOptions([]);
-    setForm26asViewTypeOptions([]);
+    setForm26asAssessmentYearOptions(STATIC_FORM26AS_ASSESSMENT_YEAR_OPTIONS);
+    setForm26asViewTypeOptions(STATIC_FORM26AS_VIEW_TYPE_OPTIONS);
     setForm26asYear("");
     setForm26asViewAs("HTML");
     setForm26asStep("");
     setForm26asError("");
+    setForm26asLargeModal(null);
   }, [entityId, workflowType]);
 
   const syncSessionStatus = useCallback(async () => {
-    const syncSequence = ++sessionSyncSequenceRef.current;
-
     if (!entityId) {
-      setSessionStatus("inactive");
-      setPortalSessionTime("");
       setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
       return;
     }
     try {
-      const data = await getIncomeTaxSessionStatus(entityId, workflowType);
-      if (syncSequence !== sessionSyncSequenceRef.current) return;
-      const nextStatus = String((data as any)?.status || (data as any)?.session?.status || "inactive").toLowerCase();
-      const nextSessionTime = normalizeSessionTime((data as any)?.portalSessionTime || (data as any)?.session?.portalSessionTime);
-      setSessionStatus(nextStatus);
-      setPortalSessionTime(nextSessionTime);
+      const data = await refreshSessionStatus();
+      const nextStatus = String(data?.status || "inactive").toLowerCase();
       if (nextStatus === "waiting_for_user") {
         setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
       } else if (nextStatus === "busy") {
@@ -485,7 +488,7 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
     } catch {
       // Keep the last known valid state on transient fetch failures.
     }
-  }, [entityId, workflowType]);
+  }, [entityId, refreshSessionStatus]);
 
   useEffect(() => {
     if (!entityId) return;
@@ -504,27 +507,29 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
   }, [entityId, syncSessionStatus]);
 
   useEffect(() => {
-    if (!entityId) return;
-    if (!shouldPollStatus(sessionStatus)) return;
-    const timer = window.setInterval(() => void syncSessionStatus(), 4000);
-    return () => window.clearInterval(timer);
-  }, [entityId, sessionStatus, syncSessionStatus]);
+    const nextStatus = String(sessionStatus || "").toLowerCase();
+    if (nextStatus === "waiting_for_user") {
+      setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
+      return;
+    }
+    if (nextStatus === "busy") {
+      setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
+      return;
+    }
+    if (nextStatus === "inactive" || nextStatus === "expired" || nextStatus === "failed") {
+      setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
+      return;
+    }
+    if (nextStatus === "active") {
+      setGlobalPortalNotice("");
+    }
+  }, [sessionStatus]);
 
   useEffect(() => {
     autoDownloadedFileIdsRef.current.clear();
     completedJobToastKeysRef.current.clear();
     epayAutoOpenAttemptAtRef.current = 0;
   }, [entityId, workflowType]);
-
-  useEffect(() => {
-    if (!years.length) return;
-    if (!aisFinancialYear) {
-      const financialYears = toFinancialYearOptions(years);
-      if (financialYears.length) {
-        setAisFinancialYear(financialYears[0]);
-      }
-    }
-  }, [years, aisFinancialYear]);
 
   useEffect(() => {
     if (!entityId || activeJobIds.length === 0) return;
@@ -672,6 +677,61 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
     return "inactive";
   }
 
+  function isSessionExpiredErrorSignal(code: string, detail: string) {
+    const codeToken = String(code || "").trim().toUpperCase();
+    const detailToken = String(detail || "").toLowerCase();
+    return codeToken === "SESSION_EXPIRED"
+      || detailToken.includes("session expired")
+      || detailToken.includes("session has expired")
+      || detailToken.includes("sessionexpire");
+  }
+
+  async function syncSessionStateFromActionError(code: string, detail: string) {
+    const codeToken = String(code || "").trim().toUpperCase();
+    const detailToken = String(detail || "").toLowerCase();
+
+    if (isSessionExpiredErrorSignal(codeToken, detailToken)) {
+      setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
+      patchSessionStatus({
+        status: "expired",
+        hasValidSession: false,
+        sessionActive: false,
+        sessionId: null,
+        sessionStartedAt: null,
+        sessionTimeLabel: "--:--",
+        baseSessionTimeSeconds: 0,
+      });
+      await syncSessionStatus();
+      return;
+    }
+
+    if (codeToken === "SESSION_REQUIRED" || codeToken === "SESSION_INACTIVE" || detailToken.includes("session is inactive")) {
+      setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
+      patchSessionStatus({
+        status: "inactive",
+        hasValidSession: false,
+        sessionActive: false,
+        sessionId: null,
+        sessionStartedAt: null,
+        sessionTimeLabel: "--:--",
+        baseSessionTimeSeconds: 0,
+      });
+      await syncSessionStatus();
+      return;
+    }
+
+    if (codeToken === "SESSION_BUSY") {
+      setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
+      await syncSessionStatus();
+      return;
+    }
+
+    if (codeToken === "WAITING_FOR_USER") {
+      setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
+      await syncSessionStatus();
+    }
+  }
+
   async function handleOpenEpayTax() {
     if (!entityId) {
       const detail = "Please select company and try again.";
@@ -706,20 +766,11 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
       setSelectedEpayActCode(defaultActCode);
       setEpayStep(lastStep);
       showSuccess("E-Pay Tax page is ready. Select applicable act and continue.");
+      await syncSessionStatus();
     } catch (error: any) {
       const detail = extractApiError(error, "Failed to open E-Pay Tax page.");
       const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
-        await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
-      }
+      await syncSessionStateFromActionError(code, detail);
       setEpayError(detail);
       showError(detail);
     } finally {
@@ -770,100 +821,15 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
       showSuccess(rowsPersisted > 0
         ? `Portal act selection synced and ${rowsPersisted} row(s) stored.`
         : "Portal act selection synced and Continue clicked.");
+      await syncSessionStatus();
     } catch (error: any) {
       const detail = extractApiError(error, "Failed to continue e-Pay Tax flow.");
       const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
-        await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
-      }
+      await syncSessionStateFromActionError(code, detail);
       setEpayError(detail);
       showError(detail);
     } finally {
       setActionLoading(null);
-    }
-  }
-
-  async function handlePrepareForm26As() {
-    if (!entityId) {
-      const detail = "Please select company and try again.";
-      setForm26asError(detail);
-      showError(detail);
-      return;
-    }
-    const sessionGate = ensureSessionActiveForActions();
-    if (sessionGate !== "active") {
-      const detail = sessionGate === "busy" ? SESSION_BUSY_MESSAGE : INACTIVE_SESSION_MESSAGE;
-      setForm26asError(detail);
-      return;
-    }
-
-    setForm26asPreparing(true);
-    setForm26asError("");
-    setForm26asStep("Preparing");
-    try {
-      const data = await prepare26As({
-        company_id: entityId,
-        workflowType,
-      });
-      const assessmentYearsRaw = Array.isArray((data as any)?.assessmentYears) ? (data as any).assessmentYears : [];
-      const viewTypesRaw = Array.isArray((data as any)?.viewTypes) ? (data as any).viewTypes : [];
-      const assessmentYears = sortForm26AsAssessmentYearOptions(
-        assessmentYearsRaw
-          .map((option: any) => ({
-            value: String(option?.value || "").trim(),
-            label: String(option?.label || "").trim(),
-          }))
-          .filter((option: IncomeTaxForm26AsOption) => option.value && option.label),
-      );
-      const viewTypes = viewTypesRaw
-        .map((option: any) => ({
-          value: String(option?.value || "").trim().toUpperCase(),
-          label: String(option?.label || option?.value || "").trim(),
-        }))
-        .filter((option: IncomeTaxForm26AsOption) => option.value === "HTML" || option.value === "TEXT");
-
-      setForm26asAssessmentYearOptions(assessmentYears);
-      setForm26asViewTypeOptions(viewTypes);
-      if (assessmentYears.length > 0) {
-        const hasSelectedYear = assessmentYears.some((option) => option.value === form26asYear);
-        setForm26asYear(hasSelectedYear ? form26asYear : assessmentYears[0].value);
-      } else {
-        setForm26asYear("");
-      }
-      if (viewTypes.length > 0) {
-        const hasSelectedView = viewTypes.some((option) => option.value === form26asViewAs);
-        setForm26asViewAs((hasSelectedView ? form26asViewAs : viewTypes[0].value) as "HTML" | "TEXT");
-      } else {
-        setForm26asViewAs("HTML");
-      }
-      setForm26asStep("Ready");
-    } catch (error: any) {
-      const detail = extractApiError(error, "Unable to prepare Form 26AS options.");
-      const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
-        await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
-      }
-      setForm26asError(detail);
-      showError(detail);
-      setForm26asStep("");
-    } finally {
-      setForm26asPreparing(false);
     }
   }
 
@@ -873,54 +839,7 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
       setEpayError("");
       setEpayStep("");
     }
-    if (tab === "epay_tax") {
-      void handleOpenEpayTax();
-    }
-    if (tab === "form26as") {
-      void handlePrepareForm26As();
-    }
   }
-
-  useEffect(() => {
-    if (activeTab !== "epay_tax") {
-      epayAutoOpenAttemptAtRef.current = 0;
-      return;
-    }
-    if (!entityId) return;
-    if (!isSessionUsable(sessionStatus)) return;
-    if (actionLoading === "epay_tax") return;
-    if (epayOptions.length > 0) return;
-
-    const now = Date.now();
-    if ((now - epayAutoOpenAttemptAtRef.current) < 8000) return;
-    epayAutoOpenAttemptAtRef.current = now;
-    void handleOpenEpayTax();
-  }, [
-    activeTab,
-    entityId,
-    sessionStatus,
-    actionLoading,
-    epayOptions.length,
-    workflowType,
-  ]);
-
-  useEffect(() => {
-    if (activeTab !== "form26as") return;
-    if (!entityId) return;
-    if (!isSessionUsable(sessionStatus)) return;
-    if (form26asPreparing || actionLoading === "form26as") return;
-    if (form26asAssessmentYearOptions.length > 0 && form26asViewTypeOptions.length > 0) return;
-    void handlePrepareForm26As();
-  }, [
-    activeTab,
-    entityId,
-    sessionStatus,
-    form26asPreparing,
-    actionLoading,
-    form26asAssessmentYearOptions.length,
-    form26asViewTypeOptions.length,
-    workflowType,
-  ]);
 
   async function handleRunItr() {
     if (!entityId) {
@@ -970,20 +889,11 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
         refreshFiles(entityId, workflowType),
         refreshFiledReturns(entityId, workflowType),
       ]);
+      await syncSessionStatus();
     } catch (error: any) {
       const detail = extractApiError(error, "Failed to start ITR automation.");
       const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
-        await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
-      }
+      await syncSessionStateFromActionError(code, detail);
       setItrError(detail);
       showError(detail);
       setItrYearResults((current) => current.map((row) => ({ ...row, status: "failed", message: detail })));
@@ -1044,20 +954,24 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
         refreshFiles(entityId, workflowType),
         refreshFiledReturns(entityId, workflowType),
       ]);
+      await syncSessionStatus();
     } catch (error: any) {
       const detail = extractApiError(error, "Failed to download Form 26AS.");
       const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
+      if (code === FORM26AS_LARGE_ON_DEMAND_CODE) {
+        const modalData = (error as any)?.response?.data?.data?.modal || {};
+        const message = String(modalData?.message || FORM26AS_LARGE_ON_DEMAND_MESSAGE);
+        setForm26asLargeModal({
+          title: String(modalData?.title || "Large Form 26AS Request"),
+          message,
+          buttonText: String(modalData?.buttonText || "OK"),
+        });
+        setForm26asError("");
+        setForm26asStep("");
         await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
+        return;
       }
+      await syncSessionStateFromActionError(code, detail);
       setForm26asError(detail);
       showError(detail);
       setForm26asStep("");
@@ -1101,20 +1015,11 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
       if (jobId) setActiveJobIds((current) => Array.from(new Set([...current, jobId])));
       showSuccess(`AIS / TIS export started${jobId ? ` (${jobId})` : ""}.`);
       await refreshJobs(entityId, workflowType);
+      await syncSessionStatus();
     } catch (error: any) {
       const detail = extractApiError(error, "Failed to start AIS/TIS export.");
       const code = extractApiCode(error);
-      if (code === "SESSION_REQUIRED" || code === "SESSION_INACTIVE" || detail.toLowerCase().includes("session is inactive")) {
-        setGlobalPortalNotice(INACTIVE_SESSION_MESSAGE);
-        setSessionStatus("inactive");
-        await syncSessionStatus();
-      } else if (code === "SESSION_BUSY") {
-        setGlobalPortalNotice(SESSION_BUSY_MESSAGE);
-        await syncSessionStatus();
-      } else if (code === "WAITING_FOR_USER") {
-        setGlobalPortalNotice("Portal is waiting for manual CAPTCHA/OTP completion in visible browser.");
-        await syncSessionStatus();
-      }
+      await syncSessionStateFromActionError(code, detail);
       setAisError(detail);
       showError(detail);
     } finally {
@@ -1258,6 +1163,8 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
           refreshToken={epayRowsRefreshToken}
           onSelectedActCodeChange={setSelectedEpayActCode}
           onContinue={() => void handleContinueEpayTax()}
+          onNotifySuccess={showSuccess}
+          onNotifyError={showError}
         />
       ) : null}
 
@@ -1269,7 +1176,7 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
           viewAs={form26asViewAs}
           files={form26asFiles}
           loading={actionLoading === "form26as"}
-          preparing={form26asPreparing}
+          preparing={false}
           sessionStatus={sessionStatus}
           sessionTime={portalSessionTime}
           step={form26asStep}
@@ -1298,6 +1205,19 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
           onFinancialYearChange={setAisFinancialYear}
           onDocumentTypeChange={setAisDocumentType}
           onExport={() => void handleRunAis()}
+        />
+      ) : null}
+
+      {activeTab === "filed_forms" ? (
+        <FiledFormsPanel
+          entityId={entityId}
+          workflowType={workflowType}
+          selectedApplicableAct={filedFormsApplicableAct}
+          sessionStatus={sessionStatus}
+          sessionTime={portalSessionTime}
+          onApplicableActChange={setFiledFormsApplicableAct}
+          onNotifySuccess={showSuccess}
+          onNotifyError={showError}
         />
       ) : null}
 
@@ -1339,6 +1259,24 @@ export default function IncomeTaxPage({ workflowType }: IncomeTaxPageProps) {
           sessionTime={portalSessionTime}
           onOpenFile={(fileId) => void handleDownloadFile(fileId)}
         />
+      ) : null}
+
+      {form26asLargeModal ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl p-5">
+            <h3 className="text-base font-semibold text-slate-900">{form26asLargeModal.title}</h3>
+            <p className="mt-2 text-sm text-slate-700">{form26asLargeModal.message}</p>
+            <div className="mt-5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setForm26asLargeModal(null)}
+                className="h-10 px-4 rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+              >
+                {form26asLargeModal.buttonText || "OK"}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       <IncomeTaxConfirmDialog

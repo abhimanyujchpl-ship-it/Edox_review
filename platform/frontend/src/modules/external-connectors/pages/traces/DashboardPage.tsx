@@ -405,10 +405,17 @@ export default function TracesDashboardPage() {
         await refreshStatusFor(kind, currentEntityId);
         return;
       }
-      const isCaptchaError = String(apiMessage).toLowerCase().includes("captcha");
+      const apiMessageText = String(apiMessage || "").toLowerCase();
+      const isInvalidPasswordError = apiMessageText.includes("invalid password")
+        || apiMessageText.includes("entered password is incorrect");
+      const isCaptchaError = apiMessageText.includes("captcha")
+        || apiMessageText.includes("verification code entered does not match with image data")
+        || apiMessageText.includes("entered incorrect captcha");
       const isPreviousSessionError = String(apiMessage).toLowerCase().includes("continue previous traces session");
-      const nextMessage = isCaptchaError
-        ? "Invalid CAPTCHA. Please try again."
+      const nextMessage = isInvalidPasswordError
+        ? "Entered password is Incorrect"
+        : isCaptchaError
+        ? "Entered Incorrect Captcha"
         : isPreviousSessionError
           ? "Failed to continue previous TRACES session."
           : "TRACES login failed.";

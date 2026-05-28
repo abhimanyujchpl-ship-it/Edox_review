@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -40,6 +41,11 @@ FILES_METADATA_FILE = METADATA_DIR / "files.json"
 FILES_METADATA_VERSION = 1
 INCOME_TAX_SAVED_FILES_TABLE = "income_tax_saved_files"
 INCOME_TAX_EPAY_TAX_ROWS_TABLE = "income_tax_epay_tax_rows"
+INCOME_TAX_EPAY_ACTS_TABLE = "income_tax_epay_applicable_acts"
+INCOME_TAX_FORM26AS_OPTIONS_TABLE = "income_tax_form26as_options"
+INCOME_TAX_FILED_FORMS_TABLE = "income_tax_filed_forms"
+INCOME_TAX_FILED_FORM_DETAILS_TABLE = "income_tax_filed_form_details"
+INCOME_TAX_EPAY_SOURCE_MODULE = "epay_payment_history"
 INCOME_TAX_EPAY_TAB_SAVED_DRAFTS = "saved_drafts"
 INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS = "generated_challans"
 INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY = "payment_history"
@@ -102,6 +108,7 @@ AIS_DOCUMENT_TYPES = {"AIS", "TIS"}
 INCOME_TAX_WORKFLOW_TYPES = {"deductor", "tax_payer"}
 DEFAULT_INCOME_TAX_WORKFLOW_TYPE = "deductor"
 INCOME_TAX_SESSION_INACTIVE_MESSAGE = "Income Tax session is inactive. Please login using Income TAX Session Manager."
+INCOME_TAX_SESSION_EXPIRED_MESSAGE = "Income Tax session expired. Please login again using Income TAX Session Manager."
 INCOME_TAX_SESSION_BUSY_MESSAGE = "Income Tax session is currently busy. Please wait for the running process to finish."
 
 _METADATA_LOCK = threading.RLock()
@@ -222,7 +229,19 @@ def ensure_income_tax_epay_tax_rows_table() -> None:
                     workflow_type TEXT NOT NULL DEFAULT 'deductor',
                     tab_key TEXT NOT NULL,
                     row_key TEXT NOT NULL,
+                    row_uid TEXT,
+                    row_hash TEXT,
+                    applicable_act_key TEXT,
+                    applicable_act_label TEXT,
+                    tab_type TEXT,
+                    assessment_year TEXT,
+                    type_of_payment TEXT,
+                    amount_value TEXT,
+                    saved_on_text TEXT,
                     crn TEXT,
+                    cin TEXT,
+                    bank_reference_number TEXT,
+                    payment_date_time_text TEXT,
                     payment_type TEXT,
                     tax_year TEXT,
                     amount_text TEXT,
@@ -231,24 +250,210 @@ def ensure_income_tax_epay_tax_rows_table() -> None:
                     created_on_text TEXT,
                     valid_till_text TEXT,
                     saved_on_date DATE,
+                    file_id TEXT,
+                    original_file_name TEXT,
+                    stored_file_name TEXT,
+                    mime_type TEXT,
+                    file_size BIGINT,
+                    storage_key TEXT,
+                    download_status TEXT,
+                    downloaded_at TIMESTAMPTZ,
                     source_url TEXT,
                     source_captured_at TIMESTAMPTZ,
+                    portal_row_index INTEGER,
+                    portal_page_number INTEGER,
+                    last_seen_at TIMESTAMPTZ,
                     portal_row JSONB,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
             """))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS row_uid TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS row_hash TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS applicable_act_key TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS applicable_act_label TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS tab_type TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS assessment_year TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS type_of_payment TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS amount_value TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS saved_on_text TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS cin TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS bank_reference_number TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS payment_date_time_text TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS file_id TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS original_file_name TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS stored_file_name TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS mime_type TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS file_size BIGINT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS storage_key TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS download_status TEXT"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS downloaded_at TIMESTAMPTZ"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS portal_row_index INTEGER"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS portal_page_number INTEGER"))
+            connection.execute(text(f"ALTER TABLE {INCOME_TAX_EPAY_TAX_ROWS_TABLE} ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ"))
+            connection.execute(text(f"DROP INDEX IF EXISTS ux_{INCOME_TAX_EPAY_TAX_ROWS_TABLE}_scope_row"))
             connection.execute(text(
                 f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_EPAY_TAX_ROWS_TABLE}_scope_row "
-                f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(user_id, entity_id, workflow_type, tab_key, row_key)"
+                f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(user_id, entity_id, workflow_type, applicable_act_key, tab_key, row_uid)"
             ))
             connection.execute(text(
                 f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_EPAY_TAX_ROWS_TABLE}_scope_tab "
-                f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(user_id, entity_id, workflow_type, tab_key)"
+                f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(user_id, entity_id, workflow_type, applicable_act_key, tab_key)"
             ))
             connection.execute(text(
                 f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_EPAY_TAX_ROWS_TABLE}_saved_on "
                 f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(saved_on_date DESC NULLS LAST, updated_at DESC)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_EPAY_TAX_ROWS_TABLE}_file_scope "
+                f"ON {INCOME_TAX_EPAY_TAX_ROWS_TABLE}(user_id, entity_id, workflow_type, file_id)"
+            ))
+
+
+def ensure_income_tax_epay_acts_table() -> None:
+    with _FILES_DB_LOCK:
+        with engine.begin() as connection:
+            connection.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {INCOME_TAX_EPAY_ACTS_TABLE} (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    company_id TEXT,
+                    workflow_type TEXT NOT NULL DEFAULT 'deductor',
+                    applicable_act_key TEXT NOT NULL,
+                    applicable_act_label TEXT NOT NULL,
+                    portal_order INTEGER,
+                    fetched_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """))
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_EPAY_ACTS_TABLE}_scope_act "
+                f"ON {INCOME_TAX_EPAY_ACTS_TABLE}(user_id, entity_id, workflow_type, applicable_act_key)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_EPAY_ACTS_TABLE}_scope_order "
+                f"ON {INCOME_TAX_EPAY_ACTS_TABLE}(user_id, entity_id, workflow_type, portal_order)"
+            ))
+
+
+def ensure_income_tax_form26as_options_table() -> None:
+    with _FILES_DB_LOCK:
+        with engine.begin() as connection:
+            connection.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {INCOME_TAX_FORM26AS_OPTIONS_TABLE} (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    company_id TEXT,
+                    workflow_type TEXT NOT NULL DEFAULT 'deductor',
+                    assessment_years JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    view_types JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    fetched_at TIMESTAMPTZ,
+                    source TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """))
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_FORM26AS_OPTIONS_TABLE}_scope "
+                f"ON {INCOME_TAX_FORM26AS_OPTIONS_TABLE}(user_id, entity_id, workflow_type)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_FORM26AS_OPTIONS_TABLE}_scope_updated "
+                f"ON {INCOME_TAX_FORM26AS_OPTIONS_TABLE}(user_id, entity_id, workflow_type, updated_at DESC)"
+            ))
+
+
+def ensure_income_tax_filed_forms_table() -> None:
+    with _FILES_DB_LOCK:
+        with engine.begin() as connection:
+            connection.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {INCOME_TAX_FILED_FORMS_TABLE} (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    workflow_type TEXT NOT NULL DEFAULT 'deductor',
+                    applicable_form_act_key TEXT NOT NULL,
+                    applicable_form_act_label TEXT NOT NULL,
+                    form_type TEXT,
+                    form_name TEXT,
+                    statement_description TEXT,
+                    filings_till_date TEXT,
+                    recently_filed_assessment_years_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    has_view_all BOOLEAN NOT NULL DEFAULT FALSE,
+                    portal_card_index INTEGER,
+                    portal_page_number INTEGER,
+                    row_uid TEXT NOT NULL,
+                    last_synced_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """))
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_FILED_FORMS_TABLE}_scope_uid "
+                f"ON {INCOME_TAX_FILED_FORMS_TABLE}(user_id, entity_id, workflow_type, applicable_form_act_key, row_uid)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_FILED_FORMS_TABLE}_scope_act "
+                f"ON {INCOME_TAX_FILED_FORMS_TABLE}(user_id, entity_id, workflow_type, applicable_form_act_key)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_FILED_FORMS_TABLE}_sync "
+                f"ON {INCOME_TAX_FILED_FORMS_TABLE}(user_id, entity_id, workflow_type, last_synced_at DESC)"
+            ))
+
+
+def ensure_income_tax_filed_form_details_table() -> None:
+    with _FILES_DB_LOCK:
+        with engine.begin() as connection:
+            connection.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS {INCOME_TAX_FILED_FORM_DETAILS_TABLE} (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    workflow_type TEXT NOT NULL DEFAULT 'deductor',
+                    filed_form_id BIGINT NOT NULL,
+                    applicable_form_act_key TEXT,
+                    form_type TEXT,
+                    form_name TEXT,
+                    assessment_year TEXT,
+                    assessment_year_display TEXT,
+                    filing_type TEXT,
+                    latest_status TEXT,
+                    latest_status_date TEXT,
+                    acknowledgement_no TEXT,
+                    filing_date TEXT,
+                    filed_by TEXT,
+                    document_type TEXT,
+                    available_documents_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    status_history_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    file_id TEXT,
+                    original_file_name TEXT,
+                    stored_file_name TEXT,
+                    mime_type TEXT,
+                    file_size BIGINT,
+                    storage_key TEXT,
+                    downloaded_at TIMESTAMPTZ,
+                    download_status TEXT,
+                    portal_card_index INTEGER,
+                    row_uid TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """))
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{INCOME_TAX_FILED_FORM_DETAILS_TABLE}_scope_uid "
+                f"ON {INCOME_TAX_FILED_FORM_DETAILS_TABLE}(user_id, entity_id, workflow_type, filed_form_id, row_uid)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_FILED_FORM_DETAILS_TABLE}_scope "
+                f"ON {INCOME_TAX_FILED_FORM_DETAILS_TABLE}(user_id, entity_id, workflow_type, filed_form_id)"
+            ))
+            connection.execute(text(
+                f"CREATE INDEX IF NOT EXISTS ix_{INCOME_TAX_FILED_FORM_DETAILS_TABLE}_ack "
+                f"ON {INCOME_TAX_FILED_FORM_DETAILS_TABLE}(user_id, entity_id, workflow_type, acknowledgement_no)"
             ))
 
 
@@ -415,6 +620,7 @@ def _send_session_daemon_command(
     payload: dict[str, Any] | None = None,
     timeout_seconds: int = SESSION_MANAGER_TIMEOUT_SECONDS,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    _allow_unknown_action_retry: bool = True,
 ) -> dict[str, Any]:
     request_id = uuid4().hex
     command = {
@@ -475,6 +681,17 @@ def _send_session_daemon_command(
                 continue
 
             if event_type == "final" or "success" in event or "status" in event:
+                event_code = str(event.get("code") or "").strip().upper()
+                if _allow_unknown_action_retry and event_code == "UNKNOWN_ACTION":
+                    with _SESSION_DAEMON_LOCK:
+                        _terminate_session_daemon_locked()
+                    return _send_session_daemon_command(
+                        action=action,
+                        payload=payload,
+                        timeout_seconds=timeout_seconds,
+                        on_progress=on_progress,
+                        _allow_unknown_action_retry=False,
+                    )
                 return event
 
         raise TimeoutError(f"Income Tax session manager command '{action}' timed out")
@@ -578,6 +795,8 @@ def assert_income_tax_active_session(*, user_id: int, entity_id: str, workflow_t
     status = str(status_payload.get("status") or "").strip().lower()
     if status == "busy":
         raise ValueError(INCOME_TAX_SESSION_BUSY_MESSAGE)
+    if status == "expired":
+        raise ValueError(INCOME_TAX_SESSION_EXPIRED_MESSAGE)
     if status not in {"active"}:
         if status == "waiting_for_user":
             raise ValueError("Income Tax session is waiting for CAPTCHA/OTP completion in the active browser window.")
@@ -690,6 +909,576 @@ def continue_income_tax_epay_tax_selection(
     )
 
 
+def sync_income_tax_epay_tax_data(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    applicable_act_key: str | None = None,
+    applicable_act_label: str | None = None,
+    tabs: list[str] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, applicable_act_label) if str(applicable_act_key or applicable_act_label or "").strip() else None
+    normalized_act_label = normalize_epay_applicable_act_label(normalized_act_key, applicable_act_label) if normalized_act_key else None
+    normalized_tabs = normalize_epay_tab_keys(tabs)
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="epay_tax_sync",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "applicableActKey": normalized_act_key,
+            "applicableActLabel": normalized_act_label,
+            "tabs": normalized_tabs,
+        },
+        timeout_seconds=SESSION_MANAGER_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER", "SESSION_EXPIRED"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        runtime_error = RuntimeError(error_text or "Failed to sync e-Pay Tax data")
+        setattr(runtime_error, "code", code or "EPAY_DB_SYNC_FAILED")
+        raise runtime_error
+
+    try:
+        _sync_scoped_file_metadata_to_db(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except Exception:
+        pass
+
+    results = response.get("results") if isinstance(response.get("results"), list) else []
+    acts = response.get("acts") if isinstance(response.get("acts"), list) else []
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "syncStatus": str(response.get("syncStatus") or "success").strip().lower() or "success",
+        "acts": acts,
+        "results": results,
+        "currentUrl": str(response.get("currentUrl") or "").strip() or None,
+    }
+
+
+def download_income_tax_epay_payment_history(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    applicable_act_key: str | None = None,
+    applicable_act_label: str | None = None,
+    cin: str | None = None,
+    bank_reference_number: str | None = None,
+    assessment_year: str | None = None,
+    type_of_payment: str | None = None,
+    amount: str | None = None,
+    payment_date_time: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, applicable_act_label)
+    normalized_act_label = normalize_epay_applicable_act_label(normalized_act_key, applicable_act_label)
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="epay_tax_payment_history_download",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "applicableActKey": normalized_act_key,
+            "applicableActLabel": normalized_act_label,
+            "cin": _normalize_epay_text(cin),
+            "bankReferenceNumber": _normalize_epay_text(bank_reference_number),
+            "assessmentYear": _normalize_epay_text(assessment_year),
+            "typeOfPayment": _normalize_epay_text(type_of_payment),
+            "amount": _normalize_epay_text(amount),
+            "paymentDateTime": _normalize_epay_text(payment_date_time),
+        },
+        timeout_seconds=SESSION_MANAGER_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER", "SESSION_EXPIRED"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        runtime_error = RuntimeError(error_text or "Failed to download e-Pay payment history document")
+        setattr(runtime_error, "code", code or "EPAY_DOWNLOAD_FAILED")
+        raise runtime_error
+
+    try:
+        _sync_scoped_file_metadata_to_db(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except Exception:
+        pass
+
+    file_payload = response.get("file")
+    if not isinstance(file_payload, dict):
+        file_payload = response.get("data", {}).get("file") if isinstance(response.get("data"), dict) else {}
+    if not isinstance(file_payload, dict):
+        file_payload = {}
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "file": file_payload,
+        "applicableActKey": normalize_epay_applicable_act_key(
+            response.get("applicableActKey"),
+            response.get("applicableActLabel"),
+        ) if str(response.get("applicableActKey") or response.get("applicableActLabel") or "").strip() else normalized_act_key,
+        "applicableActLabel": normalize_epay_applicable_act_label(
+            response.get("applicableActKey") or normalized_act_key,
+            response.get("applicableActLabel") or normalized_act_label,
+        ),
+        "currentUrl": str(response.get("currentUrl") or "").strip() or None,
+    }
+
+
+def sync_income_tax_filed_forms_data(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    applicable_form_act_key: str | None = None,
+    applicable_form_act_label: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_filed_forms_act_key(applicable_form_act_key, applicable_form_act_label)
+    normalized_act_label = normalize_filed_forms_act_label(normalized_act_key, applicable_form_act_label)
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="filed_forms_sync",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "applicableFormActKey": normalized_act_key,
+            "applicableFormActLabel": normalized_act_label,
+        },
+        timeout_seconds=SESSION_MANAGER_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER", "SESSION_EXPIRED"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        runtime_error = RuntimeError(error_text or "Failed to sync filed forms data")
+        setattr(runtime_error, "code", code or "DB_SYNC_FAILED")
+        raise runtime_error
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "syncStatus": str(response.get("syncStatus") or "success").strip().lower() or "success",
+        "applicableFormActKey": normalize_filed_forms_act_key(
+            response.get("applicableFormActKey"),
+            response.get("applicableFormActLabel"),
+        ),
+        "applicableFormActLabel": normalize_filed_forms_act_label(
+            response.get("applicableFormActKey") or normalized_act_key,
+            response.get("applicableFormActLabel") or normalized_act_label,
+        ),
+        "rows": response.get("rows") if isinstance(response.get("rows"), list) else [],
+        "currentUrl": str(response.get("currentUrl") or "").strip() or None,
+    }
+
+
+def view_all_income_tax_filed_form_details(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    applicable_form_act_key: str | None = None,
+    applicable_form_act_label: str | None = None,
+    form_type: str | None = None,
+    form_name: str | None = None,
+    statement_description: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_filed_forms_act_key(applicable_form_act_key, applicable_form_act_label)
+    normalized_act_label = normalize_filed_forms_act_label(normalized_act_key, applicable_form_act_label)
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="filed_forms_view_all",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "applicableFormActKey": normalized_act_key,
+            "applicableFormActLabel": normalized_act_label,
+            "formType": str(form_type or "").strip() or None,
+            "formName": str(form_name or "").strip() or None,
+            "statementDescription": str(statement_description or "").strip() or None,
+        },
+        timeout_seconds=SESSION_MANAGER_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER", "SESSION_EXPIRED"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        runtime_error = RuntimeError(error_text or "Failed to fetch filed form details")
+        setattr(runtime_error, "code", code or "FILED_FORM_DETAILS_NOT_FOUND")
+        raise runtime_error
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "applicableFormActKey": normalize_filed_forms_act_key(
+            response.get("applicableFormActKey"),
+            response.get("applicableFormActLabel"),
+        ),
+        "applicableFormActLabel": normalize_filed_forms_act_label(
+            response.get("applicableFormActKey") or normalized_act_key,
+            response.get("applicableFormActLabel") or normalized_act_label,
+        ),
+        "details": response.get("details") if isinstance(response.get("details"), list) else [],
+        "currentUrl": str(response.get("currentUrl") or "").strip() or None,
+    }
+
+
+def download_income_tax_filed_form_detail_document(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    applicable_form_act_key: str | None = None,
+    applicable_form_act_label: str | None = None,
+    form_type: str | None = None,
+    form_name: str | None = None,
+    statement_description: str | None = None,
+    assessment_year: str | None = None,
+    assessment_year_display: str | None = None,
+    filing_type: str | None = None,
+    filing_date: str | None = None,
+    acknowledgement_no: str | None = None,
+    document_type: str | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_filed_forms_act_key(applicable_form_act_key, applicable_form_act_label)
+    normalized_act_label = normalize_filed_forms_act_label(normalized_act_key, applicable_form_act_label)
+    normalized_document_type = str(document_type or "form").strip().lower() or "form"
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    response = _send_session_daemon_command(
+        action="filed_forms_details_download",
+        payload={
+            "edoxUserId": str(user_id),
+            "companyId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "applicableFormActKey": normalized_act_key,
+            "applicableFormActLabel": normalized_act_label,
+            "formType": str(form_type or "").strip() or None,
+            "formName": str(form_name or "").strip() or None,
+            "statementDescription": str(statement_description or "").strip() or None,
+            "assessmentYear": str(assessment_year or "").strip() or None,
+            "assessmentYearDisplay": str(assessment_year_display or "").strip() or None,
+            "filingType": str(filing_type or "").strip() or None,
+            "filingDate": str(filing_date or "").strip() or None,
+            "acknowledgementNo": str(acknowledgement_no or "").strip() or None,
+            "documentType": normalized_document_type,
+        },
+        timeout_seconds=SESSION_MANAGER_TIMEOUT_SECONDS,
+        on_progress=on_progress,
+    )
+
+    success = bool(response.get("success"))
+    code = str(response.get("code") or "").strip() or None
+    error_text = str(response.get("error") or "").strip()
+    if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER", "SESSION_EXPIRED"}:
+            raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
+        runtime_error = RuntimeError(error_text or "Failed to download filed form document")
+        setattr(runtime_error, "code", code or "FILED_FORM_DOWNLOAD_FAILED")
+        raise runtime_error
+
+    try:
+        _sync_scoped_file_metadata_to_db(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except Exception:
+        pass
+
+    file_payload = response.get("file")
+    if not isinstance(file_payload, dict):
+        file_payload = response.get("data", {}).get("file") if isinstance(response.get("data"), dict) else {}
+    if not isinstance(file_payload, dict):
+        file_payload = {}
+
+    return {
+        "success": True,
+        "workflowType": normalized_workflow_type,
+        "status": str(response.get("status") or "completed").strip().lower() or "completed",
+        "documentType": str(response.get("documentType") or normalized_document_type),
+        "file": file_payload,
+        "applicableFormActKey": normalize_filed_forms_act_key(
+            response.get("applicableFormActKey"),
+            response.get("applicableFormActLabel"),
+        ),
+        "applicableFormActLabel": normalize_filed_forms_act_label(
+            response.get("applicableFormActKey") or normalized_act_key,
+            response.get("applicableFormActLabel") or normalized_act_label,
+        ),
+        "currentUrl": str(response.get("currentUrl") or "").strip() or None,
+    }
+
+
+def _is_income_tax_inactive_or_expired_error_text(value: str | None) -> bool:
+    token = str(value or "").strip().lower()
+    if not token:
+        return False
+    return (
+        "session is inactive" in token
+        or "session expired" in token
+        or "please login again" in token
+        or "session required" in token
+    )
+
+
+def _normalize_form26as_assessment_year_options(options: list[Any] | None) -> list[dict[str, str]]:
+    rows = options if isinstance(options, list) else []
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    for row in rows:
+        if isinstance(row, dict):
+            raw_value = str(row.get("value") or "").strip()
+            raw_label = str(row.get("label") or row.get("text") or row.get("title") or "").strip()
+            base = raw_label or raw_value
+        else:
+            raw_value = ""
+            raw_label = ""
+            base = str(row or "").strip()
+
+        label = normalize_assessment_year_label(base)
+        if not label:
+            continue
+        value = normalize_assessment_year_label(raw_value) if raw_value else label
+        if not value:
+            value = label
+        dedupe_key = f"{value}::{label}"
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        normalized.append({
+            "value": value,
+            "label": label,
+        })
+
+    def _start_year(option: dict[str, str]) -> int:
+        token = str(option.get("label") or option.get("value") or "")
+        match = re.search(r"(20\d{2})\s*-\s*(\d{2})", token)
+        return int(match.group(1)) if match else -1
+
+    normalized.sort(key=_start_year, reverse=True)
+    return normalized
+
+
+def _normalize_form26as_view_type_options(options: list[Any] | None) -> list[dict[str, str]]:
+    rows = options if isinstance(options, list) else []
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    for row in rows:
+        if isinstance(row, dict):
+            raw_value = str(row.get("value") or row.get("key") or row.get("id") or "").strip()
+            raw_label = str(row.get("label") or row.get("text") or row.get("title") or row.get("value") or "").strip()
+        else:
+            raw_value = str(row or "").strip()
+            raw_label = str(row or "").strip()
+
+        token = str(raw_value or raw_label).strip().upper()
+        if token == "PDF":
+            token = "HTML"
+        if token not in {"HTML", "TEXT"}:
+            continue
+        if token in seen:
+            continue
+        seen.add(token)
+        normalized.append({
+            "value": token,
+            "label": "HTML" if token == "HTML" else "Text",
+        })
+
+    if normalized:
+        return normalized
+    return [
+        {"value": "HTML", "label": "HTML"},
+        {"value": "TEXT", "label": "Text"},
+    ]
+
+
+def upsert_income_tax_form26as_options(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str,
+    assessment_years: list[Any] | None,
+    view_types: list[Any] | None,
+    source: str = "portal",
+    fetched_at: datetime | None = None,
+) -> dict[str, Any]:
+    ensure_income_tax_form26as_options_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_years = _normalize_form26as_assessment_year_options(assessment_years)
+    normalized_view_types = _normalize_form26as_view_type_options(view_types)
+    captured_at = fetched_at or _now_utc()
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(f"""
+                INSERT INTO {INCOME_TAX_FORM26AS_OPTIONS_TABLE} (
+                    user_id, entity_id, company_id, workflow_type,
+                    assessment_years, view_types, fetched_at, source, created_at, updated_at
+                ) VALUES (
+                    :user_id, :entity_id, :company_id, :workflow_type,
+                    CAST(:assessment_years AS jsonb), CAST(:view_types AS jsonb), :fetched_at, :source, NOW(), NOW()
+                )
+                ON CONFLICT (user_id, entity_id, workflow_type) DO UPDATE SET
+                    assessment_years = EXCLUDED.assessment_years,
+                    view_types = EXCLUDED.view_types,
+                    fetched_at = EXCLUDED.fetched_at,
+                    source = EXCLUDED.source,
+                    updated_at = NOW()
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "company_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "assessment_years": json.dumps(normalized_years),
+                "view_types": json.dumps(normalized_view_types),
+                "fetched_at": captured_at,
+                "source": str(source or "portal"),
+            },
+        )
+
+    return {
+        "assessmentYears": normalized_years,
+        "viewTypes": normalized_view_types,
+        "fetchedAt": captured_at.isoformat(),
+        "source": str(source or "portal"),
+    }
+
+
+def get_income_tax_form26as_options(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str,
+) -> dict[str, Any]:
+    ensure_income_tax_form26as_options_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(f"""
+                SELECT assessment_years, view_types, fetched_at, source, created_at, updated_at
+                FROM {INCOME_TAX_FORM26AS_OPTIONS_TABLE}
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                LIMIT 1
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+            },
+        ).mappings().first()
+
+    if not row:
+        return {
+            "assessmentYears": [],
+            "viewTypes": [],
+            "fetchedAt": None,
+            "source": None,
+        }
+
+    return {
+        "assessmentYears": _normalize_form26as_assessment_year_options(row.get("assessment_years") if isinstance(row.get("assessment_years"), list) else []),
+        "viewTypes": _normalize_form26as_view_type_options(row.get("view_types") if isinstance(row.get("view_types"), list) else []),
+        "fetchedAt": row.get("fetched_at").isoformat() if getattr(row.get("fetched_at"), "isoformat", None) else None,
+        "source": str(row.get("source") or "").strip() or None,
+        "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+        "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+    }
+
+
 def prepare_income_tax_form26as(
     *,
     user_id: int,
@@ -700,11 +1489,34 @@ def prepare_income_tax_form26as(
 ) -> dict[str, Any]:
     scoped_entity_id = _safe_entity_id(entity_id)
     normalized_workflow_type = _safe_workflow_type(workflow_type)
-    assert_income_tax_active_session(
-        user_id=user_id,
-        entity_id=scoped_entity_id,
-        workflow_type=normalized_workflow_type,
-    )
+    try:
+        assert_income_tax_active_session(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except ValueError as session_error:
+        if _is_income_tax_inactive_or_expired_error_text(str(session_error)):
+            cached = get_income_tax_form26as_options(
+                user_id=user_id,
+                entity_id=scoped_entity_id,
+                workflow_type=normalized_workflow_type,
+            )
+            cached_years = cached.get("assessmentYears") if isinstance(cached.get("assessmentYears"), list) else []
+            cached_views = cached.get("viewTypes") if isinstance(cached.get("viewTypes"), list) else []
+            if cached_years and cached_views:
+                return {
+                    "success": True,
+                    "workflowType": normalized_workflow_type,
+                    "status": "ready",
+                    "assessmentYears": cached_years,
+                    "viewTypes": cached_views,
+                    "currentUrl": None,
+                    "source": "cache",
+                    "cached": True,
+                    "fetchedAt": cached.get("fetchedAt"),
+                }
+        raise
 
     response = _send_session_daemon_command(
         action="form26as_prepare",
@@ -723,6 +1535,26 @@ def prepare_income_tax_form26as(
     error_text = str(response.get("error") or "").strip()
 
     if not success:
+        if code in {"SESSION_REQUIRED", "SESSION_EXPIRED"} or _is_income_tax_inactive_or_expired_error_text(error_text):
+            cached = get_income_tax_form26as_options(
+                user_id=user_id,
+                entity_id=scoped_entity_id,
+                workflow_type=normalized_workflow_type,
+            )
+            cached_years = cached.get("assessmentYears") if isinstance(cached.get("assessmentYears"), list) else []
+            cached_views = cached.get("viewTypes") if isinstance(cached.get("viewTypes"), list) else []
+            if cached_years and cached_views:
+                return {
+                    "success": True,
+                    "workflowType": normalized_workflow_type,
+                    "status": "ready",
+                    "assessmentYears": cached_years,
+                    "viewTypes": cached_views,
+                    "currentUrl": None,
+                    "source": "cache",
+                    "cached": True,
+                    "fetchedAt": cached.get("fetchedAt"),
+                }
         if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER"}:
             raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
         raise RuntimeError(error_text or "Form 26AS prepare failed")
@@ -736,13 +1568,27 @@ def prepare_income_tax_form26as(
         view_types = data.get("viewTypes") if isinstance(data.get("viewTypes"), list) else []
     status = str(response.get("status") or data.get("status") or "ready").strip().lower() or "ready"
 
+    normalized_years = _normalize_form26as_assessment_year_options(assessment_years)
+    normalized_views = _normalize_form26as_view_type_options(view_types)
+    if normalized_years and normalized_views:
+        upsert_income_tax_form26as_options(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+            assessment_years=normalized_years,
+            view_types=normalized_views,
+            source="portal",
+        )
+
     return {
         "success": True,
         "workflowType": normalized_workflow_type,
         "status": status,
-        "assessmentYears": assessment_years,
-        "viewTypes": view_types,
+        "assessmentYears": normalized_years,
+        "viewTypes": normalized_views,
         "currentUrl": str(response.get("currentUrl") or data.get("currentUrl") or "").strip() or None,
+        "source": "portal",
+        "cached": False,
     }
 
 
@@ -789,6 +1635,19 @@ def download_income_tax_form26as(
     code = str(response.get("code") or "").strip() or None
     error_text = str(response.get("error") or "").strip()
     if not success:
+        if code == "FORM26AS_LARGE_ON_DEMAND_REQUIRED":
+            data_payload = response.get("data") if isinstance(response.get("data"), dict) else {}
+            return {
+                "success": False,
+                "workflowType": normalized_workflow_type,
+                "status": "on_demand_required",
+                "code": code,
+                "error": error_text or "This Form 26AS is too large to download directly. Please login to TRACES and submit an on-demand Text download request.",
+                "data": data_payload if isinstance(data_payload, dict) else {},
+                "assessmentYearValue": str(response.get("assessmentYearValue") or normalized_value),
+                "assessmentYearLabel": str(response.get("assessmentYearLabel") or normalized_label),
+                "viewType": str(response.get("viewType") or normalized_view_type),
+            }
         if code in {"SESSION_REQUIRED", "SESSION_BUSY", "WAITING_FOR_USER"}:
             raise ValueError(error_text or INCOME_TAX_SESSION_INACTIVE_MESSAGE)
         raise RuntimeError(error_text or "Form 26AS download failed")
@@ -835,6 +1694,83 @@ def _normalize_epay_tab_key(value: str | None) -> str:
     return INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS
 
 
+def normalize_epay_applicable_act_key(value: str | None, label: str | None = None) -> str:
+    token = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if token in {"income_tax_act_2025", "it_act_2025"}:
+        return "income_tax_act_2025"
+    if token in {"income_tax_act_1961", "it_act_1961"}:
+        return "income_tax_act_1961"
+    label_token = str(label or "").strip().lower()
+    if "2025" in label_token:
+        return "income_tax_act_2025"
+    if "1961" in label_token:
+        return "income_tax_act_1961"
+    return token or "income_tax_act_unknown"
+
+
+def normalize_epay_applicable_act_label(key: str | None, label: str | None = None) -> str:
+    raw = str(label or "").strip()
+    if raw:
+        return raw
+    normalized_key = normalize_epay_applicable_act_key(key, label)
+    if normalized_key == "income_tax_act_2025":
+        return "Income-tax Act, 2025"
+    if normalized_key == "income_tax_act_1961":
+        return "Income-tax Act, 1961"
+    return "Income-tax Act"
+
+
+def normalize_filed_forms_act_key(value: str | None, label: str | None = None) -> str:
+    token = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if token in {"income_tax_act_2025", "it_act_2025"}:
+        return "income_tax_act_2025"
+    if token in {"income_tax_act_1961", "it_act_1961"}:
+        return "income_tax_act_1961"
+    if token in {"other_acts", "other_act"}:
+        return "other_acts"
+    label_token = str(label or "").strip().lower()
+    if "2025" in label_token:
+        return "income_tax_act_2025"
+    if "1961" in label_token:
+        return "income_tax_act_1961"
+    if "other acts" in label_token:
+        return "other_acts"
+    return "income_tax_act_1961"
+
+
+def normalize_filed_forms_act_label(key: str | None, label: str | None = None) -> str:
+    raw = str(label or "").strip()
+    if raw:
+        return raw
+    normalized_key = normalize_filed_forms_act_key(key, label)
+    if normalized_key == "income_tax_act_2025":
+        return "Forms as per Income Tax Act 2025"
+    if normalized_key == "income_tax_act_1961":
+        return "Forms as per Income Tax Act 1961"
+    if normalized_key == "other_acts":
+        return "Forms as per Other Acts"
+    return "Forms as per Income Tax Act 1961"
+
+
+def normalize_epay_tab_keys(values: list[str] | None = None) -> list[str]:
+    raw_values = values if isinstance(values, list) else []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        token = _normalize_epay_tab_key(raw)
+        if token in seen:
+            continue
+        seen.add(token)
+        normalized.append(token)
+    if not normalized:
+        return [
+            INCOME_TAX_EPAY_TAB_SAVED_DRAFTS,
+            INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS,
+            INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
+        ]
+    return normalized
+
+
 def get_income_tax_epay_tab_label(tab_key: str | None) -> str:
     normalized_tab_key = _normalize_epay_tab_key(tab_key)
     if normalized_tab_key == INCOME_TAX_EPAY_TAB_SAVED_DRAFTS:
@@ -863,18 +1799,27 @@ def _parse_epay_saved_on_date(value: Any) -> date | None:
 
 
 def _normalize_epay_row_key(row_payload: dict[str, Any], tab_key: str, row_index: int) -> str:
+    explicit_uid = _normalize_epay_text(row_payload.get("rowUid"))
+    if explicit_uid:
+        return hashlib.sha1(explicit_uid.encode("utf-8")).hexdigest()
     explicit_key = _normalize_epay_text(row_payload.get("rowKey"))
     if explicit_key:
         return hashlib.sha1(explicit_key.encode("utf-8")).hexdigest()
     fields = [
         _normalize_epay_text(row_payload.get("crn")),
+        _normalize_epay_text(row_payload.get("cin")),
+        _normalize_epay_text(row_payload.get("bankReferenceNumber")),
         _normalize_epay_text(row_payload.get("paymentType")),
+        _normalize_epay_text(row_payload.get("typeOfPayment")),
+        _normalize_epay_text(row_payload.get("assessmentYear")),
         _normalize_epay_text(row_payload.get("taxYear")),
         _normalize_epay_text(row_payload.get("amount")),
         _normalize_epay_text(row_payload.get("mode")),
         _normalize_epay_text(row_payload.get("status")),
         _normalize_epay_text(row_payload.get("createdOn")),
+        _normalize_epay_text(row_payload.get("savedOn")),
         _normalize_epay_text(row_payload.get("validTill")),
+        _normalize_epay_text(row_payload.get("paymentDateTime")),
     ]
     compact = "|".join(item for item in fields if item)
     if not compact:
@@ -883,21 +1828,57 @@ def _normalize_epay_row_key(row_payload: dict[str, Any], tab_key: str, row_index
 
 
 def _normalize_epay_portal_row(row_payload: dict[str, Any], tab_key: str, row_index: int) -> dict[str, Any]:
+    normalized_tab_key = _normalize_epay_tab_key(tab_key)
     created_on = _normalize_epay_text(row_payload.get("createdOn"))
     saved_on = _normalize_epay_text(row_payload.get("savedOn")) or created_on
+    assessment_year = _normalize_epay_text(row_payload.get("assessmentYear")) or _normalize_epay_text(row_payload.get("taxYear"))
+    type_of_payment = _normalize_epay_text(row_payload.get("typeOfPayment")) or _normalize_epay_text(row_payload.get("paymentType"))
+    amount_text = _normalize_epay_text(row_payload.get("amount"))
+    applicable_act_key = normalize_epay_applicable_act_key(
+        row_payload.get("applicableActKey"),
+        row_payload.get("applicableActLabel"),
+    )
+    applicable_act_label = normalize_epay_applicable_act_label(
+        applicable_act_key,
+        row_payload.get("applicableActLabel"),
+    )
+    row_uid = _normalize_epay_text(row_payload.get("rowUid")) or _normalize_epay_row_key(row_payload, normalized_tab_key, row_index)
+    row_hash = hashlib.sha1(row_uid.encode("utf-8")).hexdigest() if row_uid else None
     normalized = {
-        "rowKey": _normalize_epay_row_key(row_payload, tab_key, row_index),
-        "tabKey": _normalize_epay_tab_key(tab_key),
+        "rowKey": _normalize_epay_row_key(row_payload, normalized_tab_key, row_index),
+        "rowUid": row_uid,
+        "rowHash": row_hash,
+        "tabKey": normalized_tab_key,
+        "tabType": normalized_tab_key,
+        "applicableActKey": applicable_act_key,
+        "applicableActLabel": applicable_act_label,
+        "assessmentYear": assessment_year,
+        "typeOfPayment": type_of_payment,
+        "savedOnText": saved_on,
         "crn": _normalize_epay_text(row_payload.get("crn")),
+        "cin": _normalize_epay_text(row_payload.get("cin")),
+        "bankReferenceNumber": _normalize_epay_text(row_payload.get("bankReferenceNumber")),
+        "paymentDateTime": _normalize_epay_text(row_payload.get("paymentDateTime")),
         "paymentType": _normalize_epay_text(row_payload.get("paymentType")),
-        "taxYear": _normalize_epay_text(row_payload.get("taxYear")),
-        "amount": _normalize_epay_text(row_payload.get("amount")),
+        "taxYear": _normalize_epay_text(row_payload.get("taxYear")) or assessment_year,
+        "amount": amount_text,
+        "amountValue": amount_text,
         "mode": _normalize_epay_text(row_payload.get("mode")),
         "status": _normalize_epay_text(row_payload.get("status")),
         "createdOn": created_on,
         "validTill": _normalize_epay_text(row_payload.get("validTill")),
         "savedOn": saved_on,
         "savedOnDate": _parse_epay_saved_on_date(saved_on),
+        "portalRowIndex": row_payload.get("portalRowIndex"),
+        "portalPageNumber": row_payload.get("portalPageNumber"),
+        "fileId": _normalize_epay_text(row_payload.get("fileId")),
+        "originalFileName": _normalize_epay_text(row_payload.get("originalFileName")),
+        "storedFileName": _normalize_epay_text(row_payload.get("storedFileName")),
+        "mimeType": _normalize_epay_text(row_payload.get("mimeType")),
+        "fileSize": row_payload.get("fileSize"),
+        "storageKey": _normalize_epay_text(row_payload.get("storageKey")),
+        "downloadStatus": _normalize_epay_text(row_payload.get("downloadStatus")),
+        "downloadedAt": _parse_iso_datetime(row_payload.get("downloadedAt")),
         "portalRow": row_payload,
     }
     return normalized
@@ -909,6 +1890,8 @@ def _replace_epay_tab_rows(
     entity_id: str,
     workflow_type: str,
     tab_key: str,
+    applicable_act_key: str,
+    applicable_act_label: str,
     rows: list[dict[str, Any]],
     source_url: str | None = None,
     source_captured_at: datetime | None = None,
@@ -917,44 +1900,51 @@ def _replace_epay_tab_rows(
     safe_entity = _safe_entity_id(entity_id)
     safe_workflow_type = _safe_workflow_type(workflow_type)
     normalized_tab_key = _normalize_epay_tab_key(tab_key)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, applicable_act_label)
+    normalized_act_label = normalize_epay_applicable_act_label(normalized_act_key, applicable_act_label)
     captured_at = source_captured_at or _now_utc()
 
     with engine.begin() as connection:
-        connection.execute(
-            text(f"""
-                DELETE FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
-                WHERE user_id = :user_id
-                  AND entity_id = :entity_id
-                  AND workflow_type = :workflow_type
-                  AND tab_key = :tab_key
-            """),
-            {
-                "user_id": int(user_id),
-                "entity_id": safe_entity,
-                "workflow_type": safe_workflow_type,
-                "tab_key": normalized_tab_key,
-            },
-        )
-
         for row in rows:
             portal_row = row.get("portalRow")
             portal_row_json = json.dumps(portal_row, default=str) if isinstance(portal_row, (dict, list)) else None
+            row_uid = str(row.get("rowUid") or row.get("rowKey") or "").strip() or _normalize_epay_row_key(row, normalized_tab_key, 0)
+            row_hash = str(row.get("rowHash") or "").strip() or hashlib.sha1(row_uid.encode("utf-8")).hexdigest()
             connection.execute(
                 text(f"""
                     INSERT INTO {INCOME_TAX_EPAY_TAX_ROWS_TABLE} (
-                        user_id, entity_id, workflow_type, tab_key, row_key,
-                        crn, payment_type, tax_year, amount_text, mode, status,
+                        user_id, entity_id, workflow_type, tab_key, tab_type, row_key, row_uid, row_hash,
+                        applicable_act_key, applicable_act_label,
+                        assessment_year, type_of_payment, amount_value, saved_on_text,
+                        crn, cin, bank_reference_number, payment_date_time_text,
+                        payment_type, tax_year, amount_text, mode, status,
                         created_on_text, valid_till_text, saved_on_date,
-                        source_url, source_captured_at, portal_row, created_at, updated_at
+                        file_id, original_file_name, stored_file_name, mime_type, file_size, storage_key, download_status, downloaded_at,
+                        source_url, source_captured_at, portal_row_index, portal_page_number, last_seen_at, portal_row, created_at, updated_at
                     ) VALUES (
-                        :user_id, :entity_id, :workflow_type, :tab_key, :row_key,
-                        :crn, :payment_type, :tax_year, :amount_text, :mode, :status,
+                        :user_id, :entity_id, :workflow_type, :tab_key, :tab_type, :row_key, :row_uid, :row_hash,
+                        :applicable_act_key, :applicable_act_label,
+                        :assessment_year, :type_of_payment, :amount_value, :saved_on_text,
+                        :crn, :cin, :bank_reference_number, :payment_date_time_text,
+                        :payment_type, :tax_year, :amount_text, :mode, :status,
                         :created_on_text, :valid_till_text, :saved_on_date,
-                        :source_url, :source_captured_at, CAST(:portal_row AS JSONB),
+                        :file_id, :original_file_name, :stored_file_name, :mime_type, :file_size, :storage_key, :download_status, :downloaded_at,
+                        :source_url, :source_captured_at, :portal_row_index, :portal_page_number, :last_seen_at, CAST(:portal_row AS JSONB),
                         NOW(), NOW()
                     )
-                    ON CONFLICT (user_id, entity_id, workflow_type, tab_key, row_key) DO UPDATE SET
+                    ON CONFLICT (user_id, entity_id, workflow_type, applicable_act_key, tab_key, row_uid) DO UPDATE SET
+                        row_hash = EXCLUDED.row_hash,
+                        row_key = EXCLUDED.row_key,
+                        tab_type = EXCLUDED.tab_type,
+                        applicable_act_label = EXCLUDED.applicable_act_label,
+                        assessment_year = EXCLUDED.assessment_year,
+                        type_of_payment = EXCLUDED.type_of_payment,
+                        amount_value = EXCLUDED.amount_value,
+                        saved_on_text = EXCLUDED.saved_on_text,
                         crn = EXCLUDED.crn,
+                        cin = EXCLUDED.cin,
+                        bank_reference_number = EXCLUDED.bank_reference_number,
+                        payment_date_time_text = EXCLUDED.payment_date_time_text,
                         payment_type = EXCLUDED.payment_type,
                         tax_year = EXCLUDED.tax_year,
                         amount_text = EXCLUDED.amount_text,
@@ -963,8 +1953,19 @@ def _replace_epay_tab_rows(
                         created_on_text = EXCLUDED.created_on_text,
                         valid_till_text = EXCLUDED.valid_till_text,
                         saved_on_date = EXCLUDED.saved_on_date,
+                        file_id = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.file_id, EXCLUDED.file_id),
+                        original_file_name = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.original_file_name, EXCLUDED.original_file_name),
+                        stored_file_name = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.stored_file_name, EXCLUDED.stored_file_name),
+                        mime_type = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.mime_type, EXCLUDED.mime_type),
+                        file_size = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.file_size, EXCLUDED.file_size),
+                        storage_key = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.storage_key, EXCLUDED.storage_key),
+                        download_status = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.download_status, EXCLUDED.download_status),
+                        downloaded_at = COALESCE({INCOME_TAX_EPAY_TAX_ROWS_TABLE}.downloaded_at, EXCLUDED.downloaded_at),
                         source_url = EXCLUDED.source_url,
                         source_captured_at = EXCLUDED.source_captured_at,
+                        portal_row_index = EXCLUDED.portal_row_index,
+                        portal_page_number = EXCLUDED.portal_page_number,
+                        last_seen_at = EXCLUDED.last_seen_at,
                         portal_row = EXCLUDED.portal_row,
                         updated_at = NOW()
                 """),
@@ -973,8 +1974,20 @@ def _replace_epay_tab_rows(
                     "entity_id": safe_entity,
                     "workflow_type": safe_workflow_type,
                     "tab_key": normalized_tab_key,
+                    "tab_type": normalized_tab_key,
                     "row_key": str(row.get("rowKey") or "").strip(),
+                    "row_uid": row_uid,
+                    "row_hash": row_hash,
+                    "applicable_act_key": normalized_act_key,
+                    "applicable_act_label": normalized_act_label,
+                    "assessment_year": _normalize_epay_text(row.get("assessmentYear")) or _normalize_epay_text(row.get("taxYear")),
+                    "type_of_payment": _normalize_epay_text(row.get("typeOfPayment")) or _normalize_epay_text(row.get("paymentType")),
+                    "amount_value": _normalize_epay_text(row.get("amountValue")) or _normalize_epay_text(row.get("amount")),
+                    "saved_on_text": _normalize_epay_text(row.get("savedOnText")) or _normalize_epay_text(row.get("savedOn")),
                     "crn": _normalize_epay_text(row.get("crn")),
+                    "cin": _normalize_epay_text(row.get("cin")),
+                    "bank_reference_number": _normalize_epay_text(row.get("bankReferenceNumber")),
+                    "payment_date_time_text": _normalize_epay_text(row.get("paymentDateTime")),
                     "payment_type": _normalize_epay_text(row.get("paymentType")),
                     "tax_year": _normalize_epay_text(row.get("taxYear")),
                     "amount_text": _normalize_epay_text(row.get("amount")),
@@ -983,11 +1996,135 @@ def _replace_epay_tab_rows(
                     "created_on_text": _normalize_epay_text(row.get("createdOn")),
                     "valid_till_text": _normalize_epay_text(row.get("validTill")),
                     "saved_on_date": row.get("savedOnDate"),
+                    "file_id": _normalize_epay_text(row.get("fileId")),
+                    "original_file_name": _normalize_epay_text(row.get("originalFileName")),
+                    "stored_file_name": _normalize_epay_text(row.get("storedFileName")),
+                    "mime_type": _normalize_epay_text(row.get("mimeType")),
+                    "file_size": int(row.get("fileSize") or 0) if str(row.get("fileSize") or "").strip() else None,
+                    "storage_key": _normalize_epay_text(row.get("storageKey")),
+                    "download_status": _normalize_epay_text(row.get("downloadStatus")),
+                    "downloaded_at": row.get("downloadedAt"),
                     "source_url": _normalize_epay_text(source_url),
                     "source_captured_at": captured_at,
+                    "portal_row_index": int(row.get("portalRowIndex") or 0) if str(row.get("portalRowIndex") or "").strip() else None,
+                    "portal_page_number": int(row.get("portalPageNumber") or 0) if str(row.get("portalPageNumber") or "").strip() else None,
+                    "last_seen_at": captured_at,
                     "portal_row": portal_row_json,
                 },
             )
+
+
+def upsert_income_tax_epay_applicable_acts(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str,
+    acts: list[dict[str, Any]] | None = None,
+    fetched_at: datetime | None = None,
+) -> list[dict[str, Any]]:
+    ensure_income_tax_epay_acts_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    captured_at = fetched_at or _now_utc()
+
+    normalized_rows: list[dict[str, Any]] = []
+    for index, item in enumerate(acts or []):
+        if not isinstance(item, dict):
+            continue
+        key = normalize_epay_applicable_act_key(
+            item.get("applicableActKey") or item.get("actCode"),
+            item.get("applicableActLabel") or item.get("title"),
+        )
+        label = normalize_epay_applicable_act_label(
+            key,
+            item.get("applicableActLabel") or item.get("title"),
+        )
+        portal_order = item.get("portalOrder")
+        if portal_order is None:
+            portal_order = index + 1
+        try:
+            portal_order_value = int(portal_order)
+        except Exception:
+            portal_order_value = index + 1
+        normalized_rows.append({
+            "applicableActKey": key,
+            "applicableActLabel": label,
+            "portalOrder": portal_order_value,
+        })
+
+    if not normalized_rows:
+        return []
+
+    with engine.begin() as connection:
+        for row in normalized_rows:
+            connection.execute(
+                text(f"""
+                    INSERT INTO {INCOME_TAX_EPAY_ACTS_TABLE} (
+                        user_id, entity_id, company_id, workflow_type,
+                        applicable_act_key, applicable_act_label, portal_order,
+                        fetched_at, created_at, updated_at
+                    ) VALUES (
+                        :user_id, :entity_id, :company_id, :workflow_type,
+                        :applicable_act_key, :applicable_act_label, :portal_order,
+                        :fetched_at, NOW(), NOW()
+                    )
+                    ON CONFLICT (user_id, entity_id, workflow_type, applicable_act_key) DO UPDATE SET
+                        applicable_act_label = EXCLUDED.applicable_act_label,
+                        portal_order = EXCLUDED.portal_order,
+                        fetched_at = EXCLUDED.fetched_at,
+                        updated_at = NOW()
+                """),
+                {
+                    "user_id": int(user_id),
+                    "entity_id": safe_entity,
+                    "company_id": safe_entity,
+                    "workflow_type": safe_workflow_type,
+                    "applicable_act_key": row["applicableActKey"],
+                    "applicable_act_label": row["applicableActLabel"],
+                    "portal_order": row["portalOrder"],
+                    "fetched_at": captured_at,
+                },
+            )
+    return normalized_rows
+
+
+def list_income_tax_epay_applicable_acts(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+) -> list[dict[str, Any]]:
+    ensure_income_tax_epay_acts_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text(f"""
+                SELECT applicable_act_key, applicable_act_label, portal_order, fetched_at, created_at, updated_at
+                FROM {INCOME_TAX_EPAY_ACTS_TABLE}
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                ORDER BY portal_order ASC NULLS LAST, applicable_act_label ASC
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+            },
+        ).mappings().all()
+
+    return [
+        {
+            "applicableActKey": normalize_epay_applicable_act_key(row.get("applicable_act_key"), row.get("applicable_act_label")),
+            "applicableActLabel": normalize_epay_applicable_act_label(row.get("applicable_act_key"), row.get("applicable_act_label")),
+            "portalOrder": int(row.get("portal_order") or 0) if row.get("portal_order") is not None else None,
+            "fetchedAt": row.get("fetched_at").isoformat() if getattr(row.get("fetched_at"), "isoformat", None) else None,
+            "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+            "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+        }
+        for row in rows
+    ]
 
 
 def persist_income_tax_epay_tax_rows(
@@ -999,103 +2136,183 @@ def persist_income_tax_epay_tax_rows(
 ) -> dict[str, Any]:
     safe_entity = _safe_entity_id(entity_id)
     safe_workflow_type = _safe_workflow_type(workflow_type)
+    ensure_income_tax_epay_tax_rows_table()
+    ensure_income_tax_epay_acts_table()
     content = content_payload if isinstance(content_payload, dict) else {}
-    table_data = content.get("tableData") if isinstance(content.get("tableData"), dict) else {}
-    rows_by_tab = table_data.get("rowsByTab") if isinstance(table_data.get("rowsByTab"), dict) else {}
-    tabs_payload = table_data.get("tabs") if isinstance(table_data.get("tabs"), list) else []
+    sync_results = content.get("results") if isinstance(content.get("results"), list) else []
+    table_data = content.get("tableData") if isinstance(content.get("tableData"), dict) else None
 
-    if not rows_by_tab:
+    acts_payload = content.get("acts") if isinstance(content.get("acts"), list) else []
+    if isinstance(content.get("content"), dict) and isinstance(content.get("content", {}).get("options"), list):
+        acts_payload = acts_payload + list(content.get("content", {}).get("options", []))
+    persisted_acts = upsert_income_tax_epay_applicable_acts(
+        user_id=user_id,
+        entity_id=safe_entity,
+        workflow_type=safe_workflow_type,
+        acts=acts_payload,
+    )
+
+    datasets: list[dict[str, Any]] = []
+    if isinstance(table_data, dict):
+        datasets.append({
+            "applicableActKey": table_data.get("applicableActKey") or content.get("selectedAct", {}).get("applicableActKey") if isinstance(content.get("selectedAct"), dict) else content.get("applicableActKey"),
+            "applicableActLabel": table_data.get("applicableActLabel") or content.get("selectedAct", {}).get("applicableActLabel") if isinstance(content.get("selectedAct"), dict) else content.get("applicableActLabel"),
+            "tableData": table_data,
+            "status": "success",
+        })
+    for item in sync_results:
+        if not isinstance(item, dict):
+            continue
+        if not isinstance(item.get("tableData"), dict):
+            continue
+        datasets.append({
+            "applicableActKey": item.get("applicableActKey"),
+            "applicableActLabel": item.get("applicableActLabel"),
+            "tableData": item.get("tableData"),
+            "status": item.get("status") or "success",
+        })
+
+    if not datasets:
         return {
             "persisted": False,
             "rowsPersisted": 0,
+            "actsPersisted": len(persisted_acts),
             "tabs": [],
         }
 
-    captured_at = _parse_iso_datetime(table_data.get("capturedAt")) or _now_utc()
-    source_url = _normalize_epay_text(table_data.get("currentUrl")) or _normalize_epay_text(content.get("currentUrl"))
-    tab_availability: dict[str, bool] = {}
-    for tab_payload in tabs_payload:
-        if not isinstance(tab_payload, dict):
-            continue
-        key = _normalize_epay_tab_key(tab_payload.get("key") or tab_payload.get("tabKey"))
-        if "available" in tab_payload:
-            tab_availability[key] = bool(tab_payload.get("available"))
-
     tab_results: list[dict[str, Any]] = []
     total_rows = 0
+    captured_at = _now_utc()
     persisted_tabs_count = 0
 
-    for tab_key_raw, rows in rows_by_tab.items():
-        normalized_tab_key = _normalize_epay_tab_key(tab_key_raw)
-        if normalized_tab_key in tab_availability and not tab_availability[normalized_tab_key]:
-            tab_results.append({
-                "tabKey": normalized_tab_key,
-                "tabLabel": get_income_tax_epay_tab_label(normalized_tab_key),
-                "rowsPersisted": 0,
-                "skipped": True,
-                "reason": "tab_unavailable_on_portal",
-            })
+    for dataset in datasets:
+        table_payload = dataset.get("tableData") if isinstance(dataset.get("tableData"), dict) else {}
+        rows_by_tab = table_payload.get("rowsByTab") if isinstance(table_payload.get("rowsByTab"), dict) else {}
+        if not rows_by_tab:
             continue
-
-        normalized_rows: list[dict[str, Any]] = []
-        if isinstance(rows, list):
-            for index, row in enumerate(rows):
-                if not isinstance(row, dict):
-                    continue
-                normalized_rows.append(_normalize_epay_portal_row(row, normalized_tab_key, index))
-        _replace_epay_tab_rows(
+        dataset_captured_at = _parse_iso_datetime(table_payload.get("capturedAt")) or captured_at
+        source_url = _normalize_epay_text(table_payload.get("currentUrl")) or _normalize_epay_text(content.get("currentUrl"))
+        dataset_act_key = normalize_epay_applicable_act_key(
+            dataset.get("applicableActKey"),
+            dataset.get("applicableActLabel"),
+        )
+        dataset_act_label = normalize_epay_applicable_act_label(
+            dataset_act_key,
+            dataset.get("applicableActLabel"),
+        )
+        upsert_income_tax_epay_applicable_acts(
             user_id=user_id,
             entity_id=safe_entity,
             workflow_type=safe_workflow_type,
-            tab_key=normalized_tab_key,
-            rows=normalized_rows,
-            source_url=source_url,
-            source_captured_at=captured_at,
+            acts=[{
+                "applicableActKey": dataset_act_key,
+                "applicableActLabel": dataset_act_label,
+                "portalOrder": len(persisted_acts) + 1,
+            }],
+            fetched_at=dataset_captured_at,
         )
-        persisted_tabs_count += 1
-        total_rows += len(normalized_rows)
-        tab_results.append({
-            "tabKey": normalized_tab_key,
-            "tabLabel": get_income_tax_epay_tab_label(normalized_tab_key),
-            "rowsPersisted": len(normalized_rows),
-        })
 
-    if persisted_tabs_count == 0:
-        return {
-            "persisted": False,
-            "rowsPersisted": 0,
-            "tabs": tab_results,
-            "capturedAt": captured_at.isoformat(),
-            "reason": "no_available_tab_rows_captured",
-        }
+        tabs_payload = table_payload.get("tabs") if isinstance(table_payload.get("tabs"), list) else []
+        tab_availability: dict[str, bool] = {}
+        for tab_payload in tabs_payload:
+            if not isinstance(tab_payload, dict):
+                continue
+            key = _normalize_epay_tab_key(tab_payload.get("key") or tab_payload.get("tabKey"))
+            if "available" in tab_payload:
+                tab_availability[key] = bool(tab_payload.get("available"))
+
+        for tab_key_raw, rows in rows_by_tab.items():
+            normalized_tab_key = _normalize_epay_tab_key(tab_key_raw)
+            if normalized_tab_key in tab_availability and not tab_availability[normalized_tab_key]:
+                tab_results.append({
+                    "applicableActKey": dataset_act_key,
+                    "applicableActLabel": dataset_act_label,
+                    "tabKey": normalized_tab_key,
+                    "tabLabel": get_income_tax_epay_tab_label(normalized_tab_key),
+                    "rowsPersisted": 0,
+                    "skipped": True,
+                    "reason": "tab_unavailable_on_portal",
+                })
+                continue
+
+            normalized_rows: list[dict[str, Any]] = []
+            if isinstance(rows, list):
+                for index, row in enumerate(rows):
+                    if not isinstance(row, dict):
+                        continue
+                    enriched_row = {
+                        **row,
+                        "applicableActKey": row.get("applicableActKey") or dataset_act_key,
+                        "applicableActLabel": row.get("applicableActLabel") or dataset_act_label,
+                        "tabType": normalized_tab_key,
+                    }
+                    normalized_rows.append(_normalize_epay_portal_row(enriched_row, normalized_tab_key, index))
+            _replace_epay_tab_rows(
+                user_id=user_id,
+                entity_id=safe_entity,
+                workflow_type=safe_workflow_type,
+                tab_key=normalized_tab_key,
+                applicable_act_key=dataset_act_key,
+                applicable_act_label=dataset_act_label,
+                rows=normalized_rows,
+                source_url=source_url,
+                source_captured_at=dataset_captured_at,
+            )
+            persisted_tabs_count += 1
+            total_rows += len(normalized_rows)
+            tab_results.append({
+                "applicableActKey": dataset_act_key,
+                "applicableActLabel": dataset_act_label,
+                "tabKey": normalized_tab_key,
+                "tabLabel": get_income_tax_epay_tab_label(normalized_tab_key),
+                "rowsPersisted": len(normalized_rows),
+            })
 
     return {
-        "persisted": True,
+        "persisted": persisted_tabs_count > 0,
         "rowsPersisted": total_rows,
+        "actsPersisted": len(persisted_acts),
         "tabs": tab_results,
         "capturedAt": captured_at.isoformat(),
+        "syncStatus": "partial" if any(bool(item.get("skipped")) for item in tab_results) else "success",
     }
 
 
-def _list_epay_tab_summaries(*, user_id: int, entity_id: str, workflow_type: str) -> list[dict[str, Any]]:
+def _list_epay_tab_summaries(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str,
+    applicable_act_key: str | None = None,
+) -> list[dict[str, Any]]:
     ensure_income_tax_epay_tax_rows_table()
     safe_entity = _safe_entity_id(entity_id)
     safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, None) if applicable_act_key else None
+    filters = [
+        "user_id = :user_id",
+        "entity_id = :entity_id",
+        "workflow_type = :workflow_type",
+    ]
+    params: dict[str, Any] = {
+        "user_id": int(user_id),
+        "entity_id": safe_entity,
+        "workflow_type": safe_workflow_type,
+    }
+    if normalized_act_key:
+        filters.append("applicable_act_key = :applicable_act_key")
+        params["applicable_act_key"] = normalized_act_key
+    where_clause = " AND ".join(filters)
+
     with engine.begin() as connection:
         summary_rows = connection.execute(
             text(f"""
                 SELECT tab_key, COUNT(*) AS row_count, MAX(source_captured_at) AS last_synced_at
                 FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
-                WHERE user_id = :user_id
-                  AND entity_id = :entity_id
-                  AND workflow_type = :workflow_type
+                WHERE {where_clause}
                 GROUP BY tab_key
             """),
-            {
-                "user_id": int(user_id),
-                "entity_id": safe_entity,
-                "workflow_type": safe_workflow_type,
-            },
+            params,
         ).mappings().all()
 
     by_key: dict[str, dict[str, Any]] = {}
@@ -1134,49 +2351,51 @@ def _list_epay_filter_options(
     entity_id: str,
     workflow_type: str,
     tab_key: str,
+    applicable_act_key: str | None = None,
 ) -> dict[str, list[str]]:
     ensure_income_tax_epay_tax_rows_table()
     safe_entity = _safe_entity_id(entity_id)
     safe_workflow_type = _safe_workflow_type(workflow_type)
     normalized_tab_key = _normalize_epay_tab_key(tab_key)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, None) if applicable_act_key else None
+    filters = [
+        "user_id = :user_id",
+        "entity_id = :entity_id",
+        "workflow_type = :workflow_type",
+        "tab_key = :tab_key",
+    ]
+    params: dict[str, Any] = {
+        "user_id": int(user_id),
+        "entity_id": safe_entity,
+        "workflow_type": safe_workflow_type,
+        "tab_key": normalized_tab_key,
+    }
+    if normalized_act_key:
+        filters.append("applicable_act_key = :applicable_act_key")
+        params["applicable_act_key"] = normalized_act_key
+    where_clause = " AND ".join(filters)
     with engine.begin() as connection:
         tax_year_rows = connection.execute(
             text(f"""
-                SELECT DISTINCT tax_year
+                SELECT DISTINCT COALESCE(assessment_year, tax_year) AS assessment_year
                 FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
-                WHERE user_id = :user_id
-                  AND entity_id = :entity_id
-                  AND workflow_type = :workflow_type
-                  AND tab_key = :tab_key
-                  AND tax_year IS NOT NULL
-                  AND tax_year <> ''
-                ORDER BY tax_year DESC
+                WHERE {where_clause}
+                  AND COALESCE(assessment_year, tax_year) IS NOT NULL
+                  AND COALESCE(assessment_year, tax_year) <> ''
+                ORDER BY assessment_year DESC
             """),
-            {
-                "user_id": int(user_id),
-                "entity_id": safe_entity,
-                "workflow_type": safe_workflow_type,
-                "tab_key": normalized_tab_key,
-            },
+            params,
         ).all()
         payment_type_rows = connection.execute(
             text(f"""
-                SELECT DISTINCT payment_type
+                SELECT DISTINCT COALESCE(type_of_payment, payment_type) AS payment_type
                 FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
-                WHERE user_id = :user_id
-                  AND entity_id = :entity_id
-                  AND workflow_type = :workflow_type
-                  AND tab_key = :tab_key
-                  AND payment_type IS NOT NULL
-                  AND payment_type <> ''
+                WHERE {where_clause}
+                  AND COALESCE(type_of_payment, payment_type) IS NOT NULL
+                  AND COALESCE(type_of_payment, payment_type) <> ''
                 ORDER BY payment_type
             """),
-            {
-                "user_id": int(user_id),
-                "entity_id": safe_entity,
-                "workflow_type": safe_workflow_type,
-                "tab_key": normalized_tab_key,
-            },
+            params,
         ).all()
 
     tax_years = [str(row[0]).strip() for row in tax_year_rows if str(row[0] or "").strip()]
@@ -1189,6 +2408,7 @@ def list_income_tax_epay_tax_rows(
     user_id: int,
     entity_id: str,
     workflow_type: str | None = None,
+    applicable_act_key: str | None = None,
     tab_key: str | None = None,
     tax_year: str | None = None,
     payment_type: str | None = None,
@@ -1202,6 +2422,7 @@ def list_income_tax_epay_tax_rows(
     safe_entity = _safe_entity_id(entity_id)
     safe_workflow_type = _safe_workflow_type(workflow_type)
     normalized_tab_key = _normalize_epay_tab_key(tab_key)
+    normalized_act_key = normalize_epay_applicable_act_key(applicable_act_key, None) if applicable_act_key else None
 
     safe_page = max(1, int(page or 1))
     safe_page_size = max(1, min(200, int(page_size or 10)))
@@ -1221,12 +2442,15 @@ def list_income_tax_epay_tax_rows(
         "limit": safe_page_size,
         "offset": offset,
     }
+    if normalized_act_key:
+        filters.append("applicable_act_key = :applicable_act_key")
+        params["applicable_act_key"] = normalized_act_key
 
     if _normalize_epay_text(tax_year):
-        filters.append("tax_year = :tax_year")
+        filters.append("COALESCE(assessment_year, tax_year) = :tax_year")
         params["tax_year"] = _normalize_epay_text(tax_year)
     if _normalize_epay_text(payment_type):
-        filters.append("payment_type = :payment_type")
+        filters.append("COALESCE(type_of_payment, payment_type) = :payment_type")
         params["payment_type"] = _normalize_epay_text(payment_type)
     if _normalize_epay_text(status):
         filters.append("LOWER(status) = LOWER(:status)")
@@ -1256,9 +2480,13 @@ def list_income_tax_epay_tax_rows(
         rows = connection.execute(
             text(f"""
                 SELECT
-                    id, tab_key, row_key, crn, payment_type, tax_year,
-                    amount_text, mode, status, created_on_text, valid_till_text,
-                    saved_on_date, source_url, source_captured_at, portal_row, created_at, updated_at
+                    id, tab_key, tab_type, row_key, row_uid, row_hash,
+                    applicable_act_key, applicable_act_label,
+                    assessment_year, type_of_payment, amount_value, saved_on_text,
+                    crn, cin, bank_reference_number, payment_date_time_text,
+                    payment_type, tax_year, amount_text, mode, status, created_on_text, valid_till_text,
+                    saved_on_date, file_id, original_file_name, stored_file_name, mime_type, file_size, storage_key, download_status, downloaded_at,
+                    source_url, source_captured_at, portal_row_index, portal_page_number, last_seen_at, portal_row, created_at, updated_at
                 FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
                 WHERE {where_clause}
                 ORDER BY
@@ -1275,20 +2503,44 @@ def list_income_tax_epay_tax_rows(
     items = []
     for row in rows:
         tab_row_key = _normalize_epay_tab_key(row.get("tab_key"))
+        normalized_assessment_year = _normalize_epay_text(row.get("assessment_year")) or _normalize_epay_text(row.get("tax_year"))
+        normalized_payment_type = _normalize_epay_text(row.get("type_of_payment")) or _normalize_epay_text(row.get("payment_type"))
+        normalized_amount = _normalize_epay_text(row.get("amount_value")) or _normalize_epay_text(row.get("amount_text"))
         items.append({
             "id": str(row.get("id") or ""),
             "tabKey": tab_row_key,
             "tabLabel": get_income_tax_epay_tab_label(tab_row_key),
             "rowKey": str(row.get("row_key") or ""),
+            "rowUid": _normalize_epay_text(row.get("row_uid")) or str(row.get("row_key") or ""),
+            "rowHash": _normalize_epay_text(row.get("row_hash")),
+            "applicableActKey": normalize_epay_applicable_act_key(row.get("applicable_act_key"), row.get("applicable_act_label")),
+            "applicableActLabel": normalize_epay_applicable_act_label(row.get("applicable_act_key"), row.get("applicable_act_label")),
+            "assessmentYear": normalized_assessment_year,
+            "typeOfPayment": normalized_payment_type,
             "crn": _normalize_epay_text(row.get("crn")),
-            "paymentType": _normalize_epay_text(row.get("payment_type")),
-            "taxYear": _normalize_epay_text(row.get("tax_year")),
-            "amount": _normalize_epay_text(row.get("amount_text")),
+            "cin": _normalize_epay_text(row.get("cin")),
+            "bankReferenceNumber": _normalize_epay_text(row.get("bank_reference_number")),
+            "paymentDateTime": _normalize_epay_text(row.get("payment_date_time_text")),
+            "paymentType": _normalize_epay_text(row.get("payment_type")) or normalized_payment_type,
+            "taxYear": _normalize_epay_text(row.get("tax_year")) or normalized_assessment_year,
+            "amount": normalized_amount,
             "mode": _normalize_epay_text(row.get("mode")),
             "status": _normalize_epay_text(row.get("status")),
             "createdOn": _normalize_epay_text(row.get("created_on_text")),
             "validTill": _normalize_epay_text(row.get("valid_till_text")),
-            "savedOn": row.get("saved_on_date").isoformat() if getattr(row.get("saved_on_date"), "isoformat", None) else None,
+            "savedOn": _normalize_epay_text(row.get("saved_on_text")) or (row.get("saved_on_date").isoformat() if getattr(row.get("saved_on_date"), "isoformat", None) else None),
+            "fileId": _normalize_epay_text(row.get("file_id")),
+            "originalFileName": _normalize_epay_text(row.get("original_file_name")),
+            "storedFileName": _normalize_epay_text(row.get("stored_file_name")),
+            "mimeType": _normalize_epay_text(row.get("mime_type")),
+            "fileSize": int(row.get("file_size") or 0) if row.get("file_size") is not None else None,
+            "storageKey": _normalize_epay_text(row.get("storage_key")),
+            "downloadStatus": _normalize_epay_text(row.get("download_status")),
+            "downloadedAt": row.get("downloaded_at").isoformat() if getattr(row.get("downloaded_at"), "isoformat", None) else None,
+            "hasStoredFile": bool(_normalize_epay_text(row.get("file_id"))),
+            "portalRowIndex": int(row.get("portal_row_index") or 0) if row.get("portal_row_index") is not None else None,
+            "portalPageNumber": int(row.get("portal_page_number") or 0) if row.get("portal_page_number") is not None else None,
+            "lastSeenAt": row.get("last_seen_at").isoformat() if getattr(row.get("last_seen_at"), "isoformat", None) else None,
             "sourceUrl": _normalize_epay_text(row.get("source_url")),
             "sourceCapturedAt": row.get("source_captured_at").isoformat() if getattr(row.get("source_captured_at"), "isoformat", None) else None,
             "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
@@ -1307,14 +2559,835 @@ def list_income_tax_epay_tax_rows(
             user_id=user_id,
             entity_id=safe_entity,
             workflow_type=safe_workflow_type,
+            applicable_act_key=normalized_act_key,
         ),
         "filterOptions": _list_epay_filter_options(
             user_id=user_id,
             entity_id=safe_entity,
             workflow_type=safe_workflow_type,
             tab_key=normalized_tab_key,
+            applicable_act_key=normalized_act_key,
         ),
+        "applicableActKey": normalized_act_key,
+        "applicableActLabel": normalize_epay_applicable_act_label(normalized_act_key, None) if normalized_act_key else None,
     }
+
+
+def get_income_tax_epay_tax_row_by_id(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    row_id: int | str,
+) -> dict[str, Any] | None:
+    ensure_income_tax_epay_tax_rows_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_row_id = int(str(row_id or "").strip())
+    except Exception:
+        return None
+    if safe_row_id <= 0:
+        return None
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(f"""
+                SELECT
+                    id, tab_key, tab_type, row_key, row_uid, row_hash,
+                    applicable_act_key, applicable_act_label,
+                    assessment_year, type_of_payment, amount_value, saved_on_text,
+                    crn, cin, bank_reference_number, payment_date_time_text,
+                    payment_type, tax_year, amount_text, mode, status, created_on_text, valid_till_text,
+                    file_id, original_file_name, stored_file_name, mime_type, file_size, storage_key, download_status, downloaded_at,
+                    portal_row_index, portal_page_number, source_url, source_captured_at, last_seen_at, created_at, updated_at
+                FROM {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
+                WHERE id = :row_id
+                  AND user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                LIMIT 1
+            """),
+            {
+                "row_id": safe_row_id,
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+            },
+        ).mappings().first()
+
+    if not row:
+        return None
+
+    normalized_tab_key = _normalize_epay_tab_key(row.get("tab_key"))
+    assessment_year = _normalize_epay_text(row.get("assessment_year")) or _normalize_epay_text(row.get("tax_year"))
+    type_of_payment = _normalize_epay_text(row.get("type_of_payment")) or _normalize_epay_text(row.get("payment_type"))
+    amount_text = _normalize_epay_text(row.get("amount_value")) or _normalize_epay_text(row.get("amount_text"))
+    return {
+        "id": str(row.get("id") or ""),
+        "tabKey": normalized_tab_key,
+        "tabType": _normalize_epay_tab_key(row.get("tab_type")),
+        "tabLabel": get_income_tax_epay_tab_label(normalized_tab_key),
+        "rowKey": str(row.get("row_key") or ""),
+        "rowUid": _normalize_epay_text(row.get("row_uid")) or str(row.get("row_key") or ""),
+        "rowHash": _normalize_epay_text(row.get("row_hash")),
+        "applicableActKey": normalize_epay_applicable_act_key(row.get("applicable_act_key"), row.get("applicable_act_label")),
+        "applicableActLabel": normalize_epay_applicable_act_label(row.get("applicable_act_key"), row.get("applicable_act_label")),
+        "assessmentYear": assessment_year,
+        "typeOfPayment": type_of_payment,
+        "amount": amount_text,
+        "savedOn": _normalize_epay_text(row.get("saved_on_text")),
+        "crn": _normalize_epay_text(row.get("crn")),
+        "cin": _normalize_epay_text(row.get("cin")),
+        "bankReferenceNumber": _normalize_epay_text(row.get("bank_reference_number")),
+        "paymentDateTime": _normalize_epay_text(row.get("payment_date_time_text")),
+        "mode": _normalize_epay_text(row.get("mode")),
+        "status": _normalize_epay_text(row.get("status")),
+        "createdOn": _normalize_epay_text(row.get("created_on_text")),
+        "validTill": _normalize_epay_text(row.get("valid_till_text")),
+        "fileId": _normalize_epay_text(row.get("file_id")),
+        "originalFileName": _normalize_epay_text(row.get("original_file_name")),
+        "storedFileName": _normalize_epay_text(row.get("stored_file_name")),
+        "mimeType": _normalize_epay_text(row.get("mime_type")),
+        "fileSize": int(row.get("file_size") or 0) if row.get("file_size") is not None else None,
+        "storageKey": _normalize_epay_text(row.get("storage_key")),
+        "downloadStatus": _normalize_epay_text(row.get("download_status")),
+        "downloadedAt": row.get("downloaded_at").isoformat() if getattr(row.get("downloaded_at"), "isoformat", None) else None,
+        "sourceUrl": _normalize_epay_text(row.get("source_url")),
+        "sourceCapturedAt": row.get("source_captured_at").isoformat() if getattr(row.get("source_captured_at"), "isoformat", None) else None,
+        "portalRowIndex": int(row.get("portal_row_index") or 0) if row.get("portal_row_index") is not None else None,
+        "portalPageNumber": int(row.get("portal_page_number") or 0) if row.get("portal_page_number") is not None else None,
+        "lastSeenAt": row.get("last_seen_at").isoformat() if getattr(row.get("last_seen_at"), "isoformat", None) else None,
+        "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+        "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+    }
+
+
+def attach_income_tax_epay_row_file_metadata(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    row_id: int | str,
+    file_payload: dict[str, Any],
+) -> bool:
+    ensure_income_tax_epay_tax_rows_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_row_id = int(str(row_id or "").strip())
+    except Exception:
+        return False
+    if safe_row_id <= 0:
+        return False
+
+    file_id = _normalize_epay_text(file_payload.get("fileId") or file_payload.get("id"))
+    if not file_id:
+        return False
+
+    downloaded_at = _parse_iso_datetime(file_payload.get("downloadedAt")) or _now_utc()
+    file_size_raw = file_payload.get("fileSize") or file_payload.get("size")
+    try:
+        file_size = int(float(file_size_raw)) if file_size_raw is not None else None
+    except Exception:
+        file_size = None
+
+    with engine.begin() as connection:
+        updated = connection.execute(
+            text(f"""
+                UPDATE {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
+                SET
+                    file_id = :file_id,
+                    original_file_name = :original_file_name,
+                    stored_file_name = :stored_file_name,
+                    mime_type = :mime_type,
+                    file_size = :file_size,
+                    storage_key = :storage_key,
+                    download_status = :download_status,
+                    downloaded_at = :downloaded_at,
+                    updated_at = NOW()
+                WHERE id = :row_id
+                  AND user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+            """),
+            {
+                "row_id": safe_row_id,
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": file_id,
+                "original_file_name": _normalize_epay_text(file_payload.get("originalFileName") or file_payload.get("fileName")),
+                "stored_file_name": _normalize_epay_text(file_payload.get("storedFileName")),
+                "mime_type": _normalize_epay_text(file_payload.get("mimeType")) or "application/octet-stream",
+                "file_size": file_size,
+                "storage_key": _normalize_epay_text(file_payload.get("storageKey") or file_payload.get("storagePath")),
+                "download_status": _normalize_epay_text(file_payload.get("downloadStatus")) or "downloaded",
+                "downloaded_at": downloaded_at,
+            },
+        )
+    return bool(updated.rowcount)
+
+
+def clear_income_tax_epay_row_file_metadata(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    file_id: str,
+) -> int:
+    ensure_income_tax_epay_tax_rows_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_file_id = _normalize_epay_text(file_id)
+    if not normalized_file_id:
+        return 0
+
+    with engine.begin() as connection:
+        updated = connection.execute(
+            text(f"""
+                UPDATE {INCOME_TAX_EPAY_TAX_ROWS_TABLE}
+                SET
+                    file_id = NULL,
+                    original_file_name = NULL,
+                    stored_file_name = NULL,
+                    mime_type = NULL,
+                    file_size = NULL,
+                    storage_key = NULL,
+                    download_status = NULL,
+                    downloaded_at = NULL,
+                    updated_at = NOW()
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                  AND file_id = :file_id
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": normalized_file_id,
+            },
+        )
+    return int(updated.rowcount or 0)
+
+
+def _normalize_filed_forms_text(value: Any) -> str | None:
+    token = str(value or "").replace("\xa0", " ").strip()
+    return token or None
+
+
+def _build_filed_forms_row_uid(
+    *,
+    entity_id: str,
+    workflow_type: str,
+    applicable_form_act_key: str,
+    form_type: str | None,
+    statement_description: str | None,
+) -> str:
+    base = "|".join([
+        _safe_entity_id(entity_id),
+        _safe_workflow_type(workflow_type),
+        normalize_filed_forms_act_key(applicable_form_act_key, None),
+        str(form_type or "").strip().lower() or "na",
+        str(statement_description or "").strip().lower() or "na",
+    ])
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()
+
+
+def persist_income_tax_filed_forms_rows(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    applicable_form_act_key: str,
+    applicable_form_act_label: str | None = None,
+    rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    ensure_income_tax_filed_forms_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_filed_forms_act_key(applicable_form_act_key, applicable_form_act_label)
+    normalized_act_label = normalize_filed_forms_act_label(normalized_act_key, applicable_form_act_label)
+    payload_rows = rows if isinstance(rows, list) else []
+    captured_at = _now_utc()
+    persisted = 0
+
+    with engine.begin() as connection:
+        for index, row in enumerate(payload_rows):
+            if not isinstance(row, dict):
+                continue
+            form_type = _normalize_filed_forms_text(row.get("formType") or row.get("form_type"))
+            form_name = _normalize_filed_forms_text(row.get("formName") or row.get("form_name"))
+            statement_description = _normalize_filed_forms_text(row.get("statementDescription") or row.get("statement_description"))
+            filings_till_date = _normalize_filed_forms_text(row.get("filingsTillDate") or row.get("filings_till_date"))
+            recently_years = row.get("recentlyFiledAssessmentYears") if isinstance(row.get("recentlyFiledAssessmentYears"), list) else (
+                row.get("recently_filed_assessment_years_json") if isinstance(row.get("recently_filed_assessment_years_json"), list) else []
+            )
+            row_uid = _normalize_filed_forms_text(row.get("rowUid") or row.get("row_uid")) or _build_filed_forms_row_uid(
+                entity_id=safe_entity,
+                workflow_type=safe_workflow_type,
+                applicable_form_act_key=normalized_act_key,
+                form_type=form_type,
+                statement_description=statement_description,
+            )
+            portal_card_index = row.get("portalCardIndex")
+            portal_page_number = row.get("portalPageNumber")
+            try:
+                portal_card_index_value = int(portal_card_index) if portal_card_index is not None and str(portal_card_index).strip() else (index + 1)
+            except Exception:
+                portal_card_index_value = index + 1
+            try:
+                portal_page_number_value = int(portal_page_number) if portal_page_number is not None and str(portal_page_number).strip() else 1
+            except Exception:
+                portal_page_number_value = 1
+
+            connection.execute(
+                text(f"""
+                    INSERT INTO {INCOME_TAX_FILED_FORMS_TABLE} (
+                        user_id, entity_id, workflow_type,
+                        applicable_form_act_key, applicable_form_act_label,
+                        form_type, form_name, statement_description, filings_till_date,
+                        recently_filed_assessment_years_json, has_view_all,
+                        portal_card_index, portal_page_number, row_uid, last_synced_at, created_at, updated_at
+                    ) VALUES (
+                        :user_id, :entity_id, :workflow_type,
+                        :applicable_form_act_key, :applicable_form_act_label,
+                        :form_type, :form_name, :statement_description, :filings_till_date,
+                        CAST(:recently_filed_assessment_years_json AS JSONB), :has_view_all,
+                        :portal_card_index, :portal_page_number, :row_uid, :last_synced_at, NOW(), NOW()
+                    )
+                    ON CONFLICT (user_id, entity_id, workflow_type, applicable_form_act_key, row_uid) DO UPDATE SET
+                        applicable_form_act_label = EXCLUDED.applicable_form_act_label,
+                        form_type = EXCLUDED.form_type,
+                        form_name = EXCLUDED.form_name,
+                        statement_description = EXCLUDED.statement_description,
+                        filings_till_date = EXCLUDED.filings_till_date,
+                        recently_filed_assessment_years_json = EXCLUDED.recently_filed_assessment_years_json,
+                        has_view_all = EXCLUDED.has_view_all,
+                        portal_card_index = EXCLUDED.portal_card_index,
+                        portal_page_number = EXCLUDED.portal_page_number,
+                        last_synced_at = EXCLUDED.last_synced_at,
+                        updated_at = NOW()
+                """),
+                {
+                    "user_id": int(user_id),
+                    "entity_id": safe_entity,
+                    "workflow_type": safe_workflow_type,
+                    "applicable_form_act_key": normalized_act_key,
+                    "applicable_form_act_label": normalized_act_label,
+                    "form_type": form_type,
+                    "form_name": form_name,
+                    "statement_description": statement_description,
+                    "filings_till_date": filings_till_date,
+                    "recently_filed_assessment_years_json": json.dumps(recently_years, default=str),
+                    "has_view_all": bool(row.get("hasViewAll") if "hasViewAll" in row else row.get("has_view_all")),
+                    "portal_card_index": portal_card_index_value,
+                    "portal_page_number": portal_page_number_value,
+                    "row_uid": row_uid,
+                    "last_synced_at": captured_at,
+                },
+            )
+            persisted += 1
+
+    return {
+        "persisted": bool(persisted),
+        "rowsPersisted": int(persisted),
+        "capturedAt": captured_at.isoformat(),
+        "applicableFormActKey": normalized_act_key,
+        "applicableFormActLabel": normalized_act_label,
+    }
+
+
+def list_income_tax_filed_forms_rows(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    applicable_form_act_key: str,
+) -> list[dict[str, Any]]:
+    ensure_income_tax_filed_forms_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_act_key = normalize_filed_forms_act_key(applicable_form_act_key, None)
+
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text(f"""
+                SELECT
+                    id, applicable_form_act_key, applicable_form_act_label,
+                    form_type, form_name, statement_description, filings_till_date,
+                    recently_filed_assessment_years_json, has_view_all,
+                    portal_card_index, portal_page_number, row_uid, last_synced_at,
+                    created_at, updated_at
+                FROM {INCOME_TAX_FILED_FORMS_TABLE}
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                  AND applicable_form_act_key = :applicable_form_act_key
+                ORDER BY
+                    portal_page_number ASC NULLS LAST,
+                    portal_card_index ASC NULLS LAST,
+                    updated_at DESC,
+                    id DESC
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "applicable_form_act_key": normalized_act_key,
+            },
+        ).mappings().all()
+
+    output: list[dict[str, Any]] = []
+    for row in rows:
+        years = row.get("recently_filed_assessment_years_json") if isinstance(row.get("recently_filed_assessment_years_json"), list) else []
+        output.append({
+            "id": str(row.get("id") or ""),
+            "applicableFormActKey": normalize_filed_forms_act_key(row.get("applicable_form_act_key"), row.get("applicable_form_act_label")),
+            "applicableFormActLabel": normalize_filed_forms_act_label(row.get("applicable_form_act_key"), row.get("applicable_form_act_label")),
+            "formType": _normalize_filed_forms_text(row.get("form_type")),
+            "formName": _normalize_filed_forms_text(row.get("form_name")),
+            "statementDescription": _normalize_filed_forms_text(row.get("statement_description")),
+            "filingsTillDate": _normalize_filed_forms_text(row.get("filings_till_date")) or "0",
+            "recentlyFiledAssessmentYears": years,
+            "hasViewAll": bool(row.get("has_view_all") or False),
+            "portalCardIndex": int(row.get("portal_card_index") or 0) if row.get("portal_card_index") is not None else None,
+            "portalPageNumber": int(row.get("portal_page_number") or 0) if row.get("portal_page_number") is not None else None,
+            "rowUid": _normalize_filed_forms_text(row.get("row_uid")),
+            "lastSyncedAt": row.get("last_synced_at").isoformat() if getattr(row.get("last_synced_at"), "isoformat", None) else None,
+            "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+            "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+        })
+    return output
+
+
+def get_income_tax_filed_form_row_by_id(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    filed_form_id: str | int,
+) -> dict[str, Any] | None:
+    ensure_income_tax_filed_forms_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_row_id = int(str(filed_form_id or "").strip())
+    except Exception:
+        return None
+    if safe_row_id <= 0:
+        return None
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(f"""
+                SELECT
+                    id, applicable_form_act_key, applicable_form_act_label,
+                    form_type, form_name, statement_description, filings_till_date,
+                    recently_filed_assessment_years_json, has_view_all,
+                    portal_card_index, portal_page_number, row_uid, last_synced_at,
+                    created_at, updated_at
+                FROM {INCOME_TAX_FILED_FORMS_TABLE}
+                WHERE id = :id
+                  AND user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                LIMIT 1
+            """),
+            {
+                "id": safe_row_id,
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+            },
+        ).mappings().first()
+
+    if not row:
+        return None
+    years = row.get("recently_filed_assessment_years_json") if isinstance(row.get("recently_filed_assessment_years_json"), list) else []
+    return {
+        "id": str(row.get("id") or ""),
+        "applicableFormActKey": normalize_filed_forms_act_key(row.get("applicable_form_act_key"), row.get("applicable_form_act_label")),
+        "applicableFormActLabel": normalize_filed_forms_act_label(row.get("applicable_form_act_key"), row.get("applicable_form_act_label")),
+        "formType": _normalize_filed_forms_text(row.get("form_type")),
+        "formName": _normalize_filed_forms_text(row.get("form_name")),
+        "statementDescription": _normalize_filed_forms_text(row.get("statement_description")),
+        "filingsTillDate": _normalize_filed_forms_text(row.get("filings_till_date")) or "0",
+        "recentlyFiledAssessmentYears": years,
+        "hasViewAll": bool(row.get("has_view_all") or False),
+        "portalCardIndex": int(row.get("portal_card_index") or 0) if row.get("portal_card_index") is not None else None,
+        "portalPageNumber": int(row.get("portal_page_number") or 0) if row.get("portal_page_number") is not None else None,
+        "rowUid": _normalize_filed_forms_text(row.get("row_uid")),
+        "lastSyncedAt": row.get("last_synced_at").isoformat() if getattr(row.get("last_synced_at"), "isoformat", None) else None,
+        "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+        "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+    }
+
+
+def persist_income_tax_filed_form_details(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    filed_form_id: str | int,
+    filed_form_row: dict[str, Any],
+    details: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    ensure_income_tax_filed_form_details_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_filed_form_id = int(str(filed_form_id or "").strip())
+    except Exception:
+        raise ValueError("Invalid filedFormId")
+    if safe_filed_form_id <= 0:
+        raise ValueError("Invalid filedFormId")
+
+    applicable_form_act_key = normalize_filed_forms_act_key(
+        filed_form_row.get("applicableFormActKey"),
+        filed_form_row.get("applicableFormActLabel"),
+    )
+    payload_rows = details if isinstance(details, list) else []
+    persisted = 0
+
+    with engine.begin() as connection:
+        for index, row in enumerate(payload_rows):
+            if not isinstance(row, dict):
+                continue
+            assessment_year = _normalize_filed_forms_text(row.get("assessmentYear"))
+            assessment_year_display = _normalize_filed_forms_text(row.get("assessmentYearDisplay")) or assessment_year
+            filing_type = _normalize_filed_forms_text(row.get("filingType"))
+            latest_status = _normalize_filed_forms_text(row.get("latestStatus"))
+            latest_status_date = _normalize_filed_forms_text(row.get("latestStatusDate"))
+            acknowledgement_no = _normalize_filed_forms_text(row.get("acknowledgementNo"))
+            filing_date = _normalize_filed_forms_text(row.get("filingDate"))
+            filed_by = _normalize_filed_forms_text(row.get("filedBy"))
+            document_type = str(row.get("documentType") or "form").strip().lower() or "form"
+            available_documents = row.get("availableDocuments") if isinstance(row.get("availableDocuments"), list) else []
+            status_history = row.get("statusHistory") if isinstance(row.get("statusHistory"), list) else []
+            row_uid = _normalize_filed_forms_text(row.get("rowUid"))
+            if not row_uid:
+                row_uid_raw = "|".join([
+                    safe_entity,
+                    safe_workflow_type,
+                    str(safe_filed_form_id),
+                    str(acknowledgement_no or assessment_year_display or "na").lower(),
+                    str(filing_type or "na").lower(),
+                    str(filing_date or "na").lower(),
+                    str(index + 1),
+                ])
+                row_uid = hashlib.sha1(row_uid_raw.encode("utf-8")).hexdigest()
+
+            connection.execute(
+                text(f"""
+                    INSERT INTO {INCOME_TAX_FILED_FORM_DETAILS_TABLE} (
+                        user_id, entity_id, workflow_type, filed_form_id,
+                        applicable_form_act_key, form_type, form_name,
+                        assessment_year, assessment_year_display,
+                        filing_type, latest_status, latest_status_date,
+                        acknowledgement_no, filing_date, filed_by, document_type,
+                        available_documents_json, status_history_json,
+                        portal_card_index, row_uid, created_at, updated_at
+                    ) VALUES (
+                        :user_id, :entity_id, :workflow_type, :filed_form_id,
+                        :applicable_form_act_key, :form_type, :form_name,
+                        :assessment_year, :assessment_year_display,
+                        :filing_type, :latest_status, :latest_status_date,
+                        :acknowledgement_no, :filing_date, :filed_by, :document_type,
+                        CAST(:available_documents_json AS JSONB), CAST(:status_history_json AS JSONB),
+                        :portal_card_index, :row_uid, NOW(), NOW()
+                    )
+                    ON CONFLICT (user_id, entity_id, workflow_type, filed_form_id, row_uid) DO UPDATE SET
+                        applicable_form_act_key = EXCLUDED.applicable_form_act_key,
+                        form_type = EXCLUDED.form_type,
+                        form_name = EXCLUDED.form_name,
+                        assessment_year = EXCLUDED.assessment_year,
+                        assessment_year_display = EXCLUDED.assessment_year_display,
+                        filing_type = EXCLUDED.filing_type,
+                        latest_status = EXCLUDED.latest_status,
+                        latest_status_date = EXCLUDED.latest_status_date,
+                        acknowledgement_no = EXCLUDED.acknowledgement_no,
+                        filing_date = EXCLUDED.filing_date,
+                        filed_by = EXCLUDED.filed_by,
+                        document_type = EXCLUDED.document_type,
+                        available_documents_json = EXCLUDED.available_documents_json,
+                        status_history_json = EXCLUDED.status_history_json,
+                        portal_card_index = EXCLUDED.portal_card_index,
+                        updated_at = NOW()
+                """),
+                {
+                    "user_id": int(user_id),
+                    "entity_id": safe_entity,
+                    "workflow_type": safe_workflow_type,
+                    "filed_form_id": safe_filed_form_id,
+                    "applicable_form_act_key": applicable_form_act_key,
+                    "form_type": _normalize_filed_forms_text(filed_form_row.get("formType")),
+                    "form_name": _normalize_filed_forms_text(filed_form_row.get("formName")),
+                    "assessment_year": assessment_year,
+                    "assessment_year_display": assessment_year_display,
+                    "filing_type": filing_type,
+                    "latest_status": latest_status,
+                    "latest_status_date": latest_status_date,
+                    "acknowledgement_no": acknowledgement_no,
+                    "filing_date": filing_date,
+                    "filed_by": filed_by,
+                    "document_type": document_type,
+                    "available_documents_json": json.dumps(available_documents, default=str),
+                    "status_history_json": json.dumps(status_history, default=str),
+                    "portal_card_index": int(row.get("portalCardIndex") or (index + 1)),
+                    "row_uid": row_uid,
+                },
+            )
+            persisted += 1
+
+    return {
+        "persisted": bool(persisted),
+        "rowsPersisted": int(persisted),
+    }
+
+
+def list_income_tax_filed_form_details(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    filed_form_id: str | int,
+) -> list[dict[str, Any]]:
+    ensure_income_tax_filed_form_details_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_filed_form_id = int(str(filed_form_id or "").strip())
+    except Exception:
+        return []
+    if safe_filed_form_id <= 0:
+        return []
+
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text(f"""
+                SELECT
+                    id, filed_form_id, applicable_form_act_key, form_type, form_name,
+                    assessment_year, assessment_year_display, filing_type, latest_status, latest_status_date,
+                    acknowledgement_no, filing_date, filed_by, document_type,
+                    available_documents_json, status_history_json,
+                    file_id, original_file_name, stored_file_name, mime_type, file_size, storage_key,
+                    downloaded_at, download_status, portal_card_index, row_uid, created_at, updated_at
+                FROM {INCOME_TAX_FILED_FORM_DETAILS_TABLE}
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                  AND filed_form_id = :filed_form_id
+                ORDER BY
+                    COALESCE(filing_date, '') DESC,
+                    COALESCE(latest_status_date, '') DESC,
+                    COALESCE(downloaded_at, created_at) DESC,
+                    portal_card_index ASC,
+                    id DESC
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "filed_form_id": safe_filed_form_id,
+            },
+        ).mappings().all()
+
+    output: list[dict[str, Any]] = []
+    for row in rows:
+        output.append({
+            "id": str(row.get("id") or ""),
+            "filedFormId": str(row.get("filed_form_id") or ""),
+            "applicableFormActKey": normalize_filed_forms_act_key(row.get("applicable_form_act_key"), None),
+            "formType": _normalize_filed_forms_text(row.get("form_type")),
+            "formName": _normalize_filed_forms_text(row.get("form_name")),
+            "assessmentYear": _normalize_filed_forms_text(row.get("assessment_year")),
+            "assessmentYearDisplay": _normalize_filed_forms_text(row.get("assessment_year_display")),
+            "filingType": _normalize_filed_forms_text(row.get("filing_type")),
+            "latestStatus": _normalize_filed_forms_text(row.get("latest_status")),
+            "latestStatusDate": _normalize_filed_forms_text(row.get("latest_status_date")),
+            "acknowledgementNo": _normalize_filed_forms_text(row.get("acknowledgement_no")),
+            "filingDate": _normalize_filed_forms_text(row.get("filing_date")),
+            "filedBy": _normalize_filed_forms_text(row.get("filed_by")),
+            "documentType": _normalize_filed_forms_text(row.get("document_type")) or "form",
+            "availableDocuments": row.get("available_documents_json") if isinstance(row.get("available_documents_json"), list) else [],
+            "statusHistory": row.get("status_history_json") if isinstance(row.get("status_history_json"), list) else [],
+            "fileId": _normalize_filed_forms_text(row.get("file_id")),
+            "originalFileName": _normalize_filed_forms_text(row.get("original_file_name")),
+            "storedFileName": _normalize_filed_forms_text(row.get("stored_file_name")),
+            "mimeType": _normalize_filed_forms_text(row.get("mime_type")),
+            "fileSize": int(row.get("file_size") or 0) if row.get("file_size") is not None else None,
+            "storageKey": _normalize_filed_forms_text(row.get("storage_key")),
+            "downloadedAt": row.get("downloaded_at").isoformat() if getattr(row.get("downloaded_at"), "isoformat", None) else None,
+            "downloadStatus": _normalize_filed_forms_text(row.get("download_status")),
+            "portalCardIndex": int(row.get("portal_card_index") or 0) if row.get("portal_card_index") is not None else None,
+            "rowUid": _normalize_filed_forms_text(row.get("row_uid")),
+            "createdAt": row.get("created_at").isoformat() if getattr(row.get("created_at"), "isoformat", None) else None,
+            "updatedAt": row.get("updated_at").isoformat() if getattr(row.get("updated_at"), "isoformat", None) else None,
+        })
+    return output
+
+
+def get_income_tax_filed_form_detail_row_by_id(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    detail_row_id: str | int,
+) -> dict[str, Any] | None:
+    ensure_income_tax_filed_form_details_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_detail_id = int(str(detail_row_id or "").strip())
+    except Exception:
+        return None
+    if safe_detail_id <= 0:
+        return None
+
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(f"""
+                SELECT
+                    id, filed_form_id, applicable_form_act_key, form_type, form_name,
+                    assessment_year, assessment_year_display, filing_type, latest_status, latest_status_date,
+                    acknowledgement_no, filing_date, filed_by, document_type,
+                    available_documents_json, status_history_json,
+                    file_id, original_file_name, stored_file_name, mime_type, file_size, storage_key,
+                    downloaded_at, download_status, portal_card_index, row_uid, created_at, updated_at
+                FROM {INCOME_TAX_FILED_FORM_DETAILS_TABLE}
+                WHERE id = :id
+                  AND user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                LIMIT 1
+            """),
+            {
+                "id": safe_detail_id,
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+            },
+        ).mappings().first()
+    if not row:
+        return None
+    details = list_income_tax_filed_form_details(
+        user_id=user_id,
+        entity_id=entity_id,
+        workflow_type=workflow_type,
+        filed_form_id=row.get("filed_form_id"),
+    )
+    return next((item for item in details if str(item.get("id") or "") == str(row.get("id") or "")), None)
+
+
+def attach_income_tax_filed_form_detail_file_metadata(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    detail_row_id: str | int,
+    file_payload: dict[str, Any],
+) -> bool:
+    ensure_income_tax_filed_form_details_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    try:
+        safe_detail_id = int(str(detail_row_id or "").strip())
+    except Exception:
+        return False
+    if safe_detail_id <= 0:
+        return False
+
+    file_id = _normalize_filed_forms_text(file_payload.get("fileId") or file_payload.get("id"))
+    if not file_id:
+        return False
+
+    downloaded_at = _parse_iso_datetime(file_payload.get("downloadedAt")) or _now_utc()
+    file_size_raw = file_payload.get("fileSize") or file_payload.get("size")
+    try:
+        file_size = int(float(file_size_raw)) if file_size_raw is not None else None
+    except Exception:
+        file_size = None
+
+    with engine.begin() as connection:
+        updated = connection.execute(
+            text(f"""
+                UPDATE {INCOME_TAX_FILED_FORM_DETAILS_TABLE}
+                SET
+                    file_id = :file_id,
+                    original_file_name = :original_file_name,
+                    stored_file_name = :stored_file_name,
+                    mime_type = :mime_type,
+                    file_size = :file_size,
+                    storage_key = :storage_key,
+                    download_status = :download_status,
+                    downloaded_at = :downloaded_at,
+                    updated_at = NOW()
+                WHERE id = :id
+                  AND user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+            """),
+            {
+                "id": safe_detail_id,
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": file_id,
+                "original_file_name": _normalize_filed_forms_text(file_payload.get("originalFileName") or file_payload.get("fileName")),
+                "stored_file_name": _normalize_filed_forms_text(file_payload.get("storedFileName")),
+                "mime_type": _normalize_filed_forms_text(file_payload.get("mimeType")) or "application/octet-stream",
+                "file_size": file_size,
+                "storage_key": _normalize_filed_forms_text(file_payload.get("storageKey") or file_payload.get("storagePath")),
+                "download_status": _normalize_filed_forms_text(file_payload.get("downloadStatus")) or "downloaded",
+                "downloaded_at": downloaded_at,
+            },
+        )
+    return bool(updated.rowcount)
+
+
+def clear_income_tax_filed_form_detail_file_metadata(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    file_id: str,
+) -> int:
+    ensure_income_tax_filed_form_details_table()
+    safe_entity = _safe_entity_id(entity_id)
+    safe_workflow_type = _safe_workflow_type(workflow_type)
+    normalized_file_id = _normalize_filed_forms_text(file_id)
+    if not normalized_file_id:
+        return 0
+
+    with engine.begin() as connection:
+        updated = connection.execute(
+            text(f"""
+                UPDATE {INCOME_TAX_FILED_FORM_DETAILS_TABLE}
+                SET
+                    file_id = NULL,
+                    original_file_name = NULL,
+                    stored_file_name = NULL,
+                    mime_type = NULL,
+                    file_size = NULL,
+                    storage_key = NULL,
+                    download_status = NULL,
+                    downloaded_at = NULL,
+                    updated_at = NOW()
+                WHERE user_id = :user_id
+                  AND entity_id = :entity_id
+                  AND workflow_type = :workflow_type
+                  AND file_id = :file_id
+            """),
+            {
+                "user_id": int(user_id),
+                "entity_id": safe_entity,
+                "workflow_type": safe_workflow_type,
+                "file_id": normalized_file_id,
+            },
+        )
+    return int(updated.rowcount or 0)
 
 
 def _read_files_metadata() -> dict[str, Any]:
@@ -2956,6 +5029,25 @@ def delete_file_metadata(
         )
     except Exception:
         deleted_db = False
+
+    try:
+        clear_income_tax_epay_row_file_metadata(
+            file_id=normalized_file_id,
+            user_id=user_id,
+            entity_id=entity_id,
+            workflow_type=safe_workflow_type,
+        )
+    except Exception:
+        pass
+    try:
+        clear_income_tax_filed_form_detail_file_metadata(
+            file_id=normalized_file_id,
+            user_id=user_id,
+            entity_id=entity_id,
+            workflow_type=safe_workflow_type,
+        )
+    except Exception:
+        pass
 
     return bool(deleted_json or deleted_db or record)
 

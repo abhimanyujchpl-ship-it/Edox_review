@@ -29,14 +29,23 @@ def hash_password(password: str, *, iterations: int = 260_000) -> str:
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
-    if hashed_password.startswith("$2a$") or hashed_password.startswith("$2b$") or hashed_password.startswith("$2y$"):
+    if not isinstance(hashed_password, str):
+        return False
+
+    normalized_hash = hashed_password.strip()
+    if not normalized_hash:
+        return False
+
+    normalized_password = password if isinstance(password, str) else str(password or "")
+
+    if normalized_hash.startswith("$2a$") or normalized_hash.startswith("$2b$") or normalized_hash.startswith("$2y$"):
         try:
-            return bcrypt.checkpw(password.encode("utf-8"), hashed_password.encode("utf-8"))
+            return bcrypt.checkpw(normalized_password.encode("utf-8"), normalized_hash.encode("utf-8"))
         except ValueError:
             return False
 
     try:
-        scheme, iterations_raw, salt_b64, digest_b64 = hashed_password.split("$", 3)
+        scheme, iterations_raw, salt_b64, digest_b64 = normalized_hash.split("$", 3)
         if scheme != "pbkdf2_sha256":
             return False
         iterations = int(iterations_raw)
@@ -45,7 +54,7 @@ def verify_password(password: str, hashed_password: str) -> bool:
     except Exception:
         return False
 
-    actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    actual = hashlib.pbkdf2_hmac("sha256", normalized_password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(actual, expected)
 
 

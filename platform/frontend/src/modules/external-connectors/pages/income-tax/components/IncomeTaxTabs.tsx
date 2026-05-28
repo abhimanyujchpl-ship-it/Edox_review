@@ -1,4 +1,4 @@
-export type IncomeTaxTabKey = "itr" | "epay_tax" | "form26as" | "ais" | "files" | "jobs";
+export type IncomeTaxTabKey = "itr" | "epay_tax" | "form26as" | "ais" | "filed_forms" | "files" | "jobs";
 
 type IncomeTaxTabsProps = {
   activeTab: IncomeTaxTabKey;
@@ -10,6 +10,7 @@ const tabs: Array<{ key: IncomeTaxTabKey; label: string }> = [
   { key: "epay_tax", label: "E-Pay Tax" },
   { key: "form26as", label: "Form 26AS" },
   { key: "ais", label: "AIS / TIS" },
+  { key: "filed_forms", label: "Filed Forms" },
   { key: "files", label: "Saved Files" },
   { key: "jobs", label: "Jobs / Logs" },
 ];
