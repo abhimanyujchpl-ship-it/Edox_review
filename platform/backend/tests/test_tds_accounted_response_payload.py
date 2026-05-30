@@ -784,6 +784,125 @@ def test_pan_accounted_reconciliation_prefers_taxable_value_for_amount(monkeypat
     assert result["rows"][0]["accounted_total_tds"] == 100.0
 
 
+def test_pan_computed_reconciliation_uses_ledger_compute_rows(monkeypatch) -> None:
+    class _DummyQuery:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def filter(self, *_args, **_kwargs):
+            return self
+
+        def order_by(self, *_args, **_kwargs):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+    class _DummyDb:
+        def query(self, model):
+            model_name = getattr(model, "__name__", "")
+            if model_name == "ComplianceTracesFile":
+                return _DummyQuery([])
+            if model_name == "ComplianceTracesDeductee":
+                return _DummyQuery([])
+            return _DummyQuery([])
+
+    monkeypatch.setattr(
+        tds_module,
+        "_get_cached_computed_rows",
+        lambda *_args, **_kwargs: [
+            {
+                "financial_year": "2025-26",
+                "transaction_date": "2025-04-01",
+                "pan": "AAAPA1111A",
+                "deductee_name": "Vendor A",
+                "amount": 1000.0,
+                "tds_amount": 100.0,
+            },
+            {
+                "financial_year": "2025-26",
+                "transaction_date": "2025-04-15",
+                "pan": "AAAPA1111A",
+                "deductee_name": "Vendor A",
+                "amount": 250.0,
+                "tds_amount": 25.0,
+            },
+        ],
+    )
+
+    result = tds_module._reconciliation_pan_left_vs_traces(
+        db=_DummyDb(),
+        company_id=1,
+        left_source="ledger_compute",
+    )
+
+    assert result["count"] == 1
+    row = result["rows"][0]
+    assert row["pan"] == "AAAPA1111A"
+    assert row["computed_total_amount"] == 1250.0
+    assert row["computed_total_tds"] == 125.0
+    assert result["summary"]["computed_total_tds"] == 125.0
+
+
+def test_pan_computed_reconciliation_applies_fy_and_quarter_filters(monkeypatch) -> None:
+    class _DummyQuery:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def filter(self, *_args, **_kwargs):
+            return self
+
+        def order_by(self, *_args, **_kwargs):
+            return self
+
+        def all(self):
+            return list(self._rows)
+
+    class _DummyDb:
+        def query(self, model):
+            model_name = getattr(model, "__name__", "")
+            if model_name == "ComplianceTracesFile":
+                return _DummyQuery([])
+            if model_name == "ComplianceTracesDeductee":
+                return _DummyQuery([])
+            return _DummyQuery([])
+
+    monkeypatch.setattr(
+        tds_module,
+        "_get_cached_computed_rows",
+        lambda *_args, **_kwargs: [
+            {
+                "financial_year": "2025-26",
+                "transaction_date": "2025-05-01",
+                "pan": "AAAPA1111A",
+                "deductee_name": "Vendor A",
+                "amount": 1000.0,
+                "tds_amount": 100.0,
+            },
+            {
+                "financial_year": "2024-25",
+                "transaction_date": "2024-12-01",
+                "pan": "BBBBB2222B",
+                "deductee_name": "Vendor B",
+                "amount": 500.0,
+                "tds_amount": 50.0,
+            },
+        ],
+    )
+
+    result = tds_module._reconciliation_pan_left_vs_traces(
+        db=_DummyDb(),
+        company_id=1,
+        left_source="ledger_compute",
+        financial_year="2025-26",
+        quarter="Q1",
+    )
+
+    assert result["count"] == 1
+    assert result["rows"][0]["pan"] == "AAAPA1111A"
+    assert result["summary"]["computed_total_tds"] == 100.0
+
+
 def test_accounted_response_short_circuits_when_tds_payable_mapping_missing(monkeypatch) -> None:
     class _DbWithQuery:
         def query(self, *_args, **_kwargs):

@@ -38,6 +38,9 @@ type DownloadRecord = {
   availableAt: string;
   lastUpdatedAt: string;
   canDownload: boolean;
+  hasStoredFile: boolean;
+  storedFileName: string;
+  storedFileFetchedAt: string;
   source: "portal" | "local";
 };
 
@@ -63,6 +66,19 @@ type PanValidationUpdate = {
   validationDate: string;
   portalStatus: string;
   tokenNumber: string;
+  lastUpdatedAt?: string;
+};
+
+type ConsolidatedPanStatusRow = {
+  pan: string;
+  nameAsPerPan: string;
+  portalStatus: string;
+  panValidityStatus: PanValidityStatus;
+  validationDate: string;
+  aadhaarPanLinkingDate: string;
+  lastUpdatedAt: string;
+  tokenNumber: string;
+  sourceFileName: string;
 };
 
 type DeducteePanTracesLoginModalProps = {
@@ -218,21 +234,26 @@ function normalizePanValidationDate(rawDate: string): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function normalizePanValidationUpdates(payload: any, tokenNumber = ""): PanValidationUpdate[] {
+function normalizePanValidationUpdates(payload: any, tokenNumber = "", tokenAvailableAt = ""): PanValidationUpdate[] {
   const rows = Array.isArray(payload?.panStatusRows) ? payload.panStatusRows : [];
   const deduped = new Map<string, PanValidationUpdate>();
+  const tokenAvailableDate = parseFlexibleDateOnly(String(tokenAvailableAt || ""));
+  const tokenAvailableDateTime = String(tokenAvailableAt || "").trim();
   rows.forEach((row: any) => {
     const pan = String(row?.pan || row?.PAN || "").trim().toUpperCase();
     if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) return;
     const sourceStatus = String(row?.portalStatus || row?.panStatus || row?.status || row?.panValidityStatus || "").trim();
     const panValidityStatus = normalizePanValidityStatus(String(row?.panValidityStatus || sourceStatus || ""));
-    const validationDate = normalizePanValidationDate(String(row?.validationDate || row?.last_pan_validation_date || row?.date || ""));
+    const rowTokenAvailableDate = parseFlexibleDateOnly(String(row?.tokenAvailableAt || row?.availableAt || row?.available_at || ""));
+    const rowTokenAvailableDateTime = String(row?.tokenAvailableAt || row?.availableAt || row?.available_at || "").trim();
+    const validationDate = tokenAvailableDate || rowTokenAvailableDate || normalizePanValidationDate(String(row?.validationDate || row?.last_pan_validation_date || row?.date || ""));
     const next: PanValidationUpdate = {
       pan,
       panValidityStatus,
       validationDate,
       portalStatus: sourceStatus || panValidityStatus,
       tokenNumber: String(row?.tokenNumber || tokenNumber || "").trim().toUpperCase(),
+      lastUpdatedAt: tokenAvailableDateTime || rowTokenAvailableDateTime || String(row?.lastUpdatedAt || row?.updatedAt || row?.fetchedAt || "").trim(),
     };
     const existing = deduped.get(pan);
     if (!existing) {
@@ -248,6 +269,75 @@ function normalizePanValidationUpdates(payload: any, tokenNumber = ""): PanValid
     }
   });
   return Array.from(deduped.values());
+}
+
+function normalizeConsolidatedPanStatusRows(payload: any): ConsolidatedPanStatusRow[] {
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  const deduped = new Map<string, ConsolidatedPanStatusRow>();
+  rows.forEach((row: any) => {
+    const pan = String(row?.pan || row?.PAN || "").trim().toUpperCase();
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) return;
+    const sourceStatus = String(row?.portalStatus || row?.status || row?.panValidityStatus || row?.panStatus || "").trim();
+    const panValidityStatus = normalizePanValidityStatus(String(row?.panValidityStatus || sourceStatus || ""));
+    const validationDate = parseFlexibleDateOnly(String(row?.validationDate || row?.last_pan_validation_date || row?.date || ""));
+    const aadhaarPanLinkingDate = parseFlexibleDateOnly(
+      String(
+        row?.aadhaarPanLinkingDate
+        || row?.dateOfAadhaarPanLinking
+        || row?.date_of_aadhaar_pan_linking
+        || row?.aadhaar_pan_linking_date
+        || "",
+      ),
+    );
+    const lastUpdatedAt = String(row?.lastUpdatedAt || row?.updatedAt || row?.fetchedAt || "").trim();
+    const next: ConsolidatedPanStatusRow = {
+      pan,
+      nameAsPerPan: String(
+        row?.nameAsPerPan
+        || row?.fullNameAsPan
+        || row?.full_name_as_pan
+        || row?.name_as_per_pan
+        || "",
+      ).trim(),
+      portalStatus: sourceStatus || panValidityStatus,
+      panValidityStatus,
+      validationDate,
+      aadhaarPanLinkingDate,
+      lastUpdatedAt,
+      tokenNumber: String(row?.tokenNumber || "").trim().toUpperCase(),
+      sourceFileName: String(row?.sourceFileName || row?.fileName || "").trim(),
+    };
+    const existing = deduped.get(pan);
+    if (!existing) {
+      deduped.set(pan, next);
+      return;
+    }
+    const currentRank = toDateTimeEpoch(existing.lastUpdatedAt || existing.validationDate);
+    const nextRank = toDateTimeEpoch(next.lastUpdatedAt || next.validationDate);
+    if (nextRank > currentRank) {
+      deduped.set(pan, next);
+      return;
+    }
+    if (nextRank === currentRank) {
+      if (existing.panValidityStatus !== "validated" && next.panValidityStatus === "validated") {
+        deduped.set(pan, next);
+        return;
+      }
+      if (next.validationDate && next.validationDate > existing.validationDate) {
+        deduped.set(pan, next);
+        return;
+      }
+      if (!existing.nameAsPerPan && next.nameAsPerPan) {
+        deduped.set(pan, next);
+      }
+    }
+  });
+  return Array.from(deduped.values()).sort((left, right) => {
+    const rankLeft = toDateTimeEpoch(left.lastUpdatedAt || left.validationDate);
+    const rankRight = toDateTimeEpoch(right.lastUpdatedAt || right.validationDate);
+    if (rankLeft === rankRight) return left.pan.localeCompare(right.pan);
+    return rankRight - rankLeft;
+  });
 }
 
 function toDateEpoch(isoDateValue: string): number | null {
@@ -323,6 +413,17 @@ function normalizePortalTokenRows(payload: any): DownloadRecord[] {
       || submittedAt
       || "",
     );
+    const hasStoredFile = Boolean(
+      row?.hasStoredFile
+      ?? row?.has_stored_file
+      ?? row?.storedFileName
+      ?? row?.stored_file_name
+      ?? row?.storedFileFetchedAt
+      ?? row?.stored_file_fetched_at
+      ?? false,
+    );
+    const storedFileName = String(row?.storedFileName || row?.stored_file_name || "").trim();
+    const storedFileFetchedAt = String(row?.storedFileFetchedAt || row?.stored_file_fetched_at || "").trim();
     const existing = deduped.get(token);
     const next: DownloadRecord = {
       id: existing?.id || `download-${Date.now()}-${index}-${Math.random().toString(16).slice(2, 7)}`,
@@ -332,6 +433,9 @@ function normalizePortalTokenRows(payload: any): DownloadRecord[] {
       availableAt,
       lastUpdatedAt,
       canDownload: canDownload || status === "available",
+      hasStoredFile: hasStoredFile || Boolean(existing?.hasStoredFile),
+      storedFileName: storedFileName || String(existing?.storedFileName || ""),
+      storedFileFetchedAt: storedFileFetchedAt || String(existing?.storedFileFetchedAt || ""),
       source: "portal",
     };
     const shouldReplace =
@@ -404,6 +508,8 @@ export default function DeducteePanTracesLoginModal({
   const [uploadState, setUploadState] = useState<"idle" | "running" | "completed" | "failed">("idle");
   const [uploadMessage, setUploadMessage] = useState("");
   const [downloadRecords, setDownloadRecords] = useState<DownloadRecord[]>([]);
+  const [consolidatedRows, setConsolidatedRows] = useState<ConsolidatedPanStatusRow[]>([]);
+  const [loadingConsolidatedRows, setLoadingConsolidatedRows] = useState(false);
   const [filtersDraft, setFiltersDraft] = useState<DownloadFilters>(DEFAULT_DOWNLOAD_FILTERS);
   const [filtersApplied, setFiltersApplied] = useState<DownloadFilters>(DEFAULT_DOWNLOAD_FILTERS);
 
@@ -462,6 +568,14 @@ export default function DeducteePanTracesLoginModal({
     return { total, pending, available };
   }, [downloadRecords]);
 
+  const consolidatedSummary = useMemo(() => {
+    const total = consolidatedRows.length;
+    const validated = consolidatedRows.filter((item) => item.panValidityStatus === "validated").length;
+    const invalid = consolidatedRows.filter((item) => item.panValidityStatus === "invalid").length;
+    const pending = total - validated - invalid;
+    return { total, validated, invalid, pending };
+  }, [consolidatedRows]);
+
   const combinedLogs = useMemo(() => {
     return (session.events || []).slice().reverse();
   }, [session.events]);
@@ -510,6 +624,8 @@ export default function DeducteePanTracesLoginModal({
       autoDownloadedTokensRef.current.clear();
       viewDownloadRefreshRef.current = "";
       setDownloadRecords([]);
+      setConsolidatedRows([]);
+      setLoadingConsolidatedRows(false);
       setActiveSection("portal_login");
       setFiltersDraft({ ...DEFAULT_DOWNLOAD_FILTERS });
       setFiltersApplied({ ...DEFAULT_DOWNLOAD_FILTERS });
@@ -529,6 +645,7 @@ export default function DeducteePanTracesLoginModal({
         if (cancelled) return;
         const rows = normalizePortalTokenRows(res);
         setDownloadRecords(rows);
+        await refreshConsolidatedPanRows({ silent: true, applyToMaster: true });
         setInfoText(String(
           res?.message
           || (rows.length
@@ -584,6 +701,7 @@ export default function DeducteePanTracesLoginModal({
     if (viewDownloadRefreshRef.current === refreshKey) return;
     viewDownloadRefreshRef.current = refreshKey;
     void handleRefreshTokenDetails({ silent: true });
+    void refreshConsolidatedPanRows({ silent: true, applyToMaster: true });
   }, [open, entityId, activeSection, session.sessionId]);
 
   useEffect(() => {
@@ -600,19 +718,30 @@ export default function DeducteePanTracesLoginModal({
   }, [open, loadingStop, session.sessionId, session.state]);
 
   function applySessionSnapshot(payload: any) {
-    const next: TracesSessionSnapshot = {
-      sessionId: String(payload?.sessionId || payload?.session_id || "").trim(),
-      state: String(payload?.state || ""),
-      message: String(payload?.message || ""),
-      currentUrl: String(payload?.currentUrl || payload?.current_url || ""),
-      updatedAt: String(payload?.updatedAt || payload?.updated_at || ""),
-      captchaImage: String(payload?.captchaImage || ""),
-      authenticated: Boolean(payload?.authenticated),
-      browserVisible: Boolean(payload?.browserVisible),
-      serviceBuild: String(payload?.serviceBuild || payload?.service_build || ""),
-      events: Array.isArray(payload?.events) ? payload.events : [],
-    };
-    setSession(next);
+    setSession((prev) => {
+      const nextSessionId = String(payload?.sessionId || payload?.session_id || "").trim();
+      const nextState = String(payload?.state || "").trim();
+      const nextMessage = String(payload?.message || "");
+      const nextCurrentUrl = String(payload?.currentUrl || payload?.current_url || "");
+      const nextUpdatedAt = String(payload?.updatedAt || payload?.updated_at || "");
+      const nextCaptchaImage = String(payload?.captchaImage || "");
+      const nextServiceBuild = String(payload?.serviceBuild || payload?.service_build || "");
+      const hasAuthenticated = typeof payload?.authenticated === "boolean";
+      const hasBrowserVisible = typeof payload?.browserVisible === "boolean";
+
+      return {
+        sessionId: nextSessionId || prev.sessionId,
+        state: nextState || prev.state,
+        message: nextMessage || prev.message,
+        currentUrl: nextCurrentUrl || prev.currentUrl,
+        updatedAt: nextUpdatedAt || prev.updatedAt,
+        captchaImage: nextCaptchaImage || prev.captchaImage,
+        authenticated: hasAuthenticated ? Boolean(payload?.authenticated) : prev.authenticated,
+        browserVisible: hasBrowserVisible ? Boolean(payload?.browserVisible) : prev.browserVisible,
+        serviceBuild: nextServiceBuild || prev.serviceBuild,
+        events: Array.isArray(payload?.events) ? payload.events : prev.events,
+      };
+    });
   }
 
   async function handleEnablePortalLogin() {
@@ -740,6 +869,43 @@ export default function DeducteePanTracesLoginModal({
     });
   }
 
+  function buildPanValidationUpdatesFromConsolidated(rows: ConsolidatedPanStatusRow[]): PanValidationUpdate[] {
+    return (rows || [])
+      .map((row) => ({
+        pan: String(row.pan || "").trim().toUpperCase(),
+        panValidityStatus: normalizePanValidityStatus(String(row.panValidityStatus || row.portalStatus || "pending")),
+        validationDate: parseFlexibleDateOnly(String(row.validationDate || "")),
+        portalStatus: String(row.portalStatus || row.panValidityStatus || ""),
+        tokenNumber: String(row.tokenNumber || ""),
+        lastUpdatedAt: String(row.lastUpdatedAt || ""),
+      }))
+      .filter((row) => Boolean(row.pan && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(row.pan)));
+  }
+
+  async function refreshConsolidatedPanRows(options?: { silent?: boolean; applyToMaster?: boolean }) {
+    if (!open || !entityId) return [];
+    setLoadingConsolidatedRows(true);
+    try {
+      const res = await tdsApi.listStoredPanVerificationConsolidatedRows(entityId);
+      const rows = normalizeConsolidatedPanStatusRows(res);
+      setConsolidatedRows(rows);
+      if (options?.applyToMaster && rows.length) {
+        await onPanValidationResolved?.(buildPanValidationUpdatesFromConsolidated(rows));
+      }
+      if (!options?.silent) {
+        setInfoText(String(res?.message || `Loaded ${rows.length} consolidated PAN row(s).`));
+      }
+      return rows;
+    } catch (error) {
+      if (!options?.silent) {
+        setErrorText(normalizeError(error));
+      }
+      return [];
+    } finally {
+      setLoadingConsolidatedRows(false);
+    }
+  }
+
   async function handleRefreshTokenDetails(options?: {
     tokenHint?: string;
     silent?: boolean;
@@ -795,14 +961,14 @@ export default function DeducteePanTracesLoginModal({
           setAutoDownloadRunning(true);
           let appliedCount = 0;
           for (const candidate of autoCandidates) {
-            const result = await runPortalFileDownload(candidate, { auto: true, silent: true });
-            if (result.ok) {
-              appliedCount += 1;
-            }
+            const fetched = await runPortalFileFetch(candidate, { auto: true, silent: true });
+            if (!fetched.ok) continue;
+            const downloaded = await runStoredFileDownload(candidate, { auto: true, silent: true, skipState: true });
+            if (downloaded.ok) appliedCount += 1;
           }
           setAutoDownloadRunning(false);
           if (appliedCount > 0 && !options?.silent) {
-            setUploadMessage(`Auto-downloaded ${appliedCount} available token file(s) and synced PAN validity.`);
+            setUploadMessage(`Auto-fetched and downloaded ${appliedCount} available token file(s) from database.`);
           }
         }
       }
@@ -877,6 +1043,9 @@ export default function DeducteePanTracesLoginModal({
             availableAt: submittedAt,
             lastUpdatedAt: submittedAt,
             canDownload: false,
+            hasStoredFile: false,
+            storedFileName: "",
+            storedFileFetchedAt: "",
             source: "local",
           },
         ]);
@@ -941,7 +1110,7 @@ export default function DeducteePanTracesLoginModal({
     });
   }
 
-  async function handleFetchAndDownload(record: DownloadRecord) {
+  async function handleFetchForToken(record: DownloadRecord) {
     const tokenNumber = String(record.tokenNumber || "").trim().toUpperCase();
     if (!tokenNumber) return;
     const sessionId = String(session.sessionId || "").trim();
@@ -969,15 +1138,22 @@ export default function DeducteePanTracesLoginModal({
         return;
       }
 
-      await runPortalFileDownload(latest, { auto: false, silent: false });
+      await runPortalFileFetch(latest, { auto: false, silent: false });
       await handleRefreshTokenDetails({
         tokenHint: tokenNumber,
         silent: true,
         statusHint: filtersApplied.status,
+        skipAutoDownload: true,
       });
     } finally {
       setFetchingToken("");
     }
+  }
+
+  async function handleDownloadFileFromDatabase(record: DownloadRecord) {
+    const tokenNumber = String(record.tokenNumber || "").trim().toUpperCase();
+    if (!tokenNumber) return;
+    await runStoredFileDownload(record, { auto: false, silent: false });
   }
 
   async function handleDeleteTokenRow(record: DownloadRecord) {
@@ -991,6 +1167,7 @@ export default function DeducteePanTracesLoginModal({
       const res = await tdsApi.deletePanVerificationTokenDetail(entityId, tokenNumber);
       const rows = normalizePortalTokenRows(res);
       setDownloadRecords(rows);
+      await refreshConsolidatedPanRows({ silent: true });
       setInfoText(String(res?.message || `Token ${tokenNumber} deleted.`));
     } catch (error) {
       setErrorText(normalizeError(error));
@@ -999,8 +1176,8 @@ export default function DeducteePanTracesLoginModal({
     }
   }
 
-  async function applyPanValidationUpdatesFromDownload(payload: any, tokenHint = "") {
-    const updates = normalizePanValidationUpdates(payload, tokenHint);
+  async function applyPanValidationUpdatesFromDownload(payload: any, tokenHint = "", tokenAvailableAt = "") {
+    const updates = normalizePanValidationUpdates(payload, tokenHint, tokenAvailableAt);
     if (!updates.length) return 0;
     try {
       await onPanValidationResolved?.(updates);
@@ -1011,13 +1188,37 @@ export default function DeducteePanTracesLoginModal({
     }
   }
 
-  async function runPortalFileDownload(
+  function downloadPayloadToSystem(download: any, tokenNumber: string): string {
+    const fileName = String(download?.fileName || download?.filename || `pan_verification_${tokenNumber}.csv`);
+    const mimeType = String(download?.mimeType || download?.mime_type || "application/octet-stream");
+    const payload = String(download?.base64 || "");
+    if (!payload) {
+      throw new Error("Download payload was empty.");
+    }
+    const binary = window.atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    const blob = new Blob([bytes], { type: mimeType });
+    const link = document.createElement("a");
+    const objectUrl = URL.createObjectURL(blob);
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(objectUrl);
+    return fileName;
+  }
+
+  async function runPortalFileFetch(
     record: DownloadRecord,
     options?: { auto?: boolean; silent?: boolean },
   ) {
     if (!record.canDownload && record.status !== "available") {
       if (!options?.silent) {
-        setErrorText("Download is not available yet for this token.");
+        setErrorText("Fetch is not available yet for this token.");
       }
       return { ok: false, updatesApplied: 0 };
     }
@@ -1028,51 +1229,67 @@ export default function DeducteePanTracesLoginModal({
       }
       return { ok: false, updatesApplied: 0 };
     }
-    setDownloadingToken(record.tokenNumber);
     if (!options?.silent) {
       setErrorText("");
       setInfoText("");
     }
     try {
-      const res = await tdsApi.downloadPanVerificationFile(sessionId, entityId, record.tokenNumber);
+      const res = await tdsApi.downloadPanVerificationFile(sessionId, entityId, record.tokenNumber, {
+        tokenAvailableAt: String(record.availableAt || ""),
+      });
       applySessionSnapshot(res);
       const download = (res?.download && typeof res.download === "object") ? res.download : {};
       const fileName = String(download?.fileName || download?.filename || `pan_verification_${record.tokenNumber}.csv`);
-      const mimeType = String(download?.mimeType || download?.mime_type || "application/octet-stream");
-      const payload = String(download?.base64 || "");
-      if (!payload) {
-        throw new Error("Portal download payload was empty.");
-      }
-      const binary = window.atob(payload);
-      const bytes = new Uint8Array(binary.length);
-      for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
-      }
-      const blob = new Blob([bytes], { type: mimeType });
-      const link = document.createElement("a");
-      const objectUrl = URL.createObjectURL(blob);
-      link.href = objectUrl;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(objectUrl);
-      const updatesApplied = await applyPanValidationUpdatesFromDownload(download, record.tokenNumber);
+      const updatesApplied = await applyPanValidationUpdatesFromDownload(download, record.tokenNumber, record.availableAt || "");
       if (!options?.silent) {
         if (options?.auto) {
-          setInfoText(`Auto-downloaded ${fileName}, synced token details entity-wise, and applied ${updatesApplied} PAN validation update(s).`);
+          setInfoText(`Auto-fetched ${fileName} from portal and saved it in database.`);
         } else {
-          setInfoText(`Downloaded ${fileName} from portal, synced token details entity-wise, and applied ${updatesApplied} PAN validation update(s).`);
+          setInfoText(`Fetched ${fileName} from portal and saved in database for token ${record.tokenNumber}.`);
         }
       }
       const rows = normalizePortalTokenRows(res);
       if (rows.length) {
         upsertDownloadRecordsFromPortal(rows, false);
       } else {
-        await handleRefreshTokenDetails({ tokenHint: record.tokenNumber, silent: true });
+        await handleRefreshTokenDetails({ tokenHint: record.tokenNumber, silent: true, skipAutoDownload: true });
       }
       if (options?.auto) {
         autoDownloadedTokensRef.current.add(String(record.tokenNumber || "").trim().toUpperCase());
+      }
+      await refreshConsolidatedPanRows({ silent: true, applyToMaster: updatesApplied > 0 });
+      return { ok: true, updatesApplied };
+    } catch (error) {
+      if (!options?.silent) {
+        setErrorText(normalizeError(error));
+      }
+      return { ok: false, updatesApplied: 0 };
+    }
+  }
+
+  async function runStoredFileDownload(
+    record: DownloadRecord,
+    options?: { auto?: boolean; silent?: boolean; skipState?: boolean },
+  ) {
+    if (!options?.skipState) {
+      setDownloadingToken(record.tokenNumber);
+    }
+    if (!options?.silent) {
+      setErrorText("");
+      setInfoText("");
+    }
+    try {
+      const res = await tdsApi.downloadStoredPanVerificationFile(entityId, record.tokenNumber);
+      const download = (res?.download && typeof res.download === "object") ? res.download : {};
+      const fileName = downloadPayloadToSystem(download, record.tokenNumber);
+      const updatesApplied = await applyPanValidationUpdatesFromDownload(download, record.tokenNumber, record.availableAt || "");
+      await refreshConsolidatedPanRows({ silent: true, applyToMaster: updatesApplied > 0 });
+      if (!options?.silent) {
+        if (options?.auto) {
+          setInfoText(`Auto-downloaded ${fileName} from database and applied ${updatesApplied} PAN validation update(s).`);
+        } else {
+          setInfoText(`Downloaded ${fileName} from database for token ${record.tokenNumber}.`);
+        }
       }
       return { ok: true, updatesApplied };
     } catch (error) {
@@ -1081,14 +1298,16 @@ export default function DeducteePanTracesLoginModal({
       }
       return { ok: false, updatesApplied: 0 };
     } finally {
-      setDownloadingToken("");
+      if (!options?.skipState) {
+        setDownloadingToken("");
+      }
     }
   }
 
   async function handleClose() {
     if (loadingStop) return;
     const sessionId = String(session.sessionId || "").trim();
-    if (sessionId && !isTerminalState(session.state)) {
+    if (sessionId) {
       setLoadingStop(true);
       try {
         await tdsApi.stopTracesSession(sessionId);
@@ -1310,6 +1529,11 @@ export default function DeducteePanTracesLoginModal({
                         <p className="mt-1 truncate text-sm font-semibold text-slate-800">{session.sessionId || "-"}</p>
                       </div>
                     </div>
+                    {!normalizedRows.length ? (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                        No valid selected PAN rows are available right now. Portal login and View Download are available, but Upload CSV stays disabled until rows are selected.
+                      </div>
+                    ) : null}
 
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -1514,19 +1738,32 @@ export default function DeducteePanTracesLoginModal({
                                     <div className="flex flex-wrap items-center gap-2">
                                       <button
                                         type="button"
-                                        onClick={() => { void handleFetchAndDownload(item); }}
+                                        onClick={() => { void handleFetchForToken(item); }}
                                         disabled={
-                                          loadingTokenDetails
+                                          !canPortalRefresh
+                                          || loadingTokenDetails
                                           || fetchingToken === item.tokenNumber
                                           || downloadingToken === item.tokenNumber
+                                          || autoDownloadRunning
                                         }
                                         className="rounded-md border border-indigo-700 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-45"
                                       >
                                         {fetchingToken === item.tokenNumber
                                           ? "Fetching..."
-                                          : downloadingToken === item.tokenNumber
-                                            ? "Downloading..."
-                                            : "Fetch + Download"}
+                                          : "Fetch"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => { void handleDownloadFileFromDatabase(item); }}
+                                        disabled={
+                                          loadingTokenDetails
+                                          || fetchingToken === item.tokenNumber
+                                          || downloadingToken === item.tokenNumber
+                                          || !item.hasStoredFile
+                                        }
+                                        className="rounded-md border border-blue-700 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-45"
+                                      >
+                                        {downloadingToken === item.tokenNumber ? "Downloading..." : "Download File"}
                                       </button>
                                       <button
                                         type="button"
@@ -1537,6 +1774,11 @@ export default function DeducteePanTracesLoginModal({
                                         {deletingToken === item.tokenNumber ? "Deleting..." : "Delete"}
                                       </button>
                                     </div>
+                                    <p className="mt-1 text-[11px] text-slate-500">
+                                      {item.hasStoredFile
+                                        ? `Fetched in DB: ${formatDateTime(item.storedFileFetchedAt)}${item.storedFileName ? ` (${item.storedFileName})` : ""}`
+                                        : "No fetched file saved yet. Click Fetch first."}
+                                    </p>
                                   </td>
                                 </tr>
                               ))}
@@ -1548,6 +1790,64 @@ export default function DeducteePanTracesLoginModal({
                           No token rows found. Upload request first, then click Sync with Website.
                         </div>
                       )}
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+                        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">Consolidated PAN Status Table</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                            Total: {consolidatedSummary.total}
+                          </span>
+                          <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                            Validated: {consolidatedSummary.validated}
+                          </span>
+                          <span className="rounded-full border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700">
+                            Invalid: {consolidatedSummary.invalid}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => { void refreshConsolidatedPanRows({ silent: false, applyToMaster: true }); }}
+                            disabled={loadingConsolidatedRows}
+                            className="rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            {loadingConsolidatedRows ? "Refreshing..." : "Refresh Consolidated"}
+                          </button>
+                        </div>
+                      </div>
+                      {consolidatedRows.length ? (
+                        <div className="overflow-auto rounded-lg border border-slate-200">
+                          <table className="min-w-full text-sm">
+                            <thead className="bg-slate-100 text-slate-700">
+                              <tr>
+                                <th className="px-3 py-2 text-left font-semibold">PAN</th>
+                                <th className="px-3 py-2 text-left font-semibold">Name as per PAN</th>
+                                <th className="px-3 py-2 text-left font-semibold">Status</th>
+                                <th className="px-3 py-2 text-left font-semibold">Date of Aadhaar-PAN linking</th>
+                                <th className="px-3 py-2 text-left font-semibold">Last Updated</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {consolidatedRows.map((item) => (
+                                <tr key={`${item.pan}-${item.lastUpdatedAt || item.tokenNumber}`} className="border-t border-slate-200 bg-white">
+                                  <td className="px-3 py-2 font-semibold text-slate-900">{item.pan}</td>
+                                  <td className="px-3 py-2 text-slate-700">{item.nameAsPerPan || "-"}</td>
+                                  <td className="px-3 py-2 text-slate-700">{item.portalStatus || item.panValidityStatus || "-"}</td>
+                                  <td className="px-3 py-2 text-slate-700">{formatDateOnly(item.aadhaarPanLinkingDate)}</td>
+                                  <td className="px-3 py-2 text-slate-700">{formatDateTime(item.lastUpdatedAt)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-600">
+                          No consolidated PAN rows found yet. Fetch token files first, then this table will show latest unique PAN status rows.
+                        </div>
+                      )}
+                      <p className="mt-2 text-[11px] text-slate-500">
+                        Duplicate PAN values are auto-consolidated entity-wise using the latest available update timestamp.
+                      </p>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3">

@@ -211,6 +211,13 @@ export const tdsApi = {
     return_type?: string;
     pan?: string;
   }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-traces", { params })).data,
+  panComputedVsTracesReconciliation: async (params?: {
+    financial_year?: string;
+    assessment_year?: string;
+    quarter?: string;
+    return_type?: string;
+    pan?: string;
+  }) => (await api.get("/compliance/tds/reconciliation/pan-computed-vs-traces", { params })).data,
   panBooksVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;
@@ -732,21 +739,40 @@ export const tdsApi = {
       ledger_mapping_category?:
         | "unmapped"
         | "tds_payable"
-        | "salary_expense_ledger"
-        | "salary_payable_ledger"
-        | "fixed_asset_ledger"
-        | "depreciation_ledger"
-        | "goods_purchase_ledgers"
-        | "goods_sales_ledgers"
-        | "branch_control_ledger"
-        | "investments_ledgers"
-        | "shareholders_ledger"
-        | "loan_ledgers"
+        | "tds_receivable"
+        | "advance_tax"
         | "gst_input"
         | "gst_output"
-        | "other_gst"
-        | "tds_receivable"
-        | "cash_bank";
+        | "gst_input_rcm"
+        | "gst_output_rcm"
+        | "cash_bank"
+        | "debtors_goods"
+        | "debtors_services"
+        | "debtors_fixed_asset"
+        | "creditors_goods"
+        | "creditors_expense"
+        | "creditors_fixed_asset"
+        | "salary_payable"
+        | "branch_control"
+        | "purchase_goods"
+        | "plant_machinery"
+        | "equipment"
+        | "building"
+        | "furniture"
+        | "land"
+        | "motor_vehicle"
+        | "purchase_other_fixed_asset"
+        | "sale_goods"
+        | "scrap_sale"
+        | "sale_other_fixed_asset"
+        | "salary"
+        | "expenses"
+        | "dividend"
+        | "investment"
+        | "shareholders"
+        | "salary_advance"
+        | "secured_loan"
+        | "unsecured_loan";
       treat_as_tds_payable: boolean;
       mapping_update: "auto" | "manual";
     }>,
@@ -972,6 +998,16 @@ export const tdsApi = {
         { timeout: 120_000 },
       )
     ).data,
+  listStoredPanVerificationConsolidatedRows: async (
+    entityId: number,
+  ) =>
+    (
+      await api.post(
+        "/traces/session/pan-verification/consolidated/stored",
+        { entityId },
+        { timeout: 120_000 },
+      )
+    ).data,
   deletePanVerificationTokenDetail: async (
     entityId: number,
     tokenNumber: string,
@@ -987,12 +1023,29 @@ export const tdsApi = {
     sessionId: string,
     entityId: number,
     tokenNumber = "",
+    options?: { tokenAvailableAt?: string },
   ) =>
     (
       await api.post(
         "/traces/session/pan-verification/download-file",
-        { sessionId, entityId, tokenNumber },
+        {
+          sessionId,
+          entityId,
+          tokenNumber,
+          tokenAvailableAt: String(options?.tokenAvailableAt || ""),
+        },
         { timeout: 240_000 },
+      )
+    ).data,
+  downloadStoredPanVerificationFile: async (
+    entityId: number,
+    tokenNumber: string,
+  ) =>
+    (
+      await api.post(
+        "/traces/session/pan-verification/download-file/stored",
+        { entityId, tokenNumber: String(tokenNumber || "").trim().toUpperCase() },
+        { timeout: 120_000 },
       )
     ).data,
   // Backward-compatible aliases used by existing UI flows.

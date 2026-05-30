@@ -747,11 +747,25 @@ def test_download_pan_verification_file_returns_download_payload() -> None:
                     result.append(item)
             return result
 
+        def persist_download(**kwargs) -> dict[str, object]:  # type: ignore[no-untyped-def]
+            download = kwargs.get("download") or {}
+            token = str(download.get("tokenNumber") or "TKN000222")
+            return {
+                "tokenNumber": token,
+                "fileName": str(download.get("fileName") or "pan_status.csv"),
+                "mimeType": str(download.get("mimeType") or "text/csv"),
+                "sizeBytes": int(download.get("sizeBytes") or 0),
+                "base64": str(download.get("base64") or ""),
+                "fetchedAt": "2026-05-27T10:00:00.000Z",
+                "panStatusRows": [],
+            }
+
         service._is_bulk_pan_verification_page = is_bulk  # type: ignore[attr-defined]
         service._open_pan_verification_token_details_view = open_token_view  # type: ignore[attr-defined]
         service._download_pan_verification_file_from_portal = portal_download  # type: ignore[attr-defined]
         service._extract_pan_verification_token_rows = extract_rows  # type: ignore[attr-defined]
         service._sync_pan_token_rows_for_entity = sync_rows  # type: ignore[attr-defined]
+        service._upsert_pan_download_file_for_entity = persist_download  # type: ignore[attr-defined]
 
         result = await service.download_pan_verification_file(
             session_id=session.session_id,

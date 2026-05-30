@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi } from "../lib/api";
 import * as XLSX from "xlsx";
@@ -11,14 +12,18 @@ type ApiSourceMode = "transaction" | "ledger";
 type ComputationRow = {
   transaction: string;
   transaction_id?: string;
+  branch?: string;
+  edox_id?: string;
   accounting_date?: string;
   vch_typ?: string;
   voucher_no?: string;
+  ref_type?: string;
+  ref_data?: string;
+  ref_no?: string;
   party_name?: string;
   party_pan?: string;
   party_gstin?: string;
-  party_tan?: string;
-  coa_matched_ledger_name?: string;
+  ledger_name?: string;
   vendor?: string;
   deductee_name?: string;
   pan?: string;
@@ -237,7 +242,6 @@ const COMPUTE_PAGE_CACHE = new Map<string, ComputePageCacheEntry>();
 const COMPUTE_PAGE_IN_FLIGHT = new Map<string, ComputePageInFlightEntry>();
 
 function resolveComputeSourceMode(mode: ComputeMode): ApiSourceMode {
-  // Requirement: Transaction Compute now consumes Ledger Upload rows.
   return mode === "transaction" ? "ledger" : mode;
 }
 const COMPUTE_PAGE_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
@@ -294,7 +298,22 @@ const defaultFilters: FilterState = {
   exceptions_only: "",
 };
 const computedColumns: ColumnConfig[] = [
-  { key: "transaction_id", label: "Transaction ID", sortable: true, minWidth: "min-w-[130px]" },
+  {
+    key: "branch",
+    label: "Branch",
+    sortable: true,
+    minWidth: "min-w-[150px]",
+    source: true,
+    sourceKeys: ["branch", "Branch", "branch_name", "Branch Name"],
+  },
+  {
+    key: "edox_id",
+    label: "EDOX ID",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["edox_id", "EDOX ID", "edox id"],
+  },
   {
     key: "accounting_date",
     label: "Accounting date",
@@ -320,12 +339,54 @@ const computedColumns: ColumnConfig[] = [
     sourceKeys: ["voucher_no", "vch no", "voucher ref no", "invoice_no", "invoice no"],
   },
   {
+    key: "ref_type",
+    label: "Ref type",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["ref_type", "Ref type", "Ref Type", "reference_type", "reference type"],
+  },
+  {
+    key: "ref_data",
+    label: "Ref date",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["ref_data", "Ref date", "Ref Date", "ref_date", "reference_date", "reference date"],
+  },
+  {
+    key: "ref_no",
+    label: "Ref no",
+    sortable: true,
+    minWidth: "min-w-[130px]",
+    source: true,
+    sourceKeys: ["ref_no", "Ref no", "Ref No"],
+  },
+  {
     key: "party_name",
     label: "Party name",
     sortable: true,
     minWidth: "min-w-[190px]",
     source: true,
-    sourceKeys: ["party_name", "party name", "vendor_name", "vendor name", "deductee_name"],
+    sourceKeys: [
+      "party_ledger_name",
+      "Party Ledger Name",
+      "party_name",
+      "party name",
+      "Party name",
+      "vendor_name",
+      "Vendor Name",
+      "deductee_name",
+      "Deductee Name",
+      "against_ledger",
+      "Against Ledger",
+      "against ledger",
+      "particulars",
+      "Particulars",
+      "partname/A/c name",
+      "A/c name",
+      "a/c name",
+    ],
   },
   {
     key: "party_pan",
@@ -344,20 +405,12 @@ const computedColumns: ColumnConfig[] = [
     sourceKeys: ["party_gstin", "party gstin", "Party GSTIN", "vendor_gstin", "gstin", "GSTIN"],
   },
   {
-    key: "party_tan",
-    label: "Party TAN",
-    sortable: true,
-    minWidth: "min-w-[140px]",
-    source: true,
-    sourceKeys: ["party_tan", "party tan", "Party TAN", "vendor_tan", "tan", "TAN"],
-  },
-  {
     key: "taxable",
     label: "Taxable Value",
     sortable: true,
     minWidth: "min-w-[130px]",
     source: true,
-    sourceKeys: ["taxable_value", "taxable value", "taxable amount", "taxable_amount"],
+    sourceKeys: ["taxable_amount", "Taxable amount"],
   },
   {
     key: "gst",
@@ -365,7 +418,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[110px]",
     source: true,
-    sourceKeys: ["gst_amount", "gst amount", "GST"],
+    sourceKeys: ["gst_amount", "GST Amount"],
   },
   {
     key: "invoice_value",
@@ -373,31 +426,25 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[130px]",
     source: true,
-    sourceKeys: ["total_invoice_amount", "Total invoice amount", "Total Invoice value", "invoice_value", "invoice amount"],
+    sourceKeys: [
+      "invoice_value",
+      "Invoice Value",
+      "invoice value",
+      "total_invoice_amount",
+      "Total invoice amount",
+      "Total Invoice Amount",
+      "total invoice value",
+      "Total Invoice value",
+      "Total Invoice Value",
+    ],
   },
   {
-    key: "coa_matched_ledger_name",
-    label: "COA Ledger Match",
+    key: "ledger_name",
+    label: "Ledger Name",
     sortable: true,
     minWidth: "min-w-[190px]",
     source: true,
-    sourceKeys: ["coa_matched_ledger_name", "coa ledger match", "ledger_name"],
-  },
-  {
-    key: "expense_name",
-    label: "Expense Name",
-    sortable: true,
-    minWidth: "min-w-[210px]",
-    source: true,
-    sourceKeys: ["expense_acs_classification", "expense_a_cs_classification", "expense_a_c_classification", "expense_account_classification", "expense_category", "expense_name"],
-  },
-  {
-    key: "bill_reference",
-    label: "Bill Reference",
-    sortable: true,
-    minWidth: "min-w-[170px]",
-    source: true,
-    sourceKeys: ["bill_reference", "bill reference", "invoice_no", "invoice no", "Invoice no", "voucher_no", "vch_no", "vch no"],
+    sourceKeys: ["ledger_name", "ledger name", "Ledger Name", "books_ledger_name", "Books Ledger Name"],
   },
   {
     key: "other",
@@ -405,7 +452,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[110px]",
     source: true,
-    sourceKeys: ["other", "other_amount", "other amount"],
+    sourceKeys: ["other_amount", "Other Amount"],
   },
   {
     key: "books_tds_amount",
@@ -413,7 +460,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[120px]",
     source: true,
-    sourceKeys: ["tds_payable_amount", "TDS Payable amount", "tds amount", "tds_amount"],
+    sourceKeys: ["tds_deduction", "TDS Deduction"],
   },
   { key: "applicability_check_status", label: "Applicability Check Status", sortable: false, minWidth: "min-w-[320px]" },
   { key: "amount", label: "Transaction Amount", sortable: true, minWidth: "min-w-[140px]" },
@@ -428,20 +475,21 @@ const computedColumns: ColumnConfig[] = [
 ];
 
 const defaultVisibleColumns = new Set([
-  "transaction_id",
+  "branch",
+  "edox_id",
   "accounting_date",
   "vch_typ",
   "voucher_no",
+  "ref_type",
+  "ref_data",
+  "ref_no",
   "party_name",
   "party_pan",
   "party_gstin",
-  "party_tan",
   "taxable",
   "gst",
   "invoice_value",
-  "coa_matched_ledger_name",
-  "expense_name",
-  "bill_reference",
+  "ledger_name",
   "other",
   "books_tds_amount",
   "applicability_check_status",
@@ -457,18 +505,21 @@ const defaultVisibleColumns = new Set([
 ]);
 
 const ledgerDefaultVisibleColumns = new Set([
-  "transaction_id",
+  "branch",
+  "edox_id",
   "accounting_date",
   "vch_typ",
   "voucher_no",
+  "ref_type",
+  "ref_data",
+  "ref_no",
   "party_name",
   "party_pan",
   "party_gstin",
-  "party_tan",
   "taxable",
   "gst",
   "invoice_value",
-  "coa_matched_ledger_name",
+  "ledger_name",
   "applicability_check_status",
   "amount",
   "applied_rate",
@@ -565,6 +616,8 @@ function isDateColumn(key: string): boolean {
 }
 
 const SOURCE_COLUMN_CANONICAL_ALIASES: Record<string, string> = {
+  branch: "branch",
+  branch_name: "branch",
   accounting_date: "accounting_date",
   accounted_date: "accounting_date",
   acounting_date: "accounting_date",
@@ -572,45 +625,52 @@ const SOURCE_COLUMN_CANONICAL_ALIASES: Record<string, string> = {
   voucher_type: "vch_typ",
   voucher_no: "voucher_no",
   vch_no: "voucher_no",
+  ref_type: "ref_type",
+  reference_type: "ref_type",
+  ref_data: "ref_data",
+  ref_date: "ref_data",
+  reference_date: "ref_data",
+  ref_no: "ref_no",
+  party_ledger_name: "party_name",
   party_name: "party_name",
+  against_ledger: "party_name",
+  particulars: "party_name",
+  partname_a_c_name: "party_name",
   party_pan: "party_pan",
   party_gstin: "party_gstin",
-  party_tan: "party_tan",
   vendor_pan: "party_pan",
   vendor_gstin: "party_gstin",
-  vendor_tan: "party_tan",
   gstin: "party_gstin",
-  tan: "party_tan",
   pan: "party_pan",
-  books_ledger_name: "party_name",
-  ledger_name: "party_name",
+  books_ledger_name: "ledger_name",
+  ledger_name: "ledger_name",
   expense_acs_classification: "expense_acs_classification",
   expense_a_cs_classification: "expense_acs_classification",
   expense_a_c_classification: "expense_acs_classification",
   expense_account_classification: "expense_acs_classification",
   expense_category: "expense_acs_classification",
-  taxable_value: "taxable",
   taxable_amount: "taxable",
-  taxable: "taxable",
+  taxable_value: "taxable",
   gst_amount: "gst",
-  gst: "gst",
   other_amount: "other",
-  total_invoice_amount: "invoice_value",
-  invoice_amount: "invoice_value",
+  tds_deduction: "books_tds_amount",
   invoice_value: "invoice_value",
-  tds_payable_amount: "books_tds_amount",
-  tds_amount: "books_tds_amount",
+  total_invoice_amount: "invoice_value",
+  total_invoice_value: "invoice_value",
 };
 
 const SOURCE_COLUMN_LABEL_OVERRIDES: Record<string, string> = {
+  branch: "Branch",
   accounting_date: "Accounting date",
   vch_typ: "Vch typ",
   voucher_no: "Vch no",
+  ref_type: "Ref type",
+  ref_data: "Ref date",
+  ref_no: "Ref no",
   party_name: "Party name",
   party_pan: "Party PAN",
   party_gstin: "Party GSTIN",
-  party_tan: "Party TAN",
-  coa_matched_ledger_name: "COA Ledger Match",
+  ledger_name: "Ledger Name",
   expense_acs_classification: "Expense",
   taxable: "Taxable Value",
   gst: "GST",
@@ -667,6 +727,18 @@ function hasDisplayValue(value: unknown): boolean {
   return String(value).trim() !== "";
 }
 
+function resolveEdoxId(row: ComputationRow): string {
+  if (hasDisplayValue(row.edox_id)) return String(row.edox_id).trim();
+  const source = row.source_data;
+  if (source && typeof source === "object") {
+    const sourceMap = source as Record<string, unknown>;
+    const sourceEdoxId = sourceMap.edox_id ?? sourceMap["EDOX ID"] ?? sourceMap["edox id"];
+    if (hasDisplayValue(sourceEdoxId)) return String(sourceEdoxId).trim();
+  }
+  if (hasDisplayValue(row.transaction_id)) return String(row.transaction_id).trim();
+  return String(row.transaction || "").trim();
+}
+
 function getComputedColumn(key: string): ColumnConfig | undefined {
   return computedColumns.find((column) => column.key === key);
 }
@@ -684,7 +756,7 @@ function getAmountColumnValue(row: ComputationRow, key: string): { value: number
   }
 
   if (key === "taxable") {
-    const fallback = row.taxable_value ?? row.amount ?? row.computed_amount;
+    const fallback = row.taxable_amount;
     return { value: number(fallback), found: hasDisplayValue(fallback) };
   }
   if (key === "gst") {
@@ -692,7 +764,14 @@ function getAmountColumnValue(row: ComputationRow, key: string): { value: number
     return { value: number(fallback), found: hasDisplayValue(fallback) };
   }
   if (key === "invoice_value") {
-    const fallback = row.invoice_value ?? row.total_invoice_amount;
+    return getInvoiceValueFromTaxableAndGst(row);
+  }
+  if (key === "other") {
+    const fallback = row.other_amount;
+    return { value: number(fallback), found: hasDisplayValue(fallback) };
+  }
+  if (key === "books_tds_amount") {
+    const fallback = row.tds_deduction;
     return { value: number(fallback), found: hasDisplayValue(fallback) };
   }
 
@@ -700,12 +779,29 @@ function getAmountColumnValue(row: ComputationRow, key: string): { value: number
 }
 
 function getInvoiceValueFromTaxableAndGst(row: ComputationRow): { value: number; found: boolean } {
+  const invoiceColumn = getComputedColumn("invoice_value");
+  const sourceInvoiceValue = invoiceColumn ? getSourceValue(row, invoiceColumn) : undefined;
+  if (hasDisplayValue(sourceInvoiceValue)) {
+    return { value: number(sourceInvoiceValue), found: true };
+  }
+
+  const directInvoiceCandidates = [
+    row.invoice_value,
+    row.total_invoice_amount,
+    row.total_invoice_value,
+  ];
+  for (const candidate of directInvoiceCandidates) {
+    if (hasDisplayValue(candidate)) {
+      return { value: number(candidate), found: true };
+    }
+  }
+
   const taxable = getAmountColumnValue(row, "taxable");
   const gst = getAmountColumnValue(row, "gst");
   if (taxable.found || gst.found) {
     return { value: taxable.value + gst.value, found: true };
   }
-  return getAmountColumnValue(row, "invoice_value");
+  return { value: 0, found: false };
 }
 
 function getApplicabilityDetail(row: ComputationRow, flag: ApplicabilityFlag): ApplicabilityFlagDetail {
@@ -981,6 +1077,7 @@ function columnFilterCellValue(row: ComputationRow, column: ColumnConfig): strin
     }
   }
   if (key === "transaction_date") return formatDateDDMMYYYY(row.transaction_date);
+  if (key === "edox_id") return resolveEdoxId(row);
   if (key === "party_pan") return String(row.party_pan || row.pan || "");
   if (key === "applicability_check_status") {
     return APPLICABILITY_FLAGS
@@ -1106,9 +1203,8 @@ export default function ComputationEnginePage() {
   const ledgerIdentityCoverage = useMemo(() => {
     const withPan = rows.filter((row) => String(row.party_pan || row.pan || "").trim()).length;
     const withGstin = rows.filter((row) => String(row.party_gstin || row.vendor_gstin || "").trim()).length;
-    const withTan = rows.filter((row) => String(row.party_tan || row.vendor_tan || "").trim()).length;
-    const withCoaMatch = rows.filter((row) => String(row.coa_matched_ledger_name || "").trim()).length;
-    return { withPan, withGstin, withTan, withCoaMatch };
+    const withLedgerName = rows.filter((row) => String(row.ledger_name || row.source_data?.ledger_name || "").trim()).length;
+    return { withPan, withGstin, withLedgerName };
   }, [rows]);
 
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>(() => {
@@ -2014,9 +2110,22 @@ export default function ComputationEnginePage() {
       if (key === "books_tds_amount") {
         return <span>{fmtMoney(row.books_tds)}</span>;
       }
+      const directValue = row[key];
+      if (hasDisplayValue(directValue)) {
+        if (isDateColumn(key)) {
+          return <span>{formatDateDDMMYYYY(directValue)}</span>;
+        }
+        if (["taxable", "gst", "other", "books_tds_amount"].includes(key)) {
+          return <span>{fmtMoney(directValue)}</span>;
+        }
+        return <span>{String(directValue ?? "-") || "-"}</span>;
+      }
     }
     if (key === "transaction_date") {
       return <span>{formatDateDDMMYYYY(row.transaction_date)}</span>;
+    }
+    if (key === "edox_id") {
+      return <span>{textValue(resolveEdoxId(row))}</span>;
     }
     if (key === "party_pan") {
       return <span>{String(row.party_pan || row.pan || "-") || "-"}</span>;
@@ -2275,7 +2384,7 @@ export default function ComputationEnginePage() {
           <div className={`mb-3 rounded-xl border px-3 py-2 text-xs ${isLedgerMode ? "border-amber-200 bg-amber-50 text-amber-900" : "border-cyan-200 bg-cyan-50 text-cyan-900"}`}>
             {isLedgerMode
               ? "Ledger compute uses the saved ledger transaction section from Data Ingestion. Excluded voucher types and ignored rows are skipped automatically."
-              : "Transaction compute uses the saved ledger upload from Data Ingestion."}
+              : "Transaction compute uses the transaction section from Data Ingestion > Books Data > Ledger Upload."}
           </div>
           <div className="grid gap-2 md:grid-cols-6">
             <input value={tolerance} onChange={(e) => setTolerance(e.target.value)} placeholder="Tolerance" className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
@@ -2321,8 +2430,8 @@ export default function ComputationEnginePage() {
           {isLedgerMode ? (
             <>
               <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
-                <p className="text-xs text-indigo-700">Rows With COA Match</p>
-                <p className="text-lg font-semibold text-indigo-900">{ledgerIdentityCoverage.withCoaMatch}</p>
+                <p className="text-xs text-indigo-700">Rows With Ledger Name</p>
+                <p className="text-lg font-semibold text-indigo-900">{ledgerIdentityCoverage.withLedgerName}</p>
               </div>
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                 <p className="text-xs text-emerald-700">Rows With PAN</p>
@@ -2331,10 +2440,6 @@ export default function ComputationEnginePage() {
               <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-3">
                 <p className="text-xs text-cyan-700">Rows With GSTIN</p>
                 <p className="text-lg font-semibold text-cyan-900">{ledgerIdentityCoverage.withGstin}</p>
-              </div>
-              <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
-                <p className="text-xs text-violet-700">Rows With TAN</p>
-                <p className="text-lg font-semibold text-violet-900">{ledgerIdentityCoverage.withTan}</p>
               </div>
             </>
           ) : (
@@ -2600,7 +2705,7 @@ export default function ComputationEnginePage() {
                       ? "No rows match the selected column filters. Clear or adjust header filters."
                       : computeMode === "ledger"
                         ? "No ledger computation rows found. Upload ledger data in Data Ingestion, configure masters/rules, and run recompute."
-                        : "No transaction computation rows found. Upload ledger data in Data Ingestion (Ledger Upload), configure masters/rules, and run recompute."}
+                        : "No transaction computation rows found. Upload ledger data in Data Ingestion > Books Data > Ledger Upload, review the transaction section, configure masters/rules, and run recompute."}
                   </td>
                 </tr>
               ) : null}
@@ -2624,116 +2729,119 @@ export default function ComputationEnginePage() {
         ) : null}
       </PageCard>
 
-      {columnFilterPopup.open ? (
-        <div className="fixed inset-0 z-50 bg-black/10" onClick={closeColumnFilterPopup}>
-          <div
-            className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
-            style={{ top: columnFilterPopup.top, left: columnFilterPopup.left, maxHeight: "calc(100vh - 24px)" }}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-sm font-semibold text-slate-900">{columnByKey.get(columnFilterPopup.col)?.label || columnFilterPopup.col}</p>
-              <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeColumnFilterPopup}>Close</button>
-            </div>
-            <div className="mt-2 flex gap-2 text-sm">
-              <button
-                className="rounded border border-slate-300 px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!popupColumnSortable}
-                onClick={() => {
-                  if (!popupColumnSortable) return;
-                  setSortBy(columnFilterPopup.col);
-                  setSortDir("asc");
-                  setPage(1);
-                  closeColumnFilterPopup();
-                }}
-              >
-                Sort A to Z
-              </button>
-              <button
-                className="rounded border border-slate-300 px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!popupColumnSortable}
-                onClick={() => {
-                  if (!popupColumnSortable) return;
-                  setSortBy(columnFilterPopup.col);
-                  setSortDir("desc");
-                  setPage(1);
-                  closeColumnFilterPopup();
-                }}
-              >
-                Sort Z to A
-              </button>
-            </div>
-            <div className="mt-2">
-              <input
-                ref={columnFilterSearchInputRef}
-                value={columnFilterSearch}
-                onChange={(event) => setColumnFilterSearch(event.target.value)}
-                placeholder="Search"
-                className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
-              />
-            </div>
-            <div className="mt-2 min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-contain scroll-smooth rounded border border-slate-200 p-2 text-sm">
-              <label className="mb-1 flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={popupOptions.length > 0 && popupOptions.every((value) => columnFilterTempSelection.includes(value))}
-                  onChange={(event) => {
-                    if (event.target.checked) {
-                      setColumnFilterTempSelection((prev) => Array.from(new Set([...prev, ...popupOptions])));
-                    } else {
-                      setColumnFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
-                    }
-                  }}
-                />
-                <span>(Select All)</span>
-              </label>
-              {popupOptions.length === 0 ? <p className="py-2 text-xs text-slate-500">No values found.</p> : null}
-              {popupOptions.map((value) => (
-                <label key={`${columnFilterPopup.col}-${value}`} className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={columnFilterTempSelection.includes(value)}
-                    onChange={(event) =>
-                      setColumnFilterTempSelection((prev) =>
-                        event.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((item) => item !== value),
-                      )
-                    }
-                  />
-                  <span>{value}</span>
-                </label>
-              ))}
-            </div>
-            <div className="mt-2 text-xs text-slate-500">
-              {isColumnFiltered(columnFilterPopup.col)
-                ? `Active filter values: ${(columnFilters[columnFilterPopup.col] || []).length}`
-                : "No active filter on this column."}
-            </div>
-            <div className="mt-3 flex justify-between gap-2">
-              <button
-                className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
-                onClick={() => {
-                  applyColumnFilterSelection(columnFilterPopup.col, []);
-                  closeColumnFilterPopup();
-                }}
-              >
-                Clear Filter
-              </button>
-              <div className="flex gap-2">
-                <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeColumnFilterPopup}>Cancel</button>
+      {columnFilterPopup.open && typeof document !== "undefined"
+        ? createPortal(
+          <div className="fixed inset-0 z-[2147483000] bg-black/10" onClick={closeColumnFilterPopup}>
+            <div
+              className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
+              style={{ top: columnFilterPopup.top, left: columnFilterPopup.left, maxHeight: "calc(100vh - 24px)" }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-900">{columnByKey.get(columnFilterPopup.col)?.label || columnFilterPopup.col}</p>
+                <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeColumnFilterPopup}>Close</button>
+              </div>
+              <div className="mt-2 flex gap-2 text-sm">
                 <button
-                  className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                  className="rounded border border-slate-300 px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={!popupColumnSortable}
                   onClick={() => {
-                    applyColumnFilterSelection(columnFilterPopup.col, columnFilterTempSelection);
+                    if (!popupColumnSortable) return;
+                    setSortBy(columnFilterPopup.col);
+                    setSortDir("asc");
+                    setPage(1);
                     closeColumnFilterPopup();
                   }}
                 >
-                  Apply
+                  Sort A to Z
+                </button>
+                <button
+                  className="rounded border border-slate-300 px-2 py-1 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={!popupColumnSortable}
+                  onClick={() => {
+                    if (!popupColumnSortable) return;
+                    setSortBy(columnFilterPopup.col);
+                    setSortDir("desc");
+                    setPage(1);
+                    closeColumnFilterPopup();
+                  }}
+                >
+                  Sort Z to A
                 </button>
               </div>
+              <div className="mt-2">
+                <input
+                  ref={columnFilterSearchInputRef}
+                  value={columnFilterSearch}
+                  onChange={(event) => setColumnFilterSearch(event.target.value)}
+                  placeholder="Search"
+                  className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
+                />
+              </div>
+              <div className="mt-2 min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-contain scroll-smooth rounded border border-slate-200 p-2 text-sm">
+                <label className="mb-1 flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={popupOptions.length > 0 && popupOptions.every((value) => columnFilterTempSelection.includes(value))}
+                    onChange={(event) => {
+                      if (event.target.checked) {
+                        setColumnFilterTempSelection((prev) => Array.from(new Set([...prev, ...popupOptions])));
+                      } else {
+                        setColumnFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
+                      }
+                    }}
+                  />
+                  <span>(Select All)</span>
+                </label>
+                {popupOptions.length === 0 ? <p className="py-2 text-xs text-slate-500">No values found.</p> : null}
+                {popupOptions.map((value) => (
+                  <label key={`${columnFilterPopup.col}-${value}`} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={columnFilterTempSelection.includes(value)}
+                      onChange={(event) =>
+                        setColumnFilterTempSelection((prev) =>
+                          event.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((item) => item !== value),
+                        )
+                      }
+                    />
+                    <span>{value}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="mt-2 text-xs text-slate-500">
+                {isColumnFiltered(columnFilterPopup.col)
+                  ? `Active filter values: ${(columnFilters[columnFilterPopup.col] || []).length}`
+                  : "No active filter on this column."}
+              </div>
+              <div className="mt-3 flex justify-between gap-2">
+                <button
+                  className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
+                  onClick={() => {
+                    applyColumnFilterSelection(columnFilterPopup.col, []);
+                    closeColumnFilterPopup();
+                  }}
+                >
+                  Clear Filter
+                </button>
+                <div className="flex gap-2">
+                  <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeColumnFilterPopup}>Cancel</button>
+                  <button
+                    className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                    onClick={() => {
+                      applyColumnFilterSelection(columnFilterPopup.col, columnFilterTempSelection);
+                      closeColumnFilterPopup();
+                    }}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      ) : null}
+          </div>,
+          document.body,
+        )
+        : null}
 
       {confirmState.open ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -2838,16 +2946,19 @@ export default function ComputationEnginePage() {
                         <div className="rounded-2xl border border-white/80 bg-white/70 p-4 shadow-sm backdrop-blur">
                           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Transaction & Party</p>
                           <dl className="mt-3 grid gap-2 text-xs md:grid-cols-2">
-                            <div><dt className="text-slate-500">Transaction ID</dt><dd className="font-semibold text-slate-900">{textValue(row.transaction_id || row.transaction)}</dd></div>
+                            <div><dt className="text-slate-500">Branch</dt><dd className="font-semibold text-slate-900">{textValue(row.branch)}</dd></div>
+                            <div><dt className="text-slate-500">EDOX ID</dt><dd className="font-semibold text-slate-900">{textValue(resolveEdoxId(row))}</dd></div>
                             <div><dt className="text-slate-500">Accounting Date</dt><dd className="font-semibold text-slate-900">{formatDateDDMMYYYY(row.accounting_date)}</dd></div>
                             <div><dt className="text-slate-500">Voucher No</dt><dd className="font-semibold text-slate-900">{textValue(row.voucher_no)}</dd></div>
                             <div><dt className="text-slate-500">Voucher Type</dt><dd className="font-semibold text-slate-900">{textValue(row.vch_typ)}</dd></div>
+                            <div><dt className="text-slate-500">Ref Type</dt><dd className="font-semibold text-slate-900">{textValue(row.ref_type)}</dd></div>
+                            <div><dt className="text-slate-500">Ref Date</dt><dd className="font-semibold text-slate-900">{textValue(row.ref_data)}</dd></div>
+                            <div><dt className="text-slate-500">Ref No</dt><dd className="font-semibold text-slate-900">{textValue(row.ref_no)}</dd></div>
                             <div><dt className="text-slate-500">Party Name</dt><dd className="font-semibold text-slate-900">{textValue(row.party_name || row.deductee_name)}</dd></div>
                             <div><dt className="text-slate-500">Deductee</dt><dd className="font-semibold text-slate-900">{textValue(row.deductee_name)}</dd></div>
                             <div><dt className="text-slate-500">PAN</dt><dd className="font-semibold text-slate-900">{textValue(row.pan || row.party_pan)}</dd></div>
                             <div><dt className="text-slate-500">GSTIN</dt><dd className="font-semibold text-slate-900">{textValue(row.party_gstin)}</dd></div>
-                            <div><dt className="text-slate-500">TAN</dt><dd className="font-semibold text-slate-900">{textValue(row.party_tan)}</dd></div>
-                            <div><dt className="text-slate-500">COA Ledger Match</dt><dd className="font-semibold text-slate-900">{textValue(row.coa_matched_ledger_name)}</dd></div>
+                            <div><dt className="text-slate-500">Ledger Name</dt><dd className="font-semibold text-slate-900">{textValue(row.ledger_name)}</dd></div>
                             <div><dt className="text-slate-500">Residential Status</dt><dd className="font-semibold text-slate-900">{textValue(row.residential_status)}</dd></div>
                             <div><dt className="text-slate-500">Person Type</dt><dd className="font-semibold text-slate-900">{textValue(row.person_type)}</dd></div>
                             <div><dt className="text-slate-500">Financial Year</dt><dd className="font-semibold text-slate-900">{textValue(row.financial_year)}</dd></div>

@@ -51,7 +51,7 @@ type DeducteeForm = {
   residentialStatus: string;
   personStatus: string;
   employee: "Yes" | "No";
-  panValidityStatus: "validated" | "invalid" | "pending";
+  panValidityStatus: string;
   lastPanValidationDate: string;
 };
 type DeducteeRowStatus = "New" | "Modified" | "Duplicate" | "Deleted" | "Saved";
@@ -66,7 +66,7 @@ type DeducteeWorkingRow = {
   residential_status: string;
   person_status: string;
   employee: "Yes" | "No";
-  pan_validity_status: "validated" | "invalid" | "pending";
+  pan_validity_status: string;
   last_pan_validation_date: string;
   marked_deleted?: boolean;
   created_at?: string | null;
@@ -109,10 +109,11 @@ type DeducteeUploadPreviewGridRow = {
 };
 type DeducteePanValidationUpdate = {
   pan: string;
-  panValidityStatus: "validated" | "invalid" | "pending";
+  panValidityStatus: string;
   validationDate: string;
   portalStatus?: string;
   tokenNumber?: string;
+  lastUpdatedAt?: string;
 };
 
 type SaveSummaryCategory = "new" | "modified" | "deleted" | "duplicate" | "invalid";
@@ -3285,92 +3286,95 @@ export default function MastersConfigPage() {
             </div>
           )}
         </div>
-        {filterPopup.open && filterPopup.col && (
-          <div className="fixed inset-0 z-50 bg-black/10" onClick={closeFilterPopup}>
-            <div
-              className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
-              style={{ top: filterPopup.top, left: filterPopup.left, maxHeight: "calc(100vh - 24px)" }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-slate-900">{applicabilityColumnLabels[filterPopup.col] || filterPopup.col}</p>
-                <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeFilterPopup}>Close</button>
-              </div>
-              <div className="mt-2 flex gap-2 text-sm">
-                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "asc" })}>Sort A to Z</button>
-                <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "desc" })}>Sort Z to A</button>
-              </div>
-              <div className="mt-2">
-                <input
-                  ref={filterSearchInputRef}
-                  value={filterSearch}
-                  onChange={(e) => setFilterSearch(e.target.value)}
-                  placeholder="Search"
-                  className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
-                />
-              </div>
-              <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
-                <label className="mb-1 flex items-center gap-2">
+        {filterPopup.open && filterPopup.col && typeof document !== "undefined"
+          ? createPortal(
+            <div className="fixed inset-0 z-[2147483000] bg-black/10" onClick={closeFilterPopup}>
+              <div
+                className="absolute flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-3 shadow-2xl"
+                style={{ top: filterPopup.top, left: filterPopup.left, maxHeight: "calc(100vh - 24px)" }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">{applicabilityColumnLabels[filterPopup.col] || filterPopup.col}</p>
+                  <button className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100" onClick={closeFilterPopup}>Close</button>
+                </div>
+                <div className="mt-2 flex gap-2 text-sm">
+                  <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "asc" })}>Sort A to Z</button>
+                  <button className="rounded border border-slate-300 px-2 py-1" onClick={() => setApplicabilitySortState({ col: filterPopup.col as keyof ApplicabilityRule, dir: "desc" })}>Sort Z to A</button>
+                </div>
+                <div className="mt-2">
                   <input
-                    type="checkbox"
-                    checked={popupOptions.length > 0 && popupOptions.every((value) => filterTempSelection.includes(value))}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setFilterTempSelection(Array.from(new Set([...filterTempSelection, ...popupOptions])));
-                      } else {
-                        setFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
-                      }
-                    }}
+                    ref={filterSearchInputRef}
+                    value={filterSearch}
+                    onChange={(e) => setFilterSearch(e.target.value)}
+                    placeholder="Search"
+                    className="w-full rounded border border-slate-300 px-2 py-1 text-sm"
                   />
-                  <span>(Select All)</span>
-                </label>
-                {popupOptions.length === 0 && <p className="py-2 text-xs text-slate-500">No values found.</p>}
-                {popupOptions.map((value) => (
-                  <label key={value} className="flex items-center gap-2">
+                </div>
+                <div className="mt-2 min-h-0 flex-1 overflow-auto rounded border border-slate-200 p-2 text-sm">
+                  <label className="mb-1 flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={filterTempSelection.includes(value)}
-                      onChange={(e) =>
-                        setFilterTempSelection((prev) =>
-                          e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
-                        )
-                      }
+                      checked={popupOptions.length > 0 && popupOptions.every((value) => filterTempSelection.includes(value))}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setFilterTempSelection(Array.from(new Set([...filterTempSelection, ...popupOptions])));
+                        } else {
+                          setFilterTempSelection((prev) => prev.filter((value) => !popupOptions.includes(value)));
+                        }
+                      }}
                     />
-                    <span>{value}</span>
+                    <span>(Select All)</span>
                   </label>
-                ))}
-              </div>
-              <div className="mt-2 text-xs text-slate-500">
-                {isColumnFiltered(filterPopup.col as keyof ApplicabilityRule)
-                  ? `Active filter values: ${getSelectedFiltersForColumn(filterPopup.col as keyof ApplicabilityRule).length}`
-                  : "No active filter on this column."}
-              </div>
-              <div className="mt-3 flex justify-between gap-2">
-                <button
-                  className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
-                  onClick={() => {
-                    applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, []);
-                    closeFilterPopup();
-                  }}
-                >
-                  Clear Filter
-                </button>
-                <div className="flex gap-2">
-                  <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeFilterPopup}>Cancel</button>
+                  {popupOptions.length === 0 && <p className="py-2 text-xs text-slate-500">No values found.</p>}
+                  {popupOptions.map((value) => (
+                    <label key={value} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={filterTempSelection.includes(value)}
+                        onChange={(e) =>
+                          setFilterTempSelection((prev) =>
+                            e.target.checked ? Array.from(new Set([...prev, value])) : prev.filter((selected) => selected !== value),
+                          )
+                        }
+                      />
+                      <span>{value}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="mt-2 text-xs text-slate-500">
+                  {isColumnFiltered(filterPopup.col as keyof ApplicabilityRule)
+                    ? `Active filter values: ${getSelectedFiltersForColumn(filterPopup.col as keyof ApplicabilityRule).length}`
+                    : "No active filter on this column."}
+                </div>
+                <div className="mt-3 flex justify-between gap-2">
                   <button
-                    className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                    className="rounded border border-rose-300 bg-rose-50 px-3 py-1 text-sm text-rose-700"
                     onClick={() => {
-                      applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+                      applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, []);
                       closeFilterPopup();
                     }}
                   >
-                    Apply
+                    Clear Filter
                   </button>
+                  <div className="flex gap-2">
+                    <button className="rounded border border-slate-300 px-3 py-1 text-sm" onClick={closeFilterPopup}>Cancel</button>
+                    <button
+                      className="rounded border border-slate-900 bg-slate-900 px-3 py-1 text-sm text-white"
+                      onClick={() => {
+                        applyFilterSelection(filterPopup.col as keyof ApplicabilityRule, filterTempSelection);
+                        closeFilterPopup();
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body,
+          )
+          : null}
       </PageCard>
     </div>
   );
@@ -3388,8 +3392,14 @@ function normalizeEmployeeValue(value: unknown): "Yes" | "No" {
   return "No";
 }
 
-function normalizeDeducteePanValidityStatus(value: unknown): "validated" | "invalid" | "pending" {
-  const raw = String(value ?? "").trim().toLowerCase();
+function normalizeDeducteePanValidityStatus(value: unknown): string {
+  const raw = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!raw) return "pending";
+  return raw;
+}
+
+function classifyDeducteePanValidityStatus(value: unknown): "validated" | "invalid" | "pending" {
+  const raw = normalizeDeducteePanValidityStatus(value).toLowerCase();
   if (raw === "validated" || raw === "invalid" || raw === "pending") return raw;
   if (
     raw.includes("invalid")
@@ -4383,8 +4393,8 @@ function DeducteeManagementPanel() {
       residential_status: String(x.residential_status || "Resident"),
       person_status: String(x.person_status || "Individual"),
       employee: normalizeEmployeeValue(x.employee ?? x.is_employee),
-      pan_validity_status: String(x.pan_validity_status || "pending") as "validated" | "invalid" | "pending",
-      last_pan_validation_date: String(x.last_pan_validation_date || ""),
+      pan_validity_status: "pending",
+      last_pan_validation_date: "",
       marked_deleted: false,
       created_at: null,
       updated_at: null,
@@ -4434,8 +4444,8 @@ function DeducteeManagementPanel() {
       residential_status: draft.residentialStatus,
       person_status: draft.personStatus,
       employee: draft.employee,
-      pan_validity_status: draft.panValidityStatus,
-      last_pan_validation_date: draft.lastPanValidationDate,
+      pan_validity_status: "pending",
+      last_pan_validation_date: "",
       marked_deleted: false,
       created_at: null,
       updated_at: null,
@@ -4564,7 +4574,7 @@ function DeducteeManagementPanel() {
         person_status: x.person_status,
         employee: x.employee,
         pan_validity_status: x.pan_validity_status,
-        last_pan_validation_date: x.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(x.last_pan_validation_date || ""),
       })),
       update: updates.map((x) => ({
         id: x.id,
@@ -4574,7 +4584,7 @@ function DeducteeManagementPanel() {
         person_status: x.person_status,
         employee: x.employee,
         pan_validity_status: x.pan_validity_status,
-        last_pan_validation_date: x.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(x.last_pan_validation_date || ""),
       })),
       delete: deletes.map((x) => ({ id: x.id })),
       client_version: snapshotVersion,
@@ -4689,21 +4699,13 @@ function DeducteeManagementPanel() {
 
   async function openPanCheckModal() {
     const selectedKeys = Object.keys(selected).filter((k) => selected[k]);
-    if (!selectedKeys.length) {
-      setError("No rows selected. Please select rows to check PAN status.");
-      return;
-    }
-
-    const selectedRows = gridRows.filter((row) => selectedKeys.includes(row.local_id));
+    const selectedRows = selectedKeys.length
+      ? gridRows.filter((row) => selectedKeys.includes(row.local_id))
+      : [];
     const validPanRows = selectedRows.filter((row) => {
       const pan = String(row.pan || "").trim();
       return pan.length === 10;
     });
-
-    if (!validPanRows.length) {
-      setError("No valid PANs found in selected rows. PAN must be exactly 10 characters.");
-      return;
-    }
 
     const tanFromMaster = await loadDeductorTan();
     const resolvedTan = String(tanFromMaster || deductorTan || "").trim().toUpperCase();
@@ -4712,7 +4714,13 @@ function DeducteeManagementPanel() {
     resetTracesSessionState();
     setShowPanCheckModal(true);
     setPanAuthStage("credentials");
-    setToast("Enter password and click Enable Portal Login to start TRACES authentication.");
+    if (!selectedKeys.length) {
+      setToast("Portal login and View Download are available. Select rows later when you want to upload PAN CSV.");
+    } else if (!validPanRows.length) {
+      setToast("Selected rows do not have valid PAN values. Upload stays disabled until valid PAN rows are selected.");
+    } else {
+      setToast("Enter password and click Enable Portal Login to start TRACES authentication.");
+    }
     setError("");
     setDeductorTan(resolvedTan);
 
@@ -4881,7 +4889,11 @@ function DeducteeManagementPanel() {
         setToast(
           String(
             res?.message
-              || `Logged in successfully. TRACES session is active for ${panCheckTargetRows.length || 0} selected PAN(s). Continue PAN verification.`,
+              || (
+                panCheckTargetRows.length
+                  ? `Logged in successfully. TRACES session is active for ${panCheckTargetRows.length} selected PAN(s). Continue PAN verification.`
+                  : "Logged in successfully. TRACES session is active. Continue PAN verification."
+              ),
           ),
         );
       } else {
@@ -4973,25 +4985,50 @@ function DeducteeManagementPanel() {
   }
 
   async function applyPanValidationFromPortal(updates: DeducteePanValidationUpdate[]) {
+    const toDateTimeRank = (value: string): number => {
+      const raw = String(value || "").trim();
+      if (!raw) return 0;
+      const epoch = Date.parse(raw);
+      if (!Number.isNaN(epoch)) return epoch;
+      const dateOnly = normalizeDeducteeDateOnly(raw);
+      if (!dateOnly) return 0;
+      const parsed = Date.parse(`${dateOnly}T00:00:00`);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
     const normalizedUpdates = (updates || [])
       .map((item) => ({
         pan: String(item?.pan || "").trim().toUpperCase(),
-        panValidityStatus: normalizeDeducteePanValidityStatus(item?.panValidityStatus || item?.portalStatus || "pending"),
-        validationDate: normalizeDeducteeDateOnly(item?.validationDate || ""),
+        panValidityStatus: normalizeDeducteePanValidityStatus(item?.portalStatus || item?.panValidityStatus || "pending"),
+        validationDate: normalizeDeducteeDateOnly(item?.validationDate || item?.lastUpdatedAt || ""),
+        lastUpdatedAt: String(item?.lastUpdatedAt || item?.validationDate || "").trim(),
       }))
       .filter((item) => Boolean(item.pan && PAN_REGEX.test(item.pan)));
     if (!normalizedUpdates.length) {
       return;
     }
 
-    const byPan = new Map<string, { panValidityStatus: "validated" | "invalid" | "pending"; validationDate: string }>();
+    const byPan = new Map<string, {
+      panValidityStatus: string;
+      validationDate: string;
+      lastUpdatedAt: string;
+    }>();
     normalizedUpdates.forEach((item) => {
       const existing = byPan.get(item.pan);
       if (!existing) {
         byPan.set(item.pan, item);
         return;
       }
-      if (existing.panValidityStatus !== "validated" && item.panValidityStatus === "validated") {
+      const existingRank = toDateTimeRank(existing.lastUpdatedAt || existing.validationDate);
+      const nextRank = toDateTimeRank(item.lastUpdatedAt || item.validationDate);
+      if (nextRank > existingRank) {
+        byPan.set(item.pan, item);
+        return;
+      }
+      if (
+        classifyDeducteePanValidityStatus(existing.panValidityStatus) !== "validated"
+        && classifyDeducteePanValidityStatus(item.panValidityStatus) === "validated"
+      ) {
         byPan.set(item.pan, item);
         return;
       }
@@ -5049,7 +5086,7 @@ function DeducteeManagementPanel() {
         person_status: row.person_status,
         employee: row.employee,
         pan_validity_status: row.pan_validity_status,
-        last_pan_validation_date: row.last_pan_validation_date || "",
+        last_pan_validation_date: normalizeDeducteeDateOnly(row.last_pan_validation_date || ""),
       })),
       delete: [] as Array<Record<string, unknown>>,
       client_version: snapshotVersion,
@@ -5091,7 +5128,10 @@ function DeducteeManagementPanel() {
     if (q) data = data.filter((x) => x.name.toLowerCase().includes(q) || x.pan.toLowerCase().includes(q));
     if (resFilter) data = data.filter((x) => x.residential_status === resFilter);
     if (personFilter) data = data.filter((x) => x.person_status === personFilter);
-    if (panStatusFilter) data = data.filter((x) => x.pan_validity_status === panStatusFilter);
+    if (panStatusFilter) {
+      const statusFilter = String(panStatusFilter || "").trim().toLowerCase();
+      data = data.filter((x) => String(x.pan_validity_status || "").trim().toLowerCase() === statusFilter);
+    }
     data.sort((a, b) => {
       const av = String(a[sortBy] ?? "");
       const bv = String(b[sortBy] ?? "");
@@ -5099,6 +5139,14 @@ function DeducteeManagementPanel() {
     });
     return data;
   }, [gridRows, search, resFilter, personFilter, panStatusFilter, sortBy, sortDir]);
+  const panStatusFilterOptions = useMemo(() => {
+    const statuses = new Set<string>();
+    gridRows.forEach((row) => {
+      const status = normalizeDeducteePanValidityStatus(row.pan_validity_status);
+      if (status) statuses.add(status);
+    });
+    return Array.from(statuses).sort((left, right) => left.localeCompare(right));
+  }, [gridRows]);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pageRows = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
@@ -5198,8 +5246,22 @@ function DeducteeManagementPanel() {
           <Select value={draft.residentialStatus} onChange={(v) => setDraft((p) => ({ ...p, residentialStatus: v }))} placeholder="Residential Status" options={["Resident", "Non-Resident"]} />
           <Select value={draft.personStatus} onChange={(v) => setDraft((p) => ({ ...p, personStatus: v }))} placeholder="Person Status" options={["Individual", "Company", "HUF", "Firm", "AOP", "Trust", "BOI", "Local Authority", "Artificial Juridical Person", "Government"]} />
           <Select value={draft.employee} onChange={(v) => setDraft((p) => ({ ...p, employee: v as "Yes" | "No" }))} placeholder="Employee" options={["No", "Yes"]} />
-          <Select value={draft.panValidityStatus} onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))} placeholder="PAN Validity Status" options={["validated", "invalid", "pending"]} />
-          <input aria-label="Last PAN Validation Date" type="date" value={draft.lastPanValidationDate} onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }} className={fieldBaseClasses()} />
+          <Select
+            value={draft.panValidityStatus}
+            onChange={(v) => setDraft((p) => ({ ...p, panValidityStatus: v as "validated" | "invalid" | "pending" }))}
+            placeholder="PAN Validity Status"
+            options={["validated", "invalid", "pending"]}
+            disabled
+          />
+          <input
+            aria-label="Last PAN Validation Date"
+            type="date"
+            value={draft.lastPanValidationDate}
+            disabled
+            onChange={(e) => setDraft((p) => ({ ...p, lastPanValidationDate: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === "Enter") addDeductee(); }}
+            className={fieldBaseClasses("disabled:bg-slate-100 disabled:text-slate-500")}
+          />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
@@ -5215,7 +5277,7 @@ function DeducteeManagementPanel() {
           <button disabled={!unsavedCount || loading} onClick={openSaveSummary} className="rounded-full bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50">Save Records</button>
           <button
             onClick={() => { void openPanCheckModal(); }}
-            disabled={Object.keys(selected).filter(k => selected[k]).length === 0 || loading}
+            disabled={loading}
             className="rounded-full border-2 px-4 py-3 text-sm font-semibold shadow-lg transition hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:brightness-100"
             style={{ backgroundColor: "#0B3B8C", borderColor: "#0B3B8C", color: "#FFFFFF" }}
           >
@@ -5230,7 +5292,12 @@ function DeducteeManagementPanel() {
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search Name/PAN" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
           <select value={resFilter} onChange={(e) => setResFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All Residential</option><option>Resident</option><option>Non-Resident</option></select>
           <input value={personFilter} onChange={(e) => setPersonFilter(e.target.value)} placeholder="Person Status" className="rounded-lg border border-slate-300 px-3 py-2 text-xs" />
-          <select value={panStatusFilter} onChange={(e) => setPanStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="">All PAN Status</option><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select>
+          <select value={panStatusFilter} onChange={(e) => setPanStatusFilter(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs">
+            <option value="">All PAN Status</option>
+            {panStatusFilterOptions.map((status) => (
+              <option key={status} value={status}>{status}</option>
+            ))}
+          </select>
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value as keyof DeducteeWorkingRow)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="name">Sort: Name</option><option value="pan">Sort: PAN</option><option value="person_status">Sort: Person</option></select>
           <select value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")} className="rounded-lg border border-slate-300 px-3 py-2 text-xs"><option value="asc">Asc</option><option value="desc">Desc</option></select>
         </div>
@@ -5282,7 +5349,13 @@ function DeducteeManagementPanel() {
                     <td className="px-2 py-2"><input value={isEditing ? draftValues.pan : row.pan} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
                     <td className="px-2 py-2"><select value={isEditing ? draftValues.residential_status : row.residential_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option>Resident</option><option>Non-Resident</option></select></td>
                     <td className="px-2 py-2">
-                      <select value={isEditing ? draftValues.person_status : row.person_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { person_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700">
+                      <select
+                        value={isEditing ? draftValues.person_status : row.person_status}
+                        disabled
+                        onChange={() => {}}
+                        className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700"
+                        title="Person Status cannot be edited"
+                      >
                         <option>Individual</option>
                         <option>Company</option>
                         <option>HUF</option>
@@ -5301,8 +5374,14 @@ function DeducteeManagementPanel() {
                         <option>Yes</option>
                       </select>
                     </td>
-                    <td className="px-2 py-2"><select value={isEditing ? draftValues.pan_validity_status : row.pan_validity_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan_validity_status: e.target.value as "validated" | "invalid" | "pending" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option value="validated">validated</option><option value="invalid">invalid</option><option value="pending">pending</option></select></td>
-                    <td className="px-2 py-2"><input type="date" value={isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || ""} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { last_pan_validation_date: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
+                    <td className="px-2 py-2">
+                      <input
+                        value={normalizeDeducteePanValidityStatus(isEditing ? draftValues.pan_validity_status : row.pan_validity_status)}
+                        disabled
+                        className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700"
+                      />
+                    </td>
+                    <td className="px-2 py-2"><input type="date" value={isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || ""} disabled className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700" /></td>
                     <td className="px-2 py-2">
                       <span className={`rounded-full border px-2 py-0.5 ${DEDUCTEE_SOURCE_META[source].chip}`}>{DEDUCTEE_SOURCE_META[source].label}</span>
                     </td>
@@ -5641,7 +5720,11 @@ function DeducteeManagementPanel() {
         onPasswordChange={(nextPassword) => setPanCheckPassword(nextPassword)}
         onAuthenticated={() => {
           setError("");
-          setToast(`TRACES login successful. Session is active for ${panCheckTargetRows.length} selected PAN row(s).`);
+          setToast(
+            panCheckTargetRows.length
+              ? `TRACES login successful. Session is active for ${panCheckTargetRows.length} selected PAN row(s).`
+              : "TRACES login successful. Session is active. Select rows when you want to upload PAN CSV.",
+          );
         }}
         onPanValidationResolved={applyPanValidationFromPortal}
         onClose={() => {
@@ -5975,10 +6058,27 @@ function TextArea({ value, onChange, placeholder, rows = 3 }: { value: string; o
   return <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} rows={rows} className={fieldBaseClasses("resize-none")} />;
 }
 
-function Select({ value, onChange, placeholder, options }: { value: string; onChange: (value: string) => void; placeholder: string; options: string[] }) {
+function Select({
+  value,
+  onChange,
+  placeholder,
+  options,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  options: string[];
+  disabled?: boolean;
+}) {
   return (
     <div className="relative">
-      <select value={value} onChange={(e) => onChange(e.target.value)} className={fieldBaseClasses("appearance-none pr-10")}>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className={fieldBaseClasses("appearance-none pr-10 disabled:bg-slate-100 disabled:text-slate-500")}
+      >
         <option value="">{placeholder}</option>
         {options.map((opt) => (
           <option key={opt} value={opt}>

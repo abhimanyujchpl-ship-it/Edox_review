@@ -33,6 +33,7 @@ const TrackerDepositsPage = lazy(() => import("./modules/tracker/TrackerDeposits
 const TrackerShareCapitalPage = lazy(() => import("./modules/tracker/TrackerShareCapitalPage"));
 const TrackerProvisionsPage = lazy(() => import("./modules/tracker/TrackerProvisionsPage"));
 const TrackerFixedAssetsDashboardPage = lazy(() => import("./modules/tracker/TrackerFixedAssetsDashboardPage"));
+const TrackerAssetDataEntryPage = lazy(() => import("./modules/tracker/TrackerAssetDataEntryPage"));
 const TrackerFixedAssetRegisterPage = lazy(() => import("./modules/tracker/TrackerFixedAssetRegisterPage"));
 const TrackerDepreciationSchedulePage = lazy(() => import("./modules/tracker/TrackerDepreciationSchedulePage"));
 const TrackerMonthlyFarPage = lazy(() => import("./modules/tracker/TrackerMonthlyFarPage"));
@@ -518,6 +519,7 @@ function AppRoutes() {
         <Route path="masters/provisions/*" element={<TrackerProvisionsPage />} />
         <Route path="fixed-assets" element={<Navigate to="/module/tracker/fixed-assets/dashboard" replace />} />
         <Route path="fixed-assets/dashboard" element={<TrackerFixedAssetsDashboardPage />} />
+        <Route path="fixed-assets/asset-data-entry" element={<TrackerAssetDataEntryPage />} />
         <Route path="fixed-assets/register" element={<TrackerFixedAssetRegisterPage />} />
         <Route path="fixed-assets/depreciation" element={<TrackerDepreciationSchedulePage />} />
         <Route path="fixed-assets/monthly-far" element={<TrackerMonthlyFarPage />} />

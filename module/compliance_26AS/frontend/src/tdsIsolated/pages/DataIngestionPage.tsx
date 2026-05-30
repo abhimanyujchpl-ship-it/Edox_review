@@ -163,7 +163,7 @@ type ChartOfAccountsPreviewRow = Record<string, unknown> & {
 type CoaCategory = "Capital" | "Liabilities" | "Asset" | "Income" | "Expense";
 type CoaMappingUpdate = "auto" | "manual";
 type LedgerVoucherMappingStatus = "include" | "exclude";
-type LedgerViewTab = "preview" | "balance" | "voucher_mapping" | "report" | "transactions" | "keyword";
+type LedgerViewTab = "preview" | "merge_entry" | "balance" | "voucher_mapping" | "report" | "transactions" | "keyword";
 type CoaMappingRow = {
   primary_group: string;
   secondary_group: string;
@@ -282,6 +282,7 @@ const SAVE_PROGRESS_START_PERCENT = 8;
 const SAVE_PROGRESS_CAP_PERCENT = 99;
 const SAVE_PROGRESS_TICK_MS = 180;
 const SAVE_PROGRESS_HIDE_DELAY_MS = 1300;
+const LEDGER_MERGE_HISTORY_LIMIT = 80;
 const SAVED_LEDGER_VOUCHER_MAPPING_CACHE_TTL_MS = 180_000;
 
 function TdsIcon({ name, className = "h-4 w-4" }: { name: TdsUiIcon; className?: string }) {
@@ -507,6 +508,10 @@ const booksTabs: Array<{ key: "transactions" | "ledger" | "chart_of_accounts"; l
   { key: "ledger", label: "Ledger Upload", hint: "Classifies Opening, Deduction, Payment, Transfer, Others", icon: "ledger" },
   { key: "chart_of_accounts", label: "Chart of Accounts Upload", hint: "Tally ledger hierarchy upload (Tally only)", icon: "chart" },
 ];
+const edoxUploadSwitchTabs: Array<{ key: "transactions" | "ledger"; label: string; icon: TdsUiIcon }> = [
+  { key: "transactions", label: "Transaction Upload", icon: "transactions" },
+  { key: "ledger", label: "Ledger Upload", icon: "ledger" },
+];
 const directTabs: Array<{ key: "traces" | "tds_working"; label: string; hint: string; icon: TdsUiIcon }> = [
   { key: "traces", label: "TRACES Upload", hint: "Upload -> Parse -> Preview -> Save with structured view", icon: "traces" },
   { key: "tds_working", label: "TDS Working", hint: "Same upload flow as Transaction Upload", icon: "working" },
@@ -525,7 +530,8 @@ const booksDataSourceOptions: Array<{ key: BooksDataSource; label: string }> = [
 const defaultApplicabilityNatures = ["Work Contract", "Commission", "Profession fees"];
 
 const getIngestionGroup = (tab: IngestionType): IngestionGroup => (tab === "transactions" || tab === "ledger" || tab === "chart_of_accounts" ? "books_data" : tab);
-const supportsBooksUpload = (source: BooksDataSource): boolean => source === "tally" || source === "zoho";
+const supportsBooksUpload = (source: BooksDataSource): boolean =>
+  source === "edox_connector" || source === "edox_books" || source === "tally" || source === "zoho";
 const supportsChartOfAccountsUpload = (source: BooksDataSource): boolean => source === "tally";
 const supportsBooksTabForSource = (tab: IngestionType, source: BooksDataSource): boolean => {
   if (tab === "chart_of_accounts") return supportsChartOfAccountsUpload(source);
@@ -2341,6 +2347,44 @@ function normalizeUploadMatchValue(value: unknown): string {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+function cloneLedgerRowsForMerge(rows: LedgerPreviewRow[]): LedgerPreviewRow[] {
+  return rows.map((row) => ({ ...row }));
+}
+
+function resolveLedgerEdoxId(row: Record<string, unknown>): string {
+  return String(
+    row?.record_key
+    ?? row?.edox_id
+    ?? row?.["EDOX ID"]
+    ?? row?.["Edox ID"]
+    ?? "",
+  ).trim();
+}
+
+function buildLedgerMergeLockKey(row: Record<string, unknown>): string {
+  const edoxId = canonicalText(resolveLedgerEdoxId(row));
+  if (edoxId) return `edox:${edoxId}`;
+  const rowId = canonicalText((row as any)?.__row_id || "");
+  if (rowId) return `row:${rowId}`;
+  return "";
+}
+
+function applyLedgerMergeLockState(rows: LedgerPreviewRow[], lockedKeys: Set<string>): LedgerPreviewRow[] {
+  if (!rows.length) return [];
+  let changed = false;
+  const nextRows = rows.map((row) => {
+    const lockKey = buildLedgerMergeLockKey(row as Record<string, unknown>);
+    const isLocked = lockKey ? lockedKeys.has(lockKey) : Boolean((row as any)?.__merge_locked);
+    if (Boolean((row as any)?.__merge_locked) === isLocked) return row;
+    changed = true;
+    return {
+      ...row,
+      __merge_locked: isLocked,
+    } as LedgerPreviewRow;
+  });
+  return changed ? nextRows : rows;
+}
+
 function deriveBranchNameFromEntityName(entityName: unknown): string {
   const words = String(entityName || "")
     .replace(/[^a-z0-9]+/gi, " ")
@@ -2639,6 +2683,12 @@ export default function DataIngestionPage() {
   const [ledgerReportDifferenceOnly, setLedgerReportDifferenceOnly] = useState(false);
   const [ledgerViewTab, setLedgerViewTab] = useState<LedgerViewTab>("preview");
   const [ledgerNarrationExpanded, setLedgerNarrationExpanded] = useState<Record<string, boolean>>({});
+  const [ledgerMergeRows, setLedgerMergeRows] = useState<LedgerPreviewRow[]>([]);
+  const [ledgerMergeLockedKeys, setLedgerMergeLockedKeys] = useState<string[]>([]);
+  const [ledgerMergeHistoryPast, setLedgerMergeHistoryPast] = useState<LedgerPreviewRow[][]>([]);
+  const [ledgerMergeHistoryFuture, setLedgerMergeHistoryFuture] = useState<LedgerPreviewRow[][]>([]);
+  const ledgerMergeRowsRef = useRef<LedgerPreviewRow[]>([]);
+  const [ledgerMergeNarrationExpanded, setLedgerMergeNarrationExpanded] = useState<Record<string, boolean>>({});
   const [ledgerTransactionMapEditing, setLedgerTransactionMapEditing] = useState<Record<string, boolean>>({});
   const [ledgerTransactionMapDrafts, setLedgerTransactionMapDrafts] = useState<Record<string, string>>({});
   const [ledgerTransactionEffectDrafts, setLedgerTransactionEffectDrafts] = useState<Record<string, string>>({});
@@ -2684,6 +2734,10 @@ export default function DataIngestionPage() {
   const [txRowDrafts, setTxRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
   const [txRowBaselines, setTxRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
   const [txRowUndoSnapshots, setTxRowUndoSnapshots] = useState<Record<string, Record<string, unknown>>>({});
+  const [ledgerMergeRowEditing, setLedgerMergeRowEditing] = useState<Record<string, boolean>>({});
+  const [ledgerMergeRowDrafts, setLedgerMergeRowDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [ledgerMergeRowBaselines, setLedgerMergeRowBaselines] = useState<Record<string, Record<string, unknown>>>({});
+  const [ledgerMergeRowUndoSnapshots, setLedgerMergeRowUndoSnapshots] = useState<Record<string, Record<string, unknown>>>({});
   const [txExporting, setTxExporting] = useState(false);
   const [ledgerExporting, setLedgerExporting] = useState(false);
   const [txRefreshingSaved, setTxRefreshingSaved] = useState(false);
@@ -2751,7 +2805,8 @@ export default function DataIngestionPage() {
   const entityBranchFallback = useMemo(() => deriveBranchNameFromEntityName(entityName), [entityName]);
   const isBooksDataGroup = activeGroup === "books_data";
   const canUploadBooksData = supportsBooksUpload(booksDataSource);
-  const showBooksUploadTabs = isBooksDataGroup && canUploadBooksData;
+  const showUploadTypeSwitch = isBooksDataGroup && (booksDataSource === "tally" || booksDataSource === "zoho");
+  const showBooksUploadTabs = isBooksDataGroup && canUploadBooksData && (booksDataSource === "tally" || booksDataSource === "zoho");
   const canUploadActiveBooksTab = isBooksDataGroup ? supportsBooksTabForSource(active, booksDataSource) : true;
   const hideBooksDataUploadActions = isBooksDataGroup && !canUploadActiveBooksTab;
   const showBooksDataWrapperContent = booksDataWrapperExpanded;
@@ -2855,6 +2910,104 @@ export default function DataIngestionPage() {
         return a.localeCompare(b);
       });
   }, [keywordMasterRows, keywordSelectedYear, currentFinancialYear]);
+
+  const ledgerMergeLockedKeySet = useMemo(
+    () => new Set(ledgerMergeLockedKeys.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean)),
+    [ledgerMergeLockedKeys],
+  );
+  const isLedgerMergeRowLocked = (row: LedgerPreviewRow): boolean => {
+    if (Boolean((row as any)?.__merge_locked)) return true;
+    const lockKey = buildLedgerMergeLockKey(row as Record<string, unknown>);
+    return lockKey ? ledgerMergeLockedKeySet.has(lockKey) : false;
+  };
+
+  const applyLedgerMergeRowsWithHistory = (
+    updater: LedgerPreviewRow[] | ((prev: LedgerPreviewRow[]) => LedgerPreviewRow[]),
+    options?: { trackHistory?: boolean },
+  ) => {
+    const trackHistory = options?.trackHistory ?? true;
+    const currentSnapshot = cloneLedgerRowsForMerge(ledgerMergeRowsRef.current);
+    const nextRows = cloneLedgerRowsForMerge(
+      typeof updater === "function"
+        ? (updater as (prev: LedgerPreviewRow[]) => LedgerPreviewRow[])(ledgerMergeRowsRef.current)
+        : (updater || []),
+    );
+    if (trackHistory) {
+      setLedgerMergeHistoryPast((prev) => {
+        const next = [...prev, currentSnapshot];
+        return next.length > LEDGER_MERGE_HISTORY_LIMIT ? next.slice(next.length - LEDGER_MERGE_HISTORY_LIMIT) : next;
+      });
+      setLedgerMergeHistoryFuture([]);
+    }
+    setLedgerMergeRows(nextRows);
+  };
+
+  const resetLedgerMergeEntryState = (
+    rows: LedgerPreviewRow[] = [],
+    options?: { preserveLockedRows?: boolean; lockedKeys?: string[] },
+  ) => {
+    const requestedLockedKeys = new Set((options?.lockedKeys || []).map((value) => String(value || "").trim().toLowerCase()).filter(Boolean));
+    const lockedKeys = options?.preserveLockedRows
+      ? new Set<string>([...Array.from(ledgerMergeLockedKeySet), ...Array.from(requestedLockedKeys)])
+      : requestedLockedKeys;
+    const baseRows = cloneLedgerRowsForMerge(rows);
+    const lockedRows = applyLedgerMergeLockState(baseRows, lockedKeys);
+    setLedgerMergeRows(lockedRows);
+    setLedgerMergeNarrationExpanded({});
+    setLedgerMergeRowEditing({});
+    setLedgerMergeRowDrafts({});
+    setLedgerMergeRowBaselines({});
+    setLedgerMergeRowUndoSnapshots({});
+    setLedgerMergeHistoryPast([]);
+    setLedgerMergeHistoryFuture([]);
+    if (lockedKeys.size) {
+      setLedgerMergeLockedKeys(Array.from(lockedKeys));
+    } else if (!options?.preserveLockedRows) {
+      setLedgerMergeLockedKeys([]);
+    }
+  };
+
+  const undoLedgerMergeHistory = () => {
+    if (!ledgerMergeHistoryPast.length) return;
+    const previousSnapshot = ledgerMergeHistoryPast[ledgerMergeHistoryPast.length - 1] || [];
+    const currentSnapshot = cloneLedgerRowsForMerge(ledgerMergeRowsRef.current);
+    setLedgerMergeHistoryPast((prev) => prev.slice(0, -1));
+    setLedgerMergeHistoryFuture((prev) => {
+      const next = [currentSnapshot, ...prev];
+      return next.length > LEDGER_MERGE_HISTORY_LIMIT ? next.slice(0, LEDGER_MERGE_HISTORY_LIMIT) : next;
+    });
+    setLedgerMergeRows(cloneLedgerRowsForMerge(previousSnapshot));
+    setLedgerMergeRowEditing({});
+    setLedgerMergeRowDrafts({});
+    setLedgerMergeRowBaselines({});
+  };
+
+  const redoLedgerMergeHistory = () => {
+    if (!ledgerMergeHistoryFuture.length) return;
+    const nextSnapshot = ledgerMergeHistoryFuture[0] || [];
+    const currentSnapshot = cloneLedgerRowsForMerge(ledgerMergeRowsRef.current);
+    setLedgerMergeHistoryFuture((prev) => prev.slice(1));
+    setLedgerMergeHistoryPast((prev) => {
+      const next = [...prev, currentSnapshot];
+      return next.length > LEDGER_MERGE_HISTORY_LIMIT ? next.slice(next.length - LEDGER_MERGE_HISTORY_LIMIT) : next;
+    });
+    setLedgerMergeRows(cloneLedgerRowsForMerge(nextSnapshot));
+    setLedgerMergeRowEditing({});
+    setLedgerMergeRowDrafts({});
+    setLedgerMergeRowBaselines({});
+  };
+
+  useEffect(() => {
+    ledgerMergeRowsRef.current = ledgerMergeRows;
+  }, [ledgerMergeRows]);
+
+  useEffect(() => {
+    if (!ledgerMergeRows.length) return;
+    const withLocks = applyLedgerMergeLockState(ledgerMergeRows, ledgerMergeLockedKeySet);
+    if (withLocks !== ledgerMergeRows) {
+      setLedgerMergeRows(withLocks);
+    }
+  }, [ledgerMergeRows, ledgerMergeLockedKeySet]);
 
   const clearSaveProgressTimers = () => {
     if (saveProgressIntervalRef.current !== null) {
@@ -3007,10 +3160,10 @@ export default function DataIngestionPage() {
       && booksDataSource === "tally"
       && Boolean(currentToken);
 
-    setPreviewRows((prevRows) => {
-      if (!prevRows.length) return prevRows;
+    const applyBranchContext = (rows: LedgerPreviewRow[]) => {
+      if (!rows.length) return rows;
       let changed = false;
-      const nextRows = prevRows.map((row) => {
+      const nextRows = rows.map((row) => {
         const existingBranch = String(
           (row as any)?.branch
           ?? (row as any)?.Branch
@@ -3040,10 +3193,13 @@ export default function DataIngestionPage() {
           Branch: currentBranch,
           "Branch Name": currentBranch,
           branch_name: currentBranch,
-        };
+        } as LedgerPreviewRow;
       });
-      return changed ? nextRows : prevRows;
-    });
+      return changed ? nextRows : rows;
+    };
+
+    setPreviewRows((prevRows) => applyBranchContext(prevRows as LedgerPreviewRow[]));
+    setLedgerMergeRows((prevRows) => applyBranchContext(prevRows));
   }, [selectedUploadBranch, entityName, isLedgerMode, isChartOfAccountsMode, shouldShowBranchSelector, booksDataSource, previewRows]);
 
   async function loadLedgerKeywordMasters(options?: { silent?: boolean }) {
@@ -3795,6 +3951,8 @@ export default function DataIngestionPage() {
               (
                 (isLedgerMode && ledgerViewTab === "transactions")
                   ? (ledgerTransactionRows as Record<string, unknown>[])
+                  : (isLedgerMode && ledgerViewTab === "merge_entry")
+                    ? (ledgerMergeRows as Record<string, unknown>[])
                   : (previewRows || [])
               ).map((r: any) =>
                 (isLedgerMode && ledgerViewTab === "transactions")
@@ -3897,7 +4055,7 @@ export default function DataIngestionPage() {
     if (!filterPopup.open) return [];
     const options = getFilterOptionsForColumn(filterPopup.table, filterPopup.col);
     return options.filter((x) => x.toLowerCase().includes(filterSearch.toLowerCase()));
-  }, [filterPopup, filterSearch, challanRows, deducteeRows, previewRows, isLedgerMode, ledgerViewTab, ledgerTransactionRows, coaFilters, tdsLedgerFilters, tdsLedgerMappingRows, ledgerReportSummaryRows]);
+  }, [filterPopup, filterSearch, challanRows, deducteeRows, previewRows, ledgerMergeRows, isLedgerMode, ledgerViewTab, ledgerTransactionRows, coaFilters, tdsLedgerFilters, tdsLedgerMappingRows, ledgerReportSummaryRows]);
 
   const txRows = useMemo(() => {
     if (!isTransactionMode) return [];
@@ -3961,12 +4119,7 @@ export default function DataIngestionPage() {
     }),
     [txRows],
   );
-  const ledgerRows = useMemo(() => {
-    if (!isLedgerMode) return [];
-    if (isServerPagedLedgerPreview) {
-      return (serverPagedPreviewRows || []) as LedgerPreviewRow[];
-    }
-    const rows = (previewRows || []) as LedgerPreviewRow[];
+  const filterAndSortLedgerRows = (rows: LedgerPreviewRow[]): LedgerPreviewRow[] => {
     const filtered = rows.filter((r) => {
       if (txSearch && !JSON.stringify(r).toLowerCase().includes(txSearch.toLowerCase())) return false;
       for (const [k, selected] of Object.entries(txFilters)) {
@@ -3986,7 +4139,19 @@ export default function DataIngestionPage() {
       return sorted;
     }
     return sorted.sort((a, b) => String(a?.voucher_no ?? "").localeCompare(String(b?.voucher_no ?? ""), undefined, { numeric: true }));
+  };
+  const ledgerRows = useMemo(() => {
+    if (!isLedgerMode) return [];
+    if (isServerPagedLedgerPreview) {
+      return filterAndSortLedgerRows((serverPagedPreviewRows || []) as LedgerPreviewRow[]);
+    }
+    return filterAndSortLedgerRows((previewRows || []) as LedgerPreviewRow[]);
   }, [isLedgerMode, isServerPagedLedgerPreview, serverPagedPreviewRows, previewRows, txSearch, txFilters, sortState]);
+  const ledgerMergeFilteredRows = useMemo(() => {
+    if (!isLedgerMode) return [];
+    return filterAndSortLedgerRows(ledgerMergeRows);
+  }, [isLedgerMode, ledgerMergeRows, txSearch, txFilters, sortState]);
+  const isMergeEntryView = isLedgerMode && ledgerViewTab === "merge_entry";
   const ledgerVoucherSavedStatusByKey = useMemo(() => {
     const map = new Map<string, LedgerVoucherMappingStatus>();
     ledgerVoucherSavedMappings.forEach((row) => {
@@ -4038,15 +4203,30 @@ export default function DataIngestionPage() {
     [ledgerTransactionRows],
   );
   const ledgerPageSize = 200;
-  const ledgerTotalRowCount = isServerPagedLedgerPreview ? serverPagedPreviewTotal : ledgerRows.length;
-  const ledgerTotalPages = Math.max(1, Math.ceil(ledgerTotalRowCount / ledgerPageSize));
-  const ledgerSafePage = Math.min(ledgerPage, ledgerTotalPages);
-  const ledgerPageStart = ledgerTotalRowCount ? ((ledgerSafePage - 1) * ledgerPageSize) + 1 : 0;
-  const ledgerPageEnd = ledgerTotalRowCount ? Math.min(ledgerSafePage * ledgerPageSize, ledgerTotalRowCount) : 0;
-  const ledgerPagedRows = useMemo(
-    () => (isServerPagedLedgerPreview ? ledgerRows : ledgerRows.slice((ledgerSafePage - 1) * ledgerPageSize, ledgerSafePage * ledgerPageSize)),
-    [isServerPagedLedgerPreview, ledgerRows, ledgerSafePage],
+  const ledgerPreviewTotalRowCount = isServerPagedLedgerPreview ? serverPagedPreviewTotal : ledgerRows.length;
+  const ledgerPreviewTotalPages = Math.max(1, Math.ceil(ledgerPreviewTotalRowCount / ledgerPageSize));
+  const ledgerPreviewSafePage = Math.min(ledgerPage, ledgerPreviewTotalPages);
+  const ledgerPreviewPageStart = ledgerPreviewTotalRowCount ? ((ledgerPreviewSafePage - 1) * ledgerPageSize) + 1 : 0;
+  const ledgerPreviewPageEnd = ledgerPreviewTotalRowCount ? Math.min(ledgerPreviewSafePage * ledgerPageSize, ledgerPreviewTotalRowCount) : 0;
+  const ledgerPreviewPagedRows = useMemo(
+    () => (isServerPagedLedgerPreview ? ledgerRows : ledgerRows.slice((ledgerPreviewSafePage - 1) * ledgerPageSize, ledgerPreviewSafePage * ledgerPageSize)),
+    [isServerPagedLedgerPreview, ledgerRows, ledgerPreviewSafePage],
   );
+  const ledgerMergeTotalRowCount = ledgerMergeFilteredRows.length;
+  const ledgerMergeTotalPages = Math.max(1, Math.ceil(ledgerMergeTotalRowCount / ledgerPageSize));
+  const ledgerMergeSafePage = Math.min(ledgerPage, ledgerMergeTotalPages);
+  const ledgerMergePageStart = ledgerMergeTotalRowCount ? ((ledgerMergeSafePage - 1) * ledgerPageSize) + 1 : 0;
+  const ledgerMergePageEnd = ledgerMergeTotalRowCount ? Math.min(ledgerMergeSafePage * ledgerPageSize, ledgerMergeTotalRowCount) : 0;
+  const ledgerMergePagedRows = useMemo(
+    () => ledgerMergeFilteredRows.slice((ledgerMergeSafePage - 1) * ledgerPageSize, ledgerMergeSafePage * ledgerPageSize),
+    [ledgerMergeFilteredRows, ledgerMergeSafePage],
+  );
+  const ledgerTotalRowCount = isMergeEntryView ? ledgerMergeTotalRowCount : ledgerPreviewTotalRowCount;
+  const ledgerTotalPages = isMergeEntryView ? ledgerMergeTotalPages : ledgerPreviewTotalPages;
+  const ledgerSafePage = isMergeEntryView ? ledgerMergeSafePage : ledgerPreviewSafePage;
+  const ledgerPageStart = isMergeEntryView ? ledgerMergePageStart : ledgerPreviewPageStart;
+  const ledgerPageEnd = isMergeEntryView ? ledgerMergePageEnd : ledgerPreviewPageEnd;
+  const ledgerPagedRows = isMergeEntryView ? ledgerMergePagedRows : ledgerPreviewPagedRows;
   const ledgerPreviewColumnKeys = useMemo<LedgerPreviewColumnKey[]>(() => ledgerPreviewColumns.map((column) => column.key), []);
   const ledgerTransactionColumnKeys = useMemo<LedgerTransactionColumnKey[]>(() => ledgerTransactionColumns.map((column) => column.key), []);
   const ledgerBalanceRows = useMemo<LedgerBalanceRow[]>(() => {
@@ -4165,21 +4345,25 @@ export default function DataIngestionPage() {
         return a.ledger_name.localeCompare(b.ledger_name, undefined, { sensitivity: "base", numeric: true });
       });
   }, [isLedgerMode, ledgerViewTab, previewRows]);
+  const activeLedgerEntryRows = useMemo(
+    () => (isMergeEntryView ? ledgerMergeFilteredRows : ledgerRows),
+    [isMergeEntryView, ledgerMergeFilteredRows, ledgerRows],
+  );
   const ledgerTotals = useMemo(
     () => {
-      const debit = ledgerRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.debit_amount ?? r?.["Debit Amount"])), 0);
-      const credit = ledgerRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.credit_amount ?? r?.["Credit Amount"])), 0);
+      const debit = activeLedgerEntryRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.debit_amount ?? r?.["Debit Amount"])), 0);
+      const credit = activeLedgerEntryRows.reduce((s, r: any) => s + (r?.__row_deleted ? 0 : toNumber(r?.credit_amount ?? r?.["Credit Amount"])), 0);
       return {
         debit,
         credit,
         difference: debit - credit,
       };
     },
-    [ledgerRows],
+    [activeLedgerEntryRows],
   );
   const ledgerPreviewedRows = useMemo(
-    () => ledgerRows.filter((row: any) => !row?.__row_deleted).length,
-    [ledgerRows],
+    () => activeLedgerEntryRows.filter((row: any) => !row?.__row_deleted).length,
+    [activeLedgerEntryRows],
   );
   useEffect(() => {
     if (!isLedgerMode) return;
@@ -4476,6 +4660,7 @@ export default function DataIngestionPage() {
       setLedgerVoucherMappingRows([]);
       setLedgerTransactionMapEditing({});
       setLedgerTransactionMapDrafts({});
+      resetLedgerMergeEntryState([]);
     };
 
     const onStorage = () => syncEntity();
@@ -4863,20 +5048,26 @@ export default function DataIngestionPage() {
         if (isLedgerMode) {
           const selectedBranch = selectedUploadBranch.trim();
           const normalizedRows = withLedgerUiRows(responseWithJob.preview_rows || [], entityBranchFallback);
-          setPreviewRows(
+          const ledgerRowsForPreview = (
             shouldShowBranchSelector && selectedBranch
               ? normalizedRows.map((row) => ({ ...row, branch: selectedBranch, Branch: selectedBranch }))
-              : normalizedRows,
-          );
+              : normalizedRows
+          ) as LedgerPreviewRow[];
+          setPreviewRows(ledgerRowsForPreview);
+          resetLedgerMergeEntryState(ledgerRowsForPreview);
         }
         else if (isChartOfAccountsMode) {
+          resetLedgerMergeEntryState([]);
           setPreviewRows(withChartOfAccountsUiRows(responseWithJob.preview_rows || [], entityBranchFallback));
           setCoaViewTab("preview");
           setCoaSearch("");
           setCoaFilters({});
           setTdsLedgerFilters({});
           setTdsLedgerSelection({});
-        } else setPreviewRows(responseWithJob.preview_rows || []);
+        } else {
+          resetLedgerMergeEntryState([]);
+          setPreviewRows(responseWithJob.preview_rows || []);
+        }
       }
       setStructuredData(responseWithJob.structured_data || null);
       if (isLedgerMode) setIgnoredCount((responseWithJob.ignored_rows || []).length);
@@ -5548,7 +5739,11 @@ export default function DataIngestionPage() {
     }
     const validationJobId = String((validation as any)?.validation_job_id || "").trim();
     const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId);
-    const summaryRows = previewRows as TxPreviewRow[];
+    const summaryRows = (
+      isLedgerMode && ledgerViewTab === "merge_entry"
+        ? ledgerMergeRows
+        : previewRows
+    ) as TxPreviewRow[];
     if (useServerSummaryRows) {
       const initialPageSize = Math.max(25, txSummaryPageSize || 25);
       setTxSummaryServerMode(true);
@@ -5610,7 +5805,9 @@ export default function DataIngestionPage() {
       });
       const pairedItems = summaryRows.map((row, index) => {
         const rowId = String((row as any)?.__row_id || "");
-        const localBaseline = txRowUndoSnapshots[rowId];
+        const localBaseline = (isLedgerMode && ledgerViewTab === "merge_entry")
+          ? ledgerMergeRowUndoSnapshots[rowId]
+          : txRowUndoSnapshots[rowId];
         const localCurrent = isLedgerMode ? stripLedgerUiRow(row as LedgerPreviewRow) : stripTxUiRow(row);
         const sourceItem = rawItems[index] || ({
           local_id: `${saveSummaryIngestionType}-summary-${index + 1}`,
@@ -5642,6 +5839,7 @@ export default function DataIngestionPage() {
         ).trim().toLowerCase();
         const rowValidationErrors = validationErrorsByRow.get(sourceRowNumber) || [];
         const recordValidationErrors = inferredRecordKey ? (validationErrorsByRecordKey.get(inferredRecordKey) || []) : [];
+        const rowLockedForMerge = isLedgerMode && ledgerViewTab === "merge_entry" && isLedgerMergeRowLocked(row as LedgerPreviewRow);
         const mergedValidationErrors = Array.from(
           new Set(
             [...(sourceItem.validation_errors || []), ...rowValidationErrors, ...recordValidationErrors]
@@ -5667,6 +5865,13 @@ export default function DataIngestionPage() {
           if (mergedValidationErrors.length) {
             resolvedItem = { ...resolvedItem, validation_errors: mergedValidationErrors };
           }
+          if (rowLockedForMerge) {
+            resolvedItem = {
+              ...resolvedItem,
+              saveable: false,
+              row_status: "Saved (Read-only)",
+            };
+          }
           return { row, item: resolvedItem };
         }
 
@@ -5683,10 +5888,12 @@ export default function DataIngestionPage() {
           ...sourceItem,
           record_key: recordKey,
           category: "deleted" as TxSaveSummaryCategory,
-          row_status: saveable ? "Deleted" : "Delete Skipped",
-          saveable,
+          row_status: rowLockedForMerge ? "Saved (Read-only)" : (saveable ? "Deleted" : "Delete Skipped"),
+          saveable: rowLockedForMerge ? false : saveable,
           changed_fields: [],
-          validation_errors: saveable ? mergedValidationErrors : ["Deleted row has no record key, so it cannot be deleted from saved data."],
+          validation_errors: rowLockedForMerge
+            ? []
+            : (saveable ? mergedValidationErrors : ["Deleted row has no record key, so it cannot be deleted from saved data."]),
           new_data: isLedgerMode ? buildLedgerSummaryRow(row as LedgerPreviewRow) : buildTxSummaryRow(row),
         };
         return { row, item: resolvedItem };
@@ -5800,6 +6007,7 @@ export default function DataIngestionPage() {
     if (sourceIndex < 0) return;
     const sourceRow = txSummarySourceRows[sourceIndex] as LedgerPreviewRow | undefined;
     if (!sourceRow || sourceRow.__row_deleted) return;
+    if (ledgerViewTab === "merge_entry" && isLedgerMergeRowLocked(sourceRow)) return;
     const base = normalizeLedgerRowShape(stripLedgerUiRow(sourceRow as Record<string, unknown>));
     setTxSummaryRowEditing((prev) => ({ ...prev, [localId]: true }));
     setTxSummaryRowDrafts((prev) => ({ ...prev, [localId]: { ...base } }));
@@ -5832,6 +6040,7 @@ export default function DataIngestionPage() {
     const sourceItem = txSummaryItems[sourceIndex];
     const sourceRow = txSummarySourceRows[sourceIndex] as LedgerPreviewRow | undefined;
     if (!sourceRow) return;
+    if (ledgerViewTab === "merge_entry" && isLedgerMergeRowLocked(sourceRow)) return;
     const rowId = String(sourceRow.__row_id || "");
     const baseline = stripLedgerUiRow(sourceRow as Record<string, unknown>);
     const draft = normalizeLedgerRowShape({ ...baseline, ...(txSummaryRowDrafts[localId] || {}) });
@@ -5844,19 +6053,34 @@ export default function DataIngestionPage() {
     const nextStatus = requiredErrors.length ? "invalid" : "valid";
     const changedFields = getTxEditableChangedFields(baseline, normalizedDraft);
 
-    setPreviewRows((prev) =>
-      (prev as TxPreviewRow[]).map((row) =>
-        row.__row_id === rowId
-          ? ({
-              ...row,
-              ...normalizedDraft,
-              status: nextStatus,
-              data_source: String((row as any)?.data_source || resolveTransactionDataSource(active)),
-              last_updated_at: new Date().toISOString(),
-            } as TxPreviewRow)
-          : row,
-      ),
-    );
+    if (ledgerViewTab === "merge_entry") {
+      applyLedgerMergeRowsWithHistory((prev) =>
+        prev.map((row) =>
+          row.__row_id === rowId
+            ? ({
+                ...row,
+                ...normalizedDraft,
+                status: nextStatus,
+                last_updated_at: new Date().toISOString(),
+              } as LedgerPreviewRow)
+            : row,
+        ),
+      );
+    } else {
+      setPreviewRows((prev) =>
+        (prev as TxPreviewRow[]).map((row) =>
+          row.__row_id === rowId
+            ? ({
+                ...row,
+                ...normalizedDraft,
+                status: nextStatus,
+                data_source: String((row as any)?.data_source || resolveTransactionDataSource(active)),
+                last_updated_at: new Date().toISOString(),
+              } as TxPreviewRow)
+            : row,
+        ),
+      );
+    }
     setTxSummarySourceRows((prev) =>
       prev.map((row, idx) =>
         idx === sourceIndex
@@ -5887,7 +6111,11 @@ export default function DataIngestionPage() {
       ...prev,
       [localId]: requiredErrors.length ? false : true,
     }));
-    setTxRowUndoSnapshots((prev) => ({ ...prev, [rowId]: baseline }));
+    if (ledgerViewTab === "merge_entry") {
+      setLedgerMergeRowUndoSnapshots((prev) => ({ ...prev, [rowId]: baseline }));
+    } else {
+      setTxRowUndoSnapshots((prev) => ({ ...prev, [rowId]: baseline }));
+    }
     cancelLedgerSummaryRowEdit(localId);
   };
 
@@ -5990,6 +6218,113 @@ export default function DataIngestionPage() {
               last_updated_at: new Date().toISOString(),
               __row_deleted: !row.__row_deleted,
             } as TxPreviewRow)
+          : row,
+      ),
+    );
+  };
+
+  const clearLedgerMergeRowInlineState = (rowId: string, keepUndo = false) => {
+    setLedgerMergeRowEditing((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    setLedgerMergeRowDrafts((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    setLedgerMergeRowBaselines((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    if (!keepUndo) {
+      setLedgerMergeRowUndoSnapshots((prev) => {
+        const next = { ...prev };
+        delete next[rowId];
+        return next;
+      });
+    }
+  };
+
+  const startLedgerMergeRowEdit = (rowId: string) => {
+    const source = ledgerMergeRows.find((row) => row.__row_id === rowId);
+    if (!source || source.__row_deleted) return;
+    if (isLedgerMergeRowLocked(source)) return;
+    const baseline = stripLedgerUiRow(source);
+    setLedgerMergeRowEditing((prev) => ({ ...prev, [rowId]: true }));
+    setLedgerMergeRowBaselines((prev) => ({ ...prev, [rowId]: baseline }));
+    setLedgerMergeRowDrafts((prev) => ({ ...prev, [rowId]: { ...baseline } }));
+  };
+
+  const updateLedgerMergeRowDraft = (rowId: string, key: string, value: string) => {
+    setLedgerMergeRowDrafts((prev) => {
+      const base = prev[rowId] || {};
+      return { ...prev, [rowId]: { ...base, [key]: value } };
+    });
+  };
+
+  const cancelLedgerMergeRowEdit = (rowId: string) => {
+    clearLedgerMergeRowInlineState(rowId, true);
+  };
+
+  const commitLedgerMergeRowEdit = (rowId: string) => {
+    const source = ledgerMergeRows.find((row) => row.__row_id === rowId);
+    const baseline = ledgerMergeRowBaselines[rowId] || (source ? stripLedgerUiRow(source) : {});
+    const draft = ledgerMergeRowDrafts[rowId] || baseline;
+    if (source && isLedgerMergeRowLocked(source)) {
+      clearLedgerMergeRowInlineState(rowId, true);
+      return;
+    }
+    if (!hasTxEditableChanges(baseline, draft)) {
+      clearLedgerMergeRowInlineState(rowId, true);
+      return;
+    }
+    applyLedgerMergeRowsWithHistory((prev) =>
+      prev.map((row) =>
+        row.__row_id === rowId
+          ? ({
+              ...row,
+              ...draft,
+              last_updated_at: new Date().toISOString(),
+            } as LedgerPreviewRow)
+          : row,
+      ),
+    );
+    setLedgerMergeRowUndoSnapshots((prev) => ({ ...prev, [rowId]: baseline }));
+    clearLedgerMergeRowInlineState(rowId, true);
+  };
+
+  const undoLedgerMergeCommittedRowEdit = (rowId: string) => {
+    const snapshot = ledgerMergeRowUndoSnapshots[rowId];
+    if (!snapshot) return;
+    applyLedgerMergeRowsWithHistory((prev) =>
+      prev.map((row) =>
+        row.__row_id === rowId
+          ? ({
+              ...row,
+              ...snapshot,
+              last_updated_at: new Date().toISOString(),
+            } as LedgerPreviewRow)
+          : row,
+      ),
+    );
+    clearLedgerMergeRowInlineState(rowId);
+  };
+
+  const toggleLedgerMergeRowDelete = (rowId: string) => {
+    const source = ledgerMergeRows.find((row) => row.__row_id === rowId);
+    if (source && isLedgerMergeRowLocked(source)) return;
+    clearLedgerMergeRowInlineState(rowId);
+    applyLedgerMergeRowsWithHistory((prev) =>
+      prev.map((row) =>
+        row.__row_id === rowId
+          ? ({
+              ...row,
+              last_updated_at: new Date().toISOString(),
+              __row_deleted: !row.__row_deleted,
+            } as LedgerPreviewRow)
           : row,
       ),
     );
@@ -6126,7 +6461,11 @@ export default function DataIngestionPage() {
         setTxSummaryServerJobId("");
         setTxSummaryServerTotal(0);
         const refreshed = isLedgerMode
-          ? await loadSavedLedger({ silent: true })
+          ? await loadSavedLedger({
+              silent: true,
+              preserveMergeLocks: ledgerViewTab === "merge_entry",
+              mergeLockedKeys: ledgerViewTab === "merge_entry" ? ledgerMergeLockedKeys : undefined,
+            })
           : await loadSavedTransactions({ silent: true });
         const refreshedRows = Number(refreshed?.count || 0);
         setMessage(`Saved full validated dataset. Inserted ${inserted}, skipped ${skipped}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
@@ -6152,6 +6491,16 @@ export default function DataIngestionPage() {
     if (!window.confirm(`Confirm save for ${selected.length} selected valid ${modeLabel} row(s)?`)) return;
 
     const selectedKeys = new Set(selected.map((item) => item.local_id));
+    const isMergeEntrySaveFlow = isLedgerMode && ledgerViewTab === "merge_entry";
+    let mergeLockedKeysForRefresh = ledgerMergeLockedKeys;
+    const selectedMergeEntries = isMergeEntrySaveFlow
+      ? txSummaryItems
+          .map((item, index) => ({
+            item,
+            row: txSummarySourceRows[index] as LedgerPreviewRow | undefined,
+          }))
+          .filter((entry) => selectedKeys.has(entry.item.local_id) && Boolean(entry.row))
+      : [];
     const recordKeysToDelete = new Set<string>();
     const rowsToSave: Record<string, unknown>[] = [];
     txSummaryItems.forEach((item, index) => {
@@ -6205,13 +6554,54 @@ export default function DataIngestionPage() {
           ledgerVoucherMappingLatestRequestByKeyRef.current.clear();
         }
       }
+      if (selectedMergeEntries.length) {
+        const selectedRowIds = new Set<string>();
+        const selectedLockKeys = new Set<string>();
+        const selectedEdoxIdByRowId = new Map<string, string>();
+        selectedMergeEntries.forEach(({ item, row }) => {
+          if (!row) return;
+          const rowId = String((row as any)?.__row_id || "").trim();
+          if (rowId) selectedRowIds.add(rowId);
+          const resolvedEdoxId = String(item.record_key || resolveLedgerEdoxId(row as Record<string, unknown>) || "").trim();
+          if (rowId && resolvedEdoxId) selectedEdoxIdByRowId.set(rowId, resolvedEdoxId);
+          const lockKey = buildLedgerMergeLockKey({
+            ...(row as Record<string, unknown>),
+            record_key: resolvedEdoxId || (row as any)?.record_key || "",
+          });
+          if (lockKey) selectedLockKeys.add(lockKey);
+        });
+        if (selectedLockKeys.size) {
+          const merged = new Set(ledgerMergeLockedKeys.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean));
+          selectedLockKeys.forEach((value) => merged.add(String(value || "").trim().toLowerCase()));
+          mergeLockedKeysForRefresh = Array.from(merged.values());
+          setLedgerMergeLockedKeys(mergeLockedKeysForRefresh);
+        }
+        if (selectedRowIds.size) {
+          applyLedgerMergeRowsWithHistory((prev) =>
+            prev.map((row) => {
+              const rowId = String((row as any)?.__row_id || "").trim();
+              if (!rowId || !selectedRowIds.has(rowId)) return row;
+              const resolvedEdoxId = selectedEdoxIdByRowId.get(rowId) || resolveLedgerEdoxId(row as Record<string, unknown>);
+              return {
+                ...row,
+                record_key: resolvedEdoxId || (row as any)?.record_key || "",
+                __merge_locked: true,
+              } as LedgerPreviewRow;
+            }),
+          );
+        }
+      }
       if (rowsToSave.length || recordKeysToDelete.size) {
         updateSaveProgressPopup(90, "Refreshing saved preview...");
         setTxSummaryOpen(false);
         setTxSummarySelection({});
         setTxSummarySourceRows([]);
         const refreshed = isLedgerMode
-          ? await loadSavedLedger({ silent: true })
+          ? await loadSavedLedger({
+              silent: true,
+              preserveMergeLocks: isMergeEntrySaveFlow,
+              mergeLockedKeys: isMergeEntrySaveFlow ? mergeLockedKeysForRefresh : undefined,
+            })
           : await loadSavedTransactions({ silent: true });
         const refreshedRows = Number(refreshed?.count || 0);
         setMessage(`Saved. Inserted ${inserted}, skipped ${skipped}, deleted ${deleted}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.`);
@@ -6291,7 +6681,7 @@ export default function DataIngestionPage() {
     }
   };
 
-  const loadSavedLedger = async (options?: { silent?: boolean }) => {
+  const loadSavedLedger = async (options?: { silent?: boolean; preserveMergeLocks?: boolean; mergeLockedKeys?: string[] }) => {
     const scopedEntityId = getSelectedEntityContext() || entityId || 0;
     const selectedLedgerFy = normalizeFinancialYearLabel(ledgerFy);
     const requestKey = `${scopedEntityId}|${selectedLedgerFy || "ALL"}`;
@@ -6314,6 +6704,10 @@ export default function DataIngestionPage() {
       if (!isLatestRequest()) return null;
       const loadedRows = withLedgerUiRows(data?.rows || [], entityBranchFallback);
       setPreviewRows(loadedRows);
+      resetLedgerMergeEntryState(loadedRows, {
+        preserveLockedRows: Boolean(options?.preserveMergeLocks),
+        lockedKeys: options?.mergeLockedKeys,
+      });
       if (loadedRows.length) {
         const invalidRows = loadedRows.filter((row: any) => String(row?.status || "").trim().toLowerCase() === "invalid").length;
         const totalRows = loadedRows.length;
@@ -6430,6 +6824,27 @@ export default function DataIngestionPage() {
     }
   };
 
+  const markAllLedgerMergeRowsDeleted = () => {
+    if (!isLedgerMode) return;
+    const editableRows = ledgerMergeRows.filter((row: any) => !row?.__row_deleted && !isLedgerMergeRowLocked(row));
+    if (!editableRows.length) {
+      setMessage("No editable merge entry rows available to mark deleted.");
+      return;
+    }
+    if (!window.confirm(`Mark all ${editableRows.length} editable merge entry row(s) as deleted?`)) return;
+    setLedgerMergeRowEditing({});
+    setLedgerMergeRowDrafts({});
+    setLedgerMergeRowBaselines({});
+    setLedgerMergeRowUndoSnapshots({});
+    applyLedgerMergeRowsWithHistory((prev) =>
+      prev.map((row) => ({
+        ...row,
+        __row_deleted: isLedgerMergeRowLocked(row) ? Boolean((row as any)?.__row_deleted) : true,
+      })),
+    );
+    setMessage(`Marked ${editableRows.length} editable merge entry row(s) as deleted.`);
+  };
+
   const deleteLoadedTransactions = async () => {
     if (!txLoadedKeys.length) {
       setMessage("Load saved data first, then delete viewed data.");
@@ -6541,6 +6956,23 @@ export default function DataIngestionPage() {
         exportedSheets += 1;
         filenamePrefix = "ledger_preview";
         viewLabel = "Ledger Preview";
+      } else if (ledgerViewTab === "merge_entry") {
+        const rowsToExport = ledgerMergeFilteredRows.filter((row: any) => !row?.__row_deleted);
+        if (!rowsToExport.length) {
+          setMessage("No merge entry rows are available to export.");
+          return;
+        }
+        const exportRows = rowsToExport.map((row) => {
+          const exportRow: Record<string, unknown> = {};
+          ledgerPreviewColumns.forEach((column) => {
+            exportRow[column.label] = getLedgerValue(row as Record<string, unknown>, column.key);
+          });
+          return exportRow;
+        });
+        exportedRows += appendSheet(exportRows, "Merge Entry");
+        exportedSheets += 1;
+        filenamePrefix = "ledger_merge_entry";
+        viewLabel = "Merge Entry";
       } else if (ledgerViewTab === "balance") {
         if (!ledgerBalanceRows.length) {
           setMessage("No ledger balance rows are available to export.");
@@ -7731,6 +8163,7 @@ export default function DataIngestionPage() {
     setTdsLedgerBulkAction("tds_payable");
     setLedgerVoucherMappingRows([]);
     setLedgerVoucherSavedMappings([]);
+    resetLedgerMergeEntryState([]);
     setLedgerViewTab("preview");
     setLedgerTransactionMapEditing({});
     setLedgerTransactionMapDrafts({});
@@ -7769,13 +8202,14 @@ export default function DataIngestionPage() {
   const hasPreviewData = isTracesMode
     ? Boolean((structuredData?.challans || []).length || (structuredData?.deductees || []).length || previewRows.length)
     : isLedgerMode
-      ? ledgerRows.length > 0 || ledgerBalanceRows.length > 0 || ledgerVoucherRows.length > 0 || ledgerReportRows.length > 0
+      ? ledgerRows.length > 0 || ledgerMergeFilteredRows.length > 0 || ledgerBalanceRows.length > 0 || ledgerVoucherRows.length > 0 || ledgerReportRows.length > 0
       : isChartOfAccountsMode
         ? chartOfAccountsRows.length > 0 || coaMappingRows.length > 0 || filteredTdsLedgerRows.length > 0
         : txRows.length > 0;
   const canExportActiveLedgerView = useMemo(() => {
     if (!isLedgerMode) return false;
     if (ledgerViewTab === "preview") return ledgerRows.length > 0;
+    if (ledgerViewTab === "merge_entry") return ledgerMergeFilteredRows.length > 0;
     if (ledgerViewTab === "balance") return ledgerBalanceRows.length > 0;
     if (ledgerViewTab === "voucher_mapping") return ledgerVoucherRows.length > 0;
     if (ledgerViewTab === "transactions") return ledgerTransactionRows.length > 0;
@@ -7785,6 +8219,7 @@ export default function DataIngestionPage() {
     isLedgerMode,
     ledgerViewTab,
     ledgerRows.length,
+    ledgerMergeFilteredRows.length,
     ledgerBalanceRows.length,
     ledgerVoucherRows.length,
     ledgerTransactionRows.length,
@@ -7887,23 +8322,51 @@ export default function DataIngestionPage() {
             <p className="mt-2 text-sm font-semibold text-slate-700">{entityDisplayName}</p>
             {booksDataWrapperExpanded ? (
               <div className="mt-3 space-y-3">
-                <label className="flex max-w-sm flex-col gap-1">
-                  <span className="text-xs font-semibold text-slate-600">Data Source</span>
-                  <select
-                    value={booksDataSource}
-                    onChange={(e) => {
-                      const nextSource = e.target.value as BooksDataSource;
-                      setBooksDataSource(nextSource);
-                      const nextTab = supportsBooksTabForSource(active, nextSource) ? active : "transactions";
-                      selectIngestionTab(nextTab);
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-                  >
-                    {booksDataSourceOptions.map((source) => (
-                      <option key={source.key} value={source.key}>{source.label}</option>
-                    ))}
-                  </select>
-                </label>
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <label className="flex w-full max-w-sm flex-col gap-1">
+                    <span className="text-xs font-semibold text-slate-600">Data Source</span>
+                    <select
+                      value={booksDataSource}
+                      onChange={(e) => {
+                        const nextSource = e.target.value as BooksDataSource;
+                        setBooksDataSource(nextSource);
+                        const nextTab = supportsBooksTabForSource(active, nextSource) ? active : "transactions";
+                        selectIngestionTab(nextTab);
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+                    >
+                      {booksDataSourceOptions.map((source) => (
+                        <option key={source.key} value={source.key}>{source.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {showUploadTypeSwitch && (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold text-slate-600">Upload Type</span>
+                      <div className="inline-flex rounded-xl border border-cyan-200 bg-white p-1 shadow-sm">
+                        {edoxUploadSwitchTabs.map((tab) => {
+                          const isActiveTab = active === tab.key;
+                          return (
+                            <button
+                              key={`edox-upload-switch-${tab.key}`}
+                              type="button"
+                              onClick={() => selectIngestionTab(tab.key)}
+                              aria-pressed={isActiveTab}
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all ${
+                                isActiveTab
+                                  ? "bg-gradient-to-r from-cyan-500 to-indigo-500 text-white shadow-sm"
+                                  : "text-slate-600 hover:bg-cyan-50 hover:text-cyan-800"
+                              }`}
+                            >
+                              <TdsIcon name={tab.icon} className="h-3.5 w-3.5" />
+                              <span>{tab.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {showBooksUploadTabs ? (
                   <div className="grid gap-2 md:grid-cols-3">
                     {booksTabs.map((tab) => (
@@ -7942,11 +8405,11 @@ export default function DataIngestionPage() {
                       </button>
                     ))}
                   </div>
-                ) : (
+                ) : !showUploadTypeSwitch ? (
                   <p className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-xs text-slate-600">
-                    Transaction and Ledger Upload are available only for Tally and Zoho. Chart of Accounts Upload is available only for Tally.
+                    Transaction and Ledger Upload are available for Edox Connector, Edox Books, Tally, and Zoho. Chart of Accounts Upload is available only for Tally.
                   </p>
-                )}
+                ) : null}
                 <p className="text-xs text-slate-500">
                   Transactions Preview is common across Edox Connector, Edox Books, Tally, and Zoho.
                 </p>
@@ -8083,7 +8546,7 @@ export default function DataIngestionPage() {
 
         {showBooksDataWrapperContent && hideBooksDataUploadActions && (
           <p className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-            Upload controls are hidden for this source. Use Tally for Chart of Accounts Upload, or Tally/Zoho for Transaction and Ledger Upload.
+            Upload controls are hidden for this source and upload type combination. Chart of Accounts Upload is available only for Tally.
           </p>
         )}
 
@@ -8345,7 +8808,7 @@ export default function DataIngestionPage() {
             <StatusPill tone="slate" label={`Difference (Debit - Credit): ${formatInr(ledgerTotals.difference)}`} />
           </div>
           <div className="mb-3 flex flex-wrap gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
-            {ledgerViewTab === "preview" ? (
+            {ledgerViewTab === "preview" || ledgerViewTab === "merge_entry" ? (
               <>
                 <button
                   onClick={() => setLedgerPage((p) => Math.max(1, p - 1))}
@@ -8371,10 +8834,35 @@ export default function DataIngestionPage() {
                   Page {ledgerSafePage} / {ledgerTotalPages}
                   <span className="ml-2 text-slate-500">Rows {ledgerPageStart}-{ledgerPageEnd || 0} of {ledgerTotalRowCount}</span>
                 </div>
+                {ledgerViewTab === "merge_entry" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={undoLedgerMergeHistory}
+                      disabled={!ledgerMergeHistoryPast.length}
+                      className={getActionButtonClass("secondary")}
+                      title="Undo latest change in Merge Entry"
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={redoLedgerMergeHistory}
+                      disabled={!ledgerMergeHistoryFuture.length}
+                      className={getActionButtonClass("secondary")}
+                      title="Redo latest undone change in Merge Entry"
+                    >
+                      Redo
+                    </button>
+                  </>
+                ) : null}
               </>
             ) : null}
             <button
-              onClick={() => void loadSavedLedger()}
+              onClick={() => void loadSavedLedger({
+                preserveMergeLocks: ledgerViewTab === "merge_entry",
+                mergeLockedKeys: ledgerViewTab === "merge_entry" ? ledgerMergeLockedKeys : undefined,
+              })}
               disabled={ledgerRefreshingSaved}
               title="Load latest saved ledger data"
               aria-label="Load latest saved ledger data"
@@ -8384,12 +8872,12 @@ export default function DataIngestionPage() {
               {ledgerRefreshingSaved ? "Refreshing..." : "Load Saved"}
             </button>
             <button
-              onClick={markAllLedgerPreviewRowsDeleted}
+              onClick={ledgerViewTab === "merge_entry" ? markAllLedgerMergeRowsDeleted : markAllLedgerPreviewRowsDeleted}
               disabled={ledgerPreviewedRows < 1}
               className={getActionButtonClass("danger")}
             >
               <TdsIcon name="delete" className="h-4 w-4" />
-              Delete All Preview Rows
+              {ledgerViewTab === "merge_entry" ? "Delete All Merge Rows" : "Delete All Preview Rows"}
             </button>
             <button
               onClick={openTransactionSaveSummary}
@@ -8414,7 +8902,7 @@ export default function DataIngestionPage() {
               </span>
             ) : null}
           </div>
-          {isServerPagedLedgerPreview && (
+          {isServerPagedLedgerPreview && ledgerViewTab === "preview" && (
             <div className="mb-2 text-xs text-slate-600">
               {serverPagedPreviewLoading ? "Loading full ledger preview from server..." : "Server-paged preview is active for full-row browsing."}
               {serverPagedPreviewError ? ` ${serverPagedPreviewError}` : ""}
@@ -8428,6 +8916,14 @@ export default function DataIngestionPage() {
             >
               <TdsIcon name="preview" className="h-3.5 w-3.5" />
               Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => setLedgerViewTab("merge_entry")}
+              className={getViewToggleClass(ledgerViewTab === "merge_entry")}
+            >
+              <TdsIcon name="preview" className="h-3.5 w-3.5" />
+              Merge Entry
             </button>
             <button
               type="button"
@@ -8478,8 +8974,8 @@ export default function DataIngestionPage() {
               Show decimals
             </label>
           </div>
-          {ledgerViewTab === "preview" ? (
-            ledgerRows.length > 0 ? (
+          {ledgerViewTab === "preview" || ledgerViewTab === "merge_entry" ? (
+            ledgerTotalRowCount > 0 ? (
               <div className="overflow-auto rounded border border-slate-200" style={previewTableHeightStyle}>
                 <table className="min-w-full text-xs">
                   <thead className="sticky top-0 bg-slate-100">
@@ -8505,18 +9001,22 @@ export default function DataIngestionPage() {
                           </th>
                         );
                       })}
+                      {ledgerViewTab === "merge_entry" ? <th className="px-2 py-2 text-left">EDOX ID</th> : null}
                       <th className="px-2 py-2 text-left">Action</th>
                     </tr>
                   </thead>
                   <tbody>
                     {ledgerPagedRows.map((r: any, i) => {
+                      const isMergeView = ledgerViewTab === "merge_entry";
                       const rowId = String(r?.__row_id || `ledger-${i}`);
                       const isDeleted = Boolean(r?.__row_deleted);
-                      const isEditing = Boolean(txRowEditing[rowId]) && !isDeleted;
-                      const baseline = txRowBaselines[rowId] || stripLedgerUiRow(r || {});
-                      const draft = txRowDrafts[rowId] || baseline;
+                      const isReadOnlyMergeRow = isMergeView && isLedgerMergeRowLocked(r as LedgerPreviewRow);
+                      const isEditing = Boolean(isMergeView ? ledgerMergeRowEditing[rowId] : txRowEditing[rowId]) && !isDeleted;
+                      const baseline = (isMergeView ? ledgerMergeRowBaselines[rowId] : txRowBaselines[rowId]) || stripLedgerUiRow(r || {});
+                      const draft = (isMergeView ? ledgerMergeRowDrafts[rowId] : txRowDrafts[rowId]) || baseline;
                       const isDraftChanged = hasTxEditableChanges(baseline, draft);
-                      const showUndoCommittedEdit = !isEditing && Boolean(txRowUndoSnapshots[rowId]);
+                      const showUndoCommittedEdit = !isEditing && Boolean(isMergeView ? ledgerMergeRowUndoSnapshots[rowId] : txRowUndoSnapshots[rowId]);
+                      const edoxId = resolveLedgerEdoxId(r || {});
                       return (
                         <tr key={rowId} className={`${String(r?.status || "") === "invalid" ? "bg-rose-50" : "bg-white"} ${isDeleted ? "opacity-60" : ""}`}>
                           {ledgerPreviewColumnKeys.map((c) => {
@@ -8530,14 +9030,14 @@ export default function DataIngestionPage() {
                                 {isEditing ? (
                                   <input
                                     value={String(draft?.[c] ?? rawValue ?? "")}
-                                    onChange={(e) => updateTxRowDraft(rowId, c, e.target.value)}
+                                    onChange={(e) => (isMergeView ? updateLedgerMergeRowDraft(rowId, c, e.target.value) : updateTxRowDraft(rowId, c, e.target.value))}
                                     className={`rounded border border-slate-300 px-2 py-1 text-xs ${isNarrationColumn ? "w-[260px]" : "w-full"}`}
                                   />
                                 ) : isNarrationColumn ? (
                                   (() => {
                                     const narrationText = String(rawValue ?? "").trim();
                                     const shouldCollapse = narrationText.length > 90;
-                                    const expanded = Boolean(ledgerNarrationExpanded[rowId]);
+                                    const expanded = Boolean((isMergeView ? ledgerMergeNarrationExpanded : ledgerNarrationExpanded)[rowId]);
                                     const visibleText = shouldCollapse && !expanded ? `${narrationText.slice(0, 90)}...` : narrationText;
                                     return (
                                       <div className="max-w-[260px] whitespace-normal break-words leading-4">
@@ -8546,10 +9046,15 @@ export default function DataIngestionPage() {
                                           <button
                                             type="button"
                                             onClick={() =>
-                                              setLedgerNarrationExpanded((prev) => ({
-                                                ...prev,
-                                                [rowId]: !Boolean(prev[rowId]),
-                                              }))
+                                              (isMergeView
+                                                ? setLedgerMergeNarrationExpanded((prev) => ({
+                                                  ...prev,
+                                                  [rowId]: !Boolean(prev[rowId]),
+                                                }))
+                                                : setLedgerNarrationExpanded((prev) => ({
+                                                  ...prev,
+                                                  [rowId]: !Boolean(prev[rowId]),
+                                                })))
                                             }
                                             className="ml-1 text-[11px] font-semibold text-cyan-700 hover:underline"
                                           >
@@ -8565,27 +9070,42 @@ export default function DataIngestionPage() {
                               </td>
                             );
                           })}
+                          {isMergeView ? (
+                            <td className="border-t border-slate-100 px-2 py-1 align-top text-slate-700">
+                              {edoxId || "-"}
+                            </td>
+                          ) : null}
                           <td className="border-t border-slate-100 px-2 py-1">
                             <div className="flex items-center gap-2">
-                              {!isDeleted ? (
-                                isEditing ? (
-                                  <button
-                                    onClick={() => (isDraftChanged ? commitTxRowEdit(rowId) : cancelTxRowEdit(rowId))}
-                                    className={`rounded border px-2 py-1 text-[11px] font-semibold ${isDraftChanged ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-slate-300 bg-white text-slate-700"}`}
-                                  >
-                                    {isDraftChanged ? "Done" : "Cancel"}
-                                  </button>
-                                ) : showUndoCommittedEdit ? (
-                                  <button onClick={() => undoTxCommittedRowEdit(rowId)} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Undo</button>
-                                ) : (
-                                  <button onClick={() => startTxRowEdit(rowId)} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
-                                )
+                              {isReadOnlyMergeRow ? (
+                                <span className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700">
+                                  Saved (Read-only)
+                                </span>
                               ) : (
-                                <span className="text-[11px] text-slate-400">Deleted</span>
+                                <>
+                                  {!isDeleted ? (
+                                    isEditing ? (
+                                      <button
+                                        onClick={() => (isDraftChanged
+                                          ? (isMergeView ? commitLedgerMergeRowEdit(rowId) : commitTxRowEdit(rowId))
+                                          : (isMergeView ? cancelLedgerMergeRowEdit(rowId) : cancelTxRowEdit(rowId)))}
+                                        className={`rounded border px-2 py-1 text-[11px] font-semibold ${isDraftChanged ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-slate-300 bg-white text-slate-700"}`}
+                                      >
+                                        {isDraftChanged ? "Done" : "Cancel"}
+                                      </button>
+                                    ) : showUndoCommittedEdit ? (
+                                      <button onClick={() => (isMergeView ? undoLedgerMergeCommittedRowEdit(rowId) : undoTxCommittedRowEdit(rowId))} className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Undo</button>
+                                    ) : (
+                                      <button onClick={() => (isMergeView ? startLedgerMergeRowEdit(rowId) : startTxRowEdit(rowId))} className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700">Edit</button>
+                                    )
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400">Deleted</span>
+                                  )}
+                                  <button onClick={() => (isMergeView ? toggleLedgerMergeRowDelete(rowId) : toggleTxRowDelete(rowId))} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
+                                    {isDeleted ? "Undo Delete" : "Delete"}
+                                  </button>
+                                </>
                               )}
-                              <button onClick={() => toggleTxRowDelete(rowId)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
-                                {isDeleted ? "Undo Delete" : "Delete"}
-                              </button>
                             </div>
                           </td>
                         </tr>
@@ -8596,7 +9116,9 @@ export default function DataIngestionPage() {
               </div>
             ) : (
               <div className="rounded border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-sm text-slate-600">
-                No rows to preview yet. Upload a populated file or use <strong>Download Template</strong> first.
+                {ledgerViewTab === "merge_entry"
+                  ? <>No rows available in Merge Entry yet. Upload a populated file or use <strong>Download Template</strong> first.</>
+                  : <>No rows to preview yet. Upload a populated file or use <strong>Download Template</strong> first.</>}
               </div>
             )
           ) : ledgerViewTab === "balance" ? (
@@ -10109,6 +10631,7 @@ export default function DataIngestionPage() {
                         <th className="px-2 py-2">Category</th>
                         <th className="px-2 py-2">Branch</th>
                         <th className="px-2 py-2">Row</th>
+                        <th className="px-2 py-2">EDOX ID</th>
                         <th className="px-2 py-2">Accounting date</th>
                         <th className="px-2 py-2">vch type</th>
                         <th className="px-2 py-2">vch no</th>
@@ -10197,6 +10720,7 @@ export default function DataIngestionPage() {
                                 <>
                                   {renderLedgerSummaryCell("branch")}
                                   <td className="px-2 py-2 text-slate-700">{sourceRowNumber || "-"}</td>
+                                  <td className="px-2 py-2 text-slate-700">{item.record_key || resolveLedgerEdoxId(displayRow as Record<string, unknown>) || "-"}</td>
                                   {LEDGER_SUMMARY_EDITABLE_COLUMNS
                                     .filter((column) => column !== "branch")
                                     .map((column) => renderLedgerSummaryCell(column))}
@@ -10227,14 +10751,16 @@ export default function DataIngestionPage() {
                                   <button
                                     type="button"
                                     onClick={() => startLedgerSummaryRowEdit(item.local_id)}
-                                    disabled={txSummaryServerMode || item.category === "deleted"}
+                                    disabled={txSummaryServerMode || item.category === "deleted" || !item.saveable}
                                     className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
                                     Edit Row
                                   </button>
                                 )}
                               </div>
-                              {item.category === "modified" && item.changed_fields.length ? (
+                              {!item.saveable && item.row_status.toLowerCase().includes("read-only") ? (
+                                <p className="text-slate-600">Already saved in Merge Entry. This row is read-only.</p>
+                              ) : item.category === "modified" && item.changed_fields.length ? (
                                 <div className="overflow-auto rounded border border-amber-200 bg-amber-50">
                                   <table className="min-w-[420px] text-[11px]">
                                     <thead>
@@ -10281,7 +10807,7 @@ export default function DataIngestionPage() {
                       })}
                       {!txSummaryPageRows.length ? (
                         <tr>
-                          <td colSpan={16} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
+                          <td colSpan={17} className="px-2 py-4 text-center text-slate-500">No summary rows match current filters.</td>
                         </tr>
                       ) : null}
                     </tbody>

@@ -77,6 +77,14 @@ class TracesPanVerificationDownloadRequest(BaseModel):
     session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
     entity_id: int = Field(alias="entityId", ge=1)
     token_number: str = Field(default="", alias="tokenNumber", max_length=128)
+    token_available_at: str = Field(default="", alias="tokenAvailableAt", max_length=80)
+
+
+class TracesPanVerificationStoredDownloadRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    entity_id: int = Field(alias="entityId", ge=1)
+    token_number: str = Field(alias="tokenNumber", min_length=1, max_length=128)
 
 
 class TracesPanVerificationStoredTokenDetailsRequest(BaseModel):
@@ -92,6 +100,12 @@ class TracesPanVerificationDeleteTokenRequest(BaseModel):
 
     entity_id: int = Field(alias="entityId", ge=1)
     token_number: str = Field(alias="tokenNumber", min_length=1, max_length=128)
+
+
+class TracesPanVerificationConsolidatedStoredRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    entity_id: int = Field(alias="entityId", ge=1)
 
 
 @router.post("/start")
@@ -191,6 +205,19 @@ async def download_pan_verification_file(
         session_id=req.session_id,
         entity_id=req.entity_id,
         token_number=req.token_number,
+        token_available_at=req.token_available_at,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/download-file/stored")
+async def download_stored_pan_verification_file(
+    req: TracesPanVerificationStoredDownloadRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.get_stored_pan_verification_file(
+        entity_id=req.entity_id,
+        token_number=req.token_number,
         actor=_user_actor(user),
     )
 
@@ -216,5 +243,16 @@ async def delete_pan_verification_token_detail(
     return await _traces_service.delete_pan_verification_token_detail(
         entity_id=req.entity_id,
         token_number=req.token_number,
+        actor=_user_actor(user),
+    )
+
+
+@router.post("/pan-verification/consolidated/stored")
+async def fetch_stored_pan_verification_consolidated_rows(
+    req: TracesPanVerificationConsolidatedStoredRequest,
+    user: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.list_pan_verification_consolidated_rows(
+        entity_id=req.entity_id,
         actor=_user_actor(user),
     )

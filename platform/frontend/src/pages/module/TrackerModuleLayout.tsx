@@ -225,6 +225,7 @@ const PRIMARY_ITEMS: PrimaryNavItem[] = [
     icon: Building2,
     items: [
       { to: "/module/tracker/fixed-assets/dashboard", label: "Dashboard", icon: Building2 },
+      { to: "/module/tracker/fixed-assets/asset-data-entry", label: "Asset Data Entry", icon: Building2 },
       { to: "/module/tracker/fixed-assets/register", label: "Fixed Asset Register", icon: Building2 },
       { to: "/module/tracker/fixed-assets/depreciation", label: "Depreciation Schedule", icon: Building2 },
       { to: "/module/tracker/fixed-assets/monthly-far", label: "Monthly FAR", icon: Building2 },
