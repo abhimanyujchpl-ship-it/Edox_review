@@ -903,6 +903,86 @@ def test_pan_computed_reconciliation_applies_fy_and_quarter_filters(monkeypatch)
     assert result["summary"]["computed_total_tds"] == 100.0
 
 
+def test_pan_accounted_vs_computed_reconciliation_uses_transaction_compute_rows(monkeypatch) -> None:
+    observed: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        tds_module,
+        "_build_tds_accounted_response",
+        lambda *_args, **_kwargs: {
+            "options": {"financial_years": ["2025-26"]},
+            "deducted_final_rows": [
+                {
+                    "financial_year": "2025-26",
+                    "accounting_date": "2025-04-05",
+                    "month_bucket": "2025-04",
+                    "party_pan": "AAAPA1111A",
+                    "party_name": "Vendor A",
+                    "taxable_value": 1000.0,
+                    "tds_deducted": 100.0,
+                },
+                {
+                    "financial_year": "2025-26",
+                    "accounting_date": "2025-05-10",
+                    "month_bucket": "2025-05",
+                    "party_pan": "AAAPA1111A",
+                    "party_name": "Vendor A",
+                    "taxable_value": 200.0,
+                    "tds_deducted": 20.0,
+                },
+            ],
+        },
+    )
+
+    def fake_cached_computed_rows(*_args, **kwargs):
+        observed["source_mode"] = kwargs.get("source_mode")
+        observed["include_deleted"] = kwargs.get("include_deleted")
+        return [
+            {
+                "financial_year": "2025-26",
+                "transaction_date": "2025-04-15",
+                "pan": "AAAPA1111A",
+                "deductee_name": "Vendor A",
+                "computed_amount": 900.0,
+                "tds_amount": 90.0,
+            },
+            {
+                "financial_year": "2025-26",
+                "transaction_date": "2025-05-18",
+                "pan": "AAAPA1111A",
+                "deductee_name": "Vendor A",
+                "computed_amount": 180.0,
+                "tds_amount": 18.0,
+            },
+        ]
+
+    monkeypatch.setattr(tds_module, "_get_cached_computed_rows", fake_cached_computed_rows)
+
+    result = tds_module._reconciliation_pan_accounted_vs_computed(
+        db=object(),
+        company_id=1,
+        financial_year="2025-26",
+        quarter="Q1",
+    )
+
+    assert observed["source_mode"] == "transaction"
+    assert observed["include_deleted"] is False
+    assert result["source"]["left"] == "tds_accounted_deducted"
+    assert result["source"]["right"] == "transaction_compute"
+    assert result["count"] == 1
+    row = result["rows"][0]
+    assert row["pan"] == "AAAPA1111A"
+    assert row["books_total_tds"] == 120.0
+    assert row["traces_total_tds"] == 108.0
+    assert row["accounted_total_tds"] == 120.0
+    assert row["computed_total_tds"] == 108.0
+    assert row["difference_total_tds"] == 12.0
+    assert row["status"] == "partially_matched"
+    assert result["summary"]["accounted_total_tds"] == 120.0
+    assert result["summary"]["computed_total_tds"] == 108.0
+    assert result["summary"]["difference_total_tds"] == 12.0
+
+
 def test_accounted_response_short_circuits_when_tds_payable_mapping_missing(monkeypatch) -> None:
     class _DbWithQuery:
         def query(self, *_args, **_kwargs):

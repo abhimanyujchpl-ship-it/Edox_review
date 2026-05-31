@@ -146,6 +146,11 @@ type ChangeLogLine = {
   details: Record<string, unknown>;
 };
 
+type ApplicabilityFrequency = "Monthly" | "Quarterly" | "Yearly";
+type ApplicabilityFrequencyLimit = {
+  frequency: ApplicabilityFrequency;
+  limit: string;
+};
 type ApplicabilityRule = {
   recordKey: string;
   sectionNumber: string;
@@ -164,6 +169,7 @@ type ApplicabilityRule = {
   natureOfTransaction: string;
   singleThreshold: string;
   aggregateThreshold: string;
+  frequencyLimits: ApplicabilityFrequencyLimit[];
   tdsRate: string;
   higherTdsRate: string;
   computationType: "from_zero" | "after_threshold";
@@ -341,6 +347,7 @@ const applicabilityComputationTypeOptions: Array<{ value: "from_zero" | "after_t
   { value: "after_threshold", label: "After threshold" },
   { value: "from_zero", label: "From zero" },
 ];
+const applicabilityFrequencyOptions: ApplicabilityFrequency[] = ["Monthly", "Quarterly", "Yearly"];
 const applicabilityTimeOfDeductionOptions = [
   "Time of payment",
   "Time of payment or any",
@@ -373,6 +380,7 @@ const applicabilityColumns: Array<{ key: keyof ApplicabilityRule; label: string;
   { key: "natureOfTransaction", label: "Nature of Transaction", filter: "text" },
   { key: "singleThreshold", label: "Threshold (Single)", filter: "text" },
   { key: "aggregateThreshold", label: "Threshold (Aggregate)", filter: "text" },
+  { key: "frequencyLimits", label: "Frequency Limit", filter: "text" },
   { key: "tdsRate", label: "TDS Rate (%)", filter: "text" },
   { key: "timeOfDeduction", label: "Time of Deduction", filter: "select" },
   { key: "paymentMode", label: "Payment Mode", filter: "select" },
@@ -386,6 +394,81 @@ function pick(payload: Record<string, any>, keys: string[], fallback = ""): stri
     }
   }
   return fallback;
+}
+
+function normalizeApplicabilityFrequency(value: unknown): ApplicabilityFrequency | null {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (normalized === "monthly" || normalized === "month") return "Monthly";
+  if (normalized === "quarterly" || normalized === "quarter" || normalized === "qtr") return "Quarterly";
+  if (normalized === "yearly" || normalized === "year" || normalized === "annual" || normalized === "annually") return "Yearly";
+  return null;
+}
+
+function parseApplicabilityFrequencyLimits(payload: Record<string, any>): ApplicabilityFrequencyLimit[] {
+  const collected: ApplicabilityFrequencyLimit[] = [];
+  const seen = new Set<ApplicabilityFrequency>();
+  const pushLimit = (frequencyValue: unknown, limitValue: unknown) => {
+    const frequency = normalizeApplicabilityFrequency(frequencyValue);
+    if (!frequency || seen.has(frequency)) return;
+    const rawLimit = String(limitValue ?? "").replace(/,/g, "").trim();
+    if (!rawLimit) return;
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) return;
+    collected.push({ frequency, limit: String(parsedLimit) });
+    seen.add(frequency);
+  };
+
+  const rawFrequencyLimits =
+    payload?.frequency_limits
+    ?? payload?.frequencyLimits
+    ?? payload?.frequency_based_limits
+    ?? payload?.frequencyBasedLimits
+    ?? payload?.frequency_limit_map
+    ?? payload?.frequencyLimitMap
+    ?? null;
+
+  if (Array.isArray(rawFrequencyLimits)) {
+    rawFrequencyLimits.forEach((entry) => {
+      if (!entry || typeof entry !== "object") return;
+      pushLimit(
+        (entry as Record<string, unknown>).frequency
+          ?? (entry as Record<string, unknown>).period
+          ?? (entry as Record<string, unknown>).type,
+        (entry as Record<string, unknown>).limit
+          ?? (entry as Record<string, unknown>).amount
+          ?? (entry as Record<string, unknown>).threshold,
+      );
+    });
+  } else if (rawFrequencyLimits && typeof rawFrequencyLimits === "object") {
+    Object.entries(rawFrequencyLimits as Record<string, unknown>).forEach(([frequencyKey, limitValue]) => {
+      pushLimit(frequencyKey, limitValue);
+    });
+  }
+
+  pushLimit("Monthly", payload?.monthly_frequency_limit ?? payload?.monthly_limit ?? payload?.monthly_threshold);
+  pushLimit("Quarterly", payload?.quarterly_frequency_limit ?? payload?.quarterly_limit ?? payload?.quarterly_threshold);
+  pushLimit("Yearly", payload?.yearly_frequency_limit ?? payload?.yearly_limit ?? payload?.yearly_threshold ?? payload?.annual_frequency_limit);
+
+  return applicabilityFrequencyOptions
+    .map((frequency) => collected.find((item) => item.frequency === frequency))
+    .filter((item): item is ApplicabilityFrequencyLimit => Boolean(item));
+}
+
+function formatApplicabilityFrequencyLimits(limits: ApplicabilityFrequencyLimit[]): string {
+  const valueByFrequency = new Map<ApplicabilityFrequency, string>();
+  (limits || []).forEach((item) => {
+    const frequency = normalizeApplicabilityFrequency(item.frequency);
+    const normalizedLimit = String(item.limit ?? "").trim();
+    if (!frequency || !normalizedLimit || valueByFrequency.has(frequency)) return;
+    valueByFrequency.set(frequency, normalizedLimit);
+  });
+  return applicabilityFrequencyOptions
+    .map((frequency) => {
+      const limit = valueByFrequency.get(frequency);
+      return limit ? `${frequency}:${limit}` : "";
+    })
+    .filter(Boolean)
+    .join(", ");
 }
 
 function isMasterArea(area: Area): boolean {
@@ -425,6 +508,9 @@ function getApplicabilityColumnDisplayValue(rule: ApplicabilityRule, columnKey: 
     return shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
       ? String(rule.deducteePoem || "Not Set")
       : "-";
+  }
+  if (columnKey === "frequencyLimits") {
+    return formatApplicabilityFrequencyLimits(rule.frequencyLimits);
   }
   if (columnKey === "tdsRate") {
     const normalized = String(rule.tdsRate ?? "").replace(/%/g, "").trim();
@@ -816,6 +902,7 @@ export default function MastersConfigPage() {
           natureOfTransaction: pick(row.payload, ["nature_of_transaction", "natureOfTransaction", "transaction_nature"]),
           singleThreshold: pick(row.payload, ["threshold_single_transaction", "single_transaction_threshold", "transaction_threshold"], "0"),
           aggregateThreshold: pick(row.payload, ["threshold_aggregate_transaction", "aggregate_transaction_threshold", "aggregate_threshold", "pan_threshold"], "0"),
+          frequencyLimits: parseApplicabilityFrequencyLimits(row.payload || {}),
           tdsRate: pick(row.payload, ["tds_rate", "default_rate", "tdsRate"], "0"),
           higherTdsRate: pick(row.payload, ["higher_rate", "higherRate", "tds_rate", "default_rate"], "0"),
           computationType: pick(row.payload, ["computation_type", "computationType"], "after_threshold") === "from_zero" ? "from_zero" : "after_threshold",
@@ -867,6 +954,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Work Contract",
         singleThreshold: "30000",
         aggregateThreshold: "100000",
+        frequencyLimits: [],
         tdsRate: "2",
         higherTdsRate: "2",
         computationType: "after_threshold",
@@ -897,6 +985,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Work Contract",
         singleThreshold: "30000",
         aggregateThreshold: "100000",
+        frequencyLimits: [],
         tdsRate: "1",
         higherTdsRate: "1",
         computationType: "after_threshold",
@@ -927,6 +1016,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Commission",
         singleThreshold: "20000",
         aggregateThreshold: "20000",
+        frequencyLimits: [],
         tdsRate: "2",
         higherTdsRate: "2",
         computationType: "after_threshold",
@@ -957,6 +1047,7 @@ export default function MastersConfigPage() {
         natureOfTransaction: "Profession fees",
         singleThreshold: "50000",
         aggregateThreshold: "50000",
+        frequencyLimits: [],
         tdsRate: "10",
         higherTdsRate: "10",
         computationType: "after_threshold",
@@ -1031,6 +1122,7 @@ export default function MastersConfigPage() {
       natureOfTransaction: "",
       singleThreshold: "0",
       aggregateThreshold: "0",
+      frequencyLimits: [],
       tdsRate: "0",
       higherTdsRate: "0",
       computationType: "after_threshold",
@@ -1052,6 +1144,55 @@ export default function MastersConfigPage() {
 
   function updateApplicabilityUiRow(recordKey: string, patch: Partial<ApplicabilityRule>) {
     setManualApplicabilityRows((prev) => prev.map((row) => (row.recordKey === recordKey ? { ...row, ...patch } : row)));
+  }
+
+  function addApplicabilityFrequencyLimit(recordKey: string) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        const used = new Set(row.frequencyLimits.map((item) => item.frequency));
+        const nextFrequency = applicabilityFrequencyOptions.find((option) => !used.has(option));
+        if (!nextFrequency) return row;
+        return {
+          ...row,
+          frequencyLimits: [...row.frequencyLimits, { frequency: nextFrequency, limit: "" }],
+        };
+      }),
+    );
+  }
+
+  function updateApplicabilityFrequencyLimit(
+    recordKey: string,
+    index: number,
+    patch: Partial<ApplicabilityFrequencyLimit>,
+  ) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        const nextFrequencyLimits = row.frequencyLimits.map((item, itemIndex) => {
+          if (itemIndex !== index) return item;
+          const nextFrequency = patch.frequency ? normalizeApplicabilityFrequency(patch.frequency) || item.frequency : item.frequency;
+          return {
+            ...item,
+            frequency: nextFrequency,
+            limit: patch.limit !== undefined ? patch.limit : item.limit,
+          };
+        });
+        return { ...row, frequencyLimits: nextFrequencyLimits };
+      }),
+    );
+  }
+
+  function removeApplicabilityFrequencyLimit(recordKey: string, index: number) {
+    setManualApplicabilityRows((prev) =>
+      prev.map((row) => {
+        if (row.recordKey !== recordKey) return row;
+        return {
+          ...row,
+          frequencyLimits: row.frequencyLimits.filter((_, itemIndex) => itemIndex !== index),
+        };
+      }),
+    );
   }
 
   function removeApplicabilityUiRow(recordKey: string) {
@@ -1082,6 +1223,8 @@ export default function MastersConfigPage() {
     const aggregateThreshold = parseApplicabilityNumber(rule.aggregateThreshold);
     const defaultRate = parseApplicabilityNumber(rule.tdsRate);
     const higherRate = parseApplicabilityNumber(rule.higherTdsRate);
+    const frequencyRows = rule.frequencyLimits || [];
+    const seenFrequency = new Set<ApplicabilityFrequency>();
 
     if (singleThreshold === null || singleThreshold < 0) issues.push("Threshold (Single) must be a non-negative number.");
     if (aggregateThreshold === null || aggregateThreshold < 0) issues.push("Threshold (Aggregate) must be a non-negative number.");
@@ -1102,6 +1245,25 @@ export default function MastersConfigPage() {
     if (!["from_zero", "after_threshold"].includes(rule.computationType)) {
       issues.push("Computation Type must be either from_zero or after_threshold.");
     }
+    if (frequencyRows.length > applicabilityFrequencyOptions.length) {
+      issues.push("Frequency limits can contain only Monthly, Quarterly, and Yearly entries.");
+    }
+    frequencyRows.forEach((item, index) => {
+      const frequency = normalizeApplicabilityFrequency(item.frequency);
+      if (!frequency) {
+        issues.push(`Frequency row ${index + 1}: choose Monthly, Quarterly, or Yearly.`);
+        return;
+      }
+      if (seenFrequency.has(frequency)) {
+        issues.push(`Frequency "${frequency}" can be added only once.`);
+        return;
+      }
+      seenFrequency.add(frequency);
+      const parsedFrequencyLimit = parseApplicabilityNumber(item.limit);
+      if (parsedFrequencyLimit === null || parsedFrequencyLimit < 0) {
+        issues.push(`${frequency} frequency limit must be a non-negative number.`);
+      }
+    });
 
     return issues;
   }
@@ -1113,6 +1275,18 @@ export default function MastersConfigPage() {
     const panThreshold = Number(rule.aggregateThreshold);
     const normalizedFinancialYear = normalizeFinancialYearLabel(selectedYear);
     const expenseCategories = csvToList(rule.expenseCategoriesCsv);
+    const normalizedFrequencyLimits = (rule.frequencyLimits || [])
+      .map((item) => {
+        const frequency = normalizeApplicabilityFrequency(item.frequency);
+        const limit = parseApplicabilityNumber(item.limit);
+        if (!frequency || limit === null || limit < 0) return null;
+        return { frequency, limit };
+      })
+      .filter((item): item is { frequency: ApplicabilityFrequency; limit: number } => Boolean(item));
+    const frequencyLimitMap = normalizedFrequencyLimits.reduce<Record<string, number>>((acc, item) => {
+      acc[item.frequency.toLowerCase()] = item.limit;
+      return acc;
+    }, {});
     const deducteePoem = shouldShowPoem(rule.deducteeCompanyType, rule.deducteeResidentialStatus)
       ? String(rule.deducteePoem || "Not Applicable")
       : "Not Applicable";
@@ -1148,6 +1322,11 @@ export default function MastersConfigPage() {
       effective_to: rule.effectiveTo,
       expense_categories: expenseCategories,
       ledger_categories: expenseCategories,
+      frequency_limits: normalizedFrequencyLimits.map((item) => ({ frequency: item.frequency.toLowerCase(), limit: item.limit })),
+      frequency_limit_map: frequencyLimitMap,
+      ...(frequencyLimitMap.monthly !== undefined ? { monthly_frequency_limit: frequencyLimitMap.monthly } : {}),
+      ...(frequencyLimitMap.quarterly !== undefined ? { quarterly_frequency_limit: frequencyLimitMap.quarterly } : {}),
+      ...(frequencyLimitMap.yearly !== undefined ? { yearly_frequency_limit: frequencyLimitMap.yearly } : {}),
     };
   }
 
@@ -3023,6 +3202,76 @@ export default function MastersConfigPage() {
                                         className="w-full rounded border border-slate-300 px-2 py-2"
                                       />
                                     </div>
+                                  </div>
+
+                                  <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Frequency Limits</p>
+                                      <button
+                                        type="button"
+                                        onClick={() => addApplicabilityFrequencyLimit(rule.recordKey)}
+                                        disabled={rule.frequencyLimits.length >= applicabilityFrequencyOptions.length}
+                                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                                      >
+                                        Add Frequency
+                                      </button>
+                                    </div>
+                                    {rule.frequencyLimits.length ? (
+                                      <div className="mt-2 space-y-2">
+                                        {rule.frequencyLimits.map((entry, frequencyIndex) => {
+                                          const allowedOptions = applicabilityFrequencyOptions.filter(
+                                            (option) =>
+                                              option === entry.frequency
+                                              || !rule.frequencyLimits.some(
+                                                (other, otherIndex) => otherIndex !== frequencyIndex && other.frequency === option,
+                                              ),
+                                          );
+                                          return (
+                                            <div key={`${rule.recordKey}-frequency-${frequencyIndex}`} className="grid gap-2 md:grid-cols-3">
+                                              <select
+                                                value={entry.frequency}
+                                                onChange={(e) =>
+                                                  updateApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex, {
+                                                    frequency: e.target.value as ApplicabilityFrequency,
+                                                  })
+                                                }
+                                                className="w-full rounded border border-slate-300 px-2 py-2"
+                                              >
+                                                {allowedOptions.map((option) => (
+                                                  <option key={`${rule.recordKey}-frequency-option-${frequencyIndex}-${option}`} value={option}>
+                                                    {option}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                value={entry.limit}
+                                                onChange={(e) =>
+                                                  updateApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex, {
+                                                    limit: e.target.value,
+                                                  })
+                                                }
+                                                className="w-full rounded border border-slate-300 px-2 py-2"
+                                                placeholder="Frequency limit"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => removeApplicabilityFrequencyLimit(rule.recordKey, frequencyIndex)}
+                                                className="rounded border border-rose-300 bg-rose-50 px-2 py-2 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                                              >
+                                                Remove
+                                              </button>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <p className="mt-2 text-[11px] text-slate-500">
+                                        No frequency limit added. Use Add Frequency to configure Monthly / Quarterly / Yearly limits.
+                                      </p>
+                                    )}
                                   </div>
 
                                   <div className="mt-3 grid gap-3 md:grid-cols-3">

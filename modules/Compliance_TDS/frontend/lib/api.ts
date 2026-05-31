@@ -218,6 +218,13 @@ export const tdsApi = {
     return_type?: string;
     pan?: string;
   }) => (await api.get("/compliance/tds/reconciliation/pan-computed-vs-traces", { params })).data,
+  panAccountedVsComputedReconciliation: async (params?: {
+    financial_year?: string;
+    assessment_year?: string;
+    quarter?: string;
+    return_type?: string;
+    pan?: string;
+  }) => (await api.get("/compliance/tds/reconciliation/pan-accounted-vs-computed", { params })).data,
   panBooksVsTracesReconciliation: async (params?: {
     financial_year?: string;
     assessment_year?: string;

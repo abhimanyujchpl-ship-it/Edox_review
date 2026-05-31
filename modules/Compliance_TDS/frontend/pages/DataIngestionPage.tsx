@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import { PageCard, StatusPill } from "../components/Ui";
 import TracesConsoFetchSection from "../components/TracesConsoFetchSection";
 import { tdsApi, type IngestionValidationProgress, type IngestionValidationRowsResponse } from "../lib/api";
-import { formatInr, getShowAmountDecimals, isAmountLikeKey, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
+import { formatInr, getShowAmountDecimals, isAmountLikeKey, onAmountDecimalPreferenceChange, parseNumeric, setShowAmountDecimals } from "../lib/currency";
 import "./DataIngestionPage.css";
 
 type IngestionType = "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
@@ -964,9 +964,11 @@ function ledgerTransactionCellClass(column: LedgerTransactionColumnKey): string 
 const LEDGER_TRANSACTION_EFFECT_OPTIONS = [
   "Actual Entry",
   "Transfer Entry",
+  "Contra Entry",
   "Reclassification Entry",
 ] as const;
 type LedgerTransactionEffect = (typeof LEDGER_TRANSACTION_EFFECT_OPTIONS)[number];
+const DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL = "Default Effect";
 const ledgerReportSummaryColumns: Array<{ key: LedgerReportSummaryColumnKey; label: string; numeric?: boolean }> = [
   { key: "unique_id", label: "Unique ID (Branch + vch type + vch no)" },
   { key: "voucher_type", label: "vch type" },
@@ -1270,9 +1272,7 @@ function syncTxAliasField(row: Record<string, unknown>, key: string, value: unkn
 }
 
 function toNumber(value: unknown): number {
-  const text = String(value ?? "").replace(/,/g, "").trim();
-  const num = Number(text);
-  return Number.isFinite(num) ? num : 0;
+  return parseNumeric(value);
 }
 
 function padDatePart(value: number): string {
@@ -1416,6 +1416,7 @@ function normalizeLedgerTransactionEffect(value: unknown): LedgerTransactionEffe
   if (canonical === "transfer entry" || canonical === "transfer" || canonical === "pass on entry" || canonical === "passon entry" || canonical === "passon") {
     return "Transfer Entry";
   }
+  if (canonical === "contra entry" || canonical === "contra") return "Contra Entry";
   if (canonical === "reclassification entry" || canonical === "reclassification") return "Reclassification Entry";
   return "";
 }
@@ -1892,6 +1893,73 @@ function withLedgerTransactionRelationColumns(rows: LedgerPreviewRow[]): LedgerP
   return aggregatedRows.sort((a, b) => compareLedgerTransactionRows(a as Record<string, unknown>, b as Record<string, unknown>));
 }
 
+function buildLedgerTransactionSaveSourceRows(
+  sourceRows: LedgerPreviewRow[],
+  transactionRows: LedgerPreviewRow[],
+  ledgerMappingByLedgerName: Map<string, { primary_group: string; category: CoaCategory | ""; ledger_mapping_category: LedgerMappingCategory | ""; score: number }>,
+  coaByLedgerName: Map<string, { primary_group: string; category: CoaCategory | ""; secondary_group: string; score: number }>,
+  coaCategoryByPrimaryGroup: Map<string, CoaCategory>,
+): LedgerPreviewRow[] {
+  const baseRows = (sourceRows || []).filter((row) => !Boolean((row as any)?.__row_deleted));
+  if (!baseRows.length) return [];
+
+  const aggregateBySourceRowId = new Map<string, LedgerPreviewRow>();
+  const includedSourceRowIds = new Set<string>();
+  (transactionRows || []).forEach((row) => {
+    const sourceRowIds = Array.isArray((row as any)?.__transaction_source_row_ids)
+      ? ((row as any).__transaction_source_row_ids as unknown[])
+        .map((value) => String(value || "").trim())
+        .filter(Boolean)
+      : [String((row as any)?.__row_id || "").trim()].filter(Boolean);
+    sourceRowIds.forEach((rowId) => {
+      if (!rowId) return;
+      includedSourceRowIds.add(rowId);
+      if (!aggregateBySourceRowId.has(rowId)) {
+        aggregateBySourceRowId.set(rowId, row as LedgerPreviewRow);
+      }
+    });
+  });
+  const restrictToIncludedRows = includedSourceRowIds.size > 0;
+
+  return baseRows
+    .filter((row) => {
+      if (!restrictToIncludedRows) return true;
+      const rowId = String((row as any)?.__row_id || "").trim();
+      return Boolean(rowId && includedSourceRowIds.has(rowId));
+    })
+    .map((row) => {
+      const rowId = String((row as any)?.__row_id || "").trim();
+      const aggregateRow = rowId ? aggregateBySourceRowId.get(rowId) : undefined;
+      const resolved = resolveLedgerDerivedClassification(
+        row as Record<string, unknown>,
+        ledgerMappingByLedgerName,
+        coaByLedgerName,
+        coaCategoryByPrimaryGroup,
+      );
+      const nextRow = { ...row } as LedgerPreviewRow;
+      if (resolved.primary_group) (nextRow as any).primary_group = resolved.primary_group;
+      if (resolved.category) (nextRow as any).category = resolved.category;
+      if (resolved.ledger_mapping_category) (nextRow as any).ledger_mapping_category = resolved.ledger_mapping_category;
+
+      if (aggregateRow) {
+        const partyLedgerName = normalizeLedgerPlaceholderText(
+          getLedgerValue(aggregateRow as Record<string, unknown>, "party_ledger_name"),
+        );
+        const taxableAmount = getLedgerValue(aggregateRow as Record<string, unknown>, "taxable_amount");
+        const gstAmount = getLedgerValue(aggregateRow as Record<string, unknown>, "gst_amount");
+        if (partyLedgerName) {
+          (nextRow as any).party_ledger_name = partyLedgerName;
+          if (!normalizeLedgerPlaceholderText((nextRow as any)?.party_name)) {
+            (nextRow as any).party_name = partyLedgerName;
+          }
+        }
+        if (String(taxableAmount ?? "").trim() !== "") (nextRow as any).taxable_amount = taxableAmount;
+        if (String(gstAmount ?? "").trim() !== "") (nextRow as any).gst_amount = gstAmount;
+      }
+      return nextRow;
+    });
+}
+
 function buildLedgerTransactionSuggestedMapByRowId(rows: Record<string, unknown>[]): Map<string, string> {
   const sortedRows = [...(rows || [])].sort((a, b) => compareLedgerTransactionRows(a, b));
   const scopePrefixGroupOrder = new Map<string, string[]>();
@@ -1973,6 +2041,67 @@ function extractMergeEntryFirstLevelSerialFromEdoxId(edoxId: string): number {
   if (!match) return 0;
   const value = Number(match[1]);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function resolveSplitEntryTransactionEffectFromVoucherCounts(
+  categoryCounts: Map<LedgerMappingCategory, number>,
+): LedgerTransactionEffect {
+  const nonZeroCategoryCounts = Array.from(categoryCounts.entries())
+    .map(([category, count]) => [category, Math.max(0, Number(count || 0))] as const)
+    .filter(([, count]) => count > 0);
+
+  if (nonZeroCategoryCounts.length === 1) {
+    const [singleCategory, singleCount] = nonZeroCategoryCounts[0];
+    if (singleCategory === "cash_bank" && singleCount === 1) {
+      return "Contra Entry";
+    }
+    return "Transfer Entry";
+  }
+
+  return "Actual Entry";
+}
+
+function buildSplitEntryTransactionEffectByRowId(rows: LedgerPreviewRow[]): Map<string, LedgerTransactionEffect> {
+  const byRowId = new Map<string, LedgerTransactionEffect>();
+  const sourceRows = (rows || []) as LedgerPreviewRow[];
+  if (!sourceRows.length) return byRowId;
+
+  const rowEdoxIdByRowId = buildSplitEntryEdoxIdByRowId(sourceRows as Record<string, unknown>[]);
+  const splitParentRowIds = new Set<string>();
+  sourceRows.forEach((row) => {
+    if (Boolean((row as any)?.__row_deleted)) return;
+    const parentRowId = String((row as any)?.__split_parent_row_id || "").trim();
+    if (parentRowId) splitParentRowIds.add(parentRowId);
+  });
+
+  const firstLevelByRowId = new Map<string, string>();
+  const categoryCountsByFirstLevel = new Map<string, Map<LedgerMappingCategory, number>>();
+
+  sourceRows.forEach((row, index) => {
+    const rowId = String((row as any)?.__row_id || `split-effect-${index + 1}`).trim();
+    if (!rowId) return;
+    const rowEdoxId = String(rowEdoxIdByRowId.get(rowId) || "").trim();
+    const firstLevelEdoxId = extractSplitEntryFirstLevelEdoxId(rowEdoxId) || extractMergeEntryFirstLevelEdoxId(rowEdoxId);
+    if (!firstLevelEdoxId) return;
+    firstLevelByRowId.set(rowId, firstLevelEdoxId);
+
+    if (Boolean((row as any)?.__row_deleted)) return;
+    const splitRowRole = String((row as any)?.split_row_role || "").trim().toLowerCase();
+    if (splitParentRowIds.has(rowId) || splitRowRole === "parent_with_splits") return;
+
+    const rawLedgerMapping = getLedgerValue(row as Record<string, unknown>, "ledger_mapping_category");
+    const normalizedLedgerMapping = (normalizeLedgerMappingCategory(rawLedgerMapping) || "unmapped") as LedgerMappingCategory;
+    const categoryCountBucket = categoryCountsByFirstLevel.get(firstLevelEdoxId) || new Map<LedgerMappingCategory, number>();
+    categoryCountBucket.set(normalizedLedgerMapping, (categoryCountBucket.get(normalizedLedgerMapping) || 0) + 1);
+    categoryCountsByFirstLevel.set(firstLevelEdoxId, categoryCountBucket);
+  });
+
+  firstLevelByRowId.forEach((firstLevelEdoxId, rowId) => {
+    const categoryCounts = categoryCountsByFirstLevel.get(firstLevelEdoxId) || new Map<LedgerMappingCategory, number>();
+    byRowId.set(rowId, resolveSplitEntryTransactionEffectFromVoucherCounts(categoryCounts));
+  });
+
+  return byRowId;
 }
 
 function normalizeSplitEntryEdoxId(value: unknown): string {
@@ -2095,6 +2224,7 @@ function buildSplitEntryEdoxIdByRowId(rows: Record<string, unknown>[]): Map<stri
   const map = new Map(generatedMap);
   persistedEdoxByRowId.forEach((edoxId, rowId) => {
     const parentRowId = String(parentRowIdByChildRowId.get(rowId) || "").trim();
+    const persistedSegments = splitEntryEdoxIdSegments(edoxId);
     if (parentRowId) {
       const resolvedParentEdoxId = normalizeSplitEntryEdoxId(
         persistedEdoxByRowId.get(parentRowId)
@@ -2110,6 +2240,10 @@ function buildSplitEntryEdoxIdByRowId(rows: Record<string, unknown>[]): Map<stri
         && persistedParentEdoxId === resolvedParentEdoxId,
       );
       if (!isValidPersistedChildEdox) return;
+    } else {
+      // Legacy base IDs like EDOX#1 should not override generated split IDs
+      // such as EDOX#1.1.
+      if (persistedSegments.length < 2) return;
     }
     map.set(rowId, edoxId);
   });
@@ -5697,7 +5831,28 @@ export default function DataIngestionPage() {
       const mappingStatus = ledgerVoucherStatusByKey.get(mappingKey);
       return mappingStatus === "include";
     });
-    const enrichedRows = withLedgerTransactionRelationColumns(includedRows as LedgerPreviewRow[]);
+    const shouldRestrictToActualEntries = finalFlowRows.length > 0;
+    const finalFlowRowsWithActualEffectOnly = shouldRestrictToActualEntries
+      ? (() => {
+          const derivedEffectByRowId = buildSplitEntryTransactionEffectByRowId(includedRows as LedgerPreviewRow[]);
+          return (includedRows as LedgerPreviewRow[])
+            .map((row, index) => {
+              const rowId = String((row as any)?.__row_id || `ledger-final-flow-filter-${index + 1}`).trim();
+              const explicitEffect = normalizeLedgerTransactionEffect(
+                getLedgerValue(row as Record<string, unknown>, "transaction_effect"),
+              );
+              const resolvedEffect = explicitEffect || (rowId ? (derivedEffectByRowId.get(rowId) || "") : "");
+              if (resolvedEffect !== "Actual Entry") return null;
+              if (explicitEffect || !resolvedEffect) return row;
+              return {
+                ...row,
+                transaction_effect: resolvedEffect,
+              } as LedgerPreviewRow;
+            })
+            .filter((row): row is LedgerPreviewRow => row !== null);
+        })()
+      : (includedRows as LedgerPreviewRow[]);
+    const enrichedRows = withLedgerTransactionRelationColumns(finalFlowRowsWithActualEffectOnly);
     const suggestedMapByRowId = buildLedgerTransactionSuggestedMapByRowId(enrichedRows as Record<string, unknown>[]);
     const filtered = enrichedRows.filter((row) => {
       if (searchText && !JSON.stringify(row).toLowerCase().includes(searchText)) return false;
@@ -5746,6 +5901,75 @@ export default function DataIngestionPage() {
     coaCategoryByPrimaryGroup,
     ledgerFy,
     sortState,
+  ]);
+  const ledgerTransactionSaveRows = useMemo(() => {
+    if (!isLedgerMode || ledgerViewTab !== "transactions") return [];
+    const sourceRows = (finalFlowRows.length ? finalFlowRows : (previewRows || [])) as LedgerPreviewRow[];
+    const rowsWithCoaMappings = sourceRows
+      .filter((row) => !Boolean((row as any)?.__row_deleted))
+      .map((row) => {
+        const resolved = resolveLedgerDerivedClassification(
+          row as Record<string, unknown>,
+          ledgerTransactionMappingByLedgerName,
+          coaClassificationByLedgerName,
+          coaCategoryByPrimaryGroup,
+        );
+        return {
+          ...row,
+          primary_group: resolved.primary_group,
+          category: resolved.category,
+          ledger_mapping_category: resolved.ledger_mapping_category,
+        } as LedgerPreviewRow;
+      });
+    const includedRows = rowsWithCoaMappings.filter((row) => {
+      const normalized = normalizeLedgerRowShape(row || {});
+      const branch = String(getLedgerValue(normalized, "branch") ?? "").trim();
+      const voucherType = String(getLedgerValue(normalized, "voucher_type") ?? "").trim();
+      if (!voucherType) return false;
+      const rowFinancialYear = resolveLedgerRowFinancialYear(normalized) || normalizeFinancialYearLabel(ledgerFy);
+      const mappingKey = buildLedgerVoucherMappingKey(rowFinancialYear, branch, voucherType);
+      const mappingStatus = ledgerVoucherStatusByKey.get(mappingKey);
+      return mappingStatus === "include";
+    });
+    const shouldRestrictToActualEntries = finalFlowRows.length > 0;
+    const finalFlowRowsWithActualEffectOnly = shouldRestrictToActualEntries
+      ? (() => {
+          const derivedEffectByRowId = buildSplitEntryTransactionEffectByRowId(includedRows as LedgerPreviewRow[]);
+          return (includedRows as LedgerPreviewRow[])
+            .map((row, index) => {
+              const rowId = String((row as any)?.__row_id || `ledger-final-flow-save-filter-${index + 1}`).trim();
+              const explicitEffect = normalizeLedgerTransactionEffect(
+                getLedgerValue(row as Record<string, unknown>, "transaction_effect"),
+              );
+              const resolvedEffect = explicitEffect || (rowId ? (derivedEffectByRowId.get(rowId) || "") : "");
+              if (resolvedEffect !== "Actual Entry") return null;
+              if (explicitEffect || !resolvedEffect) return row;
+              return {
+                ...row,
+                transaction_effect: resolvedEffect,
+              } as LedgerPreviewRow;
+            })
+            .filter((row): row is LedgerPreviewRow => row !== null);
+        })()
+      : (includedRows as LedgerPreviewRow[]);
+    const transactionRowsForSave = withLedgerTransactionRelationColumns(finalFlowRowsWithActualEffectOnly);
+    return buildLedgerTransactionSaveSourceRows(
+      sourceRows,
+      transactionRowsForSave as LedgerPreviewRow[],
+      ledgerTransactionMappingByLedgerName,
+      coaClassificationByLedgerName,
+      coaCategoryByPrimaryGroup,
+    );
+  }, [
+    isLedgerMode,
+    ledgerViewTab,
+    finalFlowRows,
+    previewRows,
+    ledgerFy,
+    ledgerVoucherStatusByKey,
+    ledgerTransactionMappingByLedgerName,
+    coaClassificationByLedgerName,
+    coaCategoryByPrimaryGroup,
   ]);
   const ledgerTransactionMapMetaByRowId = useMemo(() => {
     const scopePrefixGroupOrder = new Map<string, string[]>();
@@ -5914,12 +6138,17 @@ export default function DataIngestionPage() {
       } as LedgerPreviewRow;
     });
     const suggestedMapByRowId = buildLedgerTransactionSuggestedMapByRowId(rowsWithCoaMappings as Record<string, unknown>[]);
+    const resolvedEffectByRowId = buildSplitEntryTransactionEffectByRowId(rowsWithCoaMappings);
     rowsWithCoaMappings.forEach((row) => {
       const rowId = String((row as any)?.__row_id || "").trim();
       if (!rowId) return;
       const explicitMap = normalizeLedgerPlaceholderText(
         getLedgerValue(row as Record<string, unknown>, "transaction_map"),
       );
+      const explicitEffect = normalizeLedgerTransactionEffect(
+        getLedgerValue(row as Record<string, unknown>, "transaction_effect"),
+      );
+      const suggestedEffect = resolvedEffectByRowId.get(rowId) || "";
       byRowId.set(rowId, {
         primary_group: normalizeLedgerPlaceholderText(
           getLedgerValue(row as Record<string, unknown>, "primary_group"),
@@ -5931,9 +6160,7 @@ export default function DataIngestionPage() {
           getLedgerValue(row as Record<string, unknown>, "ledger_mapping_category"),
         ),
         transaction_map: explicitMap || String(suggestedMapByRowId.get(rowId) || "").trim(),
-        transaction_effect: normalizeLedgerTransactionEffect(
-          getLedgerValue(row as Record<string, unknown>, "transaction_effect"),
-        ) || "Transfer Entry",
+        transaction_effect: explicitEffect || suggestedEffect,
       });
     });
     return byRowId;
@@ -8563,9 +8790,12 @@ export default function DataIngestionPage() {
     const validationJobId = String((validation as any)?.validation_job_id || "").trim();
     const autoUseServerValidationRows = Boolean((validation as any)?.preview_truncated && validationJobId);
     const shouldUseServerValidationRows = Boolean((options?.useServerValidatedRows ?? autoUseServerValidationRows) && validationJobId);
+    const ledgerRowsWithPersistenceMetadata = ingestionApiType === "ledger"
+      ? addSplitEntryPersistenceMetadata((rowsToSave || []) as LedgerPreviewRow[])
+      : [];
     const preparedRows = shouldUseServerValidationRows
       ? []
-      : (rowsToSave || [])
+      : (ingestionApiType === "ledger" ? ledgerRowsWithPersistenceMetadata : (rowsToSave || []))
           .filter((row) => !Boolean((row as any)?.__row_deleted))
           .map((row) => {
             if (ingestionApiType === "chart_of_accounts") return normalizeChartOfAccountsRowShape(row);
@@ -8618,6 +8848,22 @@ export default function DataIngestionPage() {
     }
   };
 
+  const applySplitEntryDerivedDefaultsForSave = (rows: LedgerPreviewRow[]): LedgerPreviewRow[] =>
+    (rows || []).map((row) => {
+      const rowId = String((row as any)?.__row_id || "").trim();
+      if (!rowId) return row;
+      const derived = splitEntryDerivedValuesByRowId.get(rowId);
+      if (!derived) return row;
+      const explicitEffect = normalizeLedgerTransactionEffect(getLedgerValue(row as Record<string, unknown>, "transaction_effect"));
+      const derivedEffect = normalizeLedgerTransactionEffect(derived.transaction_effect);
+      const resolvedEffect = explicitEffect || derivedEffect;
+      if (!resolvedEffect || resolvedEffect === explicitEffect) return row;
+      return {
+        ...row,
+        transaction_effect: resolvedEffect,
+      } as LedgerPreviewRow;
+    });
+
   const openTransactionSaveSummary = async () => {
     const scopedEntityId = getSelectedEntityContext() || entityId;
     if (!scopedEntityId) {
@@ -8630,10 +8876,15 @@ export default function DataIngestionPage() {
     }
     const validationJobId = String((validation as any)?.validation_job_id || "").trim();
     const isLedgerSplitSummary = Boolean(isLedgerMode && isSplitEntryView);
+    const isLedgerTransactionsSummary = Boolean(isLedgerMode && ledgerViewTab === "transactions");
     const useServerSummaryRows = Boolean((validation as any)?.preview_truncated && validationJobId && !isLedgerSplitSummary);
     const summaryRows = (isLedgerSplitSummary
-      ? buildEffectiveSplitEntryRowsForSave((activeSplitEntryRows || []) as LedgerPreviewRow[], { includeReplacedParentDeletes: false })
-      : previewRows) as TxPreviewRow[];
+      ? applySplitEntryDerivedDefaultsForSave(
+          buildEffectiveSplitEntryRowsForSave((activeSplitEntryRows || []) as LedgerPreviewRow[], { includeReplacedParentDeletes: false }),
+        )
+      : isLedgerTransactionsSummary
+        ? ledgerTransactionSaveRows
+        : previewRows) as TxPreviewRow[];
     const sourceUndoSnapshots = isLedgerSplitSummary
       ? activeLedgerTxRowUndoSnapshots
       : txRowUndoSnapshots;
@@ -8889,6 +9140,136 @@ export default function DataIngestionPage() {
       setMessage(error?.response?.data?.detail || "Could not prepare save summary.");
     } finally {
       setTxSummarySubmitting(false);
+    }
+  };
+
+  const saveLedgerTransactionsDirectly = async () => {
+    if (!isLedgerMode || ledgerViewTab !== "transactions") {
+      await openTransactionSaveSummary();
+      return;
+    }
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setMessage("Select an entity/company first.");
+      return;
+    }
+    if (!validation || !validation.upload_id) {
+      setMessage("Please validate an upload first, then save.");
+      return;
+    }
+    const validationJobId = String((validation as any)?.validation_job_id || "").trim();
+    const requiresServerPagedSave = Boolean((validation as any)?.preview_truncated && validationJobId);
+    if (requiresServerPagedSave) {
+      await openTransactionSaveSummary();
+      return;
+    }
+    const rowsForSave = ledgerTransactionSaveRows as Record<string, unknown>[];
+    if (!rowsForSave.length) {
+      setMessage("No transaction rows are available to save from Ledger Transactions tab.");
+      return;
+    }
+    const cleanupStaleLedgerRowsWithinScope = async () => {
+      const scopedEntityId = getSelectedEntityContext() || entityId;
+      if (!scopedEntityId) {
+        return { deleted: 0, skipped: true, note: "Entity not selected." };
+      }
+      const selectedFy = normalizeFinancialYearLabel(ledgerFy);
+      let saveScopeFy = selectedFy;
+      if (!saveScopeFy) {
+        const fySet = new Set(
+          (rowsForSave as LedgerPreviewRow[])
+            .map((row) => normalizeFinancialYearLabel(resolveLedgerRowFinancialYear(normalizeLedgerRowShape(row as Record<string, unknown>)) || ""))
+            .filter(Boolean),
+        );
+        if (fySet.size === 1) {
+          saveScopeFy = Array.from(fySet)[0];
+        }
+      }
+      if (!saveScopeFy) {
+        return {
+          deleted: 0,
+          skipped: true,
+          note: "Old saved rows were not auto-removed because save scope FY is not uniquely identified. Select FY and re-save to replace that FY scope.",
+        };
+      }
+
+      const incomingKeys = new Set(
+        rowsForSave
+          .map((row) => String((row as any)?.record_key || "").trim().toLowerCase())
+          .filter(Boolean),
+      );
+      if (!incomingKeys.size) {
+        return {
+          deleted: 0,
+          skipped: true,
+          note: "Old saved rows were not auto-removed because incoming rows have no record keys.",
+        };
+      }
+
+      const existing = await tdsApi.loadSavedTransactions("ledger", {
+        fy: saveScopeFy,
+        company_id: scopedEntityId,
+      });
+      const staleRecordKeys = ((existing?.rows || []) as Array<Record<string, unknown>>)
+        .map((row) => String((row as any)?.record_key || "").trim())
+        .filter((key) => Boolean(key) && !incomingKeys.has(key.toLowerCase()));
+      if (!staleRecordKeys.length) {
+        return { deleted: 0, skipped: false, note: "" };
+      }
+
+      let deleted = 0;
+      for (let index = 0; index < staleRecordKeys.length; index += COA_DELETE_CHUNK_SIZE) {
+        const chunk = staleRecordKeys.slice(index, index + COA_DELETE_CHUNK_SIZE);
+        if (!chunk.length) continue;
+        const response = await tdsApi.deleteSavedTransactions("ledger", chunk, {
+          company_id: scopedEntityId,
+        });
+        deleted += Number(response?.deleted || 0);
+      }
+      return {
+        deleted,
+        skipped: false,
+        note: deleted > 0 ? `Removed ${deleted} stale saved row(s) in FY ${saveScopeFy} before saving.` : "",
+      };
+    };
+    startSaveProgressPopup("Saving ledger transaction rows...");
+    updateSaveProgressPopup(18, "Preparing transaction rows...");
+    let saveSucceeded = false;
+    let cleanupNote = "";
+    try {
+      setTxSummarySubmitting(true);
+      if (hasUnsavedLedgerVoucherMappingChanges) {
+        updateSaveProgressPopup(35, "Saving voucher mapping changes...");
+        const mappingResponse = await saveLedgerVoucherMappings(ledgerVoucherMappingRows, { silent: true });
+        if (!mappingResponse) {
+          setMessage("Failed to save Voucher Mapping changes. Please try saving Voucher Mapping again.");
+          return;
+        }
+      }
+      updateSaveProgressPopup(48, "Aligning saved ledger scope...");
+      const cleanupResult = await cleanupStaleLedgerRowsWithinScope();
+      cleanupNote = String(cleanupResult?.note || "").trim();
+
+      updateSaveProgressPopup(62, "Saving transaction rows to server...");
+      const response = await saveRows("overwrite", rowsForSave, { useServerValidatedRows: false });
+      if (!response) return;
+      const inserted = Number(response?.inserted || 0);
+      const skipped = Number(response?.skipped || 0);
+      updateSaveProgressPopup(90, "Refreshing saved preview...");
+      const refreshed = await loadSavedLedger({ silent: true, force: true });
+      const refreshedRows = Number(refreshed?.count || 0);
+      const cleanupSuffix = cleanupNote ? ` ${cleanupNote}` : "";
+      setMessage(`Saved Ledger Transactions rows. Inserted ${inserted}, skipped ${skipped}. Preview refreshed from latest saved data${refreshed ? ` (rows: ${refreshedRows})` : ""}.${cleanupSuffix}`);
+      saveSucceeded = true;
+    } catch (error: any) {
+      setMessage(error?.response?.data?.detail || error?.message || "Save failed.");
+    } finally {
+      setTxSummarySubmitting(false);
+      if (saveSucceeded) {
+        completeSaveProgressPopup();
+      } else {
+        resetSaveProgressPopup();
+      }
     }
   };
 
@@ -10181,7 +10562,7 @@ export default function DataIngestionPage() {
       let deleted = 0;
       if (rowsToSave.length) {
         const rowsForCommit = (isLedgerMode && isSplitEntryView)
-          ? addSplitEntryPersistenceMetadata(rowsToSave as LedgerPreviewRow[])
+          ? addSplitEntryPersistenceMetadata(applySplitEntryDerivedDefaultsForSave(rowsToSave as LedgerPreviewRow[]))
           : rowsToSave;
         updateSaveProgressPopup(58, "Saving selected rows to server...");
         const response = await saveRows(mode, rowsForCommit, { useServerValidatedRows: false });
@@ -10447,23 +10828,55 @@ export default function DataIngestionPage() {
 
   const markAllLedgerPreviewRowsDeleted = async () => {
     if (!isLedgerMode) return;
-    const sourceRows = (isSplitEntryView ? activeSplitEntryRows : (previewRows || [])) as LedgerPreviewRow[];
-    const activeRows = sourceRows.filter((row: any) => !row?.__row_deleted);
-    if (!activeRows.length) {
-      setMessage("No active ledger preview rows available to mark deleted.");
+    const scopedEntityId = getSelectedEntityContext() || entityId;
+    if (!scopedEntityId) {
+      setMessage("Select an entity/company first.");
       return;
     }
-    const savedRecordKeys = Array.from(
-      new Set(
-        activeRows
-          .map((row: any) => String(row?.record_key || "").trim())
-          .filter(Boolean),
-      ),
+    const sourceRows = (isSplitEntryView ? activeSplitEntryRows : (previewRows || [])) as LedgerPreviewRow[];
+    const activeRows = sourceRows.filter((row: any) => !row?.__row_deleted);
+    const activeSavedRecordKeys = new Set(
+      activeRows
+        .map((row: any) => String(row?.record_key || "").trim())
+        .filter(Boolean),
     );
-    const unsavedCount = Math.max(0, activeRows.length - savedRecordKeys.length);
-    const confirmMessage = savedRecordKeys.length
-      ? `Delete all ${activeRows.length} ledger preview row(s)? This will delete ${savedRecordKeys.length} saved row(s) from database.`
-      : `Mark all ${activeRows.length} ledger preview row(s) as deleted in current preview? These rows are not saved in database yet.`;
+    const unsavedCount = Math.max(0, activeRows.length - activeSavedRecordKeys.size);
+
+    const fyScope = normalizeFinancialYearLabel(ledgerFy);
+    const scopeLabel = fyScope ? `FY ${fyScope}` : "ALL FY";
+    let savedScopeRecordKeys: string[] = [];
+    try {
+      const savedScopeResponse = await tdsApi.loadSavedTransactions("ledger", {
+        fy: fyScope || undefined,
+        company_id: scopedEntityId,
+      });
+      savedScopeRecordKeys = Array.from(
+        new Set(
+          ((savedScopeResponse?.rows || []) as Array<Record<string, unknown>>)
+            .map((row) => String((row as any)?.record_key || "").trim())
+            .filter(Boolean),
+        ),
+      );
+    } catch (error: any) {
+      setMessage(error?.response?.data?.detail || "Failed to load saved ledger rows for deletion.");
+      return;
+    }
+
+    if (!activeRows.length && !savedScopeRecordKeys.length) {
+      setMessage("No ledger rows found in preview or saved database for selected scope.");
+      return;
+    }
+
+    const confirmMessage = [
+      `Clear ledger rows for ${scopeLabel}?`,
+      activeRows.length
+        ? `Preview rows affected: ${activeRows.length}${unsavedCount > 0 ? ` (unsaved: ${unsavedCount})` : ""}.`
+        : "Preview rows affected: 0.",
+      `Saved DB rows to delete: ${savedScopeRecordKeys.length}.`,
+      !fyScope
+        ? "FY filter is blank, so this will clear all saved ledger rows for this entity across FY."
+        : "",
+    ].filter(Boolean).join(" ");
     if (!window.confirm(confirmMessage)) return;
 
     setTxRowEditing({});
@@ -10479,7 +10892,7 @@ export default function DataIngestionPage() {
     setMergeTxRowBaselines({});
     setMergeTxRowUndoSnapshots({});
 
-    if (!savedRecordKeys.length) {
+    if (!savedScopeRecordKeys.length) {
       const nextRows = sourceRows.map((row) => ({
         ...row,
         __row_deleted: true,
@@ -10503,10 +10916,15 @@ export default function DataIngestionPage() {
     }
 
     try {
-      const response = await tdsApi.deleteSavedTransactions("ledger", savedRecordKeys, {
-        company_id: getSelectedEntityContext() || entityId || undefined,
-      });
-      const deleted = Number(response?.deleted || 0);
+      let deleted = 0;
+      for (let index = 0; index < savedScopeRecordKeys.length; index += COA_DELETE_CHUNK_SIZE) {
+        const chunk = savedScopeRecordKeys.slice(index, index + COA_DELETE_CHUNK_SIZE);
+        if (!chunk.length) continue;
+        const response = await tdsApi.deleteSavedTransactions("ledger", chunk, {
+          company_id: scopedEntityId,
+        });
+        deleted += Number(response?.deleted || 0);
+      }
       ledgerSavedAutoloadCacheRef.current = null;
       ledgerVoucherMappingAutoloadCacheRef.current = null;
       const refreshed = await loadSavedLedger({ silent: true, force: true });
@@ -10534,7 +10952,7 @@ export default function DataIngestionPage() {
       }
       const refreshedRows = Number(refreshed?.count || 0);
       const unsavedLabel = unsavedCount > 0 ? ` Unsaved preview rows affected: ${unsavedCount}.` : "";
-      setMessage(`Deleted ${deleted} saved ledger row(s) from database.${unsavedLabel} Preview refreshed (rows: ${refreshedRows}).`);
+      setMessage(`Deleted ${deleted} saved ledger row(s) from database for ${scopeLabel}.${unsavedLabel} Preview refreshed (rows: ${refreshedRows}).`);
     } catch (error: any) {
       const status = Number(error?.response?.status || 0);
       if (status === 401) {
@@ -10719,7 +11137,7 @@ export default function DataIngestionPage() {
           const currentTransactionEffect = normalizeLedgerTransactionEffect((row as any)?.transaction_effect);
           const resolvedTransactionEffect = currentTransactionEffect
             || ledgerTransactionEffectByRowId.get(rowId)
-            || "Transfer Entry";
+            || DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL;
           const resolvedRemarks = String((row as any)?.transaction_map_remarks || "").trim()
             || (resolvedTransactionMap ? `Mapped ${resolvedTransactionMap} for ${scopeLabel}` : "");
           const exportRow: Record<string, unknown> = {};
@@ -11578,7 +11996,7 @@ export default function DataIngestionPage() {
     const meta = ledgerTransactionMapMetaByRowId.get(rowId);
     const current = String((row as any)?.transaction_map || "").trim();
     const currentEffect = normalizeLedgerTransactionEffect((row as any)?.transaction_effect);
-    const suggestedEffect = ledgerTransactionEffectByRowId.get(rowId) || "Transfer Entry";
+    const suggestedEffect = ledgerTransactionEffectByRowId.get(rowId) || "";
     setLedgerTransactionMapEditing((prev) => ({ ...prev, [rowId]: true }));
     setLedgerTransactionMapDrafts((prev) => ({ ...prev, [rowId]: current || meta?.suggestedTag || "" }));
     setLedgerTransactionEffectDrafts((prev) => ({ ...prev, [rowId]: currentEffect || suggestedEffect }));
@@ -11618,7 +12036,7 @@ export default function DataIngestionPage() {
       const effectValue = normalizeLedgerTransactionEffect(ledgerTransactionEffectDrafts[rowId])
       || normalizeLedgerTransactionEffect((row as any)?.transaction_effect)
       || ledgerTransactionEffectByRowId.get(rowId)
-      || "Transfer Entry";
+      || "";
     const scopeLabel = buildLedgerTransactionScopeLabel(row as Record<string, unknown>);
     const updateMapRows = (items: Record<string, unknown>[]) =>
       items.map((item) => {
@@ -12995,19 +13413,19 @@ export default function DataIngestionPage() {
               </button>
               <button
                 onClick={markAllLedgerPreviewRowsDeleted}
-                disabled={ledgerPreviewedRows < 1}
+                disabled={ledgerPreviewedRows < 1 && ledgerLoadedKeys.length < 1}
                 className="tds-ledger-clear-btn"
               >
                 <TdsIcon name="delete" className="h-4 w-4" />
                 Clear Preview Rows
               </button>
               <button
-                onClick={openTransactionSaveSummary}
+                onClick={() => void (ledgerViewTab === "transactions" ? saveLedgerTransactionsDirectly() : openTransactionSaveSummary())}
                 disabled={saving || txSummarySubmitting}
                 className="tds-ledger-save-btn"
               >
                 <TdsIcon name="save" className="h-4 w-4" />
-                {txSummarySubmitting ? "Preparing..." : saving ? "Saving..." : "Save Records"}
+                {txSummarySubmitting ? (ledgerViewTab === "transactions" ? "Saving..." : "Preparing...") : saving ? "Saving..." : "Save Records"}
               </button>
               <button
                 type="button"
@@ -13640,7 +14058,7 @@ export default function DataIngestionPage() {
                               splitEntryDerivedValues?.transaction_effect
                               ?? getLedgerValue(r as Record<string, unknown>, "transaction_effect"),
                             );
-                            const mergeTransactionEffectLabel = normalizedTransactionEffect === "Actual Entry" ? "Actual Entry" : "Transfer Entry";
+                            const mergeTransactionEffectLabel = normalizedTransactionEffect || DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL;
                             const textValue = String(
                               column.key === "comment"
                                 ? (splitEntryCommentByRowId.get(rowId) || "")
@@ -13669,7 +14087,7 @@ export default function DataIngestionPage() {
                               return (
                                 <td key={`${rowId}-post-action-${column.key}`} className="border-t border-slate-100 px-2 py-1 align-top">
                                   <span className="inline-flex rounded-full border border-cyan-300 bg-cyan-50 px-2 py-0.5 text-[11px] font-semibold text-cyan-800">
-                                    {textValue || "Transfer Entry"}
+                                    {textValue || DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL}
                                   </span>
                                 </td>
                               );
@@ -13894,7 +14312,7 @@ export default function DataIngestionPage() {
                         const scopeLabel = meta?.scopeLabel || buildLedgerTransactionScopeLabel(row as Record<string, unknown>);
                         const currentTransactionMap = String((row as any)?.transaction_map || "").trim();
                         const currentTransactionEffect = normalizeLedgerTransactionEffect((row as any)?.transaction_effect);
-                        const suggestedTransactionEffect = ledgerTransactionEffectByRowId.get(rowId) || "Transfer Entry";
+                        const suggestedTransactionEffect = ledgerTransactionEffectByRowId.get(rowId) || "";
                         const selectedTransactionMap = String(
                           ledgerTransactionMapDrafts[rowId]
                           || currentTransactionMap
@@ -13954,13 +14372,14 @@ export default function DataIngestionPage() {
                                         }
                                         className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700"
                                       >
+                                        <option value="">{DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL}</option>
                                         {LEDGER_TRANSACTION_EFFECT_OPTIONS.map((option) => (
                                           <option key={`${rowId}-effect-option-${option}`} value={option}>{option}</option>
                                         ))}
                                       </select>
                                     ) : (
                                       <span className="inline-flex rounded-full border border-cyan-300 bg-cyan-50 px-2 py-0.5 text-[11px] font-semibold text-cyan-800">
-                                        {currentTransactionEffect || suggestedTransactionEffect}
+                                        {currentTransactionEffect || suggestedTransactionEffect || DEFAULT_LEDGER_TRANSACTION_EFFECT_LABEL}
                                       </span>
                                     )
                                   ) : isRemarksColumn ? (

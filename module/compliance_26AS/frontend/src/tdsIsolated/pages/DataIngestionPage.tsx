@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { PageCard, StatusPill } from "../components/Ui";
 import { tdsApi, type IngestionValidationProgress, type IngestionValidationRowsResponse } from "../lib/api";
-import { formatInr, getShowAmountDecimals, isAmountLikeKey, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
+import { formatInr, getShowAmountDecimals, isAmountLikeKey, onAmountDecimalPreferenceChange, parseNumeric, setShowAmountDecimals } from "../lib/currency";
 import "./DataIngestionPage.css";
 
 type IngestionType = "transactions" | "ledger" | "traces" | "tds_working" | "chart_of_accounts";
@@ -917,9 +917,7 @@ function syncTxAliasField(row: Record<string, unknown>, key: string, value: unkn
 }
 
 function toNumber(value: unknown): number {
-  const text = String(value ?? "").replace(/,/g, "").trim();
-  const num = Number(text);
-  return Number.isFinite(num) ? num : 0;
+  return parseNumeric(value);
 }
 
 function formatDurationSeconds(totalSeconds: number): string {

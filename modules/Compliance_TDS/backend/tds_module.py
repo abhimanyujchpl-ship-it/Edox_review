@@ -3170,6 +3170,8 @@ def _normalize_accounted_transaction_effect(value: Any) -> str:
         return "actual entry"
     if canonical in {"transfer entry", "transfer", "pass on entry", "passon entry", "passon"}:
         return "transfer entry"
+    if canonical in {"contra entry", "contra"}:
+        return "contra entry"
     if canonical in {"reclassification entry", "reclassification"}:
         return "reclassification entry"
     return canonical
@@ -14977,6 +14979,18 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[Td
             continue
         representative, representative_payload, _ = bucket[0]
         first_level = "" if group_key.startswith("__ungrouped__") else group_key
+        bucket_explicit_edox_ids: list[str] = []
+        bucket_first_level_edox_ids: list[str] = []
+        for _, payload, _ in bucket:
+            explicit_edox = str(_payload_find_value(payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "") or "").strip()
+            if not explicit_edox:
+                continue
+            bucket_explicit_edox_ids.append(explicit_edox)
+            normalized_first_level = _ledger_transaction_first_level_edox_id(explicit_edox)
+            if normalized_first_level:
+                bucket_first_level_edox_ids.append(normalized_first_level)
+        if not first_level and bucket_first_level_edox_ids:
+            first_level = bucket_first_level_edox_ids[0]
         ledger_rows = [item for item in bucket if item[2] in _LEDGER_TRANSACTION_LEDGER_BLOCK_CATEGORIES]
         gst_rows = [item for item in bucket if item[2] in _LEDGER_TRANSACTION_GST_CATEGORIES]
         gst_input_rows = [item for item in bucket if item[2] == "gst_input"]
@@ -14990,14 +15004,60 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[Td
         other_rows = [item for item in bucket if item[2] not in _LEDGER_TRANSACTION_RESERVED_CATEGORIES]
 
         taxable_amount = _ledger_transaction_sum_signed(ledger_rows)
+        if str(taxable_amount).strip() == "":
+            taxable_amount = round(
+                _safe_float(
+                    _payload_find_value(
+                        representative_payload,
+                        ["taxable_amount", "Taxable amount", "taxable_value", "Taxable value", "Taxable Value"],
+                        0,
+                    )
+                ),
+                2,
+            )
+            if abs(_safe_float(taxable_amount)) < 1e-9:
+                taxable_amount = ""
         gst_input = _ledger_transaction_amount_value(_ledger_transaction_sum_signed(gst_input_rows))
         gst_output = _ledger_transaction_amount_value(_ledger_transaction_sum_signed(gst_output_rows))
         gst_input_rcm = _ledger_transaction_amount_value(_ledger_transaction_sum_signed(gst_input_rcm_rows))
         gst_output_rcm = _ledger_transaction_amount_value(_ledger_transaction_sum_signed(gst_output_rcm_rows))
         has_rcm = bool(gst_input_rcm_rows or gst_output_rcm_rows)
         gst_amount = round(gst_input_rcm - gst_output_rcm, 2) if has_rcm else round(gst_input + gst_output, 2)
+        if abs(gst_amount) < 1e-9:
+            gst_amount = round(
+                _safe_float(
+                    _payload_find_value(
+                        representative_payload,
+                        ["gst_amount", "GST amount", "GST Amount", "gst", "GST"],
+                        0,
+                    )
+                ),
+                2,
+            )
         tds_deduction = _ledger_transaction_sum_signed(tds_payable_rows)
         party_name = _ledger_transaction_join_ledger_names(party_rows)
+        if not party_name:
+            party_name = str(
+                _payload_find_value(
+                    representative_payload,
+                    [
+                        "party_ledger_name",
+                        "Party Ledger Name",
+                        "party_name",
+                        "party name",
+                        "Party name",
+                        "against_ledger",
+                        "Against Ledger",
+                        "against ledger",
+                        "particulars",
+                        "Particulars",
+                        "partname/A/c name",
+                        "A/c name",
+                    ],
+                    "",
+                )
+                or ""
+            ).strip()
         ledger_name = _ledger_transaction_join_ledger_names(ledger_rows)
 
         debit_total = round(
@@ -15012,7 +15072,9 @@ def _derive_ledger_transaction_section_records(rows: list[TdsRecord]) -> list[Td
         representative.payload = {
             **representative_payload,
             "branch": str(_payload_find_value(representative_payload, ["branch", "Branch", "branch_name", "Branch Name"], "") or "").strip(),
-            "edox_id": first_level or str(representative_payload.get("edox_id") or "").strip(),
+            "edox_id": first_level
+            or (bucket_explicit_edox_ids[0] if bucket_explicit_edox_ids else "")
+            or str(_payload_find_value(representative_payload, ["edox_id", "EDOX ID", "edox id", "edoxid"], "") or "").strip(),
             "ref_type": str(_payload_find_value(representative_payload, ["ref_type", "Ref type", "Ref Type"], "") or "").strip(),
             "ref_data": str(_payload_find_value(representative_payload, ["ref_data", "Ref date", "Ref Date", "ref_date", "reference_date", "reference date"], "") or "").strip(),
             "ref_no": str(_payload_find_value(representative_payload, ["ref_no", "Ref no", "Ref No"], "") or "").strip(),
@@ -17048,6 +17110,261 @@ def _reconciliation_pan_left_vs_traces(
     }
 
 
+def _reconciliation_pan_accounted_vs_computed(
+    db: Session,
+    company_id: int,
+    *,
+    financial_year: str | None = None,
+    assessment_year: str | None = None,
+    quarter: str | None = None,
+    pan: str | None = None,
+) -> dict[str, Any]:
+    cid = _company_scope(company_id)
+    fy_filter = _normalize_financial_year_label(financial_year or "")
+    ay_filter = _normalize_financial_year_label(assessment_year or "")
+    quarter_filter = _normalize_quarter(quarter or "")
+    pan_filter = _normalize_key(pan or "")
+
+    def _pan_bucket_key(raw_pan: Any, raw_name: Any) -> tuple[str, str]:
+        normalized_pan = _normalize_pan(raw_pan)
+        display_pan = normalized_pan or "UNKNOWN"
+        if normalized_pan:
+            return normalized_pan, display_pan
+        name_key = _normalize_key(raw_name or "")
+        if name_key:
+            return f"UNKNOWN::{name_key}", display_pan
+        return "UNKNOWN::UNNAMED", display_pan
+
+    fy_options: set[str] = set()
+    ay_options: set[str] = set()
+    quarter_options: set[str] = set()
+
+    accounted_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+    computed_by_pan: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"pan": "", "deductee_name": "", "total_amount": 0.0, "total_tds": 0.0, "rows": 0}
+    )
+
+    accounted_data = _build_tds_accounted_response(
+        db,
+        cid,
+        table="deducted",
+        deducted_subview="final",
+    )
+    for fy_value in (accounted_data.get("options") or {}).get("financial_years") or []:
+        normalized_fy = _normalize_financial_year_label(fy_value)
+        if not normalized_fy:
+            continue
+        fy_options.add(normalized_fy)
+        derived_ay = _assessment_year_from_financial_year(normalized_fy)
+        if derived_ay:
+            ay_options.add(derived_ay)
+
+    accounted_rows = list(accounted_data.get("deducted_final_rows") or accounted_data.get("deducted_rows") or [])
+    for row in accounted_rows:
+        row_fy = _normalize_financial_year_label(
+            row.get("financial_year")
+            or _fy_from_date(row.get("accounting_date"))
+            or ""
+        )
+        row_ay = _assessment_year_from_financial_year(row_fy)
+        row_quarter = _normalize_quarter(_accounting_quarter(row.get("accounting_date"), row.get("month_bucket")))
+        if row_fy:
+            fy_options.add(row_fy)
+            derived_ay = _assessment_year_from_financial_year(row_fy)
+            if derived_ay:
+                ay_options.add(derived_ay)
+        if row_quarter:
+            quarter_options.add(row_quarter)
+        if fy_filter and row_fy != fy_filter:
+            continue
+        if ay_filter and row_ay != ay_filter:
+            continue
+        if quarter_filter and row_quarter != quarter_filter:
+            continue
+        row_name = str(row.get("party_name") or row.get("deductee_name") or "").strip()
+        bucket_key, row_pan = _pan_bucket_key(row.get("party_pan") or row.get("pan"), row_name)
+        if pan_filter and pan_filter not in _normalize_key(row_pan):
+            continue
+        row_amount = round(
+            _safe_float(
+                row.get("taxable_value"),
+                _safe_float(
+                    row.get("invoice_value"),
+                    _safe_float(row.get("amount")),
+                ),
+            ),
+            2,
+        )
+        row_tds = round(
+            _safe_float(
+                row.get("tds_deducted"),
+                _safe_float(row.get("tds_payable_amount")),
+            ),
+            2,
+        )
+        bucket = accounted_by_pan[bucket_key]
+        bucket["pan"] = row_pan
+        if row_name and not bucket["deductee_name"]:
+            bucket["deductee_name"] = row_name
+        bucket["total_amount"] += row_amount
+        bucket["total_tds"] += row_tds
+        bucket["rows"] += 1
+
+    computed_rows = _get_cached_computed_rows(
+        db=db,
+        company_id=cid,
+        source_mode="transaction",
+        include_deleted=False,
+    )
+    for row in computed_rows:
+        row_fy = _normalize_financial_year_label(
+            row.get("financial_year")
+            or _fy_from_date(row.get("transaction_date"))
+            or _fy_from_date(row.get("accounting_date"))
+            or ""
+        )
+        row_ay = _assessment_year_from_financial_year(row_fy)
+        row_quarter = _normalize_quarter(
+            _accounting_quarter(
+                row.get("transaction_date") or row.get("accounting_date"),
+            )
+        )
+        if row_fy:
+            fy_options.add(row_fy)
+            derived_ay = _assessment_year_from_financial_year(row_fy)
+            if derived_ay:
+                ay_options.add(derived_ay)
+        if row_quarter:
+            quarter_options.add(row_quarter)
+        if fy_filter and row_fy != fy_filter:
+            continue
+        if ay_filter and row_ay != ay_filter:
+            continue
+        if quarter_filter and row_quarter != quarter_filter:
+            continue
+        row_name = str(
+            row.get("deductee_name")
+            or row.get("party_name")
+            or row.get("vendor")
+            or ""
+        ).strip()
+        bucket_key, row_pan = _pan_bucket_key(row.get("pan") or row.get("party_pan"), row_name)
+        if pan_filter and pan_filter not in _normalize_key(row_pan):
+            continue
+        row_amount = round(
+            _safe_float(
+                row.get("computed_amount"),
+                _safe_float(row.get("amount")),
+            ),
+            2,
+        )
+        row_tds = round(
+            _safe_float(
+                row.get("tds_amount"),
+                _safe_float(row.get("books_tds"), _safe_float(row.get("calculated_tds"))),
+            ),
+            2,
+        )
+        bucket = computed_by_pan[bucket_key]
+        bucket["pan"] = row_pan
+        if row_name and not bucket["deductee_name"]:
+            bucket["deductee_name"] = row_name
+        bucket["total_amount"] += row_amount
+        bucket["total_tds"] += row_tds
+        bucket["rows"] += 1
+
+    pan_keys = sorted(set(accounted_by_pan.keys()) | set(computed_by_pan.keys()))
+    rows: list[dict[str, Any]] = []
+    for row_key in pan_keys:
+        accounted_bucket = accounted_by_pan.get(row_key) or {"total_amount": 0.0, "total_tds": 0.0, "rows": 0, "deductee_name": "", "pan": ""}
+        computed_bucket = computed_by_pan.get(row_key) or {"total_amount": 0.0, "total_tds": 0.0, "rows": 0, "deductee_name": "", "pan": ""}
+        accounted_total_amount = round(_safe_float(accounted_bucket.get("total_amount")), 2)
+        accounted_total_tds = round(_safe_float(accounted_bucket.get("total_tds")), 2)
+        computed_total_amount = round(_safe_float(computed_bucket.get("total_amount")), 2)
+        computed_total_tds = round(_safe_float(computed_bucket.get("total_tds")), 2)
+        diff_total_amount = round(accounted_total_amount - computed_total_amount, 2)
+        diff_total_tds = round(accounted_total_tds - computed_total_tds, 2)
+        status = "matched"
+        if abs(diff_total_amount) > 1 or abs(diff_total_tds) > 1:
+            status = "partially_matched"
+        if abs(diff_total_amount) > 50 or abs(diff_total_tds) > 50:
+            status = "unmatched"
+        resolved_pan = str(accounted_bucket.get("pan") or computed_bucket.get("pan") or "UNKNOWN").strip() or "UNKNOWN"
+        rows.append(
+            {
+                "pan": resolved_pan,
+                "deductee_name": str(accounted_bucket.get("deductee_name") or computed_bucket.get("deductee_name") or "UNKNOWN").strip() or "UNKNOWN",
+                "books_total_amount": accounted_total_amount,
+                "books_total_tds": accounted_total_tds,
+                "traces_total_amount": computed_total_amount,
+                "traces_total_tds": computed_total_tds,
+                "difference_total_amount": diff_total_amount,
+                "difference_total_tds": diff_total_tds,
+                "status": status,
+                "books_rows": int(accounted_bucket.get("rows") or 0),
+                "traces_rows": int(computed_bucket.get("rows") or 0),
+                "accounted_total_amount": accounted_total_amount,
+                "accounted_total_tds": accounted_total_tds,
+                "accounted_rows": int(accounted_bucket.get("rows") or 0),
+                "computed_total_amount": computed_total_amount,
+                "computed_total_tds": computed_total_tds,
+                "computed_rows": int(computed_bucket.get("rows") or 0),
+            }
+        )
+
+    rows = sorted(
+        rows,
+        key=lambda item: (
+            -abs(_safe_float(item.get("difference_total_tds"))),
+            -abs(_safe_float(item.get("difference_total_amount"))),
+            item.get("pan", ""),
+            item.get("deductee_name", ""),
+        ),
+    )
+
+    summary: dict[str, Any] = {
+        "total_pans": len(rows),
+        "books_total_amount": round(sum(_safe_float(item["books_total_amount"]) for item in rows), 2),
+        "books_total_tds": round(sum(_safe_float(item["books_total_tds"]) for item in rows), 2),
+        "traces_total_amount": round(sum(_safe_float(item["traces_total_amount"]) for item in rows), 2),
+        "traces_total_tds": round(sum(_safe_float(item["traces_total_tds"]) for item in rows), 2),
+        "difference_total_amount": round(sum(_safe_float(item["difference_total_amount"]) for item in rows), 2),
+        "difference_total_tds": round(sum(_safe_float(item["difference_total_tds"]) for item in rows), 2),
+        "matched_pans": sum(1 for item in rows if item["status"] == "matched"),
+        "unmatched_pans": sum(1 for item in rows if item["status"] == "unmatched"),
+        "accounted_total_amount": round(sum(_safe_float(item.get("accounted_total_amount")) for item in rows), 2),
+        "accounted_total_tds": round(sum(_safe_float(item.get("accounted_total_tds")) for item in rows), 2),
+        "computed_total_amount": round(sum(_safe_float(item.get("computed_total_amount")) for item in rows), 2),
+        "computed_total_tds": round(sum(_safe_float(item.get("computed_total_tds")) for item in rows), 2),
+    }
+
+    return {
+        "count": len(rows),
+        "rows": rows,
+        "summary": summary,
+        "source": {
+            "left": "tds_accounted_deducted",
+            "right": "transaction_compute",
+            "difference_formula": "left - right",
+        },
+        "options": {
+            "financial_year": sorted(fy_options),
+            "assessment_year": sorted(ay_options),
+            "quarter": sorted(quarter_options),
+            "return_type": [],
+        },
+        "filters_applied": {
+            "financial_year": fy_filter or "",
+            "assessment_year": ay_filter or "",
+            "quarter": quarter_filter or "",
+            "return_type": "",
+            "pan": str(pan or "").strip().upper(),
+        },
+    }
+
+
 @router.get("/reconciliation/pan-books-vs-traces")
 def reconciliation_pan_books_vs_traces(
     company_id: int,
@@ -17114,6 +17431,28 @@ def reconciliation_pan_computed_vs_traces(
         return_type=return_type,
         pan=pan,
         left_source="ledger_compute",
+    )
+
+
+@router.get("/reconciliation/pan-accounted-vs-computed")
+def reconciliation_pan_accounted_vs_computed(
+    company_id: int,
+    financial_year: str | None = None,
+    assessment_year: str | None = None,
+    quarter: str | None = None,
+    return_type: str | None = None,
+    pan: str | None = None,
+    db: Session = Depends(get_db),
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _ = return_type
+    return _reconciliation_pan_accounted_vs_computed(
+        db,
+        company_id,
+        financial_year=financial_year,
+        assessment_year=assessment_year,
+        quarter=quarter,
+        pan=pan,
     )
 
 

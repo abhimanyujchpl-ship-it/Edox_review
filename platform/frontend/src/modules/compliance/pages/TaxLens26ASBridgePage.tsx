@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { Card } from "../../../../../../module/compliance_26AS/frontend/src/components/Ui";
 import { screenRegistry } from "../../../../../../module/compliance_26AS/frontend/src/pages/screens";
+import ReconciliationCenterPage from "../../../../../../module/compliance_26AS/frontend/src/pages/ReconciliationCenterPage";
 import api from "../../../lib/api";
 
 type Company = {
@@ -37,6 +38,7 @@ export default function TaxLens26ASBridgePage() {
     "tax-hub": "Tax Hub Dashboard",
     "client-vault": "Tax Hub Dashboard",
     "data-dock": "Data Dock Upload",
+    "reconciliation": "Reconciliation Center",
     "match-engine": "Match Engine",
     "gap-finder": "Gap Finder List",
     "tax-impact": "Tax Impact",
@@ -48,7 +50,10 @@ export default function TaxLens26ASBridgePage() {
 
   const key = pathname.split("/").pop() || "tax-hub";
   const screenName = slugToScreen[key] || "Tax Hub Dashboard";
-  const Screen = useMemo(() => screenRegistry[screenName], [screenName]);
+  const Screen = useMemo(() => {
+    if (key === "reconciliation") return ReconciliationCenterPage;
+    return screenRegistry[screenName];
+  }, [key, screenName]);
 
   useEffect(() => {
     let mounted = true;

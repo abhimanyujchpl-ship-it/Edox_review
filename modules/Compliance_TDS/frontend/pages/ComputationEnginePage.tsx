@@ -410,7 +410,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[130px]",
     source: true,
-    sourceKeys: ["taxable_amount", "Taxable amount"],
+    sourceKeys: ["taxable_amount", "Taxable amount", "taxable_value", "Taxable value", "Taxable Value"],
   },
   {
     key: "gst",
@@ -418,7 +418,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[110px]",
     source: true,
-    sourceKeys: ["gst_amount", "GST Amount"],
+    sourceKeys: ["gst_amount", "GST amount", "GST Amount", "gst", "GST"],
   },
   {
     key: "invoice_value",
@@ -444,7 +444,7 @@ const computedColumns: ColumnConfig[] = [
     sortable: true,
     minWidth: "min-w-[190px]",
     source: true,
-    sourceKeys: ["ledger_name", "ledger name", "Ledger Name", "books_ledger_name", "Books Ledger Name"],
+    sourceKeys: ["ledger_name", "ledger name", "Ledger Name", "books_ledger_name", "books ledger name", "Books Ledger Name"],
   },
   {
     key: "other",
@@ -1634,9 +1634,10 @@ export default function ComputationEnginePage() {
     return nextRows.length;
   }
 
-  async function loadRows() {
+  async function loadRows(options?: { forceFresh?: boolean }) {
     const mode = computeMode;
     if (!mode || !isMountedRef.current) return;
+    const forceFresh = Boolean(options?.forceFresh);
     const sourceMode = resolveComputeSourceMode(mode);
     const requestSeq = loadRowsRequestSeqRef.current + 1;
     loadRowsRequestSeqRef.current = requestSeq;
@@ -1649,10 +1650,14 @@ export default function ComputationEnginePage() {
       sortBy,
       sortDir,
     });
+    if (forceFresh) {
+      COMPUTE_PAGE_CACHE.delete(cacheKey);
+      COMPUTE_PAGE_IN_FLIGHT.delete(cacheKey);
+    }
     const cachedEntry = COMPUTE_PAGE_CACHE.get(cacheKey);
     const cachedAgeMs = cachedEntry ? Date.now() - cachedEntry.cachedAt : Number.POSITIVE_INFINITY;
-    const hasUsableCache = Boolean(cachedEntry && cachedAgeMs <= COMPUTE_PAGE_CACHE_MAX_AGE_MS);
-    const sharedInFlightEntry = COMPUTE_PAGE_IN_FLIGHT.get(cacheKey);
+    const hasUsableCache = Boolean(!forceFresh && cachedEntry && cachedAgeMs <= COMPUTE_PAGE_CACHE_MAX_AGE_MS);
+    const sharedInFlightEntry = forceFresh ? undefined : COMPUTE_PAGE_IN_FLIGHT.get(cacheKey);
     const startedAt = sharedInFlightEntry?.startedAt ?? Date.now();
     const expectedMs = sharedInFlightEntry?.expectedMs ?? readExpectedLoadDurationMs(mode);
     beginLoadProgress(mode, requestSeq, startedAt, expectedMs);
@@ -1788,7 +1793,7 @@ export default function ComputationEnginePage() {
   }
 
   function refreshRows() {
-    void loadRows();
+    void loadRows({ forceFresh: true });
   }
 
   function toggleComputeMode(nextMode: ComputeMode) {
@@ -1896,7 +1901,8 @@ export default function ComputationEnginePage() {
       }
       const res = await tdsApi.computedTransactionAction(payload);
       addToast(res?.detail || `Action ${action} completed`, "emerald");
-      await loadRows();
+      COMPUTE_PAGE_CACHE.clear();
+      await loadRows({ forceFresh: true });
     } catch (e: any) {
       const message = e?.response?.data?.detail || `Unable to ${action} ${computeMode === "ledger" ? "ledger row(s)" : "transaction(s)"}`;
       const text = typeof message === "string" ? message : JSON.stringify(message);
@@ -1917,7 +1923,8 @@ export default function ComputationEnginePage() {
       const res = await tdsApi.recompute(Number(tolerance || 1), Number(roundOff || 0), [], sourceMode);
       const noun = computeMode === "ledger" ? "ledger row(s)" : "transaction(s)";
       addToast(`Recomputed ${Number(res?.count || 0)} ${noun}`, "emerald");
-      await loadRows();
+      COMPUTE_PAGE_CACHE.clear();
+      await loadRows({ forceFresh: true });
     } catch (e: any) {
       const message = e?.response?.data?.detail || "Unable to recompute all transactions";
       setError(typeof message === "string" ? message : JSON.stringify(message));

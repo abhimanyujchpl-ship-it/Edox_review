@@ -32,7 +32,7 @@ import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from "../lib/c
 type Tone = "slate" | "emerald" | "amber" | "rose";
 type WorkflowStatus = "Pending Review" | "In Progress" | "Resolved" | "Approved" | "Closed";
 type SyncStatus = "Live" | "Syncing" | "Failed" | "Stale";
-type TabId = "overview" | "pan" | "pan_accounted" | "pan_computed" | "transaction" | "challan" | "exceptions" | "history";
+type TabId = "overview" | "pan" | "pan_accounted" | "pan_computed" | "pan_accounted_computed" | "transaction" | "challan" | "exceptions" | "history";
 type Severity = "low" | "medium" | "high";
 type PagerKey = "tx" | "pan" | "challan" | "panReco" | "exceptions" | "history";
 type CompareMode = "last_quarter" | "last_fy";
@@ -403,7 +403,11 @@ function getPanRecoColumnSortValue(row: PanRecoRow, column: PanRecoColumnKey): s
   return getPanRecoColumnDisplayValue(row, column).toLowerCase();
 }
 
-function panRecoColumnLabel(column: PanRecoColumnKey, mode: "working" | "accounted" | "computed"): string {
+function panRecoColumnLabel(column: PanRecoColumnKey, mode: "working" | "accounted" | "computed" | "accounted_computed"): string {
+  if (mode === "accounted_computed" && column === "books_total_amount") return "TDS Accounted Amount";
+  if (mode === "accounted_computed" && column === "books_total_tds") return "TDS Accounted TDS";
+  if (mode === "accounted_computed" && column === "traces_total_amount") return "TDS Computed Amount";
+  if (mode === "accounted_computed" && column === "traces_total_tds") return "TDS Computed TDS";
   if (mode === "accounted" && column === "books_total_amount") return "TDS Accounted Amount";
   if (mode === "accounted" && column === "books_total_tds") return "TDS Accounted TDS";
   if (mode === "computed" && column === "books_total_amount") return "TDS Computed Amount";
@@ -484,12 +488,15 @@ export default function ReconciliationCenterPage() {
   const [panAccountedRecoBusy, setPanAccountedRecoBusy] = useState(false);
   const [panComputedRecoLoading, setPanComputedRecoLoading] = useState(false);
   const [panComputedRecoBusy, setPanComputedRecoBusy] = useState(false);
+  const [panAccountedComputedRecoLoading, setPanAccountedComputedRecoLoading] = useState(false);
+  const [panAccountedComputedRecoBusy, setPanAccountedComputedRecoBusy] = useState(false);
   const [workflowBusy, setWorkflowBusy] = useState(false);
 
   const [data, setData] = useState<any>({});
   const [panRecoData, setPanRecoData] = useState<any>({});
   const [panAccountedRecoData, setPanAccountedRecoData] = useState<any>({});
   const [panComputedRecoData, setPanComputedRecoData] = useState<any>({});
+  const [panAccountedComputedRecoData, setPanAccountedComputedRecoData] = useState<any>({});
   const [performance, setPerformance] = useState<any>({});
   const [historyRows, setHistoryRows] = useState<any[]>([]);
   const [trendRows, setTrendRows] = useState<Array<{ label: string; match_rate: number; variance: number }>>([]);
@@ -501,6 +508,7 @@ export default function ReconciliationCenterPage() {
   const [panError, setPanError] = useState<UiError | null>(null);
   const [panAccountedError, setPanAccountedError] = useState<UiError | null>(null);
   const [panComputedError, setPanComputedError] = useState<UiError | null>(null);
+  const [panAccountedComputedError, setPanAccountedComputedError] = useState<UiError | null>(null);
   const [message, setMessage] = useState("");
   const [successPulse, setSuccessPulse] = useState(false);
 
@@ -647,6 +655,27 @@ export default function ReconciliationCenterPage() {
     }
   }, [panRecoFy, panRecoAy, panRecoQuarter, panRecoReturnType]);
 
+  const loadPanAccountedComputedWiseReconciliation = useCallback(async () => {
+    setPanAccountedComputedRecoLoading(true);
+    setPanAccountedComputedError(null);
+    try {
+      const res = await tdsApi.panAccountedVsComputedReconciliation({
+        financial_year: panRecoFy || undefined,
+        assessment_year: panRecoAy || undefined,
+        quarter: panRecoQuarter || undefined,
+        return_type: panRecoReturnType || undefined,
+      });
+      setPanAccountedComputedRecoData(res || {});
+      return true;
+    } catch (e: any) {
+      setPanAccountedComputedError(toUiError("PAN_ACCOUNTED_COMPUTED_RECO", e));
+      setPanAccountedComputedRecoData({});
+      return false;
+    } finally {
+      setPanAccountedComputedRecoLoading(false);
+    }
+  }, [panRecoFy, panRecoAy, panRecoQuarter, panRecoReturnType]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setMainError(null);
@@ -680,15 +709,16 @@ export default function ReconciliationCenterPage() {
   const refreshAll = useCallback(
     async (options: { silent?: boolean } = {}) => {
       setBusy(true);
-      const [okMain, okPan, okPanAccounted, okPanComputed] = await Promise.all([
+      const [okMain, okPan, okPanAccounted, okPanComputed, okPanAccountedComputed] = await Promise.all([
         load(),
         loadPanWiseReconciliation(),
         loadPanAccountedWiseReconciliation(),
         loadPanComputedWiseReconciliation(),
+        loadPanAccountedComputedWiseReconciliation(),
       ]);
       await Promise.all([loadPerformance(), loadHistory()]);
       if (!options.silent) {
-        if (okMain || okPan || okPanAccounted || okPanComputed) {
+        if (okMain || okPan || okPanAccounted || okPanComputed || okPanAccountedComputed) {
           setMessage("Reconciliation data refreshed successfully.");
           setSuccessPulse(true);
           setTimeout(() => setSuccessPulse(false), 900);
@@ -698,7 +728,7 @@ export default function ReconciliationCenterPage() {
       }
       setBusy(false);
     },
-    [load, loadPanWiseReconciliation, loadPanAccountedWiseReconciliation, loadPanComputedWiseReconciliation, loadPerformance, loadHistory],
+    [load, loadPanWiseReconciliation, loadPanAccountedWiseReconciliation, loadPanComputedWiseReconciliation, loadPanAccountedComputedWiseReconciliation, loadPerformance, loadHistory],
   );
 
   const loadTrend = useCallback(async () => {
@@ -816,7 +846,7 @@ export default function ReconciliationCenterPage() {
   }, [panRecoFy]);
 
   useEffect(() => {
-    if (activeTab !== "pan" && activeTab !== "pan_accounted" && activeTab !== "pan_computed" && panRecoFilterPopup.open) {
+    if (activeTab !== "pan" && activeTab !== "pan_accounted" && activeTab !== "pan_computed" && activeTab !== "pan_accounted_computed" && panRecoFilterPopup.open) {
       setPanRecoFilterPopup({ open: false, col: "", top: 0, left: 0 });
       setPanRecoFilterSearch("");
     }
@@ -848,15 +878,17 @@ export default function ReconciliationCenterPage() {
     || panAccountedRecoBusy
     || panComputedRecoLoading
     || panComputedRecoBusy
+    || panAccountedComputedRecoLoading
+    || panAccountedComputedRecoBusy
     || workflowBusy;
   const syncStatus: SyncStatus = useMemo(() => {
     if (isLoadingAny) return "Syncing";
-    if (mainError || panError || panAccountedError || panComputedError) return "Failed";
+    if (mainError || panError || panAccountedError || panComputedError || panAccountedComputedError) return "Failed";
     if (!lastUpdatedAt) return "Stale";
     const staleMs = 5 * 60 * 1000;
     if (Date.now() - new Date(lastUpdatedAt).getTime() > staleMs) return "Stale";
     return "Live";
-  }, [isLoadingAny, mainError, panError, panAccountedError, panComputedError, lastUpdatedAt]);
+  }, [isLoadingAny, mainError, panError, panAccountedError, panComputedError, panAccountedComputedError, lastUpdatedAt]);
 
   const txRows: TxRow[] = Array.isArray(data?.rows) ? data.rows : [];
   const panRows = Array.isArray(data?.pan_level?.rows) ? data.pan_level.rows : [];
@@ -864,45 +896,98 @@ export default function ReconciliationCenterPage() {
   const panRecoRows: PanRecoRow[] = Array.isArray(panRecoData?.rows) ? panRecoData.rows : [];
   const panAccountedRecoRows: PanRecoRow[] = Array.isArray(panAccountedRecoData?.rows) ? panAccountedRecoData.rows : [];
   const panComputedRecoRows: PanRecoRow[] = Array.isArray(panComputedRecoData?.rows) ? panComputedRecoData.rows : [];
+  const panAccountedComputedRecoRows: PanRecoRow[] = Array.isArray(panAccountedComputedRecoData?.rows) ? panAccountedComputedRecoData.rows : [];
   const panRecoSummary = panRecoData?.summary || {};
   const panAccountedRecoSummary = panAccountedRecoData?.summary || {};
   const panComputedRecoSummary = panComputedRecoData?.summary || {};
-  const panSourceMode: "working" | "accounted" | "computed" = activeTab === "pan_accounted"
+  const panAccountedComputedRecoSummary = panAccountedComputedRecoData?.summary || {};
+  const panSourceMode: "working" | "accounted" | "computed" | "accounted_computed" = activeTab === "pan_accounted"
     ? "accounted"
     : activeTab === "pan_computed"
       ? "computed"
+      : activeTab === "pan_accounted_computed"
+        ? "accounted_computed"
       : "working";
   const isPanAccountedTab = panSourceMode === "accounted";
   const isPanComputedTab = panSourceMode === "computed";
-  const isPanSectionTab = activeTab === "pan" || activeTab === "pan_accounted" || activeTab === "pan_computed";
-  const panTableRows = isPanAccountedTab ? panAccountedRecoRows : isPanComputedTab ? panComputedRecoRows : panRecoRows;
-  const panTableSummary = isPanAccountedTab ? panAccountedRecoSummary : isPanComputedTab ? panComputedRecoSummary : panRecoSummary;
-  const panTableLoading = isPanAccountedTab ? panAccountedRecoLoading : isPanComputedTab ? panComputedRecoLoading : panRecoLoading;
-  const panTableBusy = isPanAccountedTab ? panAccountedRecoBusy : isPanComputedTab ? panComputedRecoBusy : panRecoBusy;
+  const isPanAccountedComputedTab = panSourceMode === "accounted_computed";
+  const isPanSectionTab = activeTab === "pan" || activeTab === "pan_accounted" || activeTab === "pan_computed" || activeTab === "pan_accounted_computed";
+  const panTableRows = isPanAccountedTab
+    ? panAccountedRecoRows
+    : isPanComputedTab
+      ? panComputedRecoRows
+      : isPanAccountedComputedTab
+        ? panAccountedComputedRecoRows
+        : panRecoRows;
+  const panTableSummary = isPanAccountedTab
+    ? panAccountedRecoSummary
+    : isPanComputedTab
+      ? panComputedRecoSummary
+      : isPanAccountedComputedTab
+        ? panAccountedComputedRecoSummary
+        : panRecoSummary;
+  const panTableLoading = isPanAccountedTab
+    ? panAccountedRecoLoading
+    : isPanComputedTab
+      ? panComputedRecoLoading
+      : isPanAccountedComputedTab
+        ? panAccountedComputedRecoLoading
+        : panRecoLoading;
+  const panTableBusy = isPanAccountedTab
+    ? panAccountedRecoBusy
+    : isPanComputedTab
+      ? panComputedRecoBusy
+      : isPanAccountedComputedTab
+        ? panAccountedComputedRecoBusy
+        : panRecoBusy;
   const panTabTitle = isPanAccountedTab
     ? "TDS Accounted vs TRACES (PAN-wise)"
     : isPanComputedTab
       ? "TDS Computed vs TRACES (PAN-wise)"
+      : isPanAccountedComputedTab
+        ? "TDS Accounted vs TDS Computed (PAN-wise)"
       : "traces vs TDS Working (Pan Wise)";
   const panTabSubtitle = isPanAccountedTab
     ? "PAN-wise reconciliation between data from TRACES upload (Data Ingestion) and data from TDS Accounted module"
     : isPanComputedTab
       ? "PAN-wise reconciliation between data from TRACES upload (Data Ingestion) and data from Computation Engine (Ledger Compute)"
+      : isPanAccountedComputedTab
+        ? "PAN-wise reconciliation between data from TDS Accounted module and data from Computation Engine (Transaction Compute)"
       : "PAN-wise reconciliation between TRACES uploads (Data Ingestion) and TDS Working module";
-  const panPrimarySummaryLabel = isPanAccountedTab ? "TDS Accounted total" : isPanComputedTab ? "TDS Computed total" : "Books total";
+  const panPrimarySummaryLabel = isPanAccountedTab || isPanAccountedComputedTab ? "TDS Accounted total" : isPanComputedTab ? "TDS Computed total" : "Books total";
   const panPrimarySummaryValue = isPanAccountedTab
     ? Number((panTableSummary?.accounted_total_tds ?? panTableSummary?.books_total_tds) || 0)
     : isPanComputedTab
       ? Number((panTableSummary?.computed_total_tds ?? panTableSummary?.books_total_tds) || 0)
+      : isPanAccountedComputedTab
+        ? Number((panTableSummary?.accounted_total_tds ?? panTableSummary?.books_total_tds) || 0)
       : Number(panTableSummary?.books_total_tds || 0);
+  const panSecondarySummaryLabel = isPanAccountedComputedTab ? "TDS Computed total" : "TRACES TDS total";
+  const panSecondarySummaryValue = isPanAccountedComputedTab
+    ? Number((panTableSummary?.computed_total_tds ?? panTableSummary?.traces_total_tds) || 0)
+    : Number(panTableSummary?.traces_total_tds || 0);
   const panRefreshSuccessMessage = isPanAccountedTab
     ? "PAN-wise TDS Accounted vs TRACES reconciliation refreshed."
     : isPanComputedTab
       ? "PAN-wise TDS Computed vs TRACES reconciliation refreshed."
+      : isPanAccountedComputedTab
+        ? "PAN-wise TDS Accounted vs TDS Computed reconciliation refreshed."
       : "PAN-wise TRACES vs TDS Working reconciliation refreshed.";
-  const panExportName = isPanAccountedTab ? "pan_accounted_reconciliation" : isPanComputedTab ? "pan_computed_reconciliation" : "pan_reconciliation";
+  const panExportName = isPanAccountedTab
+    ? "pan_accounted_reconciliation"
+    : isPanComputedTab
+      ? "pan_computed_reconciliation"
+      : isPanAccountedComputedTab
+        ? "pan_accounted_computed_reconciliation"
+        : "pan_reconciliation";
 
-  const activePanOptions = isPanAccountedTab ? panAccountedRecoData?.options : isPanComputedTab ? panComputedRecoData?.options : panRecoData?.options;
+  const activePanOptions = isPanAccountedTab
+    ? panAccountedRecoData?.options
+    : isPanComputedTab
+      ? panComputedRecoData?.options
+      : isPanAccountedComputedTab
+        ? panAccountedComputedRecoData?.options
+        : panRecoData?.options;
 
   const panRecoFyOptions = useMemo(() => {
     const set = new Set<string>();
@@ -1599,6 +1684,15 @@ export default function ReconciliationCenterPage() {
         />
       ) : null}
 
+      {panAccountedComputedError ? (
+        <ActionableErrorCard
+          error={panAccountedComputedError}
+          onRetry={() => {
+            void loadPanAccountedComputedWiseReconciliation();
+          }}
+        />
+      ) : null}
+
       {message ? (
         <div className={`rounded-xl border p-3 text-xs ${successPulse ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-sky-200 bg-sky-50 text-sky-700"}`}>
           {message}
@@ -1731,11 +1825,12 @@ export default function ReconciliationCenterPage() {
       </SectionWrap>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-9">
           <TabButton active={activeTab === "overview"} onClick={() => setActiveTab("overview")} label="Overview" />
           <TabButton active={activeTab === "pan"} onClick={() => setActiveTab("pan")} label="traces vs TDS Working (Pan Wise)" />
           <TabButton active={activeTab === "pan_accounted"} onClick={() => setActiveTab("pan_accounted")} label="TDS Accounted vs TRACES (PAN-wise)" />
           <TabButton active={activeTab === "pan_computed"} onClick={() => setActiveTab("pan_computed")} label="TDS Computed vs TRACES (PAN-wise)" />
+          <TabButton active={activeTab === "pan_accounted_computed"} onClick={() => setActiveTab("pan_accounted_computed")} label="TDS Accounted vs TDS Computed (PAN-wise)" />
           <TabButton active={activeTab === "transaction"} onClick={() => setActiveTab("transaction")} label="Transaction Reconciliation" />
           <TabButton active={activeTab === "challan"} onClick={() => setActiveTab("challan")} label="Challan Reconciliation" />
           <TabButton active={activeTab === "exceptions"} onClick={() => setActiveTab("exceptions")} label="Exceptions" />
@@ -1879,6 +1974,13 @@ export default function ReconciliationCenterPage() {
                       setPanComputedRecoBusy(false);
                       return;
                     }
+                    if (isPanAccountedComputedTab) {
+                      setPanAccountedComputedRecoBusy(true);
+                      const ok = await loadPanAccountedComputedWiseReconciliation();
+                      if (ok) setMessage(panRefreshSuccessMessage);
+                      setPanAccountedComputedRecoBusy(false);
+                      return;
+                    }
                     setPanRecoBusy(true);
                     const ok = await loadPanWiseReconciliation();
                     if (ok) setMessage(panRefreshSuccessMessage);
@@ -1896,7 +1998,7 @@ export default function ReconciliationCenterPage() {
             <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Summary label="PAN rows" value={panTableSummary?.total_pans || 0} tone="slate" />
               <Summary label={panPrimarySummaryLabel} value={formatCurrency(panPrimarySummaryValue)} tone="emerald" />
-              <Summary label="TRACES TDS total" value={formatCurrency(Number(panTableSummary?.traces_total_tds || 0))} tone="amber" />
+              <Summary label={panSecondarySummaryLabel} value={formatCurrency(panSecondarySummaryValue)} tone="amber" />
               <Summary label="Net TDS diff" value={formatCurrency(Number(panTableSummary?.difference_total_tds || 0))} tone="rose" />
             </div>
 
