@@ -600,6 +600,7 @@ export function UserManagement() {
                 isEntityDisabled={isEntityBlockedByLicense}
                 disabledHint="Not allowed by selected license."
                 className="user-access-tree"
+                showSearch
               />
             </div>
 

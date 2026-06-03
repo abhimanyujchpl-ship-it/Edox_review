@@ -1,4 +1,4 @@
-import { BookOpen, Bot, ClipboardList, FileCheck2, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
+import { BookOpen, Bot, ClipboardList, FileCheck2, HandCoins, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -51,6 +51,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/finance-reporting",
     icon: Landmark,
     description: "Financial statements and MIS"
+  },
+  {
+    key: "debtors-followup",
+    label: "Debtors Follow-up",
+    to: "/debtors-followup/dashboard",
+    icon: HandCoins,
+    description: "Centralized receivables follow-up, aging, collections tracking, and sales rep-wise follow-up management"
   },
   {
     key: "books-closure",

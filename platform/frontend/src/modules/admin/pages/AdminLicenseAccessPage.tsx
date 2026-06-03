@@ -124,6 +124,7 @@ const MODULE_ORDER = [
   "books_closure",
   "tracker",
   "books",
+  "debtors_followup",
   "builder_to_portal",
 ];
 
@@ -241,7 +242,7 @@ function parseAssignableAccessError(err: any): { code: string | null; message: s
     return {
       code: "NETWORK_ERROR",
       status: null,
-      message: "Could not connect to EDOX backend. Please check the server.",
+      message: "Could not connect to EDOX backend. Please check backend service.",
     };
   }
 
@@ -276,7 +277,7 @@ function parseAssignableAccessError(err: any): { code: string | null; message: s
     return {
       code,
       status,
-      message: "You do not have access to this workspace.",
+      message: "You can access assignable access only for your own workspace.",
     };
   }
   if (code === "LICENSE_REVOKED" || code === "LICENSE_DISABLED") {
@@ -362,7 +363,7 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
     const licensedKeys = uniqueKeys([...normalizedAssignableModules, ...Object.keys(licenseEntitiesByModule)]).filter((moduleKey) => licensedModuleSet.has(moduleKey));
     const licensedSet = new Set(licensedKeys);
     const ordered = uniqueKeys([...MODULE_ORDER.filter((moduleKey) => licensedSet.has(moduleKey)), ...licensedKeys]);
-    return ordered.filter((moduleKey) => (licenseEntitiesByModule[moduleKey] || []).length > 0);
+    return ordered;
   }, [normalizedAssignableModules, licenseEntitiesByModule, licensedModuleSet]);
 
   const allAssignableModuleKeys = useMemo(() => {
@@ -744,7 +745,8 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
       } else {
         const response = await api.post("/admin/assignments", {
           ...payload,
-          license_id: license.workspace_id,
+          license_id: license.license_id,
+          workspace_id: license.workspace_id,
         });
         const emailFeedback = parseEmailFeedback(response.data);
         if (emailFeedback.sent) {
@@ -832,8 +834,22 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
         <h1 className="text-xl font-bold text-slate-900">Assign User Access</h1>
       </div>
 
-      {error ? <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div> : null}
-      {assignableAccessError ? <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{assignableAccessError}</div> : null}
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button type="button" onClick={loadPage} className="shrink-0 rounded-md border border-red-200 bg-white px-2 py-1 font-semibold text-red-700 hover:bg-red-50">
+            Retry
+          </button>
+        </div>
+      ) : null}
+      {assignableAccessError ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-center justify-between gap-3">
+          <span>{assignableAccessError}</span>
+          <button type="button" onClick={loadPage} className="shrink-0 rounded-md border border-red-200 bg-white px-2 py-1 font-semibold text-red-700 hover:bg-red-50">
+            Retry
+          </button>
+        </div>
+      ) : null}
       {licenseLimitReached ? (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{LICENSE_LIMIT_REACHED_MESSAGE}</div>
       ) : null}
@@ -883,6 +899,9 @@ function AdminLicenseAssignmentsPage({ onLegacyFallback }: { onLegacyFallback: (
                 {titleCase(moduleKey)}
               </span>
             ))}
+            {!loading && !visibleModuleKeys.length ? (
+              <span className="text-xs text-slate-500">No licensed features are available to assign. Please contact Master Admin to extend this license.</span>
+            ) : null}
           </div>
         </div>
       </section>

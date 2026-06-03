@@ -26,6 +26,7 @@ MODULE_LABELS: dict[str, str] = {
     "books_closure": "Books Closure",
     "tracker": "Tracker",
     "books": "Books",
+    "debtors_followup": "Debtors Follow-up",
 }
 
 

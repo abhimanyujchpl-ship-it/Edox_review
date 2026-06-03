@@ -49,6 +49,22 @@ class PermissionCoreTests(unittest.TestCase):
             },
         )
 
+    def test_license_allowed_access_does_not_expand_from_feature_fallback(self):
+        access = normalize_license_allowed_access(
+            {"modules": ["admin"], "entities": {"admin": ["users"]}},
+            ["admin", "connectors", "tracker"],
+        )
+        self.assertEqual(access["modules"], ["admin"])
+        self.assertEqual(access["entities"], {"admin": ["users"]})
+
+    def test_license_allowed_access_null_is_empty(self):
+        access = normalize_license_allowed_access(None, ["admin", "connectors"])
+        self.assertEqual(access, {"modules": [], "entities": {}})
+
+    def test_license_allowed_access_invalid_json_is_empty(self):
+        access = normalize_license_allowed_access('{"modules": ["admin"', ["admin", "connectors"])
+        self.assertEqual(access, {"modules": [], "entities": {}})
+
     def test_user_without_permission_is_denied(self):
         user = LocalAuthUser(
             id=1,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -17,7 +17,12 @@ from app.core.features import (
     safe_normalize_allowed_access,
     safe_normalize_feature_keys,
 )
-from app.services.email_service import EmailSendResult, build_license_created_email, send_email
+from app.services.email_service import (
+    EmailSendResult,
+    build_license_lifecycle_email,
+    send_email,
+    send_email_background,
+)
 from app.core.platform_permissions import sync_user_platform_permissions
 from app.core.security import hash_password
 from app.models.master_admin import (
@@ -39,6 +44,7 @@ LICENSE_LIMIT_REACHED_MESSAGE = (
     "Your license user limit has been reached. Please extend your license or upgrade your plan to add more users."
 )
 EMAIL_SKIPPED_BY_REQUEST = "Notification email was skipped."
+EMAIL_QUEUED_MESSAGE = "Notification email queued for delivery."
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -494,7 +500,35 @@ def _format_date_for_email(value: datetime | None) -> str | None:
     return _as_utc(value).strftime("%d %b %Y")
 
 
-def _send_license_notification(db: Session, row: License) -> EmailSendResult:
+def _resolve_license_notification_event(
+    row: License,
+    *,
+    event_type: str | None = None,
+    change_keys: set[str] | None = None,
+) -> str:
+    explicit_event = str(event_type or "").strip().lower()
+    if explicit_event:
+        return explicit_event
+    keys = set(change_keys or set())
+    if "status" in keys:
+        status_value = str(row.status or "").strip().lower()
+        if status_value == "revoked":
+            return "revoked"
+        return "status_changed"
+    if "allowed_access" in keys or "allowed_features" in keys:
+        return "access_updated"
+    if "renewal_date" in keys or "expires_at" in keys:
+        return "renewed"
+    return "updated"
+
+
+def _compose_license_notification(
+    db: Session,
+    row: License,
+    *,
+    event_type: str | None = None,
+    change_summary: list[str] | None = None,
+) -> tuple[str, str, str, str] | EmailSendResult:
     owner = db.query(GlobalUser).filter(GlobalUser.id == row.user_id).first()
     workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == row.workspace_id).first()
     if not owner or not (owner.email or "").strip():
@@ -513,7 +547,12 @@ def _send_license_notification(db: Session, row: License) -> EmailSendResult:
     )
     license_name = (row.license_name or "").strip() or ((row.notes or "").split("\n", 1)[0].strip() if row.notes else "") or row.license_key
     workspace_name = workspace.license_name if workspace else f"Workspace {row.workspace_id}"
-    subject, html_body, text_body = build_license_created_email(
+    resolved_event_type = _resolve_license_notification_event(
+        row,
+        event_type=event_type,
+    )
+    summary_items = [str(item or "").strip() for item in (change_summary or []) if str(item or "").strip()]
+    subject, html_body, text_body = build_license_lifecycle_email(
         owner_name=owner.full_name,
         owner_email=owner.email,
         license_name=license_name,
@@ -525,8 +564,58 @@ def _send_license_notification(db: Session, row: License) -> EmailSendResult:
         max_additional_users=int(summary["max_additional_users"]),
         allowed_access=_get_license_allowed_access(db, row),
         edox_app_url=edox_app_url,
+        event_type=resolved_event_type,
+        change_summary=summary_items,
     )
-    return send_email(owner.email, subject, html_body, text_body)
+    return owner.email, subject, html_body, text_body
+
+
+def _send_license_notification(
+    db: Session,
+    row: License,
+    *,
+    event_type: str | None = None,
+    change_summary: list[str] | None = None,
+) -> EmailSendResult:
+    composed = _compose_license_notification(
+        db,
+        row,
+        event_type=event_type,
+        change_summary=change_summary,
+    )
+    if isinstance(composed, EmailSendResult):
+        return composed
+    to_email, subject, html_body, text_body = composed
+    return send_email(to_email, subject, html_body, text_body)
+
+
+def _queue_license_notification(
+    background_tasks: BackgroundTasks,
+    *,
+    db: Session,
+    row: License,
+    event_type: str | None = None,
+    change_summary: list[str] | None = None,
+) -> EmailSendResult:
+    composed = _compose_license_notification(
+        db,
+        row,
+        event_type=event_type,
+        change_summary=change_summary,
+    )
+    if isinstance(composed, EmailSendResult):
+        return composed
+    to_email, subject, html_body, text_body = composed
+    queued = send_email_background(
+        background_tasks,
+        to_email=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+    )
+    if queued.status == "queued":
+        return EmailSendResult(status="queued", sent=False, detail=EMAIL_QUEUED_MESSAGE, error_type="queued")
+    return queued
 
 
 def _find_or_create_user(db: Session, payload: LicenseCreate) -> GlobalUser:
@@ -787,7 +876,12 @@ def list_licenses(
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def create_license(payload: LicenseCreate, db: Session = Depends(get_db), admin: AdminIdentity = Depends(require_admin)):
+def create_license(
+    payload: LicenseCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    admin: AdminIdentity = Depends(require_admin),
+):
     user = _find_or_create_user(db, payload)
     workspace = _find_or_create_workspace(db, payload, user.username)
 
@@ -872,7 +966,12 @@ def create_license(payload: LicenseCreate, db: Session = Depends(get_db), admin:
     db.refresh(row)
     email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
     if payload.send_notification_email:
-        email_result = _send_license_notification(db, row)
+        email_result = _queue_license_notification(
+            background_tasks,
+            db=db,
+            row=row,
+            event_type="created",
+        )
 
     license_payload = _license_out(db, row).model_dump()
     response_payload = {
@@ -1025,7 +1124,13 @@ def sync_license_access(license_id: int, db: Session = Depends(get_db), admin: A
 
 
 @router.patch("/{license_id}")
-def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depends(get_db), admin: AdminIdentity = Depends(require_admin)):
+def update_license(
+    license_id: int,
+    payload: LicenseUpdate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    admin: AdminIdentity = Depends(require_admin),
+):
     row = db.query(License).filter(License.id == license_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="License not found")
@@ -1033,12 +1138,20 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
     data = payload.model_dump(exclude_unset=True)
     send_notification_email = bool(data.pop("send_notification_email", False))
     permission_shape_changed = False
+    notification_change_keys: set[str] = set()
+    notification_changes: list[str] = []
+
+    def _mark_notification_change(key: str, label: str) -> None:
+        notification_change_keys.add(key)
+        if label not in notification_changes:
+            notification_changes.append(label)
 
     if "user_id" in data and data["user_id"] is not None:
         user = db.query(GlobalUser).filter(GlobalUser.id == data["user_id"]).first()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
         row.user_id = user.id
+        _mark_notification_change("user_id", "Business owner assignment has been updated.")
 
     if "workspace_id" in data and data["workspace_id"] is not None:
         workspace = db.query(WorkspaceLicense).filter(WorkspaceLicense.id == data["workspace_id"]).first()
@@ -1046,11 +1159,13 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
             raise HTTPException(status_code=404, detail="Workspace not found")
         _deactivate_workspace_access(db, row.user_id, row.workspace_id)
         row.workspace_id = workspace.id
+        _mark_notification_change("workspace_id", "Workspace assignment has been updated.")
 
     if "status" in data and data["status"] is not None:
         row.status = _normalize_status(data["status"], default=row.status)
         _sync_runtime_status(row)
         permission_shape_changed = True
+        _mark_notification_change("status", f"License status changed to {str(row.status or '').strip().title() or 'Updated'}.")
 
     owner_included = bool(data.get("owner_included", True))
     if (
@@ -1068,6 +1183,7 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
             raise HTTPException(status_code=409, detail="License user limit is below current active users")
         row.max_collaborators = new_total_allowed
         permission_shape_changed = True
+        _mark_notification_change("max_collaborators", "User allocation limits have been updated.")
 
     allowed_access_provided = "allowed_access" in data
     allowed_features_provided = "allowed_features" in data
@@ -1084,30 +1200,38 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
         row.allowed_features = list(feature_keys)
         _set_license_allowed_access(db, row.id, allowed_access)
         permission_shape_changed = True
+        _mark_notification_change("allowed_access", "Allowed modules/entities have been updated.")
 
     if "expires_at" in data and data["expires_at"] is not None:
         row.expires_at = data["expires_at"]
         _sync_runtime_status(row)
         permission_shape_changed = True
+        _mark_notification_change("expires_at", "License expiry date has been updated.")
 
     if "start_date" in data and data["start_date"] is not None:
         row.start_date = data["start_date"]
+        _mark_notification_change("start_date", "License start date has been updated.")
 
     if "renewal_date" in data:
         row.renewal_date = data["renewal_date"]
+        _mark_notification_change("renewal_date", "License renewal date has been updated.")
 
     if "license_name" in data:
         row.license_name = (data["license_name"] or "").strip() or None
+        _mark_notification_change("license_name", "License name has been updated.")
 
     if "plan_name" in data:
         row.plan_name = (data["plan_name"] or "").strip() or None
+        _mark_notification_change("plan_name", "Plan name has been updated.")
 
     if "plan_type" in data:
         row.plan_type = (data["plan_type"] or "").strip() or None
+        _mark_notification_change("plan_type", "Plan type has been updated.")
 
     if "owner_role" in data and data["owner_role"] is not None:
         row.owner_role = _normalize_owner_role(data["owner_role"], default=row.owner_role or "business_owner")
         permission_shape_changed = True
+        _mark_notification_change("owner_role", "Owner role has been updated.")
         owner_link = (
             db.query(WorkspaceUserLink)
             .filter(WorkspaceUserLink.workspace_id == row.workspace_id)
@@ -1135,7 +1259,16 @@ def update_license(license_id: int, payload: LicenseUpdate, db: Session = Depend
     db.refresh(row)
     email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
     if send_notification_email:
-        email_result = _send_license_notification(db, row)
+        email_result = _queue_license_notification(
+            background_tasks,
+            db=db,
+            row=row,
+            event_type=_resolve_license_notification_event(
+                row,
+                change_keys=notification_change_keys,
+            ),
+            change_summary=notification_changes,
+        )
     license_payload = _license_out(db, row).model_dump()
     response_payload = {
         **license_payload,
@@ -1175,7 +1308,13 @@ def delete_license(license_id: int, db: Session = Depends(get_db), admin: AdminI
 
 
 @router.patch("/{license_id}/revoke")
-def revoke_license(license_id: int, db: Session = Depends(get_db), admin: AdminIdentity = Depends(require_admin)):
+def revoke_license(
+    license_id: int,
+    background_tasks: BackgroundTasks,
+    send_notification_email: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: AdminIdentity = Depends(require_admin),
+):
     row = db.query(License).filter(License.id == license_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="License not found")
@@ -1198,11 +1337,31 @@ def revoke_license(license_id: int, db: Session = Depends(get_db), admin: AdminI
     db.add(row)
     db.add(LicenseActivityLog(license_id=row.id, action="revoked", message="License revoked", actor=admin.email))
     db.commit()
-    return {"message": "License revoked successfully"}
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if send_notification_email:
+        email_result = _queue_license_notification(
+            background_tasks,
+            db=db,
+            row=row,
+            event_type="revoked",
+            change_summary=["License status has been changed to Revoked."],
+        )
+    return {
+        "message": "License revoked successfully",
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
 
 
 @router.patch("/{license_id}/activate")
-def activate_license(license_id: int, db: Session = Depends(get_db), admin: AdminIdentity = Depends(require_admin)):
+def activate_license(
+    license_id: int,
+    background_tasks: BackgroundTasks,
+    send_notification_email: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: AdminIdentity = Depends(require_admin),
+):
     row = db.query(License).filter(License.id == license_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="License not found")
@@ -1221,13 +1380,28 @@ def activate_license(license_id: int, db: Session = Depends(get_db), admin: Admi
     db.add(row)
     db.add(LicenseActivityLog(license_id=row.id, action="activated", message="License activated", actor=admin.email))
     db.commit()
-    return {"message": "License activated successfully"}
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if send_notification_email:
+        email_result = _queue_license_notification(
+            background_tasks,
+            db=db,
+            row=row,
+            event_type="status_changed",
+            change_summary=["License status has been changed to Active."],
+        )
+    return {
+        "message": "License activated successfully",
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
 
 
 @router.patch("/{license_id}/renew")
 def renew_license(
     license_id: int,
     payload: LicenseRenew,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin: AdminIdentity = Depends(require_admin),
 ):
@@ -1252,7 +1426,23 @@ def renew_license(
     db.add(LicenseActivityLog(license_id=row.id, action="renewed", message="License renewed", actor=admin.email))
     db.commit()
     db.refresh(row)
-    return _license_out(db, row).model_dump()
+    email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
+    if payload.send_notification_email:
+        email_result = _queue_license_notification(
+            background_tasks,
+            db=db,
+            row=row,
+            event_type="renewed",
+            change_summary=["License has been renewed with updated validity dates."],
+        )
+    license_payload = _license_out(db, row).model_dump()
+    return {
+        **license_payload,
+        "license": license_payload,
+        "email_sent": bool(email_result.sent),
+        "email_status": email_result.status,
+        "email_warning": None if email_result.sent else email_result.detail,
+    }
 
 
 @router.post("/{license_id}/recalculate-usage")

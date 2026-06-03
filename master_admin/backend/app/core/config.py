@@ -1,5 +1,10 @@
 from functools import lru_cache
+from pathlib import Path
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+ENV_FILE = BASE_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -29,6 +34,7 @@ class Settings(BaseSettings):
     SMTP_PASS: str = ""
     SMTP_FROM_EMAIL: str = ""
     SMTP_FROM_NAME: str = "EDOX"
+    SMTP_REQUIRE_AUTH: bool = True
     SMTP_USE_TLS: bool = True
     SMTP_USE_SSL: bool = False
     SMTP_TIMEOUT_SECONDS: float = 15
@@ -38,8 +44,32 @@ class Settings(BaseSettings):
     EDOX_FRONTEND_URL: str = ""
     EDOX_BACKEND_URL: str = ""
 
+    @field_validator("SMTP_PORT", mode="before")
+    @classmethod
+    def _normalize_smtp_port(cls, value):
+        if value is None:
+            return 587
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return 587
+            return int(text)
+        return int(value)
+
+    @field_validator("SMTP_TIMEOUT_SECONDS", mode="before")
+    @classmethod
+    def _normalize_smtp_timeout(cls, value):
+        if value is None:
+            return 15.0
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return 15.0
+            return float(text)
+        return float(value)
+
     class Config:
-        env_file = ("../../platform/backend/.env", ".env")
+        env_file = str(ENV_FILE)
         extra = "ignore"
 
 

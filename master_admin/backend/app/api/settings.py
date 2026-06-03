@@ -19,6 +19,9 @@ def smtp_status(_: AdminIdentity = Depends(require_admin)) -> dict:
     smtp = get_smtp_settings()
     return {
         "configured": bool(is_smtp_configured()),
+        "host_present": bool(smtp.host),
+        "username_present": bool(smtp.username),
+        "password_present": bool(smtp.password),
         "host": smtp.host or None,
         "port": smtp.port,
         "from_email": smtp.from_email or None,
@@ -44,8 +47,10 @@ def test_smtp(payload: TestSmtpRequest, _: AdminIdentity = Depends(require_admin
     )
     result = send_email(recipient, subject, html_body, text_body)
     return {
+        "email_sent": bool(result.sent),
+        "email_status": result.status,
+        "email_warning": None if result.sent else result.detail,
         "sent": bool(result.sent),
         "status": result.status,
         "error": None if result.sent else result.detail,
     }
-

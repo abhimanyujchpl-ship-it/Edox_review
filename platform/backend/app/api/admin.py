@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
@@ -21,7 +21,8 @@ from app.core.user_access import (
 from app.models.admin import AdminFinancialYear
 from app.models.tenancy import WorkspaceLicense, WorkspaceUserAccess
 from app.models.user import GlobalUser
-from app.services.email_service import EmailSendResult, build_access_created_email, send_email
+from app.services.email_service import EmailSendResult, build_access_created_email, send_email, send_email_background
+from app.utils.email import get_smtp_settings, is_smtp_configured
 from app.schemas.admin import (
     AdminAssignmentCreateRequest,
     AdminAssignmentOut,
@@ -45,8 +46,9 @@ LICENSE_EXPIRED_MESSAGE = "Your license has expired. Please renew your license t
 NO_ACTIVE_LICENSE_MESSAGE = "No active license is assigned to your account. Please contact Master Admin."
 LICENSE_REVOKED_MESSAGE = "Your license has been revoked. Please contact Master Admin."
 LICENSE_DISABLED_MESSAGE = "Your license is disabled. Please contact Master Admin."
-WORKSPACE_FORBIDDEN_MESSAGE = "You do not have access to this workspace."
+WORKSPACE_FORBIDDEN_MESSAGE = "You can access assignable access only for your own workspace."
 EMAIL_SKIPPED_BY_REQUEST = "Notification email was skipped."
+EMAIL_QUEUED_MESSAGE = "Notification email queued for delivery."
 MODULE_KEY_ALIASES = {
     "gstn": "gst",
 }
@@ -139,6 +141,29 @@ def _owned_license_ids(db: Session, current_user: LocalAuthUser) -> list[int]:
         if workspace_id > 0:
             managed_ids.add(workspace_id)
     return sorted(managed_ids)
+
+
+def _workspace_id_for_business_license_id(db: Session, license_id: int | None) -> int | None:
+    if not license_id or int(license_id) <= 0:
+        return None
+    row = db.execute(
+        text(
+            """
+            SELECT workspace_id
+            FROM licenses
+            WHERE id = :license_id
+            LIMIT 1
+            """
+        ),
+        {"license_id": int(license_id)},
+    ).first()
+    if not row or row.workspace_id is None:
+        return None
+    try:
+        workspace_id = int(row.workspace_id)
+    except (TypeError, ValueError):
+        return None
+    return workspace_id if workspace_id > 0 else None
 
 
 def _workspace_role_for_user(db: Session, workspace_id: int, user_id: int) -> str | None:
@@ -429,9 +454,11 @@ def _resolve_admin_workspace_id_for_assignment(
         return workspace_id
 
     candidates: list[int] = []
-    for value in (current_user.workspace_id, current_user.license_id):
-        if value and int(value) > 0:
-            candidates.append(int(value))
+    if current_user.workspace_id and int(current_user.workspace_id) > 0:
+        candidates.append(int(current_user.workspace_id))
+    workspace_from_license = _workspace_id_for_business_license_id(db, current_user.license_id)
+    if workspace_from_license:
+        candidates.append(workspace_from_license)
     candidates.extend(_owned_license_ids(db, current_user))
     candidates.extend(list_user_workspace_ids(db, int(current_user.id)))
 
@@ -448,6 +475,27 @@ def _resolve_admin_workspace_id_for_assignment(
     if seen:
         _raise_api_error(403, "WORKSPACE_FORBIDDEN", WORKSPACE_FORBIDDEN_MESSAGE)
     _raise_api_error(403, "NO_ACTIVE_LICENSE", NO_ACTIVE_LICENSE_MESSAGE)
+
+
+def _resolve_assignment_workspace_from_payload(
+    db: Session,
+    *,
+    current_user: LocalAuthUser,
+    workspace_id: int | None = None,
+    license_id: int | None = None,
+) -> int:
+    requested_workspace_id = workspace_id
+    if not requested_workspace_id and license_id:
+        legacy_workspace_id = int(license_id)
+        if _is_workspace_managed_by_user(db, current_user, legacy_workspace_id):
+            requested_workspace_id = legacy_workspace_id
+        else:
+            requested_workspace_id = _workspace_id_for_business_license_id(db, license_id) or legacy_workspace_id
+    return _resolve_admin_workspace_id_for_assignment(
+        db,
+        current_user=current_user,
+        requested_workspace_id=requested_workspace_id,
+    )
 
 
 def _parse_feature_keys(raw: object) -> list[str]:
@@ -518,7 +566,12 @@ def _load_names_for_ids(db: Session, *, table_name: str, id_column: str, label_c
     return labels
 
 
-def _send_assignment_access_email(db: Session, assignment_id: int) -> EmailSendResult:
+def _send_assignment_access_email(
+    db: Session,
+    assignment_id: int,
+    *,
+    background_tasks: BackgroundTasks | None = None,
+) -> EmailSendResult:
     row = db.execute(
         text(
             """
@@ -590,6 +643,17 @@ def _send_assignment_access_email(db: Session, assignment_id: int) -> EmailSendR
         allowed_access=allowed_access,
         edox_app_url=edox_app_url,
     )
+    if background_tasks is not None:
+        queued = send_email_background(
+            background_tasks,
+            to_email=recipient_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+        )
+        if queued.status == "queued":
+            return EmailSendResult(status="queued", sent=False, detail=EMAIL_QUEUED_MESSAGE, error_type="queued")
+        return queued
     return send_email(recipient_email, subject, html_body, text_body)
 
 
@@ -1417,16 +1481,38 @@ def list_assignments(
     return AdminAssignmentsListOut(current_license=current_license, assignments=assignments)
 
 
+@router.get("/settings/smtp-status")
+def smtp_status(
+    _: LocalAuthUser = Depends(require_workspace_admin),
+) -> dict:
+    smtp = get_smtp_settings()
+    return {
+        "configured": bool(is_smtp_configured()),
+        "host_present": bool(smtp.host),
+        "username_present": bool(smtp.username),
+        "password_present": bool(smtp.password),
+        "host": smtp.host or None,
+        "port": smtp.port,
+        "from_email": smtp.from_email or None,
+        "from_name": smtp.from_name,
+        "use_tls": bool(smtp.use_tls),
+        "use_ssl": bool(smtp.use_ssl),
+        "timeout_seconds": smtp.timeout_seconds,
+    }
+
+
 @router.post("/assignments", status_code=status.HTTP_201_CREATED)
 def create_assignment(
     payload: AdminAssignmentCreateRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> dict:
-    workspace_id = _resolve_admin_workspace_id_for_assignment(
+    workspace_id = _resolve_assignment_workspace_from_payload(
         db,
         current_user=current_user,
-        requested_workspace_id=payload.license_id,
+        workspace_id=payload.workspace_id,
+        license_id=payload.license_id,
     )
 
     license_details = _get_active_license_details(db, workspace_id)
@@ -1452,7 +1538,11 @@ def create_assignment(
     db.commit()
     email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
     if payload.send_access_email:
-        email_result = _send_assignment_access_email(db, assignment_id)
+        email_result = _send_assignment_access_email(
+            db,
+            assignment_id,
+            background_tasks=background_tasks,
+        )
     assignment_payload = {
         "id": int(assignment_id),
         "email": _normalize_email(payload.email),
@@ -1868,6 +1958,7 @@ def list_license_access(
 @router.post("/license-access/assign")
 def assign_license_access(
     payload: AdminLicenseAccessAssignRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: LocalAuthUser = Depends(require_workspace_admin),
 ) -> dict:
@@ -1916,7 +2007,11 @@ def assign_license_access(
     db.commit()
     email_result = EmailSendResult(status="skipped", sent=False, detail=EMAIL_SKIPPED_BY_REQUEST, error_type="notification_disabled")
     if payload.send_access_email:
-        email_result = _send_assignment_access_email(db, assignment_id)
+        email_result = _send_assignment_access_email(
+            db,
+            assignment_id,
+            background_tasks=background_tasks,
+        )
     assignment_payload = {
         "id": int(assignment_id),
         "email": _normalize_email(payload.user_email),

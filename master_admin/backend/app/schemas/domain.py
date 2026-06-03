@@ -109,6 +109,7 @@ class LicenseRenew(BaseModel):
     renewal_date: datetime | None = Field(default=None, validation_alias=AliasChoices("renewal_date", "renewalDate"))
     notes: str | None = None
     activate: bool = True
+    send_notification_email: bool = Field(default=False, validation_alias=AliasChoices("send_notification_email", "sendNotificationEmail"))
 
 
 class LicenseOut(BaseModel):

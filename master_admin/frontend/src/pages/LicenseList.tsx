@@ -371,7 +371,7 @@ export function LicenseList() {
         renewal_date: toDatetimeLocal(license.renewal_date),
         notes: noteParts.slice(1).join("\n"),
         status: license.status || "active",
-        send_notification_email: true,
+        send_notification_email: false,
         allowed_access: deriveAllowedAccess(license.allowed_access, license.allowed_features, features),
       });
       setFormError("");
@@ -623,19 +623,26 @@ export function LicenseList() {
           </MaFormSection>
           </div>
 
-          <div className="license-manage-right">
+          <div className="license-access-section ma-span-2">
             <MaFormSection title="License Access Controls">
-              <div className="ma-info-note">These permissions apply to the business owner and all users under this license.</div>
-            <ModuleEntityAccessTree
-              modules={features}
-              value={form.allowed_access}
-              onChange={(next) => setForm({ ...form, allowed_access: next })}
-              title="Allowed Modules & Internal Features"
-              helperText="Select all modules and all internal features for this license, or fine-tune module access individually."
-              showGlobalActions
-              globalSelectLabel="Select All Modules & Entities"
-              globalClearLabel="Clear All"
-            />
+              <div className="license-access-layout ma-span-2">
+                <div className="ma-info-note license-access-note">
+                  These permissions apply to the business owner and all users under this license.
+                </div>
+                <ModuleEntityAccessTree
+                  modules={features}
+                  value={form.allowed_access}
+                  onChange={(next) => setForm({ ...form, allowed_access: next })}
+                  title="Allowed Modules & Internal Features"
+                  helperText="Select the EDOX modules and internal features available under this license."
+                  showGlobalActions
+                  globalSelectLabel="Select All Modules & Entities"
+                  globalClearLabel="Clear All"
+                  showSearch
+                  className="license-access-tree"
+                  layout="navigator"
+                />
+              </div>
             </MaFormSection>
           </div>
 

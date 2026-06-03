@@ -3,7 +3,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
-from app.api import admin, auth, automation_agent, companies, external_connectors, master_admin, me, reports, sync_api
+from app.api import admin, auth, automation_agent, companies, debtors_followup, external_connectors, master_admin, me, reports, sync_api
 from app.core.permissions import require_route_permission
 from app.modules.compliance.api import gst_proxy as compliance_gst_proxy, tds_bridge, traces_session_proxy
 from app.modules.gst_portal.api import gst_proxy as gst_portal_proxy
@@ -51,6 +51,7 @@ api_router.include_router(me.router, dependencies=protected)
 api_router.include_router(admin.router, dependencies=protected)
 api_router.include_router(master_admin.router, dependencies=protected)
 api_router.include_router(external_connectors.router, dependencies=protected)
+api_router.include_router(debtors_followup.router, dependencies=protected)
 api_router.include_router(external_connectors_module_router, dependencies=protected)
 api_router.include_router(sync_api.router, dependencies=protected)
 api_router.include_router(automation_agent.router, dependencies=protected)

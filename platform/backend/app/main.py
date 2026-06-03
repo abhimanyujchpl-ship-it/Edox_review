@@ -22,6 +22,7 @@ from app.models import (  # noqa: F401
     adjustment,
     audit,
     company,
+    debtors_followup,
     disclosure,
     document,
     external_connectors as external_connectors_models,
@@ -1201,6 +1202,8 @@ def seed_permissions_and_roles() -> None:
             "tracker.open",
             "books.view",
             "books.open",
+            "debtors_followup.view",
+            "debtors_followup.open",
         ]
         # User access must be explicitly assigned by Master Admin via direct user_permissions.
         user_defaults: list[str] = []

@@ -90,7 +90,8 @@ class AdminAssignmentBase(BaseModel):
 
 
 class AdminAssignmentCreateRequest(AdminAssignmentBase):
-    license_id: int
+    license_id: int | None = None
+    workspace_id: int | None = None
 
 
 class AdminAssignmentUpdateRequest(BaseModel):

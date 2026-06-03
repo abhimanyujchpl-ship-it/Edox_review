@@ -14,6 +14,20 @@ from app.utils.email import is_smtp_configured, get_smtp_settings
 
 logger = logging.getLogger(__name__)
 
+MODULE_LABELS: dict[str, str] = {
+    "admin": "Admin",
+    "external_connectors": "External Connectors",
+    "connectors": "Connectors",
+    "compliance": "Compliance",
+    "gst_portal": "GST Portal",
+    "finance_reporting": "Finance Reporting",
+    "books_closure": "Books Closure",
+    "tracker": "Tracker",
+    "books": "Books",
+    "debtors_followup": "Debtors Follow-up",
+    "builder_to_portal": "Builder to Portal",
+}
+
 
 @dataclass
 class EmailSendResult:
@@ -40,6 +54,25 @@ def _title_case_key(raw: str) -> str:
     return " ".join(part.capitalize() for part in text.split("_") if part)
 
 
+def _module_label(module_key: str) -> str:
+    key = str(module_key or "").strip().lower().replace("-", "_")
+    return MODULE_LABELS.get(key, _title_case_key(key))
+
+
+def _log_smtp_runtime_state() -> None:
+    smtp = get_smtp_settings()
+    logger.info(
+        "SMTP config loaded host_present=%s port=%s username_present=%s password_present=%s from_email_present=%s use_tls=%s use_ssl=%s",
+        bool(smtp.host),
+        smtp.port,
+        bool(smtp.username),
+        bool(smtp.password),
+        bool(smtp.from_email),
+        bool(smtp.use_tls),
+        bool(smtp.use_ssl),
+    )
+
+
 def format_allowed_access_for_email(allowed_access: Any) -> tuple[str, str]:
     modules = []
     entities_map: dict[str, list[str]] = {}
@@ -60,7 +93,7 @@ def format_allowed_access_for_email(allowed_access: Any) -> tuple[str, str]:
     html_lines: list[str] = ["<ul>"]
     text_lines: list[str] = []
     for module_key in modules:
-        module_label = _title_case_key(module_key)
+        module_label = _module_label(module_key)
         entity_values = entities_map.get(module_key, [])
         html_lines.append(f"<li><strong>{module_label}</strong>")
         if entity_values:
@@ -84,6 +117,7 @@ def send_email(to_email: str, subject: str, html_body: str, text_body: str) -> E
     recipient = str(to_email or "").strip()
     if not recipient or "@" not in recipient:
         return EmailSendResult(status="failed", sent=False, detail="Invalid recipient email.", error_type="invalid_recipient")
+    _log_smtp_runtime_state()
     if not is_smtp_configured():
         return EmailSendResult(
             status="skipped",
@@ -109,7 +143,8 @@ def send_email(to_email: str, subject: str, html_body: str, text_body: str) -> E
                 timeout=smtp.timeout_seconds,
                 context=ssl.create_default_context(),
             ) as server:
-                server.login(smtp.username, smtp.password)
+                if smtp.username and smtp.password:
+                    server.login(smtp.username, smtp.password)
                 server.send_message(message)
         else:
             with smtplib.SMTP(host=smtp.host, port=smtp.port, timeout=smtp.timeout_seconds) as server:
@@ -117,7 +152,8 @@ def send_email(to_email: str, subject: str, html_body: str, text_body: str) -> E
                 if smtp.use_tls:
                     server.starttls(context=ssl.create_default_context())
                     server.ehlo()
-                server.login(smtp.username, smtp.password)
+                if smtp.username and smtp.password:
+                    server.login(smtp.username, smtp.password)
                 server.send_message(message)
         logger.info("Email sent recipient=%s subject=%s", _masked_email(recipient), subject)
         return EmailSendResult(status="sent", sent=True)
@@ -221,3 +257,38 @@ def build_access_created_email(
     )
     return subject, html_body, text_body
 
+
+def build_debtors_followup_email(
+    *,
+    customer_name: str,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    edox_app_url: str | None,
+) -> tuple[str, str, str]:
+    app_url = (edox_app_url or "").strip() or "http://127.0.0.1:5013"
+    safe_customer = (customer_name or "Customer").strip() or "Customer"
+    clean_subject = (subject or "Payment Follow-up").strip() or "Payment Follow-up"
+    clean_body_text = (body_text or "").strip() or "Please share your payment update."
+    body_html = clean_body_text.replace("\n", "<br/>")
+    html_body = f"""
+<html>
+  <body style="font-family: Arial, sans-serif; color: #1f2937; line-height: 1.5;">
+    <p>Hello {safe_customer},</p>
+    <p>{body_html}</p>
+    <p>Open EDOX: <a href="{app_url}">{app_url}</a></p>
+    <p>This message was sent as part of debtor follow-up execution.</p>
+  </body>
+</html>
+""".strip()
+    text_body = "\n".join(
+        [
+            f"Hello {safe_customer},",
+            "",
+            clean_body_text,
+            "",
+            f"Open EDOX: {app_url}",
+            "This message was sent as part of debtor follow-up execution.",
+        ]
+    )
+    return clean_subject, html_body, text_body

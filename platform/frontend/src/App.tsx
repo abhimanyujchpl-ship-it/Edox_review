@@ -89,6 +89,18 @@ const PortalGstUploadsPage = lazyNamed(() => import("./modules/gst-portal/pages/
 const VendorMasterPage = lazyNamed(() => import("./modules/compliance/pages/MasterPages"), "VendorMasterPage");
 const CustomerMasterPage = lazyNamed(() => import("./modules/compliance/pages/CustomerMasterPage"), "CustomerMasterPage");
 const FinanceReportingModuleLayout = lazy(() => import("./modules/finance-reporting/layout/FinanceReportingModuleLayout"));
+const DebtorsFollowupModuleLayout = lazy(() => import("./modules/debtors-followup/layout/DebtorsFollowupModuleLayout"));
+const DebtorsDashboardPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsDashboardPage"));
+const DebtorsCustomersPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsCustomersPage"));
+const DebtorsSalesRepsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsSalesRepsPage"));
+const DebtorsUploadPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsUploadPage"));
+const DebtorsFollowupQueuePage = lazy(() => import("./modules/debtors-followup/pages/DebtorsFollowupQueuePage"));
+const DebtorsFollowupExecutionPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsFollowupExecutionPage"));
+const DebtorsAgingReportPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsAgingReportPage"));
+const DebtorsCalendarPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsCalendarPage"));
+const DebtorsExclusionRulesPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsExclusionRulesPage"));
+const DebtorsManualFollowupsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsManualFollowupsPage"));
+const DebtorsSettingsPage = lazy(() => import("./modules/debtors-followup/pages/DebtorsSettingsPage"));
 const AdjustmentsPage = lazy(() => import("./modules/finance-reporting/app/pages/AdjustmentsPage"));
 const AnalyticsDashboardPage = lazy(() => import("./modules/finance-reporting/app/pages/AnalyticsDashboardPage"));
 const AnnexuresPage = lazy(() => import("./modules/finance-reporting/app/pages/AnnexuresPage"));
@@ -213,6 +225,44 @@ function ComplianceIndexRedirect() {
   }
   if (hasEntityAccess(user, "compliance", "gst_returns")) {
     return <Navigate to="gst/dashboard" replace />;
+  }
+  return <AccessDeniedPage />;
+}
+
+function DebtorsIndexRedirect() {
+  const { user } = useAuth();
+  if (hasEntityAccess(user, "debtors_followup", "dashboard")) {
+    return <Navigate to="dashboard" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "followup_queue")) {
+    return <Navigate to="followup-queue" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "followup_execution") || hasEntityAccess(user, "debtors_followup", "execution")) {
+    return <Navigate to="execution" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "debtors_master")) {
+    return <Navigate to="debtors" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "sales_rep_mapping")) {
+    return <Navigate to="sales-reps" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "data_upload")) {
+    return <Navigate to="upload" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "aging_report")) {
+    return <Navigate to="aging-report" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "calendar_view")) {
+    return <Navigate to="calendar" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "exclusion_rules")) {
+    return <Navigate to="exclusions" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "manual_followups")) {
+    return <Navigate to="manual-followups" replace />;
+  }
+  if (hasEntityAccess(user, "debtors_followup", "settings")) {
+    return <Navigate to="settings" replace />;
   }
   return <AccessDeniedPage />;
 }
@@ -525,6 +575,35 @@ function AppRoutes() {
         <Route path="fixed-assets/master" element={<TrackerFixedAssetsMasterPage />} />
         <Route path="fixed-assets/tracker-status" element={<TrackerAssetTrackerStatusPage />} />
       </Route>
+
+      <Route
+        path="/debtors-followup"
+        element={
+          <ProtectedRoute>
+            <PermissionRoute permission="debtors_followup.open">
+              <DebtorsFollowupModuleLayout />
+            </PermissionRoute>
+          </ProtectedRoute>
+        }
+      >
+        <Route index element={<DebtorsIndexRedirect />} />
+        <Route path="dashboard" element={<EntityRoute moduleKey="debtors_followup" entityKey="dashboard"><DebtorsDashboardPage /></EntityRoute>} />
+        <Route path="debtors" element={<EntityRoute moduleKey="debtors_followup" entityKey="debtors_master"><DebtorsCustomersPage /></EntityRoute>} />
+        <Route path="sales-reps" element={<EntityRoute moduleKey="debtors_followup" entityKey="sales_rep_mapping"><DebtorsSalesRepsPage /></EntityRoute>} />
+        <Route path="upload" element={<EntityRoute moduleKey="debtors_followup" entityKey="data_upload"><DebtorsUploadPage /></EntityRoute>} />
+        <Route path="followup-queue" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_queue"><DebtorsFollowupQueuePage /></EntityRoute>} />
+        <Route path="execution" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="execution/:customerId" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="followup/:customerId" element={<EntityRoute moduleKey="debtors_followup" entityKey="followup_execution"><DebtorsFollowupExecutionPage /></EntityRoute>} />
+        <Route path="aging-report" element={<EntityRoute moduleKey="debtors_followup" entityKey="aging_report"><DebtorsAgingReportPage /></EntityRoute>} />
+        <Route path="calendar" element={<EntityRoute moduleKey="debtors_followup" entityKey="calendar_view"><DebtorsCalendarPage /></EntityRoute>} />
+        <Route path="exclusions" element={<EntityRoute moduleKey="debtors_followup" entityKey="exclusion_rules"><DebtorsExclusionRulesPage /></EntityRoute>} />
+        <Route path="manual-followups" element={<EntityRoute moduleKey="debtors_followup" entityKey="manual_followups"><DebtorsManualFollowupsPage /></EntityRoute>} />
+        <Route path="settings" element={<EntityRoute moduleKey="debtors_followup" entityKey="settings"><DebtorsSettingsPage /></EntityRoute>} />
+      </Route>
+
+      <Route path="/modules/debtors-followup" element={<Navigate to="/debtors-followup" replace />} />
+      <Route path="/modules/debtors-followup/*" element={<Navigate to="/debtors-followup" replace />} />
 
       <Route
         path="/module/finance-reporting"
