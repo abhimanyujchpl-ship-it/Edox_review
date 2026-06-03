@@ -36,6 +36,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const idRef = useRef(1);
   const timeoutMapRef = useRef<Map<number, number>>(new Map());
+  const isPayrollRoute = typeof window !== "undefined" && window.location.pathname.startsWith("/module/payroll");
 
   const removeToast = useCallback((id: number) => {
     const timeoutId = timeoutMapRef.current.get(id);
@@ -80,7 +81,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed top-4 right-4 z-[120] space-y-2">
+      <div
+        className={cn(
+          "pointer-events-none fixed z-[120] space-y-2",
+          isPayrollRoute ? "left-1/2 top-4 -translate-x-1/2" : "top-4 right-4"
+        )}
+      >
         {toasts.map((toast) => (
           <ToastCard key={toast.id} toast={toast} onClose={removeToast} />
         ))}

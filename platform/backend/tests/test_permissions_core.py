@@ -103,6 +103,18 @@ class PermissionCoreTests(unittest.TestCase):
             "compliance.run_workflow",
         )
 
+    def test_payroll_routes_map_to_payroll_module(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/health", "GET"),
+            "payroll.view",
+        )
+
+    def test_payroll_leave_application_self_service_create_uses_view_permission(self):
+        self.assertEqual(
+            _required_permission_for_request("/api/payroll/leave-applications", "POST"),
+            "payroll.view",
+        )
+
     def test_tds_upload_config_master_name_does_not_require_import(self):
         self.assertEqual(
             _required_permission_for_request("/api/compliance/tds/masters/upload_config", "GET"),

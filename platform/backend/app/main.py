@@ -1197,6 +1197,8 @@ def seed_permissions_and_roles() -> None:
             "finance_reporting.open",
             "books_closure.view",
             "books_closure.open",
+            "payroll.view",
+            "payroll.open",
             "tracker.view",
             "tracker.open",
             "books.view",
@@ -1301,6 +1303,7 @@ if __name__ == "__main__":
     reload_dirs = [
         str((repo_root / "platform" / "backend").resolve()),
         str((repo_root / "modules" / "gst portal" / "backend").resolve()),
+        str((repo_root / "modules" / "PayRoll" / "backend").resolve()),
     ]
     uvicorn.run(
         "app.main:app",

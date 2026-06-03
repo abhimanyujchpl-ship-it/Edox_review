@@ -1,4 +1,4 @@
-import { BookOpen, Bot, ClipboardList, FileCheck2, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog } from "lucide-react";
+import { BookOpen, Bot, ClipboardList, FileCheck2, Landmark, Link2, PlugZap, ReceiptText, ShieldCheck, UserCog, Wallet } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export type ModuleOption = {
@@ -58,6 +58,13 @@ export const MODULE_OPTIONS: ModuleOption[] = [
     to: "/module/books-closure",
     icon: FileCheck2,
     description: "Period close controls"
+  },
+  {
+    key: "payroll",
+    label: "Payroll",
+    to: "/module/payroll/dashboard",
+    icon: Wallet,
+    description: "Employee salary, attendance & payout controls"
   },
   {
     key: "tracker",

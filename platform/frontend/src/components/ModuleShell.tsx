@@ -39,7 +39,14 @@ export type SecondaryNavDividerItem = {
   key: string;
 };
 
-export type SecondaryNavItem = SecondaryNavLinkItem | SecondaryNavDividerItem;
+export type SecondaryNavGroupItem = {
+  type: "group";
+  key: string;
+  label: string;
+  children: SecondaryNavItem[];
+};
+
+export type SecondaryNavItem = SecondaryNavLinkItem | SecondaryNavDividerItem | SecondaryNavGroupItem;
 
 export type PrimaryNavItem = {
   key: string;
@@ -67,6 +74,7 @@ type ModuleShellProps = {
   headerAddon?: ReactNode;
   secondaryNavMode?: "default" | "hidden";
   showBookSelector?: boolean;
+  preserveSearchParams?: boolean;
 };
 
 const SELECTED_COMPANY_KEY = "selected_company_id";
@@ -99,20 +107,41 @@ function pathEquals(pathname: string, to: string) {
   return norm(pathname) === norm(to);
 }
 
-function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]) {
+function forEachSecondaryLink(items: SecondaryNavItem[], iteratee: (item: SecondaryNavLinkItem) => void) {
+  for (const item of items) {
+    if (item.type === "divider") continue;
+    if (item.type === "group") {
+      forEachSecondaryLink(item.children, iteratee);
+      continue;
+    }
+    iteratee(item);
+    if (item.children?.length) {
+      forEachSecondaryLink(item.children, iteratee);
+    }
+  }
+}
+
+function findFirstSecondaryLink(items: SecondaryNavItem[]): SecondaryNavLinkItem | null {
+  let first: SecondaryNavLinkItem | null = null;
+  forEachSecondaryLink(items, (item) => {
+    if (!first) first = item;
+  });
+  return first;
+}
+
+function getBestMatchingPrimary(pathname: string, primaryItems: PrimaryNavItem[]): PrimaryNavItem | null {
   let bestPrimary: PrimaryNavItem | null = null;
   let bestScore = -1;
 
   for (const primary of primaryItems) {
-    for (const item of primary.items) {
-      if (item.type === "divider") continue;
-      if (!pathMatches(pathname, item.to)) continue;
+    forEachSecondaryLink(primary.items, (item) => {
+      if (!pathMatches(pathname, item.to)) return;
       const score = item.to.length;
       if (score > bestScore) {
         bestScore = score;
         bestPrimary = primary;
       }
-    }
+    });
   }
 
   return bestPrimary;
@@ -138,7 +167,8 @@ export default function ModuleShell({
   showCompanySelector = false,
   headerAddon = null,
   secondaryNavMode = "default",
-  showBookSelector = false
+  showBookSelector = false,
+  preserveSearchParams = false,
 }: ModuleShellProps) {
   const { user, logout, selectedLicenseId, setSelectedLicenseId } = useAuth();
   const navigate = useNavigate();
@@ -215,6 +245,22 @@ export default function ModuleShell({
     () => moduleOptions.filter((option) => canAccessModule(user, option.key)),
     [moduleOptions, user]
   );
+
+  function mergeSearchIntoPath(path: string) {
+    if (!preserveSearchParams || !location.search) return path;
+    const [pathWithQuery, hash = ""] = path.split("#");
+    const [pathname, query = ""] = pathWithQuery.split("?");
+    const currentParams = new URLSearchParams(location.search);
+    const nextParams = new URLSearchParams(query);
+    currentParams.forEach((value, key) => {
+      if (!nextParams.has(key)) {
+        nextParams.set(key, value);
+      }
+    });
+    const mergedQuery = nextParams.toString();
+    const resolvedPath = `${pathname}${mergedQuery ? `?${mergedQuery}` : ""}`;
+    return hash ? `${resolvedPath}#${hash}` : resolvedPath;
+  }
 
   useEffect(() => {
     setSecondaryPinned(readSecondaryPinnedPreference(user?.id));
@@ -450,10 +496,16 @@ export default function ModuleShell({
 
   function handlePrimaryClick(item: PrimaryNavItem) {
     setActivePrimaryKey(item.key);
-    const currentInPrimary = item.items.some((sub) => sub.type !== "divider" && pathMatches(location.pathname, sub.to));
-    const firstNavigable = item.items.find((sub): sub is SecondaryNavLinkItem => sub.type !== "divider");
+    let currentInPrimary = false;
+    forEachSecondaryLink(item.items, (sub) => {
+      if (currentInPrimary) return;
+      if (pathMatches(location.pathname, sub.to)) {
+        currentInPrimary = true;
+      }
+    });
+    const firstNavigable = findFirstSecondaryLink(item.items);
     if (!currentInPrimary && firstNavigable) {
-      navigate(firstNavigable.to);
+      navigate(mergeSearchIntoPath(firstNavigable.to));
     }
   }
 
@@ -485,11 +537,28 @@ export default function ModuleShell({
         );
       }
 
+      if (item.type === "group") {
+        return (
+          <div key={item.key} className={level > 0 ? (compact ? "ml-3" : "ml-4") : ""}>
+            <div
+              className={cn(
+                "mb-1 mt-1 px-2.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400",
+                compact && "px-2 text-[9px]"
+              )}
+            >
+              {item.label}
+            </div>
+            {renderSecondaryNav(item.children, compact, level + 1)}
+          </div>
+        );
+      }
+
       const isActive = item.matchChildren ? pathMatches(location.pathname, item.to) : pathEquals(location.pathname, item.to);
       const showChildren = Array.isArray(item.children) && item.children.length > 0 && pathMatches(location.pathname, item.to);
+      const targetTo = mergeSearchIntoPath(item.to);
       return (
         <div key={item.to}>
-          <NavLink to={item.to} onClick={() => setHoverPrimaryKey(null)}>
+          <NavLink to={targetTo} onClick={() => setHoverPrimaryKey(null)}>
             <div
               className={cn(
                 "mb-1.5 transition-colors flex items-center",

@@ -8,6 +8,7 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "gst-portal": "gst_portal.open",
   "finance-reporting": "finance_reporting.open",
   "books-closure": "books_closure.open",
+  payroll: "payroll.open",
   tracker: "tracker.open",
   books: "books.open",
   "builder-to-portal": "builder_to_portal.open",

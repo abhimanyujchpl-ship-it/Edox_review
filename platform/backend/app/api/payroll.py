@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.permissions import can_access_entity_id
+from app.core.security import LocalAuthUser, get_current_user
+from app.models.company import Company
+
+router = APIRouter(prefix="/api/payroll", tags=["Payroll"])
+
+HOP_BY_HOP_HEADERS = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-length",
+}
+
+FORWARDED_RESPONSE_HEADERS = {
+    "content-type",
+    "content-disposition",
+    "cache-control",
+    "etag",
+    "last-modified",
+}
+
+BASE_DIR = Path(__file__).resolve().parents[4]
+PAYROLL_BACKEND_DIR = BASE_DIR / "modules" / "PayRoll" / "backend"
+PAYROLL_NODE_ENTRY = PAYROLL_BACKEND_DIR / "src" / "server.js"
+
+_LAST_NODE_START_TS = 0.0
+
+
+def _parse_positive_int(raw: str | int | None) -> int | None:
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _parse_jsonish(raw: Any) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    value = raw.strip()
+    if not value or (not value.startswith("[") and not value.startswith("{")):
+        return raw
+    try:
+        return json.loads(value)
+    except Exception:
+        return raw
+
+
+def _parse_int_list(raw: Any) -> list[int]:
+    parsed = _parse_jsonish(raw)
+    values = parsed if isinstance(parsed, list) else str(parsed or "").split(",")
+    result: list[int] = []
+    for item in values:
+        value = _parse_positive_int(item)
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
+def _is_inactive_payroll_status(raw: Any) -> bool:
+    return str(raw or "").strip().lower() in {"inactive", "disabled", "deleted", "terminated", "resigned", "relieved"}
+
+
+def _load_payroll_entity_scope(db: Session, user: LocalAuthUser) -> tuple[bool, bool, set[int]]:
+    """Return Payroll User Management entity scope for the logged-in user."""
+    email = str(user.email or "").strip().lower()
+    if not email:
+        return False, False, set()
+
+    rows = db.execute(
+        text(
+            """
+            SELECT payload, is_active
+            FROM payroll_master_records
+            WHERE master_type = 'payroll_user'
+              AND deleted_at IS NULL
+              AND lower(payload->>'email') = :email
+            """
+        ),
+        {"email": email},
+    ).mappings().all()
+
+    active_rows = []
+    for row in rows:
+        payload = row.payload or {}
+        if bool(row.is_active) and not _is_inactive_payroll_status(payload.get("status")):
+            active_rows.append(payload)
+
+    if not active_rows:
+        return False, False, set()
+
+    scoped_ids: set[int] = set()
+    allow_all = False
+    for payload in active_rows:
+        entity_ids = _parse_int_list(payload.get("entity_access"))
+        if entity_ids:
+            scoped_ids.update(entity_ids)
+        else:
+            allow_all = True
+
+    return True, allow_all, scoped_ids
+
+
+def _extract_entity_id(request: Request, body_bytes: bytes) -> int | None:
+    query_id = _parse_positive_int(request.query_params.get("entity_id"))
+    if query_id is not None:
+        return query_id
+
+    if not body_bytes:
+        return None
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "application/json" not in content_type:
+        return None
+
+    try:
+        payload = json.loads(body_bytes.decode("utf-8"))
+    except Exception:
+        return None
+
+    if isinstance(payload, dict):
+        return _parse_positive_int(payload.get("entity_id"))
+
+    return None
+
+
+def _build_forward_headers(request: Request, user: LocalAuthUser, gateway_token: str) -> dict[str, str]:
+    blocked = HOP_BY_HOP_HEADERS.union(
+        {
+            "authorization",
+            "x-platform-gateway-token",
+            "x-payroll-user-id",
+            "x-payroll-username",
+            "x-payroll-user-email",
+        }
+    )
+    headers: dict[str, str] = {}
+
+    for key, value in request.headers.items():
+        if key.lower() in blocked:
+            continue
+        headers[key] = value
+
+    headers["x-platform-gateway-token"] = gateway_token
+    headers["x-payroll-user-id"] = str(user.id)
+    headers["x-payroll-username"] = user.username
+    headers["x-payroll-user-email"] = user.email
+    return headers
+
+
+async def _is_payroll_node_alive(base_url: str, timeout_seconds: float = 2.0) -> bool:
+    health_url = f"{base_url.rstrip('/')}/api/health"
+    try:
+        timeout = httpx.Timeout(timeout_seconds)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(health_url)
+        return response.status_code == 200
+    except Exception:
+        return False
+
+
+def _start_payroll_node_server(settings) -> None:
+    global _LAST_NODE_START_TS
+
+    now = time.time()
+    if now - _LAST_NODE_START_TS < 3.0:
+        return
+    _LAST_NODE_START_TS = now
+
+    if not PAYROLL_NODE_ENTRY.exists():
+        raise FileNotFoundError(f"Payroll node server entry missing at {PAYROLL_NODE_ENTRY}")
+
+    env = {
+        **os.environ,
+        "DATABASE_URL": settings.DATABASE_URL,
+        "PORT": str(settings.PAYROLL_PORT),
+        "PAYROLL_HOST": "127.0.0.1",
+        "PAYROLL_GATEWAY_TOKEN": settings.PAYROLL_GATEWAY_TOKEN,
+    }
+
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.Popen(
+        ["node", str(PAYROLL_NODE_ENTRY)],
+        cwd=str(PAYROLL_BACKEND_DIR),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creation_flags,
+        env=env,
+    )
+
+
+async def _ensure_payroll_node_server(settings) -> None:
+    base_url = settings.PAYROLL_BASE_URL
+    if await _is_payroll_node_alive(base_url):
+        return
+
+    if not settings.PAYROLL_AUTO_START:
+        raise RuntimeError("Payroll node backend is not reachable.")
+
+    _start_payroll_node_server(settings)
+
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        if await _is_payroll_node_alive(base_url):
+            return
+        time.sleep(0.5)
+
+    raise RuntimeError("Payroll node backend failed to start.")
+
+
+async def _forward_request(request: Request, target_path: str, user: LocalAuthUser, _db: Session) -> Response:
+    settings = get_settings()
+    await _ensure_payroll_node_server(settings)
+
+    raw_body = await request.body()
+    entity_id = _extract_entity_id(request, raw_body)
+    if entity_id is not None and not can_access_entity_id(user, entity_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for selected entity.")
+
+    upstream_base = settings.PAYROLL_BASE_URL.rstrip("/")
+    trimmed_target = target_path.strip("/")
+    if trimmed_target:
+        upstream_url = f"{upstream_base}/api/payroll/{trimmed_target}"
+    else:
+        upstream_url = f"{upstream_base}/api/payroll"
+
+    timeout = httpx.Timeout(settings.PAYROLL_TIMEOUT_SECONDS)
+    headers = _build_forward_headers(request, user=user, gateway_token=settings.PAYROLL_GATEWAY_TOKEN)
+    params = list(request.query_params.multi_items())
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            upstream_response = await client.request(
+                method=request.method,
+                url=upstream_url,
+                headers=headers,
+                params=params,
+                content=raw_body if raw_body else None,
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Payroll sidecar timeout: {exc}",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Payroll sidecar request failed: {exc}",
+        ) from exc
+
+    response_headers = {
+        key: value
+        for key, value in upstream_response.headers.items()
+        if key.lower() in FORWARDED_RESPONSE_HEADERS
+    }
+
+    return Response(
+        content=upstream_response.content,
+        status_code=upstream_response.status_code,
+        headers=response_headers,
+    )
+
+
+@router.get("/entities")
+def list_payroll_entities(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: LocalAuthUser = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Return entity options for Payroll without requiring Connectors module access."""
+    workspace_id = _parse_positive_int(request.headers.get("x-license-id")) or _parse_positive_int(
+        request.query_params.get("workspace_id")
+    ) or _parse_positive_int(getattr(user, "workspace_id", None))
+
+    if not workspace_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No selected Payroll license found.")
+
+    if getattr(user, "workspace_id", None) and int(user.workspace_id) != int(workspace_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to the selected license.")
+
+    query = db.query(Company).filter(Company.workspace_id == workspace_id).order_by(Company.id.asc())
+    companies = query.all()
+
+    has_payroll_mapping, payroll_all_entities, payroll_entity_ids = _load_payroll_entity_scope(db, user)
+    if not has_payroll_mapping:
+        allowed_entities = []
+    else:
+        allowed_entities = [
+            company
+            for company in companies
+            if can_access_entity_id(user, company.id)
+            and (payroll_all_entities or int(company.id) in payroll_entity_ids)
+        ]
+    return [
+        {
+            "id": company.id,
+            "display_name": company.display_name,
+            "tally_company_name": company.tally_company_name,
+            "is_active": company.is_active,
+            "workspace_id": company.workspace_id,
+            "group_id": company.group_id,
+            "entity_code": company.entity_code,
+        }
+        for company in allowed_entities
+    ]
+
+
+@router.api_route(
+    "",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+async def proxy_payroll_root(
+    request: Request,
+    user: LocalAuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    return await _forward_request(request, "", user=user, _db=db)
+
+
+@router.api_route(
+    "/{target_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+async def proxy_payroll(
+    target_path: str,
+    request: Request,
+    user: LocalAuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    return await _forward_request(request, target_path, user=user, _db=db)

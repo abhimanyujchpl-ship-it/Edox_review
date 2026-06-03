@@ -22,6 +22,7 @@ MODULE_KEYS = [
     "gst_portal",
     "finance_reporting",
     "books_closure",
+    "payroll",
     "tracker",
     "books",
     "builder_to_portal",
@@ -374,6 +375,7 @@ ROUTE_MODULE_RULES = [
     PermissionRouteRule(prefix="/api/gst-portal", module="gst_portal"),
     PermissionRouteRule(prefix="/api/tracker", module="tracker"),
     PermissionRouteRule(prefix="/api/books-closure", module="books_closure"),
+    PermissionRouteRule(prefix="/api/payroll", module="payroll"),
     PermissionRouteRule(prefix="/api/books", module="books"),
     PermissionRouteRule(prefix="/api/financials", module="finance_reporting"),
     PermissionRouteRule(prefix="/api/books-review", module="finance_reporting"),
@@ -457,6 +459,12 @@ def _is_actual_export_operation(path: str) -> bool:
 def _action_from_request(module: str, method: str, path: str) -> str:
     m = (method or "GET").upper()
     p = path.lower()
+    if module == "payroll" and m == "POST" and p.rstrip("/") in {"/api/payroll/checkin/self", "/api/payroll/checkout/self"}:
+        return "view"
+    if module == "payroll" and m == "POST" and p.rstrip("/") == "/api/payroll/leave-applications":
+        return "view"
+    if module == "payroll" and m in {"GET", "HEAD", "OPTIONS"} and p.rstrip("/") == "/api/payroll/leave-approvers":
+        return "view"
     if module == "compliance" and _is_tds_upload_config_master_path(p) and not _is_actual_upload_operation(p):
         if m in {"GET", "HEAD", "OPTIONS"}:
             return "view"
@@ -550,6 +558,7 @@ def require_route_permission(
             "compliance",
             "gst_portal",
             "finance_reporting",
+            "payroll",
             "tracker",
             "books",
         ]

@@ -65,7 +65,17 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
 
     workspace_ids = {workspace.id for workspace in workspaces}
     requested_workspace_id = resolve_requested_workspace_id(request) if request else None
+
+    access_profile = load_user_access_profile(
+        db,
+        user.id,
+        workspace_id_hint=requested_workspace_id,
+        user_email=user.email,
+    )
+    profile_workspace_id = access_profile.get("workspace_id")
     active_license_id = requested_workspace_id if requested_workspace_id in workspace_ids else None
+    if active_license_id is None and profile_workspace_id in workspace_ids:
+        active_license_id = int(profile_workspace_id)
     if active_license_id is None and workspaces:
         active_license_id = workspaces[0].id
 
@@ -81,17 +91,14 @@ def _serialize_user(db: Session, user: GlobalUser, request: Request | None = Non
         )
 
     permission_codes = sorted(get_user_permissions(db, user.id))
-    access_profile = load_user_access_profile(
-        db,
-        user.id,
-        workspace_id_hint=active_license_id,
-        user_email=user.email,
-    )
     modules = access_profile.get("effective_features") or sorted(
         {code.split(".", 1)[0] for code in permission_codes if "." in code}
     )
     has_access = bool(workspaces) or bool(access_profile.get("license_id")) or bool(access_profile.get("assignment_id"))
-    primary_license_name = accessible_licenses[0].license_name if accessible_licenses else None
+    primary_license_name = next(
+        (item.license_name for item in accessible_licenses if item.id == active_license_id),
+        accessible_licenses[0].license_name if accessible_licenses else None,
+    )
 
     return AuthUserOut(
         id=user.id,

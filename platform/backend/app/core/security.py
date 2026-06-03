@@ -151,8 +151,10 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
 
     now_utc = datetime.now(timezone.utc)
     token_hash = hash_session_token(token)
+    requested_workspace_id = resolve_requested_workspace_id(request)
+    cache_key = f"{token_hash}:{requested_workspace_id or ''}"
 
-    cached_user = _get_cached_user(token_hash, now_utc)
+    cached_user = _get_cached_user(cache_key, now_utc)
     if cached_user:
         return cached_user
 
@@ -178,7 +180,6 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
                 detail="User account is inactive",
             )
 
-        requested_workspace_id = resolve_requested_workspace_id(request)
         access_profile = load_user_access_profile(
             db,
             user.id,
@@ -239,7 +240,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
     finally:
         db.close()
 
-    _set_cached_user(token_hash, auth_user, session_expires_at, now_utc)
+    _set_cached_user(cache_key, auth_user, session_expires_at, now_utc)
     return auth_user
 
 

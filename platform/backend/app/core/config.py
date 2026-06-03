@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3210/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
+    PAYROLL_BASE_URL: str = "http://127.0.0.1:5106"
+    PAYROLL_TIMEOUT_SECONDS: float = 90.0
+    PAYROLL_GATEWAY_TOKEN: str = "change-me-payroll-gateway-token"
+    PAYROLL_AUTO_START: bool = True
+    PAYROLL_PORT: int = 5106
 
     @property
     def allowed_origins_list(self) -> List[str]:
