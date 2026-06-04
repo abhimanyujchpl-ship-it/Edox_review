@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
+import { useAuth } from "../../../../../platform/frontend/src/contexts/AuthContext";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
 
-type TabKey = "add-request" | "approval" | "closing";
+type TabKey = "vendor-details" | "add-request" | "approval" | "closing";
 type Dict = Record<string, any>;
 
 type BootstrapResponse = {
@@ -78,6 +79,21 @@ function getCompanyId(): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+function normalizeWorkspaceRole(value: unknown): "owner" | "admin" | "editor" | "reviewer" | "viewer" {
+  const role = asText(value, "viewer").trim().toLowerCase();
+  if (role === "owner" || role === "business_owner") return "owner";
+  if (role === "admin") return "admin";
+  if (role === "editor") return "editor";
+  if (role === "reviewer") return "reviewer";
+  return "viewer";
+}
+
+function workspaceRoleAllowsAction(roleValue: unknown, action: "create_edit" | "delete"): boolean {
+  const role = normalizeWorkspaceRole(roleValue);
+  if (action === "create_edit") return role === "owner" || role === "admin" || role === "editor";
+  return role === "owner" || role === "admin";
+}
+
 function emptyForm(companyId: number): FormState {
   return {
     request_id: "",
@@ -131,6 +147,95 @@ function statusClass(status: string): string {
 
 function inr(value: unknown): string {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(asNumber(value, 0));
+}
+
+function apiErrorMessage(error: any, fallback: string): string {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (detail && typeof detail === "object") {
+    const nested = (detail as any).message;
+    if (typeof nested === "string" && nested.trim()) return nested;
+    const errors = (detail as any).errors;
+    if (Array.isArray(errors) && errors.length) return errors.map((item) => asText(item)).filter(Boolean).join(" | ");
+  }
+  const message = asText(error?.message);
+  return message || fallback;
+}
+
+function attachmentPreviewUrl(value: unknown): string {
+  const raw = asText(value).trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  let normalized = raw;
+  while (normalized.startsWith("/api/api/")) normalized = normalized.replace("/api/api/", "/api/");
+  if (normalized.startsWith("/api/compliance/gst/")) normalized = normalized.replace("/api/compliance/gst/", "/gst-portal/");
+  else if (normalized.startsWith("/compliance/gst/")) normalized = normalized.replace("/compliance/gst/", "/gst-portal/");
+  else if (normalized.startsWith("/api/gst-portal/")) normalized = normalized.replace("/api/gst-portal/", "/gst-portal/");
+  else if (normalized.startsWith("api/compliance/gst/")) normalized = normalized.replace(/^api\/compliance\/gst\//, "gst-portal/");
+  else if (normalized.startsWith("api/gst-portal/")) normalized = normalized.replace(/^api\/gst-portal\//, "gst-portal/");
+  if (!normalized.startsWith("/")) normalized = `/${normalized}`;
+  return normalized;
+}
+
+function resolveVendorLedgerName(row: Dict, ledgerById?: Map<string, string>, fallback = ""): string {
+  const directCandidates = [
+    row?.ledger_name,
+    row?.ledger,
+    row?.default_ledger_mapping,
+    row?.mapped_ledger,
+    row?.mapped_ledger_name,
+    row?.ledger_expense_head,
+    row?.expense_ledger,
+    row?.vendor_ledger,
+  ];
+  for (const value of directCandidates) {
+    const label = asText(value).trim();
+    if (label) return label;
+  }
+  const ledgerId = asText(row?.ledger_id).trim();
+  if (ledgerById && ledgerId) {
+    const mapped = asText(ledgerById.get(ledgerId)).trim();
+    if (mapped) return mapped;
+  }
+  const payload = row?.payload;
+  if (payload && typeof payload === "object") {
+    const payloadRow = payload as Dict;
+    for (const value of [
+      payloadRow.ledger_name,
+      payloadRow.ledger,
+      payloadRow.default_ledger_mapping,
+      payloadRow.mapped_ledger,
+      payloadRow.mapped_ledger_name,
+      payloadRow.ledger_expense_head,
+      payloadRow.expense_ledger,
+      payloadRow.vendor_ledger,
+    ]) {
+      const label = asText(value).trim();
+      if (label) return label;
+    }
+    for (const [key, value] of Object.entries(payloadRow)) {
+      if (!key.toLowerCase().includes("ledger")) continue;
+      const label = asText(value).trim();
+      if (label) return label;
+    }
+  }
+  const source = asText(row?.source).trim().toLowerCase();
+  if (source === "payment_quick_create") {
+    const vendorBased = asText(row?.vendor_name).trim();
+    if (vendorBased) return vendorBased;
+  }
+  return asText(fallback).trim();
+}
+
+function resolveAttachmentDownloadPath(row: Dict, companyId: number | null): string {
+  const direct = attachmentPreviewUrl(row?.download_url);
+  if (direct) return direct;
+  const attachmentId = asText(row?.attachment_id).trim();
+  if (!attachmentId) return "";
+  if (companyId) {
+    return `/gst-portal/payments/module/attachments/${encodeURIComponent(attachmentId)}/download?company_id=${companyId}`;
+  }
+  return `/gst-portal/payments/module/attachments/${encodeURIComponent(attachmentId)}/download`;
 }
 
 function optionText(row: unknown): string {
@@ -188,6 +293,7 @@ function normalizeToForm(row: Dict, companyId: number): FormState {
 }
 
 export default function GstPortalPaymentsPage() {
+  const { user } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useState<TabKey>("add-request");
   const [companyId, setCompanyId] = useState<number | null>(() => getCompanyId());
@@ -261,6 +367,13 @@ export default function GstPortalPaymentsPage() {
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [excelPreview, setExcelPreview] = useState<ExcelPreviewResponse | null>(null);
   const [reports, setReports] = useState<Dict | null>(null);
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [pendingAttachmentFile, setPendingAttachmentFile] = useState<File | null>(null);
+  const [attachmentInputKey, setAttachmentInputKey] = useState(0);
+  const attachmentFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [deletingVendorId, setDeletingVendorId] = useState("");
+  const [bootstrapError, setBootstrapError] = useState("");
+  const [ledgerFilter, setLedgerFilter] = useState("");
   const [loading, setLoading] = useState({
     bootstrap: true,
     rows: false,
@@ -275,7 +388,30 @@ export default function GstPortalPaymentsPage() {
     reports: false,
     settings: false,
     excelImport: false,
+    attachmentPreview: false,
+    attachmentUpload: false,
   });
+
+  const permissionSet = useMemo(
+    () => new Set((user?.permissions || []).map((value) => asText(value).trim().toLowerCase()).filter(Boolean)),
+    [user?.permissions],
+  );
+  const isMasterAdmin = asText(user?.role).trim().toUpperCase() === "MASTER_ADMIN";
+  const canCreateOrEditVendor = useMemo(
+    () =>
+      isMasterAdmin ||
+      workspaceRoleAllowsAction(user?.workspace_role, "create_edit") ||
+      permissionSet.has("gst_portal.create") ||
+      permissionSet.has("gst_portal.edit"),
+    [isMasterAdmin, permissionSet, user?.workspace_role],
+  );
+  const canDeleteVendor = useMemo(
+    () =>
+      isMasterAdmin ||
+      workspaceRoleAllowsAction(user?.workspace_role, "delete") ||
+      permissionSet.has("gst_portal.delete"),
+    [isMasterAdmin, permissionSet, user?.workspace_role],
+  );
 
   const opts = bootstrap?.options || {};
   const caps = bootstrap?.capabilities || {};
@@ -286,6 +422,110 @@ export default function GstPortalPaymentsPage() {
   const additionTypes: string[] = (Array.isArray(opts.addition_types) ? opts.addition_types : []).map((row: unknown) => optionText(row)).filter(Boolean);
   const deductionTypes: string[] = (Array.isArray(opts.deduction_types) ? opts.deduction_types : []).map((row: unknown) => optionText(row)).filter(Boolean);
   const ledgerNames: string[] = ledgers.map((row) => asText(row.ledger_name)).filter(Boolean);
+  const vendorLedgerNames: string[] = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const ledgerNameById = new Map<string, string>();
+    for (const row of ledgers) {
+      const id = asText(row.ledger_id).trim();
+      const name = asText(row.ledger_name).trim();
+      if (!id || !name) continue;
+      ledgerNameById.set(id, name);
+    }
+    const pushLabel = (value: unknown) => {
+      const label = asText(value).trim();
+      const key = label.toLowerCase();
+      if (/^\d+$/.test(label)) return;
+      if (label === "-") return;
+      if (!label || seen.has(key)) return;
+      seen.add(key);
+      out.push(label);
+    };
+    for (const row of vendors) {
+      const candidates = [
+        asText(row.ledger_name),
+        asText(row.default_ledger_mapping),
+        asText(row.ledger),
+        asText(row.ledger_expense_head),
+        asText(row.expense_ledger),
+        asText(row.mapped_ledger),
+        asText(row.mapped_ledger_name),
+        asText(row.ledgerName),
+      ];
+      for (const raw of candidates) pushLabel(raw);
+      for (const [key, value] of Object.entries(row)) {
+        if (!key.toLowerCase().includes("ledger")) continue;
+        pushLabel(value);
+      }
+      if (row.payload && typeof row.payload === "object") {
+        for (const [key, value] of Object.entries(row.payload as Dict)) {
+          if (!key.toLowerCase().includes("ledger")) continue;
+          pushLabel(value);
+        }
+      }
+      const vendorLedgerLabel = resolveVendorLedgerName(row, ledgerNameById, asText(settingsDraft.default_ledger_mapping));
+      pushLabel(vendorLedgerLabel);
+    }
+    pushLabel(settingsDraft.default_ledger_mapping);
+    return out;
+  }, [vendors, ledgers, settingsDraft.default_ledger_mapping]);
+  const requestLedgerNames: string[] = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const label = asText(row.ledger_name || row.ledger).trim();
+      const key = label.toLowerCase();
+      if (!label || seen.has(key)) continue;
+      seen.add(key);
+      out.push(label);
+    }
+    return out;
+  }, [rows]);
+  const ledgerSuggestionNames: string[] = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const source of [ledgerNames, vendorLedgerNames, requestLedgerNames]) {
+      for (const raw of source) {
+        const label = asText(raw).trim();
+        const key = label.toLowerCase();
+        if (!label || seen.has(key)) continue;
+        seen.add(key);
+        out.push(label);
+      }
+    }
+    return out;
+  }, [ledgerNames, vendorLedgerNames, requestLedgerNames]);
+  const ledgerSelectOptions = useMemo(() => {
+    const rows: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    for (const row of ledgers) {
+      const id = asText(row.ledger_id).trim();
+      const label = asText(row.ledger_name).trim();
+      if (!id || !label) continue;
+      rows.push({ value: id, label });
+      seen.add(label.toLowerCase());
+    }
+    for (const label of vendorLedgerNames) {
+      const normalized = label.trim();
+      if (!normalized || seen.has(normalized.toLowerCase())) continue;
+      rows.push({ value: `vendor-ledger::${normalized}`, label: `${normalized} (Vendor Master)` });
+      seen.add(normalized.toLowerCase());
+    }
+    return rows;
+  }, [ledgers, vendorLedgerNames]);
+  const filteredLedgerSelectOptions = useMemo(() => {
+    return ledgerSelectOptions;
+  }, [ledgerSelectOptions]);
+  const ledgerById = useMemo(() => {
+    const out = new Map<string, string>();
+    for (const row of ledgers) {
+      const id = asText(row.ledger_id);
+      const name = asText(row.ledger_name);
+      if (!id || !name) continue;
+      out.set(id, name);
+    }
+    return out;
+  }, [ledgers]);
   const employeeNames: string[] = employees.map((row) => asText(row.employee_name)).filter(Boolean);
   const employeeCodes: string[] = employees.map((row) => asText(row.employee_code)).filter(Boolean);
   const entityOptions = useMemo(() => {
@@ -345,6 +585,16 @@ export default function GstPortalPaymentsPage() {
 
   const defaultBankId = useMemo(() => asText((banks.find((row) => Boolean(row.is_default)) || banks[0] || {}).bank_account_id), [banks]);
   const bankChanged = Boolean(form.bank_account_id && defaultBankId && form.bank_account_id !== defaultBankId);
+  const ledgerSelectValue = useMemo(() => {
+    const selectedLedgerId = asNumber(form.ledger_id, 0);
+    if (selectedLedgerId > 0) return String(selectedLedgerId);
+    const selectedLedgerName = asText(form.ledger_name).trim();
+    if (!selectedLedgerName) return "";
+    const mapped = ledgers.find((row) => asText(row.ledger_name).trim().toLowerCase() === selectedLedgerName.toLowerCase());
+    if (mapped) return asText(mapped.ledger_id);
+    const vendorValue = `vendor-ledger::${selectedLedgerName}`;
+    return ledgerSelectOptions.some((row) => row.value === vendorValue) ? vendorValue : "";
+  }, [form.ledger_id, form.ledger_name, ledgers, ledgerSelectOptions]);
   const gstinOptions = useMemo(() => {
     const out: Dict[] = [];
     const seen = new Set<string>();
@@ -374,12 +624,16 @@ export default function GstPortalPaymentsPage() {
       const next = getCompanyId();
       setCompanyId(next);
       setForm((prev) => ({ ...prev, entity_id: next || 0 }));
+      setVendorSearch("");
+      setLedgerFilter("");
     };
     const onChange = (event: Event) => {
       const payload = (event as CustomEvent<{ companyId?: number | null }>).detail;
       if (payload && typeof payload.companyId === "number") {
         setCompanyId(payload.companyId);
         setForm((prev) => ({ ...prev, entity_id: payload.companyId || 0 }));
+        setVendorSearch("");
+        setLedgerFilter("");
       } else {
         sync();
       }
@@ -397,17 +651,21 @@ export default function GstPortalPaymentsPage() {
   async function loadBootstrap() {
     if (!companyId) {
       setBootstrap(null);
+      setBootstrapError("");
       setLoading((prev) => ({ ...prev, bootstrap: false }));
       return;
     }
     setLoading((prev) => ({ ...prev, bootstrap: true }));
+    setBootstrapError("");
     try {
       const response = await api.get<BootstrapResponse>("/gst-portal/payments/module/bootstrap", { params: { company_id: companyId } });
       setBootstrap(response.data || null);
       setSettingsDraft(response.data?.settings || {});
       setForm((prev) => (prev.request_id ? { ...prev, entity_id: companyId } : { ...emptyForm(companyId), payment_mode: asText(response.data?.settings?.default_payment_mode, "NEFT") }));
     } catch (error: any) {
-      toast.error(asText(error?.response?.data?.detail, "Failed to load Payment Module."));
+      const message = asText(error?.response?.data?.detail, "Failed to load Payment Module.");
+      toast.error(message);
+      setBootstrapError(message);
       setBootstrap(null);
     } finally {
       setLoading((prev) => ({ ...prev, bootstrap: false }));
@@ -447,7 +705,7 @@ export default function GstPortalPaymentsPage() {
       const response = await api.get<RequestsResponse>("/gst-portal/payments/module/requests", { params: { company_id: companyId } });
       setRows(Array.isArray(response.data?.rows) ? response.data!.rows! : []);
     } catch (error: any) {
-      toast.error(asText(error?.response?.data?.detail, "Failed to load payment requests."));
+      toast.error(apiErrorMessage(error, "Failed to load payment requests."));
     } finally {
       setLoading((prev) => ({ ...prev, rows: false }));
     }
@@ -482,7 +740,7 @@ export default function GstPortalPaymentsPage() {
         rows: Array.isArray(response.data?.rows) ? response.data!.rows! : [],
       });
     } catch (error: any) {
-      toast.error(asText(error?.response?.data?.detail, "Failed to load approvals."));
+      toast.error(apiErrorMessage(error, "Failed to load approvals."));
     } finally {
       setLoading((prev) => ({ ...prev, approvals: false }));
     }
@@ -519,7 +777,7 @@ export default function GstPortalPaymentsPage() {
         rows: Array.isArray(response.data?.rows) ? response.data!.rows! : [],
       });
     } catch (error: any) {
-      toast.error(asText(error?.response?.data?.detail, "Failed to load closing queue."));
+      toast.error(apiErrorMessage(error, "Failed to load closing queue."));
     } finally {
       setLoading((prev) => ({ ...prev, closing: false }));
     }
@@ -558,6 +816,7 @@ export default function GstPortalPaymentsPage() {
       setForm({ ...emptyForm(companyId), payment_mode: asText(settingsDraft.default_payment_mode, "NEFT") });
       setSelected(null);
       setPreview(null);
+      setLedgerFilter("");
     }
     setIsAddRequestModalOpen(true);
   }
@@ -591,12 +850,20 @@ export default function GstPortalPaymentsPage() {
     const firstGstn = asText((gstnRows[0] || {}).gstn);
     const bankRows = Array.isArray(row.bank_accounts) ? row.bank_accounts : [];
     const firstBank = bankRows.find((item) => Boolean(item.is_default)) || bankRows[0] || {};
+    const vendorLedgerId = asText(row.ledger_id).trim();
+    const vendorLedgerLabel = resolveVendorLedgerName(row, ledgerById, asText(settingsDraft.default_ledger_mapping));
+    const matchedLedger =
+      (vendorLedgerId ? ledgers.find((item) => asText(item.ledger_id).trim() === vendorLedgerId) : null)
+      || ledgers.find((item) => asText(item.ledger_name).trim().toLowerCase() === vendorLedgerLabel.toLowerCase());
+    setLedgerFilter(vendorLedgerLabel);
     setForm((prev) => ({
       ...prev,
       vendor_id: asText(row.vendor_id),
       vendor_name: asText(row.vendor_name),
       vendor_code: asText(row.vendor_code),
       gstn: firstGstn,
+      ledger_id: matchedLedger ? asNumber(matchedLedger.ledger_id, 0) : 0,
+      ledger_name: vendorLedgerLabel,
       bank_account_id: asText(firstBank.bank_account_id),
       payment_mode: asText(firstBank.payment_mode || prev.payment_mode || settingsDraft.default_payment_mode || "NEFT"),
     }));
@@ -604,14 +871,27 @@ export default function GstPortalPaymentsPage() {
 
   async function quickVendor() {
     if (!companyId) return;
+    if (!canCreateOrEditVendor) {
+      toast.error("Your role does not allow vendor create or edit actions.");
+      return;
+    }
     const vendor_name = (window.prompt("Vendor Name", "") || "").trim();
     if (!vendor_name) return;
     const gstn_or_pan = window.prompt("GSTN or PAN", "") || "";
+    const ledger_name = (window.prompt("Ledger Name", "") || "").trim();
+    if (!ledger_name) {
+      toast.error("Ledger Name is required for Quick Create Vendor.");
+      return;
+    }
     const bank_name = window.prompt("Bank Name", "") || "";
     const account_number = window.prompt("Account Number", "") || "";
     const ifsc = window.prompt("IFSC", "") || "";
     try {
-      await api.post("/gst-portal/payments/module/vendors/quick-create", { vendor_name, gstn_or_pan, bank_name, account_number, ifsc }, { params: { company_id: companyId } });
+      await api.post(
+        "/gst-portal/payments/module/vendors/quick-create",
+        { vendor_name, gstn_or_pan, ledger_name, bank_name, account_number, ifsc },
+        { params: { company_id: companyId } },
+      );
       toast.success("Vendor created.");
       await loadBootstrap();
     } catch (error: any) {
@@ -619,31 +899,147 @@ export default function GstPortalPaymentsPage() {
     }
   }
 
-  async function uploadAttachment(file: File, related = "general") {
+  async function deleteVendor(row: Dict) {
     if (!companyId) return;
+    if (!canDeleteVendor) {
+      toast.error("Your role does not allow vendor delete actions.");
+      return;
+    }
+    const vendorId = asText(row.vendor_id);
+    if (!vendorId) {
+      toast.error("Vendor ID is missing.");
+      return;
+    }
+    const vendorName = asText(row.vendor_name, "this vendor");
+    const confirmed = window.confirm(`Delete ${vendorName} from Vendor Master table?`);
+    if (!confirmed) return;
+    setDeletingVendorId(vendorId);
+    try {
+      const response = await api.delete(`/gst-portal/payments/module/vendors/${encodeURIComponent(vendorId)}`, {
+        params: { company_id: companyId },
+      });
+      const mode = asText(response.data?.mode).toLowerCase();
+      toast.success(mode === "hidden" ? "Vendor removed from table." : "Vendor deleted.");
+      await loadBootstrap();
+    } catch (error: any) {
+      toast.error(asText(error?.response?.data?.detail, "Failed to delete vendor."));
+    } finally {
+      setDeletingVendorId("");
+    }
+  }
+
+  async function setVendorLedger(row: Dict) {
+    if (!companyId) return;
+    if (!canCreateOrEditVendor) {
+      toast.error("Your role does not allow vendor create or edit actions.");
+      return;
+    }
+    const vendorId = asText(row.vendor_id).trim();
+    if (!vendorId) {
+      toast.error("Vendor ID is missing.");
+      return;
+    }
+    const currentLedger = resolveVendorLedgerName(row, ledgerById, asText(settingsDraft.default_ledger_mapping)).trim();
+    const nextLedger = (window.prompt("Update Ledger Name", currentLedger) || "").trim();
+    if (!nextLedger) return;
+    try {
+      await api.put(
+        `/gst-portal/payments/module/vendors/${encodeURIComponent(vendorId)}/ledger`,
+        { ledger_name: nextLedger },
+        { params: { company_id: companyId } },
+      );
+      toast.success("Vendor ledger updated.");
+      await loadBootstrap();
+    } catch (error: any) {
+      toast.error(apiErrorMessage(error, "Failed to update vendor ledger."));
+    }
+  }
+
+  async function uploadAttachment(file: File, related = "general") {
+    if (!companyId) {
+      toast.error("Please select an entity before uploading attachments.");
+      return;
+    }
+    setLoading((prev) => ({ ...prev, attachmentUpload: true }));
     try {
       const data = new FormData();
       data.append("file", file);
       data.append("related_field", related);
       data.append("attachment_type", "General");
       data.append("request_id", form.request_id || "");
-      const response = await api.post("/gst-portal/payments/module/attachments/upload", data, { params: { company_id: companyId }, headers: { "Content-Type": "multipart/form-data" } });
+      const response = await api.post("/gst-portal/payments/module/attachments/upload", data, { params: { company_id: companyId } });
       const attachment = response.data?.attachment;
-      if (attachment) setForm((prev) => ({ ...prev, attachments: [...prev.attachments, attachment] }));
+      if (attachment) {
+        setForm((prev) => {
+          const attachmentId = asText(attachment.attachment_id).trim();
+          const nextAdditions = prev.additions.map((row) => {
+            const amount = asNumber(row.amount, 0);
+            const hasAttachment = asText(row.attachment_id).trim().length > 0;
+            if (!attachmentId || hasAttachment || amount <= 0) return row;
+            return { ...row, attachment_id: attachmentId };
+          });
+          const details = prev.payment_type_details && typeof prev.payment_type_details === "object"
+            ? { ...prev.payment_type_details }
+            : {};
+          if (!asText(details.approval_copy_attachment_id).trim() && attachmentId) {
+            details.approval_copy_attachment_id = attachmentId;
+          }
+          return {
+            ...prev,
+            payment_type_details: details,
+            attachments: [...prev.attachments, attachment],
+            additions: nextAdditions,
+          };
+        });
+      }
+      setPendingAttachmentFile(null);
+      setAttachmentInputKey((prev) => prev + 1);
       toast.success("Attachment uploaded.");
     } catch (error: any) {
-      toast.error(asText(error?.response?.data?.detail, "Attachment upload failed."));
+      toast.error(apiErrorMessage(error, "Attachment upload failed."));
+    } finally {
+      setLoading((prev) => ({ ...prev, attachmentUpload: false }));
     }
   }
 
   function payload(): Dict {
+    const defaultAttachmentId = asText((form.attachments[0] || {}).attachment_id).trim();
+    const fallbackLedgerName = asText(form.ledger_name).trim();
+    const details = form.payment_type_details && typeof form.payment_type_details === "object"
+      ? { ...form.payment_type_details }
+      : {};
+    if (!asText(details.approval_copy_attachment_id).trim() && defaultAttachmentId) {
+      details.approval_copy_attachment_id = defaultAttachmentId;
+    }
     return {
       ...form,
+      payment_type_details: details,
       gross_amount: asNumber(form.gross_amount, 0),
       net_amount: netAmount(form),
       bank_changed_from_default: bankChanged,
-      additions: form.additions.map((row) => ({ ...row, amount: asNumber(row.amount, 0) })),
-      deductions: form.deductions.map((row) => ({ ...row, amount: asNumber(row.amount, 0) })),
+      additions: form.additions.map((row) => {
+        const amount = asNumber(row.amount, 0);
+        const ledger = asText(row.ledger).trim() || fallbackLedgerName;
+        const attachmentId = asText(row.attachment_id).trim() || (amount > 0 ? defaultAttachmentId : "");
+        return {
+          ...row,
+          ledger,
+          ledger_name: ledger,
+          ledger_expense_head: ledger,
+          amount,
+          attachment_id: attachmentId,
+        };
+      }),
+      deductions: form.deductions.map((row) => {
+        const ledger = asText(row.ledger).trim() || fallbackLedgerName;
+        return {
+          ...row,
+          ledger,
+          ledger_name: ledger,
+          ledger_expense_head: ledger,
+          amount: asNumber(row.amount, 0),
+        };
+      }),
       recurring: { ...form.recurring, expected_amount: asNumber(form.recurring.expected_amount, netAmount(form)) },
     };
   }
@@ -756,9 +1152,39 @@ export default function GstPortalPaymentsPage() {
     data.append("request_id", requestId);
     const response = await api.post("/gst-portal/payments/module/attachments/upload", data, {
       params: { company_id: companyId },
-      headers: { "Content-Type": "multipart/form-data" },
     });
     return asText(response.data?.attachment?.attachment_id);
+  }
+
+  async function openAttachmentPreview(row: Dict) {
+    const filePath = resolveAttachmentDownloadPath(row, companyId);
+    if (!filePath) {
+      toast.error("Attachment preview is unavailable for this row.");
+      return;
+    }
+    setLoading((prev) => ({ ...prev, attachmentPreview: true }));
+    try {
+      const response = await api.get(filePath, { responseType: "blob" });
+      const blob = response.data as Blob;
+      if (!(blob instanceof Blob) || blob.size <= 0) {
+        throw new Error("Attachment file is empty.");
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const fileName = asText(row?.file_name).trim();
+      if (fileName) link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (error: any) {
+      toast.error(apiErrorMessage(error, "Failed to open attachment preview."));
+    } finally {
+      setLoading((prev) => ({ ...prev, attachmentPreview: false }));
+    }
   }
 
   function openApprovalAction(action: "approve" | "reject" | "hold" | "send_back", row: Dict) {
@@ -992,6 +1418,29 @@ export default function GstPortalPaymentsPage() {
     const status = asText(row.status).toLowerCase();
     return status === "draft" || status.includes("submitted") || status.includes("review") || status.includes("hold") || status.includes("sent back");
   }), [rows]);
+  const vendorRows = useMemo(() => {
+    const activeRows = vendors.filter((row) => row.is_active !== false);
+    const query = vendorSearch.trim().toLowerCase();
+    if (!query) return activeRows;
+    return activeRows.filter((row) => {
+      const gstnRows = Array.isArray(row.gstns) ? row.gstns : [];
+      const bankRows = Array.isArray(row.bank_accounts) ? row.bank_accounts : [];
+      const indexText = [
+        asText(row.vendor_name),
+        asText(row.vendor_code),
+        asText(row.gstn),
+        asText(row.vendor_pan),
+        resolveVendorLedgerName(row, ledgerById, asText(settingsDraft.default_ledger_mapping)),
+        asText(row.email),
+        asText(row.vendor_status || row.status),
+        ...gstnRows.map((item: Dict) => asText(item.gstn || item.gstin)),
+        ...bankRows.map((item: Dict) => `${asText(item.bank_name)} ${asText(item.account_number)} ${asText(item.ifsc)}`),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return indexText.includes(query);
+    });
+  }, [vendors, vendorSearch, ledgerById, settingsDraft.default_ledger_mapping]);
   const approvalRows = approvalData.rows;
   const closingRows = closingData.rows;
   const lifecycle = ["Draft", "Submitted", "Under Review", "Approved", "Scheduled", "Disbursed", "Pending for Reconciliation", "Reconciled", "Closed"];
@@ -1012,6 +1461,7 @@ export default function GstPortalPaymentsPage() {
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           {([
+            { key: "vendor-details", label: "Vendor Details" },
             { key: "add-request", label: "Add Request" },
             { key: "approval", label: "Approval" },
             { key: "closing", label: "Closing" },
@@ -1029,6 +1479,106 @@ export default function GstPortalPaymentsPage() {
         <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-6 text-sm text-amber-700">Select an entity first.</div>
       ) : (
         <div className="space-y-4">
+          {tab === "vendor-details" && (
+            <>
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">Vendor Details</h3>
+                    <p className="text-xs text-slate-500">View active vendors, GSTIN mapping, and bank details used in Payments workflow.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={quickVendor} disabled={!canCreateOrEditVendor} className="rounded border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700 disabled:opacity-60">
+                      + Quick Create Vendor
+                    </button>
+                    <button type="button" onClick={() => void loadBootstrap()} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700">
+                      Refresh Vendors
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <input
+                    value={vendorSearch}
+                    onChange={(e) => setVendorSearch(e.target.value)}
+                    placeholder="Search vendor name, code, GSTIN, PAN, bank..."
+                    className="h-9 w-full rounded border border-slate-300 px-3 text-xs md:max-w-md"
+                  />
+                </div>
+              </section>
+
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <h3 className="text-sm font-semibold text-slate-900">Vendor Master Table</h3>
+                {vendorRows.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">No vendor records found for the selected entity.</p>
+                ) : (
+                  <div className="mt-2 overflow-auto rounded border border-slate-200">
+                    <table className="min-w-full text-left text-[11px]">
+                      <thead className="bg-slate-50 text-slate-500">
+                        <tr>
+                          <th className="px-2 py-2">Vendor Name</th>
+                          <th className="px-2 py-2">Vendor Code</th>
+                          <th className="px-2 py-2">GSTIN / PAN</th>
+                          <th className="px-2 py-2">Email</th>
+                          <th className="px-2 py-2">Ledger</th>
+                          <th className="px-2 py-2">Status</th>
+                          <th className="px-2 py-2">GSTINs</th>
+                          <th className="px-2 py-2">Bank Accounts</th>
+                          <th className="px-2 py-2">Default Bank</th>
+                          <th className="px-2 py-2">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {vendorRows.map((row) => {
+                          const gstnRows = Array.isArray(row.gstns) ? row.gstns : [];
+                          const bankRows = Array.isArray(row.bank_accounts) ? row.bank_accounts : [];
+                          const defaultBank = bankRows.find((item: Dict) => Boolean(item.is_default)) || bankRows[0] || {};
+                          const status = asText(row.vendor_status || row.status || (row.is_active === false ? "Inactive" : "Active"));
+                          const ledgerLabel = resolveVendorLedgerName(row, ledgerById, asText(settingsDraft.default_ledger_mapping)) || "-";
+                          return (
+                            <tr key={`vendor-row-${asText(row.vendor_id)}-${asText(row.vendor_code)}`} className="border-t border-slate-100">
+                              <td className="px-2 py-2 font-medium text-slate-800">{asText(row.vendor_name, "-")}</td>
+                              <td className="px-2 py-2">{asText(row.vendor_code, "-")}</td>
+                              <td className="px-2 py-2">{asText(row.gstn || row.vendor_pan, "-")}</td>
+                              <td className="px-2 py-2">{asText(row.email, "-")}</td>
+                              <td className="px-2 py-2">{ledgerLabel}</td>
+                              <td className="px-2 py-2">
+                                <span className={`rounded-full border px-2 py-0.5 ${statusClass(status)}`}>{status}</span>
+                              </td>
+                              <td className="px-2 py-2">{gstnRows.length ? gstnRows.map((item: Dict) => asText(item.gstn || item.gstin)).filter(Boolean).join(", ") : "-"}</td>
+                              <td className="px-2 py-2">{bankRows.length || 0}</td>
+                              <td className="px-2 py-2">
+                                {bankRows.length ? `${asText(defaultBank.bank_name, "-")} / ${asText(defaultBank.account_number, "-")}` : "-"}
+                              </td>
+                              <td className="px-2 py-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void setVendorLedger(row)}
+                                  disabled={!canCreateOrEditVendor}
+                                  className="mr-1 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-700 disabled:opacity-60"
+                                >
+                                  Set Ledger
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteVendor(row)}
+                                  disabled={!canDeleteVendor || deletingVendorId === asText(row.vendor_id)}
+                                  title="Delete vendor row from Vendor Master table"
+                                  className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-semibold text-rose-700 disabled:opacity-60"
+                                >
+                                  {deletingVendorId === asText(row.vendor_id) ? "Deleting..." : "Delete"}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
           {tab === "add-request" && (
             <>
               <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1049,14 +1599,14 @@ export default function GstPortalPaymentsPage() {
                     <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900">Add Request Form</h3>
-                        <p className="text-xs text-slate-500">Mandatory: Payment Type, Vendor, Scheduled Date, Net Amount, Bank, Entity, Ledger.</p>
+                        <p className="text-xs text-slate-500">Mandatory: Payment Type, Vendor, Scheduled Date, Net Amount, Bank, Entity.</p>
                       </div>
                       <button type="button" onClick={() => setIsAddRequestModalOpen(false)} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700">Close</button>
                     </div>
                     <div className="max-h-[82vh] overflow-y-auto p-4">
                       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <h3 className="text-sm font-semibold text-slate-900">Add Request Form</h3>
-                <p className="mb-3 text-xs text-slate-500">Mandatory: Payment Type, Vendor, Scheduled Date, Net Amount, Bank, Entity, Ledger.</p>
+                <p className="mb-3 text-xs text-slate-500">Mandatory: Payment Type, Vendor, Scheduled Date, Net Amount, Bank, Entity.</p>
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
                   <label className="text-xs text-slate-600">Scheduled Date *<input type="date" value={form.scheduled_date} onChange={(e) => setField("scheduled_date", e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm" /></label>
                   <label className="text-xs text-slate-600">Entity *
@@ -1107,9 +1657,51 @@ export default function GstPortalPaymentsPage() {
                       )}
                     </div>
                   </label>
-                  <label className="text-xs text-slate-600">Ledger *<select value={String(form.ledger_id || "")} onChange={(e) => { const row = ledgers.find((item) => String(item.ledger_id) === e.target.value); setForm((prev) => ({ ...prev, ledger_id: Number(e.target.value || 0), ledger_name: asText(row?.ledger_name) })); }} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"><option value="">Select</option>{ledgers.map((row) => <option key={asText(row.ledger_id)} value={asText(row.ledger_id)}>{asText(row.ledger_name)}</option>)}</select></label>
+                  <label className="text-xs text-slate-600">
+                    Ledger
+                    <select
+                      value={ledgerSelectValue}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        if (!next) {
+                          setForm((prev) => ({ ...prev, ledger_id: 0, ledger_name: "" }));
+                          setLedgerFilter("");
+                          return;
+                        }
+                        if (next.startsWith("vendor-ledger::")) {
+                          const label = next.replace("vendor-ledger::", "");
+                          setForm((prev) => ({ ...prev, ledger_id: 0, ledger_name: label }));
+                          setLedgerFilter(label);
+                          return;
+                        }
+                        const row = ledgers.find((item) => String(item.ledger_id) === next);
+                        const nextLabel = row ? asText(row.ledger_name) : asText(form.ledger_name);
+                        setLedgerFilter(nextLabel);
+                        setForm((prev) => ({
+                          ...prev,
+                          ledger_id: row ? asNumber(row.ledger_id, 0) : 0,
+                          ledger_name: row ? asText(row.ledger_name) : asText(prev.ledger_name),
+                        }));
+                      }}
+                      className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"
+                    >
+                      <option value="">{loading.bootstrap ? "Loading ledgers..." : "Select ledger"}</option>
+                      {filteredLedgerSelectOptions.map((row) => (
+                        <option key={`ledger-opt-${row.value}`} value={row.value}>
+                          {row.label}
+                        </option>
+                      ))}
+                      {!loading.bootstrap && ledgerSelectOptions.length > 0 && filteredLedgerSelectOptions.length === 0 ? (
+                        <option value="__no_ledger_match__" disabled>No matching ledger</option>
+                      ) : null}
+                    </select>
+                    {!loading.bootstrap && ledgerSelectOptions.length === 0 ? (
+                      <p className="mt-1 text-[11px] text-slate-500">Ledger list is empty. Select vendor to auto-fill, or create vendor with ledger.</p>
+                    ) : null}
+                    {bootstrapError ? <p className="mt-1 text-[11px] text-rose-600">{bootstrapError}</p> : null}
+                  </label>
                   <label className="text-xs text-slate-600">Payment Type *<select value={form.payment_type} onChange={(e) => setField("payment_type", e.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm">{(opts.payment_types || ["Advance", "Invoice Payment", "Loan Repayment", "Salaries", "Investment", "Others / Custom Type"]).map((type: string) => <option key={type}>{type}</option>)}</select></label>
-                  <label className="text-xs text-slate-600 xl:col-span-2">Vendor *<div className="mt-1 flex gap-2"><select value={form.vendor_id} onChange={(e) => selectVendor(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"><option value="">Select vendor</option>{vendors.filter((row) => row.is_active !== false).map((row) => <option key={asText(row.vendor_id)} value={asText(row.vendor_id)}>{asText(row.vendor_name)} ({asText(row.vendor_code)})</option>)}</select><button type="button" onClick={quickVendor} className="rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-semibold text-blue-700">Create</button></div></label>
+                  <label className="text-xs text-slate-600 xl:col-span-2">Vendor *<div className="mt-1 flex gap-2"><select value={form.vendor_id} onChange={(e) => selectVendor(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm"><option value="">Select vendor</option>{vendors.filter((row) => row.is_active !== false).map((row) => <option key={asText(row.vendor_id)} value={asText(row.vendor_id)}>{asText(row.vendor_name)} ({asText(row.vendor_code)})</option>)}</select><button type="button" onClick={quickVendor} disabled={!canCreateOrEditVendor} className="rounded-lg border border-blue-200 bg-blue-50 px-2 text-xs font-semibold text-blue-700 disabled:opacity-60">Create</button></div></label>
                   <label className="text-xs text-slate-600">Vendor Code<input readOnly value={form.vendor_code} className="mt-1 h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm" /></label>
                   <label className="text-xs text-slate-600">GSTIN
                     <div className="relative mt-1">
@@ -1173,7 +1765,7 @@ export default function GstPortalPaymentsPage() {
                         <input value={asText(row.remarks)} onChange={(e) => updateAdd(idx, "remarks", e.target.value)} placeholder="Remarks *" className="h-9 rounded border border-slate-300 px-2 text-xs" />
                       </div>
                     ))}
-                    <button type="button" onClick={() => setForm((prev) => ({ ...prev, additions: [...prev.additions, { addition_type: "", ledger: "", amount: "0", remarks: "", attachment_id: "" }] }))} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]">+ Add Addition Row</button>
+                    <button type="button" onClick={() => setForm((prev) => ({ ...prev, additions: [...prev.additions, { addition_type: "", ledger: "", amount: "0", remarks: "", attachment_id: asText((prev.attachments[0] || {}).attachment_id) }] }))} className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]">+ Add Addition Row</button>
                   </div>
                   <div className="rounded-lg border border-slate-200 p-3">
                     <p className="mb-2 text-xs font-semibold text-slate-800">Deductions</p>
@@ -1218,7 +1810,33 @@ export default function GstPortalPaymentsPage() {
                   </div>
                   <div className="rounded-lg border border-slate-200 p-3">
                     <p className="mb-2 text-xs font-semibold text-slate-800">Attachments + Approval Preview</p>
-                    <input type="file" className="mb-2 text-xs" onChange={(e) => { const file = e.target.files?.[0]; if (file) void uploadAttachment(file); e.currentTarget.value = ""; }} />
+                    <div className="mb-2 flex flex-wrap items-center gap-2">
+                      <input
+                        key={attachmentInputKey}
+                        ref={attachmentFileInputRef}
+                        type="file"
+                        className="text-xs"
+                        onChange={(e) => setPendingAttachmentFile(e.target.files?.[0] || null)}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!pendingAttachmentFile) {
+                            attachmentFileInputRef.current?.click();
+                            toast.info("Choose a file, then click Upload.");
+                            return;
+                          }
+                          void uploadAttachment(pendingAttachmentFile);
+                        }}
+                        disabled={loading.attachmentUpload || !companyId}
+                        className="rounded border border-blue-700 bg-blue-700 px-2 py-1 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-200 disabled:text-slate-600"
+                      >
+                        {loading.attachmentUpload ? "Uploading..." : "Upload"}
+                      </button>
+                      <span className="text-[11px] text-slate-500">
+                        {pendingAttachmentFile ? pendingAttachmentFile.name : "No file selected"}
+                      </span>
+                    </div>
                     <div className="mb-2 overflow-auto rounded border border-slate-200">
                       <table className="min-w-full text-left text-[11px]">
                         <thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1">Attachment ID</th><th className="px-2 py-1">File</th><th className="px-2 py-1">Link</th></tr></thead>
@@ -1227,7 +1845,7 @@ export default function GstPortalPaymentsPage() {
                             <tr key={`att-${idx}`} className="border-t border-slate-100">
                               <td className="px-2 py-1">{asText(row.attachment_id)}</td>
                               <td className="px-2 py-1">{asText(row.file_name)}</td>
-                              <td className="px-2 py-1">{row.download_url ? <a href={String(row.download_url)} target="_blank" rel="noreferrer" className="text-blue-700 underline">Preview</a> : "-"}</td>
+                              <td className="px-2 py-1">{resolveAttachmentDownloadPath(row, companyId) ? <button type="button" onClick={() => void openAttachmentPreview(row)} disabled={loading.attachmentPreview} className="text-blue-700 underline disabled:cursor-not-allowed disabled:text-slate-400">Preview</button> : "-"}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1256,7 +1874,7 @@ export default function GstPortalPaymentsPage() {
                   {deductionTypes.map((label) => <option key={`ded-type-${label}`} value={label} />)}
                 </datalist>
                 <datalist id="payment-ledger-suggestions">
-                  {ledgerNames.map((label) => <option key={`ledger-${label}`} value={label} />)}
+                  {ledgerSuggestionNames.map((label) => <option key={`ledger-${label}`} value={label} />)}
                 </datalist>
                 <datalist id="payment-employee-name-suggestions">
                   {employeeNames.map((label) => <option key={`emp-name-${label}`} value={label} />)}
@@ -1609,7 +2227,7 @@ export default function GstPortalPaymentsPage() {
                   <section className="rounded border border-slate-200 p-3">
                     <p className="font-semibold">Attachments</p>
                     <div className="mt-1 overflow-auto rounded border border-slate-200">
-                      <table className="min-w-full text-left text-[11px]"><thead className="bg-slate-50"><tr><th className="px-2 py-1">Attachment Type</th><th className="px-2 py-1">File</th><th className="px-2 py-1">Uploaded By</th><th className="px-2 py-1">Uploaded At</th><th className="px-2 py-1">Link</th></tr></thead><tbody>{(approvalDetail.attachments || []).map((att: Dict, idx: number) => <tr key={`ap-att-${idx}`} className="border-t border-slate-100"><td className="px-2 py-1">{asText(att.attachment_type, "General")}</td><td className="px-2 py-1">{asText(att.file_name)}</td><td className="px-2 py-1">{asText(att.uploaded_by_name || att.uploaded_by_username)}</td><td className="px-2 py-1">{asText(att.uploaded_at)}</td><td className="px-2 py-1">{att.download_url ? <a href={String(att.download_url)} target="_blank" rel="noreferrer" className="text-blue-700 underline">Preview</a> : "-"}</td></tr>)}</tbody></table>
+                      <table className="min-w-full text-left text-[11px]"><thead className="bg-slate-50"><tr><th className="px-2 py-1">Attachment Type</th><th className="px-2 py-1">File</th><th className="px-2 py-1">Uploaded By</th><th className="px-2 py-1">Uploaded At</th><th className="px-2 py-1">Link</th></tr></thead><tbody>{(approvalDetail.attachments || []).map((att: Dict, idx: number) => <tr key={`ap-att-${idx}`} className="border-t border-slate-100"><td className="px-2 py-1">{asText(att.attachment_type, "General")}</td><td className="px-2 py-1">{asText(att.file_name)}</td><td className="px-2 py-1">{asText(att.uploaded_by_name || att.uploaded_by_username)}</td><td className="px-2 py-1">{asText(att.uploaded_at)}</td><td className="px-2 py-1">{resolveAttachmentDownloadPath(att, companyId) ? <button type="button" onClick={() => void openAttachmentPreview(att)} disabled={loading.attachmentPreview} className="text-blue-700 underline disabled:cursor-not-allowed disabled:text-slate-400">Preview</button> : "-"}</td></tr>)}</tbody></table>
                     </div>
                   </section>
                   <section className="rounded border border-slate-200 p-3">

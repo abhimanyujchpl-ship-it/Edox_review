@@ -29,4 +29,4 @@ router = APIRouter()
 router.include_router(_gst_proxy_module.router, prefix="/api/gst-portal", tags=["GST Portal"])
 
 # Touch marker to ensure dev reload picks this module when source automation changes.
-GST_PORTAL_PROXY_BRIDGE_VERSION = "2026-05-25-einvoice-action-validation-exempt-fix-122"
+GST_PORTAL_PROXY_BRIDGE_VERSION = "2026-06-04-notices-view-download-cache-fix-153"

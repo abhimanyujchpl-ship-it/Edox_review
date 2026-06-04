@@ -6,6 +6,9 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://tally_stock_app:Sai2.0@127.0.0.1:5432/tally_stock_valuation_20260425"
+    DATABASE_CONNECT_TIMEOUT_SECONDS: int = 5
+    DATABASE_STATEMENT_TIMEOUT_MS: int = 30000
+    DATABASE_LOCK_TIMEOUT_MS: int = 5000
     DATABASE_POOL_SIZE: int = 8
     DATABASE_MAX_OVERFLOW: int = 8
     DATABASE_POOL_TIMEOUT_SECONDS: int = 60
@@ -35,6 +38,10 @@ class Settings(BaseSettings):
     COMPLIANCE_GST_GATEWAY_TOKEN: str = "change-me-gst-gateway-token"
     COMPLIANCE_26AS_BASE_URL: str = "http://127.0.0.1:3210/api/compliance_26as"
     COMPLIANCE_26AS_TIMEOUT_SECONDS: float = 180.0
+    STARTUP_SCHEMA_MIGRATIONS_ENABLED: bool = True
+    STARTUP_SCHEMA_MIGRATIONS_MAX_SECONDS: int = 25
+    STARTUP_SCHEMA_MIGRATIONS_LOCK_TIMEOUT_MS: int = 2000
+    STARTUP_SCHEMA_MIGRATIONS_STATEMENT_TIMEOUT_MS: int = 8000
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USERNAME: str = ""

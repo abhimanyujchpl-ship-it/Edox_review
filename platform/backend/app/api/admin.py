@@ -4,6 +4,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -1244,7 +1245,14 @@ def create_financial_year(
         is_active=True,
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        error_text = str(getattr(exc, "orig", exc)).lower()
+        if "admin_financial_years" in error_text and "fy_year" in error_text:
+            raise HTTPException(status_code=400, detail=f"{fy_year} already exists.") from exc
+        raise
     db.refresh(row)
     return FinancialYearOut.model_validate(row)
 

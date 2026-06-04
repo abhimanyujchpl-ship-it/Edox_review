@@ -129,7 +129,7 @@ export default function ValidationDashboardPage() {
                     <div key={i} className="flex items-start gap-2 px-4 py-2">
                       <Icon className={`w-3.5 h-3.5 mt-0.5 flex-shrink-0 ${cfg.color}`} />
                       <div className="flex-1 min-w-0">
-                        <p className="text-xs text-slate-700">{exc.description}</p>
+                        <p className="text-xs text-slate-700">{exc.description || exc.message || 'Validation exception'}</p>
                         {exc.details && typeof exc.details === 'object' && (
                           <p className="text-[10px] text-slate-400 mt-0.5 truncate">{JSON.stringify(exc.details)}</p>
                         )}

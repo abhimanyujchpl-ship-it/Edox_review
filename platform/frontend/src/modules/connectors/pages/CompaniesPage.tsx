@@ -809,14 +809,18 @@ export default function CompaniesPage() {
         setGstinError("GSTIN is required.");
         return;
       }
-      if (editingGstin) {
-        await api.put(`/companies/${selectedEntityId}/gstins/${editingGstin.id}`, payload);
+      const existingGstin = gstins.find((item) => item.gstin.trim().toUpperCase() === payload.gstin);
+      if (editingGstin || existingGstin) {
+        await api.put(`/companies/${selectedEntityId}/gstins/${(editingGstin || existingGstin)?.id}`, {
+          ...payload,
+          clear_gstn_password: editingGstin ? gstinForm.clear_gstn_password : false,
+        });
       } else {
         await api.post(`/companies/${selectedEntityId}/gstins`, payload);
       }
       closeGstinModal();
       await Promise.all([loadGstins(selectedEntityId), loadMappings(selectedEntityId), loadBaseData()]);
-      toast.success(editingGstin ? "GSTIN updated." : "GSTIN created.");
+      toast.success(editingGstin || existingGstin ? "GSTIN updated." : "GSTIN created.");
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||

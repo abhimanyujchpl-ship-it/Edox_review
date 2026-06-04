@@ -11,6 +11,7 @@ import zlib
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -466,8 +467,7 @@ def _sidecar_financial_year_id(row: dict[str, Any]) -> int:
 
 def _filter_platform_context_financial_years(
     *,
-    db: Session,
-    scope: ScopeSnapshot,
+    admin_years: list[AdminFinancialYear] | None,
     content: bytes,
 ) -> bytes:
     try:
@@ -483,12 +483,6 @@ def _filter_platform_context_financial_years(
     if not isinstance(sidecar_years, list):
         return content
 
-    admin_years = (
-        db.query(AdminFinancialYear)
-        .filter(AdminFinancialYear.workspace_id == scope.workspace_id)
-        .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
-        .all()
-    )
     if not admin_years:
         return content
 
@@ -542,7 +536,22 @@ async def _forward_request(
     user: LocalAuthUser,
 ) -> Response:
     settings = get_settings()
-    scope = _resolve_scope(db, request, user)
+    # Resolve DB-backed scope in worker thread to keep event loop responsive.
+    scope = await run_in_threadpool(_resolve_scope, db, request, user)
+    normalized_target_path = target_path.strip("/").lower()
+    context_admin_years: list[AdminFinancialYear] | None = None
+    if request.method.upper() == "GET" and normalized_target_path == "platform/context":
+        context_admin_years = await run_in_threadpool(
+            lambda: (
+                db.query(AdminFinancialYear)
+                .filter(AdminFinancialYear.workspace_id == scope.workspace_id)
+                .order_by(AdminFinancialYear.start_date.desc(), AdminFinancialYear.id.desc())
+                .all()
+            )
+        )
+    # Release DB connection before waiting on potentially slow upstream GST requests.
+    await run_in_threadpool(db.close)
+
     headers = _build_forward_headers(request, user, scope)
     params = _filter_query_params(request)
     body = await request.body()
@@ -591,18 +600,19 @@ async def _forward_request(
     response_headers["cache-control"] = "no-store"
     response_headers.pop("etag", None)
     response_headers.pop("last-modified", None)
-    decoded_content = _decode_upstream_content(
+    decoded_content = await run_in_threadpool(
+        _decode_upstream_content,
         upstream.content,
         upstream.headers.get("content-encoding"),
     )
     if (
         upstream.status_code < 400
         and request.method.upper() == "GET"
-        and target_path.strip("/").lower() == "platform/context"
+        and normalized_target_path == "platform/context"
     ):
-        decoded_content = _filter_platform_context_financial_years(
-            db=db,
-            scope=scope,
+        decoded_content = await run_in_threadpool(
+            _filter_platform_context_financial_years,
+            admin_years=context_admin_years,
             content=decoded_content,
         )
     response_headers["content-encoding"] = "identity"
@@ -623,7 +633,13 @@ async def gst_platform_entities(
     user: LocalAuthUser = Depends(get_current_user),
 ) -> Response:
     settings = get_settings()
-    workspace = resolve_user_workspace(db=db, user_id=user.id, request=request)
+    workspace = await run_in_threadpool(
+        resolve_user_workspace,
+        db=db,
+        user_id=user.id,
+        request=request,
+    )
+    await run_in_threadpool(db.close)
     headers = _build_workspace_forward_headers(request, user, workspace.id, workspace.license_name)
 
     base_url = settings.COMPLIANCE_GST_BASE_URL.rstrip("/")

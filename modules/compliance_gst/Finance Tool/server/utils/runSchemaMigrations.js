@@ -431,9 +431,28 @@ const MIGRATIONS = [
     id: '20260513_books_invoice_type_widen',
     statements: [
       `ALTER TABLE IF EXISTS books_sales
+       ADD COLUMN IF NOT EXISTS invoice_type VARCHAR(50)`,
+      `ALTER TABLE IF EXISTS books_purchases
+       ADD COLUMN IF NOT EXISTS invoice_type VARCHAR(50)`,
+      `ALTER TABLE IF EXISTS books_sales
        ALTER COLUMN invoice_type TYPE VARCHAR(50)`,
       `ALTER TABLE IF EXISTS books_purchases
        ALTER COLUMN invoice_type TYPE VARCHAR(50)`,
+    ],
+  },
+  {
+    id: '20260526_reconciliation_column_compat',
+    statements: [
+      `ALTER TABLE IF EXISTS gstr1_data ADD COLUMN IF NOT EXISTS rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS gstr1_data ADD COLUMN IF NOT EXISTS tax_rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS gstr2b_data ADD COLUMN IF NOT EXISTS rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS gstr2b_data ADD COLUMN IF NOT EXISTS tax_rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS books_sales ADD COLUMN IF NOT EXISTS rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS books_sales ADD COLUMN IF NOT EXISTS tax_rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS books_purchases ADD COLUMN IF NOT EXISTS rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS books_purchases ADD COLUMN IF NOT EXISTS tax_rate DECIMAL(9, 2)`,
+      `ALTER TABLE IF EXISTS books_sales ADD COLUMN IF NOT EXISTS invoice_type VARCHAR(50)`,
+      `ALTER TABLE IF EXISTS books_purchases ADD COLUMN IF NOT EXISTS invoice_type VARCHAR(50)`,
     ],
   },
   {

@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -52,7 +53,14 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
-Base.metadata.create_all(bind=engine)
+_bootstrap_logger = logging.getLogger(__name__)
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception as exc:
+    _bootstrap_logger.error(
+        "Initial metadata bootstrap skipped because database is unreachable: %s",
+        exc,
+    )
 
 app = FastAPI(
     title="Tally Data Extractor",
@@ -205,6 +213,15 @@ def _migration_timeouts_ms(statement: str) -> tuple[int, int]:
 @app.on_event("startup")
 def apply_schema_migrations() -> None:
     """Add new columns to existing tables without breaking running instances."""
+    if not settings.STARTUP_SCHEMA_MIGRATIONS_ENABLED:
+        logging.getLogger(__name__).info("Schema migrations on startup are disabled by configuration.")
+        return
+
+    max_budget_seconds = max(0, int(settings.STARTUP_SCHEMA_MIGRATIONS_MAX_SECONDS))
+    deadline = time.monotonic() + max_budget_seconds if max_budget_seconds > 0 else 0.0
+    lock_timeout_cap_ms = max(250, int(settings.STARTUP_SCHEMA_MIGRATIONS_LOCK_TIMEOUT_MS))
+    statement_timeout_cap_ms = max(500, int(settings.STARTUP_SCHEMA_MIGRATIONS_STATEMENT_TIMEOUT_MS))
+
     migrations = [
         """
         CREATE TABLE IF NOT EXISTS global_users (
@@ -404,6 +421,8 @@ def apply_schema_migrations() -> None:
         "ALTER TABLE admin_financial_years ADD COLUMN IF NOT EXISTS workspace_id INTEGER REFERENCES workspace_licenses(id) ON DELETE CASCADE",
         "UPDATE admin_financial_years SET workspace_id = (SELECT id FROM workspace_licenses ORDER BY id LIMIT 1) WHERE workspace_id IS NULL",
         "CREATE INDEX IF NOT EXISTS ix_admin_financial_years_workspace_id ON admin_financial_years (workspace_id)",
+        "ALTER TABLE admin_financial_years DROP CONSTRAINT IF EXISTS ix_admin_financial_years_fy_year",
+        "DROP INDEX IF EXISTS ix_admin_financial_years_fy_year",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_admin_financial_years_workspace_fy_year_ci ON admin_financial_years (workspace_id, lower(fy_year))",
         "DROP INDEX IF EXISTS ux_admin_financial_years_fy_year_ci",
         "ALTER TABLE admin_financial_years DROP CONSTRAINT IF EXISTS admin_financial_years_fy_year_key",
@@ -616,7 +635,9 @@ def apply_schema_migrations() -> None:
         """,
         "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_username VARCHAR(150)",
         "ALTER TABLE entity_gstins ADD COLUMN IF NOT EXISTS gstn_password_encrypted TEXT",
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
+        "ALTER TABLE entity_gstins DROP CONSTRAINT IF EXISTS ux_entity_gstins_gstin_ci",
+        "DROP INDEX IF EXISTS ux_entity_gstins_gstin_ci",
+        "CREATE INDEX IF NOT EXISTS ix_entity_gstins_gstin_ci ON entity_gstins (lower(gstin))",
         "CREATE INDEX IF NOT EXISTS ix_entity_gstins_entity_id ON entity_gstins (entity_id)",
         """
         CREATE TABLE IF NOT EXISTS entity_books (
@@ -996,36 +1017,47 @@ def apply_schema_migrations() -> None:
         """,
     ]
     migration_logger = logging.getLogger(__name__)
-    with engine.connect() as conn:
-        for stmt in migrations:
-            lock_timeout_ms, statement_timeout_ms = _migration_timeouts_ms(stmt)
-            try:
-                parsed_add_column = _parse_add_column_if_not_exists(stmt)
-                if parsed_add_column:
-                    table_name, column_name = parsed_add_column
-                    if _column_exists(conn, table_name, column_name):
-                        migration_logger.info(
-                            "Schema migration skipped (already exists): %s.%s",
-                            table_name,
-                            column_name,
-                        )
-                        conn.rollback()
-                        continue
+    try:
+        with engine.connect() as conn:
+            for stmt in migrations:
+                if deadline and time.monotonic() >= deadline:
+                    migration_logger.warning(
+                        "Schema migration startup budget reached (%ss). Remaining statements will be skipped for fast boot.",
+                        max_budget_seconds,
+                    )
+                    break
+                lock_timeout_ms, statement_timeout_ms = _migration_timeouts_ms(stmt)
+                lock_timeout_ms = min(lock_timeout_ms, lock_timeout_cap_ms)
+                statement_timeout_ms = min(statement_timeout_ms, statement_timeout_cap_ms)
+                try:
+                    parsed_add_column = _parse_add_column_if_not_exists(stmt)
+                    if parsed_add_column:
+                        table_name, column_name = parsed_add_column
+                        if _column_exists(conn, table_name, column_name):
+                            migration_logger.info(
+                                "Schema migration skipped (already exists): %s.%s",
+                                table_name,
+                                column_name,
+                            )
+                            conn.rollback()
+                            continue
 
-                conn.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
-                conn.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
-                conn.execute(text(stmt))
-                conn.commit()
-            except Exception as exc:
-                conn.rollback()
-                compact_stmt = " ".join((stmt or "").split())
-                migration_logger.warning(
-                    "Schema migration statement skipped (lock_timeout=%sms, statement_timeout=%sms): %s | SQL: %s",
-                    lock_timeout_ms,
-                    statement_timeout_ms,
-                    exc,
-                    compact_stmt[:220],
-                )
+                    conn.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+                    conn.execute(text(f"SET LOCAL statement_timeout = '{statement_timeout_ms}ms'"))
+                    conn.execute(text(stmt))
+                    conn.commit()
+                except Exception as exc:
+                    conn.rollback()
+                    compact_stmt = " ".join((stmt or "").split())
+                    migration_logger.warning(
+                        "Schema migration statement skipped (lock_timeout=%sms, statement_timeout=%sms): %s | SQL: %s",
+                        lock_timeout_ms,
+                        statement_timeout_ms,
+                        exc,
+                        compact_stmt[:220],
+                    )
+    except Exception as exc:
+        migration_logger.warning("Schema migrations skipped because database is unreachable: %s", exc)
 
 
 @app.on_event("startup")

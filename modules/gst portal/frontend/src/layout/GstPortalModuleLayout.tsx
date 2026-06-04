@@ -3,6 +3,7 @@ import { Bell, Building2, CalendarRange, FileText, History, Landmark, NotebookPe
 import BrowserAutomationAgentDownload from "../../../../../platform/frontend/src/components/BrowserAutomationAgentDownload";
 import ModuleShell, { PrimaryNavItem } from "../../../../../platform/frontend/src/components/ModuleShell";
 import { MODULE_OPTIONS } from "../../../../../platform/frontend/src/pages/module/moduleOptions";
+import "../styles/gstButtonAnimations.css";
 
 const PRIMARY_ITEMS: PrimaryNavItem[] = [
   {
@@ -45,15 +46,17 @@ export default function GstPortalModuleLayout() {
     MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "gst-portal")?.icon || MODULE_OPTIONS[0].icon;
 
   return (
-    <ModuleShell
-      appTitle="Edox"
-      appSubtitle="GST Portal"
-      moduleLabel="GST Portal"
-      appIcon={gstPortalIcon}
-      primaryItems={PRIMARY_ITEMS}
-      moduleOptions={MODULE_OPTIONS}
-      showCompanySelector
-      headerAddon={<BrowserAutomationAgentDownload compact />}
-    />
+    <div className="gst-animated-buttons">
+      <ModuleShell
+        appTitle="Edox"
+        appSubtitle="GST Portal"
+        moduleLabel="GST Portal"
+        appIcon={gstPortalIcon}
+        primaryItems={PRIMARY_ITEMS}
+        moduleOptions={MODULE_OPTIONS}
+        showCompanySelector
+        headerAddon={<BrowserAutomationAgentDownload compact />}
+      />
+    </div>
   );
 }

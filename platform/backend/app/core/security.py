@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+import logging
 import threading
 from typing import Callable
 
@@ -22,6 +23,11 @@ _AUTH_CACHE_TTL_SECONDS = 15
 _AUTH_CACHE_MAX_ITEMS = 2048
 _AUTH_CACHE_LOCK = threading.Lock()
 _AUTH_CACHE: dict[str, tuple[datetime, "LocalAuthUser"]] = {}
+logger = logging.getLogger(__name__)
+
+
+def _empty_access() -> dict:
+    return {"modules": [], "entities": {}}
 
 
 @dataclass
@@ -94,21 +100,21 @@ def _to_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-def _get_cached_user(token_hash: str, now_utc: datetime) -> LocalAuthUser | None:
+def _get_cached_user(cache_key: str, now_utc: datetime) -> LocalAuthUser | None:
     if _AUTH_CACHE_TTL_SECONDS <= 0:
         return None
     with _AUTH_CACHE_LOCK:
-        cached = _AUTH_CACHE.get(token_hash)
+        cached = _AUTH_CACHE.get(cache_key)
         if not cached:
             return None
         expires_at, user = cached
         if expires_at <= now_utc:
-            _AUTH_CACHE.pop(token_hash, None)
+            _AUTH_CACHE.pop(cache_key, None)
             return None
         return user
 
 
-def _set_cached_user(token_hash: str, user: LocalAuthUser, session_expires_at: datetime, now_utc: datetime) -> None:
+def _set_cached_user(cache_key: str, user: LocalAuthUser, session_expires_at: datetime, now_utc: datetime) -> None:
     if _AUTH_CACHE_TTL_SECONDS <= 0:
         return
     ttl_expiry = now_utc + timedelta(seconds=_AUTH_CACHE_TTL_SECONDS)
@@ -123,7 +129,7 @@ def _set_cached_user(token_hash: str, user: LocalAuthUser, session_expires_at: d
                 _AUTH_CACHE.pop(key, None)
             if len(_AUTH_CACHE) >= _AUTH_CACHE_MAX_ITEMS:
                 _AUTH_CACHE.clear()
-        _AUTH_CACHE[token_hash] = (cache_expiry, user)
+        _AUTH_CACHE[cache_key] = (cache_expiry, user)
 
 
 def _raise_db_unavailable(exc: Exception) -> None:
@@ -151,8 +157,10 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
 
     now_utc = datetime.now(timezone.utc)
     token_hash = hash_session_token(token)
+    requested_workspace_id = resolve_requested_workspace_id(request)
+    cache_key = f"{token_hash}:{requested_workspace_id or 0}"
 
-    cached_user = _get_cached_user(token_hash, now_utc)
+    cached_user = _get_cached_user(cache_key, now_utc)
     if cached_user:
         return cached_user
 
@@ -178,13 +186,21 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
                 detail="User account is inactive",
             )
 
-        requested_workspace_id = resolve_requested_workspace_id(request)
         access_profile = load_user_access_profile(
             db,
             user.id,
             workspace_id_hint=requested_workspace_id,
             user_email=user.email,
         )
+        # If client sends a stale/invalid selected license id, fall back to the
+        # default accessible workspace instead of forcing downstream 403s.
+        if requested_workspace_id and not access_profile.get("license_id"):
+            access_profile = load_user_access_profile(
+                db,
+                user.id,
+                workspace_id_hint=None,
+                user_email=user.email,
+            )
         permissions = sorted(get_user_permissions(db, user.id))
         session_expires_at = session.expires_at
         auth_user = LocalAuthUser(
@@ -196,10 +212,10 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
             is_active=user.is_active,
             phone=user.phone,
             permissions=permissions,
-            allowed_features=access_profile["allowed_features"],
-            allowed_access=access_profile["allowed_access"],
-            effective_features=access_profile["effective_features"],
-            effective_access=access_profile["effective_access"],
+            allowed_features=access_profile.get("allowed_features") or [],
+            allowed_access=access_profile.get("allowed_access") or _empty_access(),
+            effective_features=access_profile.get("effective_features") or [],
+            effective_access=access_profile.get("effective_access") or _empty_access(),
             license_id=access_profile.get("license_id"),
             workspace_id=access_profile.get("workspace_id"),
             is_business_owner=bool(access_profile.get("is_business_owner")),
@@ -234,12 +250,18 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> LocalAu
             current_active_users=int(access_profile.get("current_active_users") or 0),
             available_slots=int(access_profile.get("available_slots") or 0),
         )
+    except HTTPException:
+        raise
     except (OperationalError, SQLAlchemyTimeoutError) as exc:
         _raise_db_unavailable(exc)
-    finally:
-        db.close()
+    except Exception as exc:
+        logger.exception("Unexpected authentication context failure for request %s %s", request.method, request.url.path)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session",
+        ) from exc
 
-    _set_cached_user(token_hash, auth_user, session_expires_at, now_utc)
+    _set_cached_user(cache_key, auth_user, session_expires_at, now_utc)
     return auth_user
 
 

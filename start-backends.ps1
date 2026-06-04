@@ -9,8 +9,12 @@ param(
     [int]$StartupTimeoutSeconds = 180,
     [int]$WatchIntervalSeconds = 5,
     [bool]$StopExisting = $true,
+    [switch]$ReuseRunningPlatform,
     [bool]$AllowTrackerFailure = $true,
     [bool]$StartCompliance26As = $true,
+    [bool]$AutoRestartOnFailure = $true,
+    [int]$RestartRetryDelaySeconds = 20,
+    [int]$RestartTimeoutSeconds = 90,
     [switch]$Watch,
     [ValidateSet("start", "dev")]
     [string]$TdsMode = "start",
@@ -126,6 +130,50 @@ function Wait-ForPort {
         }
     }
     throw "$Name did not start on port $Port within $TimeoutSeconds seconds."
+}
+
+function Restart-BackendIfDown {
+    param(
+        [string]$Name,
+        [int]$Port,
+        [string]$ErrorLogPath,
+        [string]$PidFilePath,
+        [hashtable]$RetryAfterByBackend,
+        [int]$RetryDelaySeconds,
+        [int]$TimeoutSeconds,
+        [scriptblock]$StartAction
+    )
+
+    if (@(Get-PidsByPort -Port $Port).Count -gt 0) {
+        return $true
+    }
+
+    if (-not $RetryAfterByBackend.ContainsKey($Name)) {
+        $RetryAfterByBackend[$Name] = [datetime]::MinValue
+    }
+
+    $retryAfter = $RetryAfterByBackend[$Name]
+    if ($retryAfter -and ((Get-Date) -lt $retryAfter)) {
+        return $false
+    }
+
+    Write-Warning "$Name is DOWN on port $Port. Attempting auto-restart..."
+    try {
+        Stop-PortProcessIfRunning -Port $Port -Reason "$Name auto-restart"
+        Wait-ForPortFree -Port $Port -TimeoutSeconds 5 -Name $Name
+        & $StartAction
+        Wait-ForPort -Port $Port -TimeoutSeconds $TimeoutSeconds -Name $Name -ErrorLogPath $ErrorLogPath
+        if ($PidFilePath) {
+            (@(Get-PidsByPort -Port $Port) -join ",") | Set-Content -Path $PidFilePath
+        }
+        $RetryAfterByBackend[$Name] = [datetime]::MinValue
+        Write-Host "$Name auto-restarted successfully." -ForegroundColor Green
+        return $true
+    } catch {
+        $RetryAfterByBackend[$Name] = (Get-Date).AddSeconds($RetryDelaySeconds)
+        Write-Warning "$Name auto-restart failed. Next retry in $RetryDelaySeconds second(s). Details: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 function Get-EnvValueFromFile {
@@ -245,6 +293,7 @@ $trackerDir = Join-Path $repoRoot "modules\tracker\backend"
 $builderDir = Join-Path $repoRoot "modules\builder-to-portal\backend"
 $compliance26AsDir = Join-Path $repoRoot "module\compliance_26AS\backend"
 $platformEnvFile = Join-Path $platformDir ".env"
+$platformEnvExampleFile = Join-Path $platformDir ".env.example"
 $platformPython = Join-Path $platformDir ".venv\Scripts\python.exe"
 $tdsPackageJson = Join-Path $tdsDir "package.json"
 $builderPackageJson = Join-Path $builderDir "package.json"
@@ -254,6 +303,10 @@ $platformEnv = Read-DotEnvFile -Path $platformEnvPath
 
 if (-not (Test-Path $platformDir)) {
     throw "Platform backend path missing: $platformDir"
+}
+if (-not (Test-Path $platformEnvFile) -and (Test-Path $platformEnvExampleFile)) {
+    Write-Warning "Platform backend .env not found. Creating it from .env.example. Review DATABASE_URL and secrets before production use."
+    Copy-Item -LiteralPath $platformEnvExampleFile -Destination $platformEnvFile
 }
 $hasGstBackend = Test-Path $gstDir
 $hasTrackerBackend = Test-Path $trackerDir
@@ -280,7 +333,11 @@ if ($StopExisting) {
     if ($StartCompliance26As -and $hasCompliance26AsBackend) {
         Stop-PortProcessIfRunning -Port $Compliance26AsPort -Reason "26AS backend restart"
     }
-    Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
+    if ($ReuseRunningPlatform) {
+        Write-Host "ReuseRunningPlatform is enabled; existing platform backend will not be stopped."
+    } else {
+        Stop-PortProcessIfRunning -Port $PlatformPort -Reason "platform backend restart"
+    }
 
     if ($hasTdsBackend) {
         Wait-ForPortFree -Port $TdsPort -TimeoutSeconds 10 -Name "TDS backend"
@@ -294,7 +351,9 @@ if ($StopExisting) {
     if ($StartCompliance26As -and $hasCompliance26AsBackend) {
         Wait-ForPortFree -Port $Compliance26AsPort -TimeoutSeconds 10 -Name "26AS backend"
     }
-    Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
+    if (-not $ReuseRunningPlatform) {
+        Wait-ForPortFree -Port $PlatformPort -TimeoutSeconds 10 -Name "Platform backend"
+    }
 }
 
 if ($hasTdsBackend) {
@@ -312,7 +371,13 @@ if ($hasBuilderBackend) {
 if ($StartCompliance26As -and $hasCompliance26AsBackend) {
     Assert-PortFree -Port $Compliance26AsPort -Label "26AS backend"
 }
-Assert-PortFree -Port $PlatformPort -Label "Platform backend"
+if ($ReuseRunningPlatform) {
+    if (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0) {
+        Write-Host "Reusing existing platform backend on port $PlatformPort."
+    }
+} else {
+    Assert-PortFree -Port $PlatformPort -Label "Platform backend"
+}
 
 $tdsOutLog = Join-Path $logsDir "tds_backend.out.log"
 $tdsErrLog = Join-Path $logsDir "tds_backend.err.log"
@@ -370,14 +435,51 @@ if ($hasTdsBackend) {
 }
 
 if ($hasGstBackend) {
+    $gstNodeModulesPath = Join-Path $gstDir "node_modules"
+    if (-not (Test-Path $gstNodeModulesPath)) {
+        Write-Host "Installing GST backend dependencies (npm install) ..."
+        Push-Location $gstDir
+        try {
+            Invoke-StepWithRetry `
+                -StepName "GST dependency install" `
+                -FailureMessage "GST npm install failed" `
+                -Action { & npm.cmd install }
+        } finally {
+            Pop-Location
+        }
+    }
+
+    $gstDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+    if ([string]::IsNullOrWhiteSpace($gstDbUrl)) {
+        $gstDbUrl = $env:DATABASE_URL
+    }
+    if ([string]::IsNullOrWhiteSpace($gstDbUrl)) {
+        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile or current process environment. GST backend requires DB connectivity."
+    }
+
+    $gstGatewayToken = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "COMPLIANCE_GST_GATEWAY_TOKEN"
+    if ([string]::IsNullOrWhiteSpace($gstGatewayToken)) {
+        $gstGatewayToken = $env:COMPLIANCE_GST_GATEWAY_TOKEN
+    }
+    if ([string]::IsNullOrWhiteSpace($gstGatewayToken)) {
+        $gstGatewayToken = "change-me-gst-gateway-token"
+    }
+
     Write-Host "Starting GST backend from $gstDir ..."
-    $previousDisableRedis = $env:DISABLE_REDIS
-    $previousDisableBullmq = $env:DISABLE_BULLMQ
-    $env:DISABLE_REDIS = "1"
-    $env:DISABLE_BULLMQ = "1"
+    $escapedGstDb = $gstDbUrl.Replace("'", "''")
+    $escapedGstToken = $gstGatewayToken.Replace("'", "''")
+    $gstStartCommand = if ($GstMode -eq "dev") {
+        "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; npm.cmd run dev"
+    } else {
+        "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; node index.js"
+    }
     $gstProc = Start-Process `
-        -FilePath $(if ($GstMode -eq "dev") { "npm.cmd" } else { "node" }) `
-        -ArgumentList $(if ($GstMode -eq "dev") { @("run", "dev") } else { @("index.js") }) `
+        -FilePath "powershell" `
+        -ArgumentList @(
+            "-NoProfile",
+            "-Command",
+            $gstStartCommand
+        ) `
         -WorkingDirectory $gstDir `
         -WindowStyle Hidden `
         -RedirectStandardOutput $gstOutLog `
@@ -386,16 +488,6 @@ if ($hasGstBackend) {
 
     Wait-ForPort -Port $GstPort -TimeoutSeconds $StartupTimeoutSeconds -Name "GST backend" -ErrorLogPath $gstErrLog
     (@(Get-PidsByPort -Port $GstPort) -join ",") | Set-Content -Path $gstPidFile
-    if ($null -eq $previousDisableRedis) {
-        Remove-Item Env:DISABLE_REDIS -ErrorAction SilentlyContinue
-    } else {
-        $env:DISABLE_REDIS = $previousDisableRedis
-    }
-    if ($null -eq $previousDisableBullmq) {
-        Remove-Item Env:DISABLE_BULLMQ -ErrorAction SilentlyContinue
-    } else {
-        $env:DISABLE_BULLMQ = $previousDisableBullmq
-    }
 } else {
     Write-Warning "GST backend path not found, skipping GST startup: $gstDir"
 }
@@ -417,48 +509,58 @@ if ($hasTrackerBackend) {
 
     $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
     if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
-        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
-    }
-    $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
-    if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
-        $trackerGatewayToken = "change-me-tracker-gateway-token"
+        $trackerDbUrl = $env:DATABASE_URL
     }
 
-    $trackerNodeModules = Join-Path $trackerDir "node_modules"
-    if (-not (Test-Path $trackerNodeModules)) {
-        Write-Warning "Tracker backend node_modules missing in $trackerDir. Running npm install..."
-        Push-Location $trackerDir
-        try {
-            & npm.cmd install
-        } finally {
-            Pop-Location
-        }
-    }
-
-    try {
-        Write-Host "Starting Tracker backend from $trackerDir ..."
-        $escapedDb = $trackerDbUrl.Replace("'", "''")
-        $escapedToken = $trackerGatewayToken.Replace("'", "''")
-        $trackerProc = Start-Process `
-            -FilePath "powershell" `
-            -ArgumentList @(
-                "-NoProfile",
-                "-Command",
-                "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
-            ) `
-            -WorkingDirectory $trackerDir `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $trackerOutLog `
-            -RedirectStandardError $trackerErrLog `
-            -PassThru
-
-        Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend" -ErrorLogPath $trackerErrLog
-        (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
-    } catch {
+    if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
+        $missingTrackerDbMessage = "DATABASE_URL not found in platform backend env file: $platformEnvFile or current process environment."
         if ($AllowTrackerFailure) {
-            Write-Warning "Tracker backend failed to start, continuing without tracker. Details: $($_.Exception.Message)"
+            Write-Warning "$missingTrackerDbMessage Skipping Tracker startup."
         } else {
-            throw
+            throw $missingTrackerDbMessage
+        }
+    } else {
+        $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
+        if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
+            $trackerGatewayToken = "change-me-tracker-gateway-token"
+        }
+
+        $trackerNodeModules = Join-Path $trackerDir "node_modules"
+        if (-not (Test-Path $trackerNodeModules)) {
+            Write-Warning "Tracker backend node_modules missing in $trackerDir. Running npm install..."
+            Push-Location $trackerDir
+            try {
+                & npm.cmd install
+            } finally {
+                Pop-Location
+            }
+        }
+
+        try {
+            Write-Host "Starting Tracker backend from $trackerDir ..."
+            $escapedDb = $trackerDbUrl.Replace("'", "''")
+            $escapedToken = $trackerGatewayToken.Replace("'", "''")
+            $trackerProc = Start-Process `
+                -FilePath "powershell" `
+                -ArgumentList @(
+                    "-NoProfile",
+                    "-Command",
+                    "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
+                ) `
+                -WorkingDirectory $trackerDir `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput $trackerOutLog `
+                -RedirectStandardError $trackerErrLog `
+                -PassThru
+
+            Wait-ForPort -Port $TrackerPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Tracker backend" -ErrorLogPath $trackerErrLog
+            (@(Get-PidsByPort -Port $TrackerPort) -join ",") | Set-Content -Path $trackerPidFile
+        } catch {
+            if ($AllowTrackerFailure) {
+                Write-Warning "Tracker backend failed to start, continuing without tracker. Details: $($_.Exception.Message)"
+            } else {
+                throw
+            }
         }
     }
 } else {
@@ -468,7 +570,10 @@ if ($hasTrackerBackend) {
 if ($hasBuilderBackend) {
     $builderDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
     if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
-        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile"
+        $builderDbUrl = $env:DATABASE_URL
+    }
+    if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
+        throw "DATABASE_URL not found in platform backend env file: $platformEnvFile or current process environment."
     }
 
     $builderNodeModules = Join-Path $builderDir "node_modules"
@@ -556,19 +661,24 @@ if ($StartCompliance26As) {
 }
 
 $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
+$reuseRunningPlatformNow = $ReuseRunningPlatform -and (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
+if ($reuseRunningPlatformNow) {
+    Write-Host "Reusing running platform backend on port $PlatformPort."
+    (@(Get-PidsByPort -Port $PlatformPort) -join ",") | Set-Content -Path $platformPidFile
+} else {
+    Write-Host "Starting platform backend from $platformDir ..."
+    $platformProc = Start-Process `
+        -FilePath $pythonCommand `
+        -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
+        -WorkingDirectory $platformDir `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $platformOutLog `
+        -RedirectStandardError $platformErrLog `
+        -PassThru
 
-Write-Host "Starting platform backend from $platformDir ..."
-$platformProc = Start-Process `
-    -FilePath $pythonCommand `
-    -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
-    -WorkingDirectory $platformDir `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $platformOutLog `
-    -RedirectStandardError $platformErrLog `
-    -PassThru
-
-Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend" -ErrorLogPath $platformErrLog
-(@(Get-PidsByPort -Port $PlatformPort) -join ",") | Set-Content -Path $platformPidFile
+    Wait-ForPort -Port $PlatformPort -TimeoutSeconds $StartupTimeoutSeconds -Name "Platform backend" -ErrorLogPath $platformErrLog
+    (@(Get-PidsByPort -Port $PlatformPort) -join ",") | Set-Content -Path $platformPidFile
+}
 
 Write-Host ""
 Write-Host "Backends are running:"
@@ -633,18 +743,157 @@ Write-Host "- $platformErrLog"
 Write-Host ""
 Write-Host "Note: start-backends.ps1 launches services in background and returns to prompt."
 Write-Host "Use .\\stop-backends.ps1 to stop them."
+Write-Host "Frontend note: this script does not start the React UI."
+Write-Host "Run .\\start-all.ps1 (or: cd platform\\frontend; npm run dev:vite) for http://127.0.0.1:5013."
 
 if ($Watch) {
     if ($WatchIntervalSeconds -lt 1) {
         $WatchIntervalSeconds = 1
     }
+    if ($RestartRetryDelaySeconds -lt 1) {
+        $RestartRetryDelaySeconds = 1
+    }
+    if ($RestartTimeoutSeconds -lt 1) {
+        $RestartTimeoutSeconds = $StartupTimeoutSeconds
+    }
+
+    $retryAfterByBackend = @{}
+
+    $restartTdsAction = {
+        Start-Process `
+            -FilePath $(if ($TdsMode -eq "dev") { "npm.cmd" } else { "node" }) `
+            -ArgumentList $(if ($TdsMode -eq "dev") { @("run", "dev") } else { @("dist/src/server.js") }) `
+            -WorkingDirectory $tdsDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $tdsOutLog `
+            -RedirectStandardError $tdsErrLog `
+            -PassThru | Out-Null
+    }
+    $restartGstAction = {
+        $escapedGstDb = $gstDbUrl.Replace("'", "''")
+        $escapedGstToken = $gstGatewayToken.Replace("'", "''")
+        $restartGstCommand = if ($GstMode -eq "dev") {
+            "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; npm.cmd run dev"
+        } else {
+            "`$env:DATABASE_URL='$escapedGstDb'; `$env:TRUSTED_GATEWAY_TOKEN='$escapedGstToken'; `$env:COMPLIANCE_GST_GATEWAY_TOKEN='$escapedGstToken'; `$env:DISABLE_REDIS='1'; `$env:DISABLE_BULLMQ='1'; `$env:PORT='$GstPort'; node index.js"
+        }
+        Start-Process `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                $restartGstCommand
+            ) `
+            -WorkingDirectory $gstDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $gstOutLog `
+            -RedirectStandardError $gstErrLog `
+            -PassThru | Out-Null
+    }
+    $restartTrackerAction = {
+        if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
+            $trackerDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+            if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
+                $trackerDbUrl = $env:DATABASE_URL
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($trackerDbUrl)) {
+            throw "DATABASE_URL not available for Tracker restart."
+        }
+
+        if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
+            $trackerGatewayToken = Get-EnvValueFromFile -FilePath (Join-Path $trackerDir ".env") -Key "TRACKER_GATEWAY_TOKEN"
+            if ([string]::IsNullOrWhiteSpace($trackerGatewayToken)) {
+                $trackerGatewayToken = "change-me-tracker-gateway-token"
+            }
+        }
+
+        $escapedDb = $trackerDbUrl.Replace("'", "''")
+        $escapedToken = $trackerGatewayToken.Replace("'", "''")
+        Start-Process `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                "`$env:DATABASE_URL='$escapedDb'; `$env:TRACKER_GATEWAY_TOKEN='$escapedToken'; `$env:PORT='$TrackerPort'; node src/server.js"
+            ) `
+            -WorkingDirectory $trackerDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $trackerOutLog `
+            -RedirectStandardError $trackerErrLog `
+            -PassThru | Out-Null
+    }
+    $restartBuilderAction = {
+        if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
+            $builderDbUrl = Get-EnvValueFromFile -FilePath $platformEnvFile -Key "DATABASE_URL"
+            if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
+                $builderDbUrl = $env:DATABASE_URL
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($builderDbUrl)) {
+            throw "DATABASE_URL not available for Builder restart."
+        }
+
+        $escapedBuilderDb = $builderDbUrl.Replace("'", "''")
+        $builderRestartCommand = if ($BuilderMode -eq "dev") {
+            "`$env:DATABASE_URL='$escapedBuilderDb'; `$env:PORT='$BuilderPort'; npm.cmd run dev"
+        } else {
+            "`$env:DATABASE_URL='$escapedBuilderDb'; `$env:PORT='$BuilderPort'; node dist/server.js"
+        }
+        Start-Process `
+            -FilePath "powershell" `
+            -ArgumentList @(
+                "-NoProfile",
+                "-Command",
+                $builderRestartCommand
+            ) `
+            -WorkingDirectory $builderDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $builderOutLog `
+            -RedirectStandardError $builderErrLog `
+            -PassThru | Out-Null
+    }
+    $restartCompliance26AsAction = {
+        Start-Process `
+            -FilePath "npm.cmd" `
+            -ArgumentList $(if ($Compliance26AsMode -eq "dev") { @("run", "dev") } else { @("run", "start") }) `
+            -WorkingDirectory $compliance26AsDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $compliance26AsOutLog `
+            -RedirectStandardError $compliance26AsErrLog `
+            -PassThru | Out-Null
+    }
+    $restartPlatformAction = {
+        $pythonCommand = if (Test-Path $platformPython) { $platformPython } else { "python" }
+        Start-Process `
+            -FilePath $pythonCommand `
+            -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", $BindHost, "--port", "$PlatformPort") `
+            -WorkingDirectory $platformDir `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $platformOutLog `
+            -RedirectStandardError $platformErrLog `
+            -PassThru | Out-Null
+    }
+
     Write-Host ""
     Write-Host "Watching backend status every $WatchIntervalSeconds second(s). Press Ctrl+C to stop watching."
+    if ($AutoRestartOnFailure) {
+        Write-Host "Auto-restart is enabled (retry delay: $RestartRetryDelaySeconds s, startup timeout: $RestartTimeoutSeconds s)."
+    } else {
+        Write-Host "Auto-restart is disabled; watch mode will only report status."
+    }
     while ($true) {
-        $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+        $tdsUp = $true
+        if ($hasTdsBackend) {
+            $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+        }
         $gstUp = $true
         if ($hasGstBackend) {
             $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
+        }
+        $trackerUp = $true
+        if ($hasTrackerBackend) {
+            $trackerUp = (@(Get-PidsByPort -Port $TrackerPort).Count -gt 0)
         }
         $builderUp = $true
         if ($hasBuilderBackend) {
@@ -656,12 +905,99 @@ if ($Watch) {
         }
         $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
 
-        $statusLine = "[{0}] TDS:{1} GST:{2} Builder:{3} 26AS:{4} Platform:{5}" -f `
+        if ($AutoRestartOnFailure) {
+            if ($hasTdsBackend -and -not $tdsUp) {
+                Restart-BackendIfDown `
+                    -Name "TDS backend" `
+                    -Port $TdsPort `
+                    -ErrorLogPath $tdsErrLog `
+                    -PidFilePath $tdsPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartTdsAction | Out-Null
+            }
+            if ($hasGstBackend -and -not $gstUp) {
+                Restart-BackendIfDown `
+                    -Name "GST backend" `
+                    -Port $GstPort `
+                    -ErrorLogPath $gstErrLog `
+                    -PidFilePath $gstPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartGstAction | Out-Null
+            }
+            if ($hasTrackerBackend -and -not $trackerUp) {
+                Restart-BackendIfDown `
+                    -Name "Tracker backend" `
+                    -Port $TrackerPort `
+                    -ErrorLogPath $trackerErrLog `
+                    -PidFilePath $trackerPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartTrackerAction | Out-Null
+            }
+            if ($hasBuilderBackend -and -not $builderUp) {
+                Restart-BackendIfDown `
+                    -Name "Builder backend" `
+                    -Port $BuilderPort `
+                    -ErrorLogPath $builderErrLog `
+                    -PidFilePath $builderPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartBuilderAction | Out-Null
+            }
+            if ($StartCompliance26As -and $hasCompliance26AsBackend -and -not $compliance26AsUp) {
+                Restart-BackendIfDown `
+                    -Name "26AS backend" `
+                    -Port $Compliance26AsPort `
+                    -ErrorLogPath $compliance26AsErrLog `
+                    -PidFilePath $compliance26AsPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartCompliance26AsAction | Out-Null
+            }
+            if (-not $platformUp) {
+                Restart-BackendIfDown `
+                    -Name "Platform backend" `
+                    -Port $PlatformPort `
+                    -ErrorLogPath $platformErrLog `
+                    -PidFilePath $platformPidFile `
+                    -RetryAfterByBackend $retryAfterByBackend `
+                    -RetryDelaySeconds $RestartRetryDelaySeconds `
+                    -TimeoutSeconds $RestartTimeoutSeconds `
+                    -StartAction $restartPlatformAction | Out-Null
+            }
+
+            if ($hasTdsBackend) {
+                $tdsUp = (@(Get-PidsByPort -Port $TdsPort).Count -gt 0)
+            }
+            if ($hasGstBackend) {
+                $gstUp = (@(Get-PidsByPort -Port $GstPort).Count -gt 0)
+            }
+            if ($hasTrackerBackend) {
+                $trackerUp = (@(Get-PidsByPort -Port $TrackerPort).Count -gt 0)
+            }
+            if ($hasBuilderBackend) {
+                $builderUp = (@(Get-PidsByPort -Port $BuilderPort).Count -gt 0)
+            }
+            if ($StartCompliance26As -and $hasCompliance26AsBackend) {
+                $compliance26AsUp = (@(Get-PidsByPort -Port $Compliance26AsPort).Count -gt 0)
+            }
+            $platformUp = (@(Get-PidsByPort -Port $PlatformPort).Count -gt 0)
+        }
+
+        $statusLine = "[{0}] TDS:{1} GST:{2} Tracker:{3} Builder:{4} 26AS:{5} Platform:{6}" -f `
             (Get-Date -Format "HH:mm:ss"), `
-            $(if ($tdsUp) { "UP" } else { "DOWN" }), `
-            $(if ($gstUp) { "UP" } else { "DOWN" }), `
-            $(if ($builderUp) { "UP" } else { "DOWN" }), `
-            $(if ($compliance26AsUp) { "UP" } else { "DOWN" }), `
+            $(if ($hasTdsBackend) { if ($tdsUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            $(if ($hasGstBackend) { if ($gstUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            $(if ($hasTrackerBackend) { if ($trackerUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            $(if ($hasBuilderBackend) { if ($builderUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
+            $(if ($StartCompliance26As -and $hasCompliance26AsBackend) { if ($compliance26AsUp) { "UP" } else { "DOWN" } } else { "N/A" }), `
             $(if ($platformUp) { "UP" } else { "DOWN" })
         Write-Host $statusLine
 
