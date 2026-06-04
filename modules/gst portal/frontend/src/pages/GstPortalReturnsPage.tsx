@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { FileText, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 import api from "../../../../../platform/frontend/src/lib/api";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
@@ -77,6 +78,7 @@ type DownloadRecord = {
   status: string;
   file_path: string;
   file_name: string;
+  file_exists?: boolean;
   download_date: string;
   message?: string;
 };
@@ -93,6 +95,7 @@ type MonthCardFile = {
   month: MonthName;
   filePath: string;
   fileName: string;
+  fileExists?: boolean;
   importedAt: string;
   status?: string;
   message?: string;
@@ -316,6 +319,16 @@ function asNumber(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function asOptionalBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  return undefined;
+}
+
 function getSelectedCompanyId(): number | null {
   const raw = localStorage.getItem(SELECTED_COMPANY_KEY);
   if (!raw) return null;
@@ -333,6 +346,7 @@ function normalizeDownloadRecord(raw: unknown): DownloadRecord {
     status: asText(row.status, "-"),
     file_path: asText(row.file_path, ""),
     file_name: asText(row.file_name, ""),
+    file_exists: asOptionalBoolean(row.file_exists ?? row.fileExists),
     download_date: asText(row.download_date, new Date().toISOString()),
     message: asText(row.message, ""),
   };
@@ -422,7 +436,7 @@ function mergeAutomationRun(existing: AutomationRun | undefined, incoming: Autom
         base.tracker?.downloaded_files_count ?? 0,
         fallback.tracker?.downloaded_files_count ?? 0,
         downloadedFiles.length,
-        downloadRecords.filter((record) => isSuccessfulRecordStatus(record.status) && Boolean(record.file_path)).length,
+        downloadRecords.filter((record) => recordHasUsableFile(record)).length,
       ),
     },
   };
@@ -667,6 +681,7 @@ function resolveFileActionError(error: unknown, fallback: string): string {
 function isSuccessfulRecordStatus(value: string): boolean {
   const status = String(value || "").trim().toLowerCase();
   if (!status) return true;
+  if (status === "missing_file" || status.includes("missing file")) return false;
   return ["downloaded", "success", "completed", "skipped"].some((token) => status.includes(token));
 }
 
@@ -697,6 +712,19 @@ function generatedMonthStatusText(summary: MonthCardSummary): string {
     return "Generation In Progress";
   }
   return "File Generated";
+}
+
+function recordFileMissing(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+  const status = String(record.status || "").trim().toLowerCase();
+  return Boolean(record.file_path) && (record.file_exists === false || status === "missing_file" || status.includes("missing file"));
+}
+
+function recordHasUsableFile(record: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+  return Boolean(record.file_path) && !recordFileMissing(record) && isSuccessfulRecordStatus(record.status);
+}
+
+function returnHistoryFileUsable(file: Pick<ReturnHistoryFile, "filePath" | "fileExists" | "status">): boolean {
+  return Boolean(file.filePath) && file.fileExists !== false && isSuccessfulRecordStatus(file.status);
 }
 
 function normalizeSupportedReturnType(value: string): SupportedReturnType | null {
@@ -803,6 +831,7 @@ function collectReturnHistoryFiles(
           status: "downloaded",
           file_path: filePath,
           file_name: fileNameFromPath(filePath),
+          file_exists: undefined,
           download_date: item.updated_at || item.created_at,
           message: "",
         }));
@@ -814,7 +843,11 @@ function collectReturnHistoryFiles(
       const month = normalizeMonthName(record.month) || extractMonthFromPath(record.file_path);
       if (!month) continue;
       const statusOnlyGenerated = shouldShowGeneratedStatusOnMonthCard(targetReturnType) && isGeneratedRecordStatus(record.status);
-      if (!record.file_path && !statusOnlyGenerated) continue;
+      if (record.file_path) {
+        if (!recordHasUsableFile(record)) continue;
+      } else if (!statusOnlyGenerated) {
+        continue;
+      }
 
       const fileName = record.file_name || fileNameFromPath(record.file_path);
       const importedAt = record.download_date || item.updated_at || item.created_at;
@@ -823,6 +856,7 @@ function collectReturnHistoryFiles(
         month,
         filePath: record.file_path,
         fileName,
+        fileExists: record.file_exists,
         importedAt,
         status: record.status || item.status || "-",
         fileFormat: inferFileFormat(record.format, fileName, record.file_path),
@@ -848,12 +882,17 @@ function buildMonthSummaries(
   }
 
   for (const file of collectedFiles) {
-    if (!isSuccessfulRecordStatus(file.status) && !isGeneratedRecordStatus(file.status)) continue;
+    const generatedOnly =
+      shouldShowGeneratedStatusOnMonthCard(targetReturnType)
+      && isGeneratedRecordStatus(file.status || "")
+      && !file.filePath;
+    if (!generatedOnly && !returnHistoryFileUsable(file)) continue;
     const existing = monthMap.get(file.month) || [];
     existing.push({
       month: file.month,
       filePath: file.filePath,
       fileName: file.fileName,
+      fileExists: file.fileExists,
       importedAt: file.importedAt,
       status: file.status,
       message: file.message,
@@ -948,7 +987,9 @@ function formatBytes(size: number | null): string {
 function formatAutomationStatus(value: string): string {
   const status = String(value || "").trim().toLowerCase();
   if (status === "generated") return "File Generated";
+  if (status === "file_generated") return "File Generated";
   if (status === "downloaded") return "Downloaded";
+  if (status === "missing_file" || status.includes("missing file")) return "Missing file";
   if (status === "generation_triggered") return "Download not visible, generation triggered";
   if (status === "failed") return "Failed";
   return value || "-";
@@ -966,6 +1007,7 @@ function monthCardLastImportedText(summary: MonthCardSummary): string {
 }
 
 export default function GstPortalReturnsPage() {
+  const navigate = useNavigate();
   const toast = useToast();
   const [financialYears, setFinancialYears] = useState<WorkspaceFinancialYear[]>([]);
   const [selectedFinancialYearId, setSelectedFinancialYearId] = useState("");
@@ -1008,7 +1050,9 @@ export default function GstPortalReturnsPage() {
   async function loadHistory(showErrorToast = false) {
     setHistoryLoading(true);
     try {
-      const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history");
+      const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history", {
+        params: { include_all_users: 1 },
+      });
       const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
       const scopedRows = mergeAutomationRuns(rows);
       setHistoryRuns(scopedRows);
@@ -2014,6 +2058,7 @@ export default function GstPortalReturnsPage() {
           status: "downloaded",
           file_path: filePath,
           file_name: fileNameFromPath(filePath),
+          file_exists: undefined,
           download_date: run.updated_at,
           message: "",
         }));
@@ -2137,22 +2182,31 @@ export default function GstPortalReturnsPage() {
           <div className="flex flex-wrap items-end gap-4">
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">Financial Year</label>
-              <select
-                value={selectedFinancialYearId}
-                onChange={(event) => setSelectedFinancialYearId(event.target.value)}
-                disabled={loading || !hasFinancialYears}
-                className="h-9 min-w-[200px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500"
-              >
-                <option value="">
-                  {loading ? "Loading years..." : hasFinancialYears ? "Select FY" : "No FY available"}
-                </option>
-                {financialYears.map((year) => (
-                  <option key={year.id} value={year.id}>
-                    {year.fy_year || year.name}
-                    {year.is_active ? " (Active)" : ""}
+              <div className="flex items-center gap-2">
+                <select
+                  value={selectedFinancialYearId}
+                  onChange={(event) => setSelectedFinancialYearId(event.target.value)}
+                  disabled={loading || !hasFinancialYears}
+                  className="h-9 min-w-[200px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  <option value="">
+                    {loading ? "Loading years..." : hasFinancialYears ? "Select FY" : "No FY available"}
                   </option>
-                ))}
-              </select>
+                  {financialYears.map((year) => (
+                    <option key={year.id} value={year.id}>
+                      {year.fy_year || year.name}
+                      {year.is_active ? " (Active)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => navigate("/module/gst-portal/workspace/financial-years")}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  Manage FY
+                </button>
+              </div>
             </div>
             <div className="min-w-[360px] flex-1">
               <p className="block text-[11px] font-medium text-slate-500 mb-1">GST Return Types</p>
@@ -2746,6 +2800,7 @@ export default function GstPortalReturnsPage() {
                   <tbody>
                     {runSummaryRecords.map((record, index) => {
                       const file = record.file_path;
+                      const usableFile = recordHasUsableFile(record);
                       return (
                         <tr key={`${file}-${index}`} className="border-t border-slate-100">
                           <td className="px-3 py-2 text-slate-600">{new Date(record.download_date || run.updated_at).toLocaleString()}</td>
@@ -2758,12 +2813,14 @@ export default function GstPortalReturnsPage() {
                           <td className="px-3 py-2 text-slate-600">{formatAutomationStatus(record.status)}</td>
                           <td className="px-3 py-2 text-right text-slate-600">
                             <div className="flex items-center justify-end gap-2">
-                              {file ? (
+                              {usableFile ? (
                                 <>
                                   <button type="button" onClick={() => void openDownloadedFile(file)} className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">View</button>
                                   <button type="button" onClick={() => void downloadFile(file)} className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">Download</button>
                                   <button type="button" onClick={() => void redownloadFile(file)} className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">Re-download</button>
                                 </>
+                              ) : file ? (
+                                <span className="text-[11px] text-amber-700">File missing</span>
                               ) : null}
                             </div>
                           </td>

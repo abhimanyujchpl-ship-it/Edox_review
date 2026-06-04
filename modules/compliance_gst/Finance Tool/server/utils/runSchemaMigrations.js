@@ -456,6 +456,47 @@ const MIGRATIONS = [
     ],
   },
   {
+    id: '20260603_books_import_transfer_items',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS books_import_transfer_items (
+        id SERIAL PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES books_import_batches(id) ON DELETE CASCADE,
+        module VARCHAR(20) NOT NULL,
+        row_number INTEGER,
+        voucher_id INTEGER,
+        voucher_number VARCHAR(100),
+        voucher_date DATE,
+        effective_date DATE,
+        voucher_type VARCHAR(100),
+        reference_number VARCHAR(100),
+        party_name VARCHAR(255),
+        debit_total DECIMAL(18, 2) DEFAULT 0,
+        credit_total DECIMAL(18, 2) DEFAULT 0,
+        difference DECIMAL(18, 2) DEFAULT 0,
+        tolerance DECIMAL(18, 2) DEFAULT 0,
+        classification_status VARCHAR(32) DEFAULT 'balanced',
+        transfer_reason TEXT,
+        needs_ledger_mapping BOOLEAN DEFAULT FALSE,
+        unknown_ledgers JSONB DEFAULT '[]'::jsonb,
+        debit_ledgers JSONB DEFAULT '[]'::jsonb,
+        credit_ledgers JSONB DEFAULT '[]'::jsonb,
+        ledger_lines JSONB DEFAULT '[]'::jsonb,
+        source_details JSONB DEFAULT '{}'::jsonb,
+        validation_warnings JSONB DEFAULT '[]'::jsonb,
+        decision VARCHAR(50) DEFAULT 'pending',
+        decision_reason TEXT,
+        decision_by INTEGER REFERENCES users(id),
+        decision_at TIMESTAMP,
+        final_status VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_books_import_transfer_batch
+       ON books_import_transfer_items(batch_id, classification_status, decision)`,
+      `CREATE INDEX IF NOT EXISTS idx_books_import_transfer_voucher
+       ON books_import_transfer_items(batch_id, voucher_id)`,
+    ],
+  },
+  {
     id: '20260513_gst_filing_summary',
     statements: [
       `CREATE TABLE IF NOT EXISTS gst_filing_summary (
@@ -594,6 +635,44 @@ const MIGRATIONS = [
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )`,
       `CREATE INDEX IF NOT EXISTS idx_gst_month_close_events_scope ON gst_month_close_events(client_id, financial_year_id, return_period, created_at DESC)`,
+    ],
+  },
+  {
+    id: '20260604_gst_portal_download_files_cloud_store',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gst_portal_download_files (
+        id SERIAL PRIMARY KEY,
+        workspace_id INTEGER,
+        client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        source_run_id VARCHAR(64) NOT NULL DEFAULT '',
+        company_name TEXT NOT NULL DEFAULT '',
+        gstin VARCHAR(15) NOT NULL DEFAULT '',
+        financial_year VARCHAR(32) NOT NULL DEFAULT '',
+        return_period VARCHAR(10) NOT NULL DEFAULT '',
+        return_type VARCHAR(32) NOT NULL,
+        quarter VARCHAR(16) NOT NULL DEFAULT '',
+        month VARCHAR(20) NOT NULL DEFAULT '',
+        file_format VARCHAR(32) NOT NULL DEFAULT '',
+        file_name TEXT NOT NULL,
+        file_ext VARCHAR(16) NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        file_size BIGINT NOT NULL DEFAULT 0,
+        sha256 VARCHAR(64) NOT NULL,
+        local_file_path TEXT NOT NULL DEFAULT '',
+        file_content BYTEA NOT NULL,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        downloaded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uniq_gst_portal_download_files_scope_hash
+       ON gst_portal_download_files(client_id, gstin, financial_year, return_type, return_period, file_name, sha256)`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_portal_download_files_scope
+       ON gst_portal_download_files(client_id, return_type, financial_year, return_period, downloaded_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_portal_download_files_gstin
+       ON gst_portal_download_files(client_id, gstin, downloaded_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_gst_portal_download_files_run
+       ON gst_portal_download_files(source_run_id, downloaded_at DESC)`,
     ],
   },
 ];

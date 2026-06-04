@@ -3708,7 +3708,9 @@ export function GstEinvoicePage() {
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
-      const response = await api.get("/compliance/gst/automation/history");
+      const response = await api.get("/compliance/gst/automation/history", {
+        params: { include_all_users: 1 },
+      });
       const runs = Array.isArray(response.data)
         ? response.data.map((item) => normalizeEinvoiceRun(item)).filter((item) => {
             if (toText(item.automation_kind, "").toLowerCase() === "einvoice") return true;
@@ -4135,7 +4137,7 @@ function BooksImportWizardModal({
   const [records, setRecords] = useState<TableRow[]>([]);
   const [totalRecords, setTotalRecords] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState("");
   const [showOnlyIssues, setShowOnlyIssues] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -4162,7 +4164,7 @@ function BooksImportWizardModal({
       setRecords([]);
       setTotalRecords(0);
       setPage(1);
-      setPageSize(25);
+      setPageSize(20);
       setSearch("");
       setShowOnlyIssues(false);
       setSelectedIds(new Set());
@@ -4377,7 +4379,10 @@ function BooksImportWizardModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-      <div className="w-full max-w-6xl max-h-[90vh] overflow-hidden bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col">
+      <div
+        className="w-full overflow-hidden bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col"
+        style={{ maxWidth: "72rem", maxHeight: "90vh" }}
+      >
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Books Import Wizard ({module})</h3>
@@ -4393,7 +4398,7 @@ function BooksImportWizardModal({
           </button>
         </div>
 
-        <div className="p-4 space-y-3 overflow-auto">
+        <div className="p-4 space-y-3" style={{ overflowY: "auto", overflowX: "hidden" }}>
           <div className="flex items-center gap-2">
             {["Setup", "Upload", "Review", "Apply"].map((step, index) => (
               <div
@@ -4615,7 +4620,16 @@ function BooksImportWizardModal({
                     </button>
                   </div>
 
-                  <div className="overflow-auto border border-slate-200 rounded-lg">
+                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                    <div
+                      className="w-full pb-2"
+                      style={{
+                        maxHeight: "42vh",
+                        minHeight: "18rem",
+                        overflowX: "auto",
+                        overflowY: "auto",
+                      }}
+                    >
                     <table className="min-w-full text-xs whitespace-nowrap">
                       <thead className="bg-slate-50">
                         <tr>
@@ -4685,6 +4699,7 @@ function BooksImportWizardModal({
                         })}
                       </tbody>
                     </table>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between text-xs text-slate-600">
@@ -4702,7 +4717,7 @@ function BooksImportWizardModal({
                           }}
                           className="h-8 rounded-lg border border-slate-200 px-2"
                         >
-                          <option value={25}>25</option>
+                          <option value={20}>20</option>
                           <option value={50}>50</option>
                           <option value={100}>100</option>
                         </select>

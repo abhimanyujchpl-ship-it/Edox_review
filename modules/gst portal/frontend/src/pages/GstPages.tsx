@@ -51,6 +51,48 @@ type GstFilters = {
   setEndDate: (value: string) => void;
 };
 
+type PortalImportReturnType = "GSTR1" | "GSTR2B" | "GSTR3B" | "EINVOICE";
+
+type PortalImportFile = {
+  filePath: string;
+  fileName: string;
+  format: string;
+  returnType: string;
+  inferredReturnPeriod: string;
+  inferredPeriodLabel: string;
+  size: number;
+  modifiedAt: string;
+  gstins: string[];
+  matchesSelectedPeriod: boolean;
+  isLatestForPeriod: boolean;
+  isPreferred: boolean;
+};
+
+type PortalImportPreview = {
+  returnType?: string;
+  file?: Partial<PortalImportFile>;
+  detected?: JsonRecord;
+  summary?: JsonRecord;
+  canApply?: boolean;
+  warning?: string;
+};
+
+type PortalImportDiagnostic = {
+  runId: string;
+  runStatus: string;
+  month: string;
+  returnPeriod: string;
+  returnType: string;
+  status: string;
+  message: string;
+  filePath: string;
+  fileName: string;
+  fileExists: boolean;
+  downloadDate: string;
+};
+
+type PortalImportResult = JsonRecord;
+
 type Metric = {
   label: string;
   value: string;
@@ -81,7 +123,10 @@ type TaggingPagingState = {
 
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_COMPANY_KEY = "selected_company_id";
+const SELECTED_BOOK_EVENT = "selected-book-id-change";
+const SELECTED_BOOK_KEY = "selected_book_id";
 const DEFAULT_GST_PAGE_SIZE = 25;
+const GST_INTERACTIVE_PORTAL_TIMEOUT_MS = 900000;
 const MONTH_LABELS_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] as const;
 const GST_FILTERS_STORAGE_KEY = "edox:gst:filters:v1";
 const GST_TAGGING_MODULES: GstTaggingModuleKey[] = ["gstr1", "gstr2b", "einvoice"];
@@ -156,6 +201,14 @@ function getGstFilterScope(context: GstContext | null): string | null {
 function getSelectedCompanyIdFromStorage(): number | null {
   if (typeof window === "undefined") return null;
   const raw = window.localStorage.getItem(SELECTED_COMPANY_KEY);
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSelectedBookIdFromStorage(): number | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.localStorage.getItem(SELECTED_BOOK_KEY);
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
@@ -348,8 +401,9 @@ function humanize(key: string): string {
 
 function booksColumnLabel(key: string): string {
   const labels: Record<string, string> = {
-    voucher_reference: "Voucher Ref",
-    book_voucher_number: "Voucher Ref",
+    ...BOOKS_REVIEW_COLUMN_LABELS,
+    voucher_reference: "Reference",
+    book_voucher_number: "Reference",
     vch_type: "Voucher Type",
     voucher_type: "Voucher Type",
   };
@@ -486,6 +540,7 @@ function toPortalFetchRequestRows(value: unknown): TableRow[] {
       severity: normalizeCell(row.severity),
       actor: normalizeCell(row.actor_name ?? row.created_by ?? null),
       gstin: normalizeCell(readJsonDetail(details, "gstin")),
+      portal_file_type: normalizeCell(readJsonDetail(details, "portalFileType", "fileType", "downloadFormat")),
       download_mode: normalizeCell(readJsonDetail(details, "downloadMode", "portalDownloadMode")),
       download_source: normalizeCell(readJsonDetail(details, "downloadSource")),
       portal_file: normalizeCell(readJsonDetail(details, "portalFilename", "filename", "portalDownloadFile.filename")),
@@ -598,6 +653,14 @@ function toDifferenceListText(value: unknown): string | null {
   }
   if (fields.length === 0) return null;
   return fields.join(", ");
+}
+
+function toTextList(value: unknown): string | null {
+  if (Array.isArray(value)) {
+    const values = value.map((item) => toText(item, "").trim()).filter(Boolean);
+    return values.length > 0 ? values.join(", ") : null;
+  }
+  return pickTextValue(value);
 }
 
 function toDiffValue(left: number | null, right: number | null): number | null {
@@ -822,6 +885,12 @@ function toReconciliationComparisonRow(args: {
   tagType?: unknown;
   differences?: unknown;
   booksCount?: unknown;
+  actionLabel?: unknown;
+  actionBucket?: unknown;
+  reconciliationStatus?: unknown;
+  reasonCodes?: unknown;
+  actionSeverity?: unknown;
+  requiresAction?: unknown;
 }): TableRow {
   const gstSide = toInvoiceSideSnapshot(args.gstRecord ?? null);
   const booksSide = toInvoiceSideSnapshot(args.booksRecord ?? null);
@@ -829,9 +898,16 @@ function toReconciliationComparisonRow(args: {
   const differenceFields = toDifferenceListText(args.differences);
   const booksCount = toInteger(args.booksCount);
   const tagType = pickTextValue(args.tagType);
+  const actionLabel = pickTextValue(args.actionLabel);
 
   return {
-    status: normalizeCell(args.status),
+    status: normalizeCell(actionLabel || args.status),
+    action_label: normalizeCell(actionLabel),
+    action_bucket: normalizeCell(args.actionBucket),
+    reconciliation_status: normalizeCell(args.reconciliationStatus),
+    reason_codes: normalizeCell(toTextList(args.reasonCodes)),
+    severity: normalizeCell(args.actionSeverity),
+    requires_action: normalizeCell(args.requiresAction),
     tag_type: normalizeCell(tagType),
     gst_invoice_number: normalizeCell(gstSide.invoice),
     books_invoice_number: normalizeCell(booksSide.invoice),
@@ -880,6 +956,12 @@ function toReconciliationRowsFromPairs(
       tagType: pair.tag_type,
       differences: pair.differences,
       booksCount: pair.books_count,
+      actionLabel: pair.action_label,
+      actionBucket: pair.action_bucket,
+      reconciliationStatus: pair.reconciliation_status,
+      reasonCodes: pair.reason_codes,
+      actionSeverity: pair.action_severity,
+      requiresAction: pair.requires_action,
     })
   );
 }
@@ -896,8 +978,42 @@ function toReconciliationRowsFromSingleSide(
       booksRecord: side === "books" ? row : null,
       issue: row.issue,
       tagType: row.tag_type,
+      actionLabel: row.action_label,
+      actionBucket: row.action_bucket,
+      reconciliationStatus: row.reconciliation_status,
+      reasonCodes: row.reason_codes,
+      actionSeverity: row.action_severity,
+      requiresAction: row.requires_action,
     })
   );
+}
+
+function toReconciliationRowsFromMixed(
+  value: unknown,
+  sourceKey: "gstr1" | "gstr2b" | "einvoice",
+  statusLabel: string
+): TableRow[] {
+  return toRecordArray(value).map((row) => {
+    const pairedSource = row[sourceKey];
+    const pairedBooks = row.books;
+    const isPair = isRecord(pairedSource) || isRecord(pairedBooks);
+    const source = toText(row.source ?? null, "").toLowerCase();
+    return toReconciliationComparisonRow({
+      status: statusLabel,
+      gstRecord: isPair ? pairedSource : source !== "books" ? row : null,
+      booksRecord: isPair ? pairedBooks : source === "books" ? row : null,
+      issue: row.issue,
+      tagType: row.tag_type,
+      differences: row.differences,
+      booksCount: row.books_count,
+      actionLabel: row.action_label,
+      actionBucket: row.action_bucket,
+      reconciliationStatus: row.reconciliation_status,
+      reasonCodes: row.reason_codes,
+      actionSeverity: row.action_severity,
+      requiresAction: row.requires_action,
+    });
+  });
 }
 
 function describeUntaggedRecord(row: TableRow, index: number): string {
@@ -1070,6 +1186,47 @@ function resolveFinancialYearBounds(year: GstFinancialYear): { start: Date; end:
   return {
     start: new Date(startYear, 3, 1),
     end: new Date(endYear, 2, 31),
+  };
+}
+
+function toIsoDateOnly(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function resolveReturnPeriodBounds(returnPeriod: string): { startDate: string; endDate: string } | null {
+  const raw = returnPeriod.replace(/[^0-9]/g, "");
+  if (raw.length !== 6) return null;
+  const month = Number(raw.slice(0, 2));
+  const year = Number(raw.slice(2));
+  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(year)) return null;
+  const start = new Date(year, month - 1, 1);
+  const end = new Date(year, month, 0);
+  return { startDate: toIsoDateOnly(start), endDate: toIsoDateOnly(end) };
+}
+
+function getBooksImportPeriodDefaults(filters: GstFilters): {
+  periodType: "month" | "range";
+  returnPeriod: string;
+  startDate: string;
+  endDate: string;
+} {
+  const hasRange = Boolean(filters.startDate && filters.endDate);
+  if (filters.filterMode === "range" && hasRange) {
+    return {
+      periodType: "range",
+      returnPeriod: "",
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+    };
+  }
+  return {
+    periodType: "month",
+    returnPeriod: filters.returnPeriod,
+    startDate: filters.startDate,
+    endDate: filters.endDate,
   };
 }
 
@@ -1381,19 +1538,13 @@ function useGstFilters(context: GstContext | null): GstFilters {
   useEffect(() => {
     if (!context || !storageHydrated) return;
     const availableIds = new Set(context.financialYears.map((year) => String(year.id)));
-    const preferredFinancialYearId = context.activeFinancialYearId
-      ? String(context.activeFinancialYearId)
-      : context.financialYears[0]
-        ? String(context.financialYears[0].id)
-        : "";
-
     const resolvedFinancialYearId =
-      financialYearId && availableIds.has(financialYearId) ? financialYearId : preferredFinancialYearId;
+      financialYearId && availableIds.has(financialYearId) ? financialYearId : "";
     const financialYearChanged =
       previousResolvedFinancialYearIdRef.current !== resolvedFinancialYearId;
     previousResolvedFinancialYearIdRef.current = resolvedFinancialYearId;
 
-    if (resolvedFinancialYearId && resolvedFinancialYearId !== financialYearId) {
+    if (financialYearId && !resolvedFinancialYearId) {
       setFinancialYearId(resolvedFinancialYearId);
     }
 
@@ -1498,15 +1649,15 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="min-w-0 bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="px-4 py-3 border-b border-slate-100 flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
           {subtitle ? <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p> : null}
         </div>
         {actions ? <div className="shrink-0">{actions}</div> : null}
       </div>
-      <div className="p-4">{children}</div>
+      <div className="min-w-0 p-4">{children}</div>
     </div>
   );
 }
@@ -1609,6 +1760,7 @@ function FilterPanel({
   onRefresh: () => void;
   refreshing: boolean;
 }) {
+  const navigate = useNavigate();
   const modeSwitchVisible = showPeriod && showRange;
   const activeMode: GstFilterMode = modeSwitchVisible
     ? filters.filterMode
@@ -1657,19 +1809,28 @@ function FilterPanel({
         {showFinancialYear ? (
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">Financial Year</label>
-            <select
-              value={filters.financialYearId}
-              onChange={(event) => filters.setFinancialYearId(event.target.value)}
-              className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[160px]"
-            >
-              <option value="">Select FY</option>
-              {financialYears.map((year) => (
-                <option key={year.id} value={year.id}>
-                  {year.name}
-                  {year.is_active ? " (Active)" : ""}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <select
+                value={filters.financialYearId}
+                onChange={(event) => filters.setFinancialYearId(event.target.value)}
+                className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[160px]"
+              >
+                <option value="">Select FY</option>
+                {financialYears.map((year) => (
+                  <option key={year.id} value={year.id}>
+                    {year.name}
+                    {year.is_active ? " (Active)" : ""}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => navigate("/module/gst-portal/workspace/financial-years")}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                Manage FY
+              </button>
+            </div>
           </div>
         ) : null}
         {showPeriod ? (
@@ -2395,16 +2556,24 @@ type Gstr2bDocType = {
 };
 
 type BooksCategoryKey = "matched" | "conflict" | "missing_in_upload" | "new";
+type BooksImportSource = "file" | "tally_connector";
+type BooksReviewMode = "entries" | "transfers";
+type BooksTransferStatus = "all" | "balanced" | "needs_review";
 
 type BooksBatchSummary = {
   matched_count?: number;
   conflict_count?: number;
   missing_count?: number;
   new_count?: number;
+  transfer_count?: number;
+  transfer_balanced?: number;
+  transfer_needs_review?: number;
+  transfer_confirmed?: number;
   total_rows?: number;
   batch_code?: string;
   module?: "sales" | "purchases";
   status?: string;
+  source_type?: string;
 };
 
 type BooksDryRunPreview = {
@@ -2492,6 +2661,1318 @@ const BOOKS_DEFAULT_DECISIONS: Record<BooksCategoryKey, string> = {
   new: "import",
 };
 const BOOKS_BULK_CONFIRM_THRESHOLD = 500;
+const BOOKS_IMPORT_REVIEW_PAGE_SIZE = 20;
+const BOOKS_TRANSFER_TOLERANCE_OPTIONS = [
+  { value: "0", label: "Exact zero" },
+  { value: "0.01", label: "0.01" },
+  { value: "1", label: "1.00" },
+  { value: "10", label: "10.00" },
+];
+type BooksBatchResultStatus = "all" | "imported" | "updated" | "ignored" | "flagged" | "pending";
+
+const BOOKS_BATCH_RESULT_TABS: Array<{ key: BooksBatchResultStatus; label: string }> = [
+  { key: "all", label: "All" },
+  { key: "imported", label: "Imported" },
+  { key: "updated", label: "Updated" },
+  { key: "ignored", label: "Ignored" },
+  { key: "flagged", label: "Flagged" },
+  { key: "pending", label: "Pending" },
+];
+
+const BOOKS_TRANSFER_TABS: Array<{ key: BooksTransferStatus; label: string }> = [
+  { key: "all", label: "All Transfers" },
+  { key: "balanced", label: "Balanced" },
+  { key: "needs_review", label: "Needs Review" },
+];
+
+const BOOKS_TRANSFER_DECISION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "confirm_transfer", label: "Confirm as Transfer" },
+  { value: "needs_review", label: "Needs Review" },
+  { value: "not_transfer", label: "Not Transfer" },
+];
+
+function booksCategoryLabel(category: BooksCategoryKey, source: BooksImportSource): string {
+  if (source === "tally_connector") {
+    if (category === "conflict") return "Mismatch";
+    if (category === "missing_in_upload") return "In Books, Not in Connector";
+    if (category === "new") return "New in Connector";
+  }
+  return BOOKS_CATEGORIES.find((item) => item.key === category)?.label || humanize(category);
+}
+
+function booksDecisionOptions(
+  category: BooksCategoryKey,
+  source: BooksImportSource
+): Array<{ value: string; label: string }> {
+  const base = BOOKS_DECISION_OPTIONS[category] || [];
+  if (source !== "tally_connector") return base;
+  return base.map((option) => {
+    if (category === "conflict" && option.value === "accept_uploaded") {
+      return { ...option, label: "Replace Books with Connector" };
+    }
+    if (category === "conflict" && option.value === "keep_existing") {
+      return { ...option, label: "Keep Books" };
+    }
+    if (category === "new" && option.value === "import") {
+      return { ...option, label: "Import from Connector" };
+    }
+    if (category === "missing_in_upload" && option.value === "keep") {
+      return { ...option, label: "Keep Books - Exclude from Connector Review" };
+    }
+    if (category === "missing_in_upload" && option.value === "flag_audit") {
+      return { ...option, label: "Flag as Missing in Connector" };
+    }
+    return option;
+  });
+}
+
+const BOOKS_SALES_REVIEW_COLUMNS = [
+  "id",
+  "row_number",
+  "invoice_number",
+  "invoice_date",
+  "book_date",
+  "customer_name",
+  "customer_gstin",
+  "place_of_supply",
+  "reverse_charge",
+  "applicable_tax_rate_pct",
+  "invoice_type",
+  "note_type",
+  "ecommerce_gstin",
+  "other_amount",
+  "sales_ledger_name",
+  "vch_type",
+  "voucher_reference",
+  "invoice_value",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "rate",
+  "hsn_code",
+  "description",
+  "computed_return_period",
+  "match_category",
+  "match_confidence",
+  "matched_existing_id",
+  "variance_taxable",
+  "variance_igst",
+  "variance_cgst",
+  "variance_sgst",
+  "variance_total",
+  "is_valid",
+  "is_out_of_period",
+  "is_duplicate_in_upload",
+] as const;
+
+const BOOKS_PURCHASE_REVIEW_COLUMNS = [
+  "id",
+  "row_number",
+  "invoice_number",
+  "invoice_date",
+  "supplier_name",
+  "supplier_gstin",
+  "book_voucher_number",
+  "book_voucher_date",
+  "voucher_type",
+  "ledger_name",
+  "expense_category",
+  "place_of_supply",
+  "reverse_charge",
+  "applicable_tax_rate_pct",
+  "note_type",
+  "other_amount",
+  "boe_date",
+  "boe_number",
+  "invoice_value",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "rate",
+  "hsn_code",
+  "description",
+  "itc_eligible",
+  "computed_return_period",
+  "match_category",
+  "match_confidence",
+  "matched_existing_id",
+  "variance_taxable",
+  "variance_igst",
+  "variance_cgst",
+  "variance_sgst",
+  "variance_total",
+  "is_valid",
+  "is_out_of_period",
+  "is_duplicate_in_upload",
+] as const;
+
+const BOOKS_MISSING_REVIEW_COLUMNS = [
+  "id",
+  "existing_record_id",
+  "invoice_number",
+  "invoice_date",
+  "party_name",
+  "party_gstin",
+  "taxable_value",
+  "igst",
+  "cgst",
+  "sgst",
+  "invoice_value",
+  "module",
+  "final_status",
+] as const;
+
+const BOOKS_TRANSFER_REVIEW_COLUMNS = [
+  "id",
+  "row_number",
+  "voucher_number",
+  "voucher_date",
+  "effective_date",
+  "voucher_type",
+  "reference_number",
+  "party_name",
+  "debit_total",
+  "credit_total",
+  "difference",
+  "tolerance",
+  "classification_status",
+  "transfer_reason",
+  "needs_ledger_mapping",
+  "unknown_ledgers",
+  "final_status",
+] as const;
+
+const BOOKS_REVIEW_COLUMN_LABELS: Record<string, string> = {
+  id: "ID",
+  row_number: "Row Number",
+  decision: "Decision",
+  decision_reason: "Reason",
+  decision_by_name: "Updated By",
+  decision_at: "Updated At",
+  invoice_number: "Invoice Number",
+  invoice_date: "Invoice Date",
+  book_date: "Book Date",
+  book_voucher_date: "Book Voucher Date",
+  customer_name: "Customer Name",
+  customer_gstin: "Customer GSTIN",
+  supplier_name: "Supplier Name",
+  supplier_gstin: "Supplier GSTIN",
+  party_name: "Party Name",
+  party_gstin: "Party GSTIN",
+  voucher_number: "Voucher Number",
+  voucher_date: "Voucher Date",
+  reference_number: "Reference Number",
+  debit_total: "Debit Total",
+  credit_total: "Credit Total",
+  difference: "Difference",
+  tolerance: "Tolerance",
+  classification_status: "Transfer Status",
+  transfer_reason: "Transfer Reason",
+  needs_ledger_mapping: "Ledger Map Needed",
+  unknown_ledgers: "Unknown GST Ledgers",
+  place_of_supply: "Place of Supply",
+  reverse_charge: "Reverse Charge",
+  applicable_tax_rate_pct: "Applicable Tax Rate %",
+  invoice_type: "Invoice Type",
+  note_type: "Note Type",
+  ecommerce_gstin: "E-Commerce GSTIN",
+  other_amount: "Other Amount",
+  sales_ledger_name: "Sales Ledger",
+  vch_type: "Voucher Type",
+  voucher_type: "Voucher Type",
+  voucher_reference: "Reference",
+  book_voucher_number: "Reference",
+  invoice_value: "Invoice Value",
+  taxable_value: "Taxable Value",
+  igst: "IGST",
+  cgst: "CGST",
+  sgst: "SGST",
+  cess: "Cess",
+  rate: "Rate",
+  hsn_code: "HSN/SAC",
+  description: "Description",
+  computed_return_period: "Return Period",
+  ledger_name: "Ledger",
+  expense_category: "Expense Category",
+  boe_date: "BOE Date",
+  boe_number: "BOE Number",
+  itc_eligible: "ITC Eligible",
+  match_category: "Match Category",
+  match_confidence: "Match Confidence",
+  matched_existing_id: "Matched Books ID",
+  existing_record_id: "Books ID",
+  variance_taxable: "Variance Taxable",
+  variance_igst: "Variance IGST",
+  variance_cgst: "Variance CGST",
+  variance_sgst: "Variance SGST",
+  variance_total: "Variance Total",
+  is_valid: "Valid",
+  is_out_of_period: "Out of Period",
+  is_duplicate_in_upload: "Duplicate in Upload",
+  final_status: "Final Status",
+  result_status: "Final Status",
+  record_scope: "Record Scope",
+  final_result_id: "Books Result ID",
+  batch_code: "Batch",
+  how_imported: "How Imported",
+  source_type: "Source Type",
+  source_label: "Source Details",
+  tally_guid: "Tally GUID",
+  effective_date: "Effective Date",
+  narration: "Narration",
+  amount: "Voucher Amount",
+  is_cancelled: "Cancelled",
+  is_optional: "Optional",
+  irn: "IRN",
+  irn_ack_number: "IRN Ack No",
+  irn_ack_date: "IRN Ack Date",
+  eway_bill_number: "E-Way Bill No",
+  eway_bill_date: "E-Way Bill Date",
+  eway_bill_valid_upto: "E-Way Valid Upto",
+  eway_bill_status: "E-Way Status",
+  eway_applicable: "E-Way Applicable",
+  vehicle_number: "Vehicle Number",
+  vehicle_type: "Vehicle Type",
+  transport_mode: "Transport Mode",
+  transporter_name: "Transporter",
+  transporter_id: "Transporter ID",
+  distance_km: "Distance (km)",
+  bill_to_name: "Bill To Name",
+  bill_to_address: "Bill To Address",
+  bill_to_place: "Bill To Place",
+  ship_to_name: "Ship To Name",
+  ship_to_address: "Ship To Address",
+  ship_to_place: "Ship To Place",
+  entered_by: "Entered By",
+  altered_by: "Altered By",
+  dispatch_from: "Dispatch From",
+  dispatch_from_name: "Dispatch From Name",
+  dispatch_from_state: "Dispatch State",
+  dispatch_from_pincode: "Dispatch PIN",
+  dispatched_through: "Dispatched Through",
+  dispatch_date: "Dispatch Date",
+  dispatch_destination: "Destination",
+  dispatch_doc_no: "Dispatch Doc No",
+  carrier_name_agent: "Carrier / Agent",
+  lr_rr_no: "LR / RR No",
+  lr_rr_date: "LR / RR Date",
+  part_b_mode: "Part-B Mode",
+  part_b_doc_no: "Part-B Doc No",
+  part_b_doc_date: "Part-B Doc Date",
+  place_of_party: "Place of Party",
+  mailing_name: "Mailing Name",
+  address_type: "Address Type",
+  country: "Country",
+  gst_registration_type: "GST Registration Type",
+  party_state: "Party State",
+  party_pincode: "Party PIN",
+  party_pan: "Party PAN",
+  party_contact: "Party Contact",
+  party_email: "Party Email",
+};
+
+function booksReviewColumnKeys(module: "sales" | "purchases", category: BooksCategoryKey, mode: BooksReviewMode = "entries"): string[] {
+  if (mode === "transfers") return [...BOOKS_TRANSFER_REVIEW_COLUMNS];
+  if (category === "missing_in_upload") return [...BOOKS_MISSING_REVIEW_COLUMNS];
+  return module === "sales" ? [...BOOKS_SALES_REVIEW_COLUMNS] : [...BOOKS_PURCHASE_REVIEW_COLUMNS];
+}
+
+function booksBatchResultColumnKeys(module: "sales" | "purchases"): string[] {
+  const shared = [
+    "record_scope",
+    "final_status",
+    "row_number",
+    "id",
+    "invoice_number",
+    "invoice_date",
+    "voucher_number",
+    "voucher_date",
+    "voucher_type",
+    "party_name",
+    "party_gstin",
+    "place_of_supply",
+    "debit_total",
+    "credit_total",
+    "difference",
+    "classification_status",
+    "invoice_value",
+    "taxable_value",
+    "igst",
+    "cgst",
+    "sgst",
+    "cess",
+    "computed_return_period",
+    "match_category",
+    "decision",
+    "decision_reason",
+    "decision_by_name",
+    "decision_at",
+    "final_result_id",
+    "how_imported",
+    "source_label",
+  ];
+  if (module === "sales") {
+    return [
+      ...shared.slice(0, 6),
+      "book_date",
+      "customer_name",
+      "customer_gstin",
+      "party_name",
+      "party_gstin",
+      "place_of_supply",
+      "invoice_type",
+      "note_type",
+      "vch_type",
+      "voucher_reference",
+      ...shared.slice(9),
+    ];
+  }
+  return [
+    ...shared.slice(0, 6),
+      "book_voucher_date",
+      "supplier_name",
+      "supplier_gstin",
+      "party_name",
+      "party_gstin",
+      "place_of_supply",
+      "voucher_type",
+    "note_type",
+    "book_voucher_number",
+    "expense_category",
+    ...shared.slice(9),
+  ];
+}
+
+function getBooksBatchSourceInfo(batch: TableRow | null): {
+  sourceType: string;
+  sourceLabel: string;
+  howImported: string;
+} {
+  const details = parseJsonCell(batch?.error_details ?? null);
+  const detailRecord = isRecord(details) ? details : {};
+  const rawSourceType = toText(
+    detailRecord.sourceType ?? detailRecord.source_type ?? batch?.source_type ?? null,
+    ""
+  ).trim();
+  const stored = toText(batch?.stored_filename ?? null, "");
+  const sourceType = rawSourceType || (stored.startsWith("tally_connector:") ? "tally_connector" : "file");
+  const sourceLabel = toText(
+    detailRecord.sourceLabel ?? detailRecord.source_label ?? batch?.source_label ?? batch?.original_filename ?? null,
+    ""
+  ).trim();
+  return {
+    sourceType,
+    sourceLabel: sourceLabel || (sourceType === "tally_connector" ? "Tally Connector" : "Excel / CSV Upload"),
+    howImported: sourceType === "tally_connector" ? "Tally Connector" : "Excel / CSV Upload",
+  };
+}
+
+function getBooksBatchUpdatedBy(batch: TableRow): string {
+  return formatCell(batch.user_name ?? batch.user_email ?? batch.user_id ?? null);
+}
+
+function getBooksBatchUpdatedAt(batch: TableRow): string {
+  return formatDateTimeLabel(batch.completed_at ?? batch.applied_at ?? batch.reviewed_at ?? batch.staged_at ?? batch.created_at ?? null);
+}
+
+function formatDetailValue(value: unknown): string {
+  if (Array.isArray(value)) return value.length ? `${formatMetricNumber(value.length)} row(s)` : "-";
+  if (isRecord(value)) return Object.keys(value).length ? `${formatMetricNumber(Object.keys(value).length)} field(s)` : "-";
+  return formatCell(normalizeCell(value));
+}
+
+function formatDetailFieldValue(key: string, value: unknown): string {
+  if (/(^|_)(date|at)$/.test(key) || key.endsWith("_date") || key.endsWith("_at")) {
+    const formatted = formatDateLabel(value);
+    return formatted === "-" ? formatDetailValue(value) : formatted;
+  }
+  return formatDetailValue(value);
+}
+
+function firstRecord(value: unknown): JsonRecord | null {
+  return isRecord(value) ? value : null;
+}
+
+function DetailSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-lg border border-slate-200 bg-white">
+      <div className="border-b border-slate-100 px-3 py-2">
+        <h5 className="text-xs font-semibold uppercase tracking-wide text-slate-600">{title}</h5>
+      </div>
+      <div className="p-3">{children}</div>
+    </section>
+  );
+}
+
+function DetailGrid({
+  record,
+  keys,
+  includeEmpty = true,
+}: {
+  record: Record<string, unknown>;
+  keys: string[];
+  includeEmpty?: boolean;
+}) {
+  const items = keys
+    .map((key) => ({ key, value: formatDetailFieldValue(key, record[key]) }))
+    .filter((item) => includeEmpty || item.value !== "-");
+  if (!items.length) {
+    return <p className="text-xs text-slate-500">No details available.</p>;
+  }
+  return (
+    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      {items.map((item) => (
+        <div key={item.key} className="min-w-0 rounded border border-slate-100 bg-slate-50 px-2 py-1.5">
+          <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">{booksColumnLabel(item.key)}</p>
+          <p className="mt-0.5 truncate text-xs text-slate-900" title={item.value}>
+            {item.value}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function hasDetailValues(record: Record<string, unknown>, keys: string[]): boolean {
+  return keys.some((key) => formatDetailFieldValue(key, record[key]) !== "-");
+}
+
+function isNonEmptyValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isRecord(value)) return Object.keys(value).length > 0;
+  return true;
+}
+
+function renderDetailSection(
+  title: string,
+  record: Record<string, unknown>,
+  keys: string[],
+  options: { includeEmpty?: boolean; className?: string } = {}
+) {
+  const uniqueKeys = Array.from(new Set(keys));
+  if (!hasDetailValues(record, uniqueKeys)) return null;
+  return (
+    <DetailSection title={title}>
+      <DetailGrid record={record} keys={uniqueKeys} includeEmpty={options.includeEmpty ?? false} />
+    </DetailSection>
+  );
+}
+
+function getMergedSourceDetails(sourceDetails: JsonRecord | undefined): JsonRecord {
+  if (!sourceDetails) return {};
+  const headerExtra = isRecord(sourceDetails.header_extra) ? sourceDetails.header_extra : {};
+  const legacyExtra = isRecord(sourceDetails.extra) ? sourceDetails.extra : {};
+  return {
+    ...legacyExtra,
+    ...headerExtra,
+    ...sourceDetails,
+  };
+}
+
+function getBillWiseRows(sourceDetails: JsonRecord | undefined): JsonRecord[] {
+  if (!sourceDetails) return [];
+  return toRecordArray(sourceDetails.ledger_lines).flatMap((line, lineIndex) => {
+    const bills = toRecordArray(line.bill_allocations);
+    return bills
+      .filter((bill) => Object.values(bill).some(isNonEmptyValue))
+      .map((bill, billIndex) => ({
+        id: `${lineIndex + 1}-${billIndex + 1}`,
+        ledger_name: line.ledger_name ?? null,
+        type_of_ref: bill.type_of_ref ?? bill.typeOfRef ?? null,
+        name: bill.name ?? bill.bill_name ?? bill.reference_name ?? null,
+        credit_period: bill.credit_period ?? bill.creditPeriod ?? null,
+        due_date: bill.due_date ?? bill.dueDate ?? null,
+        amount: bill.amount ?? line.amount ?? null,
+        dr_cr: bill.dr_cr ?? (bill.is_debit === true ? "Dr" : bill.is_debit === false ? "Cr" : line.dr_cr ?? null),
+      }));
+  });
+}
+
+function DetailArrayTable({
+  rows,
+  columns,
+}: {
+  rows: JsonRecord[];
+  columns: Array<{ key: string; label: string }>;
+}) {
+  if (!rows.length) {
+    return <p className="text-xs text-slate-500">No rows available.</p>;
+  }
+  return (
+    <div className="overflow-auto rounded border border-slate-200">
+      <table className="min-w-max text-left text-xs">
+        <thead className="bg-slate-50">
+          <tr>
+            {columns.map((column) => (
+              <th key={column.key} className="px-2 py-1.5 font-semibold text-slate-600">
+                {column.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={index} className="border-t border-slate-100">
+              {columns.map((column) => {
+                const value = formatDetailFieldValue(column.key, row[column.key]);
+                return (
+                  <td key={column.key} className="max-w-[260px] px-2 py-1.5 align-top">
+                    <span className="block truncate" title={value}>
+                      {value}
+                    </span>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function WarningList({ warnings }: { warnings: JsonRecord[] }) {
+  if (!warnings.length) return <p className="text-xs text-slate-500">No warnings found.</p>;
+  return (
+    <div className="space-y-2">
+      {warnings.map((warning, index) => {
+        const field = formatDetailValue(warning.field);
+        const message = formatDetailValue(warning.message || warning.issue || warning.why);
+        const severity = formatDetailValue(warning.severity);
+        return (
+          <div key={index} className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <div className="flex flex-wrap items-center gap-2">
+              {field !== "-" ? <span className="font-semibold">{field}</span> : null}
+              {severity !== "-" ? <span className="rounded bg-amber-100 px-1.5 py-0.5">{severity}</span> : null}
+            </div>
+            <p className="mt-1">{message}</p>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BooksImportDetailDialog({
+  module,
+  row,
+  detail,
+  onClose,
+}: {
+  module: "sales" | "purchases";
+  row: TableRow;
+  detail: {
+    warnings: unknown;
+    differences: unknown;
+    existingRecord: unknown;
+  };
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  const warnings = toRecordArray(detail.warnings);
+  const differences = toRecordArray(detail.differences);
+  const existingRecord = firstRecord(detail.existingRecord);
+  const connectorSourceDetails = warnings.find((warning) => String(warning.field ?? "") === "connector_source")?.details;
+  const sourceDetails = (
+    isRecord(connectorSourceDetails)
+      ? connectorSourceDetails
+      : warnings.map((warning) => warning.details).find((value) => isRecord(value))
+  ) as JsonRecord | undefined;
+  const sourceDetailRecord = getMergedSourceDetails(sourceDetails);
+  const billWiseRows = getBillWiseRows(sourceDetails);
+  const isTransferRow = String(row.match_category ?? row.record_scope ?? "") === "transfer";
+  const summaryKeys =
+    isTransferRow
+      ? [
+          "id",
+          "row_number",
+          "voucher_number",
+          "voucher_date",
+          "effective_date",
+          "voucher_type",
+          "reference_number",
+          "party_name",
+          "classification_status",
+        ]
+      : module === "sales"
+      ? [
+          "id",
+          "row_number",
+          "invoice_number",
+          "invoice_date",
+          "book_date",
+          "customer_name",
+          "customer_gstin",
+          "place_of_supply",
+          "invoice_type",
+          "note_type",
+          "vch_type",
+          "voucher_reference",
+          "computed_return_period",
+        ]
+      : [
+          "id",
+          "row_number",
+          "invoice_number",
+          "invoice_date",
+          "book_voucher_date",
+          "supplier_name",
+          "supplier_gstin",
+          "place_of_supply",
+          "voucher_type",
+          "book_voucher_number",
+          "expense_category",
+          "computed_return_period",
+        ];
+  const amountKeys = isTransferRow
+    ? ["debit_total", "credit_total", "difference", "tolerance"]
+    : [
+        "invoice_value",
+        "taxable_value",
+        "igst",
+        "cgst",
+        "sgst",
+        "cess",
+        "rate",
+        "applicable_tax_rate_pct",
+        "other_amount",
+      ];
+  const decisionKeys = isTransferRow
+    ? [
+        "match_category",
+        "classification_status",
+        "transfer_reason",
+        "needs_ledger_mapping",
+        "unknown_ledgers",
+        "decision",
+        "decision_reason",
+        "decision_by_name",
+        "decision_at",
+        "final_status",
+      ]
+    : [
+        "match_category",
+        "match_confidence",
+        "matched_existing_id",
+        "decision",
+        "decision_reason",
+        "decision_by_name",
+        "decision_at",
+        "is_valid",
+        "is_out_of_period",
+        "is_duplicate_in_upload",
+      ];
+  const existingKeys = module === "sales" ? [...BOOKS_SALES_REVIEW_COLUMNS] : [...BOOKS_PURCHASE_REVIEW_COLUMNS];
+  const tallyVoucherKeys = [
+    "source",
+    "voucher_id",
+    "tally_guid",
+    "sync_run_id",
+    "voucher_number",
+    "voucher_type",
+    "voucher_date",
+    "effective_date",
+    "reference_number",
+    "reference_date",
+    "amount",
+    "is_cancelled",
+    "is_optional",
+  ];
+  const billShipKeys = [
+    "bill_to_name",
+    "bill_to_address",
+    "bill_to_place",
+    "ship_to_name",
+    "ship_to_address",
+    "ship_to_place",
+  ];
+  const eInvoiceKeys = ["irn", "irn_ack_number", "irn_ack_date"];
+  const eWayKeys = [
+    "eway_bill_number",
+    "eway_bill_date",
+    "eway_bill_valid_upto",
+    "eway_bill_status",
+    "eway_applicable",
+    "part_b_mode",
+    "part_b_doc_no",
+    "part_b_doc_date",
+  ];
+  const dispatchKeys = [
+    "dispatch_from",
+    "dispatch_from_name",
+    "dispatch_from_state",
+    "dispatch_from_pincode",
+    "dispatched_through",
+    "dispatch_date",
+    "dispatch_destination",
+    "dispatch_doc_no",
+  ];
+  const transportKeys = [
+    "vehicle_number",
+    "vehicle_type",
+    "transport_mode",
+    "transporter_name",
+    "transporter_id",
+    "distance_km",
+    "carrier_name_agent",
+    "lr_rr_no",
+    "lr_rr_date",
+  ];
+  const partyExtraKeys = [
+    "party_name",
+    "party_gstin",
+    "place_of_supply",
+    "place_of_party",
+    "mailing_name",
+    "address_type",
+    "country",
+    "gst_registration_type",
+    "party_state",
+    "party_pincode",
+    "party_pan",
+    "party_contact",
+    "party_email",
+  ];
+  const voucherAuditKeys = ["entered_by", "altered_by"];
+  const modal = (
+    <div
+      className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
+      style={{ zIndex: 70 }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="books-import-detail-title"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
+          <div className="min-w-0">
+            <h4 id="books-import-detail-title" className="text-sm font-semibold text-slate-900">
+              Invoice Details
+            </h4>
+            <p className="mt-0.5 truncate text-xs text-slate-500">
+              {formatCell(row.invoice_number ?? row.voucher_reference ?? row.book_voucher_number ?? null)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Close
+          </button>
+        </div>
+        <div className="space-y-3 overflow-auto bg-slate-50 p-4">
+          <DetailSection title="Invoice">
+            <DetailGrid record={row} keys={summaryKeys} />
+          </DetailSection>
+          <DetailSection title="Amounts">
+            <DetailGrid record={row} keys={amountKeys} />
+          </DetailSection>
+          <DetailSection title="Review">
+            <DetailGrid record={row} keys={decisionKeys} />
+          </DetailSection>
+          <DetailSection title="Warnings">
+            <WarningList warnings={warnings} />
+          </DetailSection>
+          <DetailSection title="Differences">
+            <DetailArrayTable
+              rows={differences}
+              columns={[
+                { key: "field", label: "Field" },
+                { key: "type", label: "Type" },
+                { key: "uploaded", label: "Uploaded" },
+                { key: "existing", label: "Existing" },
+                { key: "variance", label: "Variance" },
+              ]}
+            />
+          </DetailSection>
+          {sourceDetails ? (
+            <>
+              <DetailSection title="Tally Voucher">
+                <DetailGrid
+                  record={sourceDetailRecord}
+                  keys={tallyVoucherKeys}
+                  includeEmpty={false}
+                />
+              </DetailSection>
+              {renderDetailSection("E-Invoice", sourceDetailRecord, eInvoiceKeys)}
+              {renderDetailSection("E-Way Bill", sourceDetailRecord, eWayKeys)}
+              {renderDetailSection("Bill To / Ship To", sourceDetailRecord, billShipKeys)}
+              {renderDetailSection("Dispatch", sourceDetailRecord, dispatchKeys)}
+              {renderDetailSection("Transport", sourceDetailRecord, transportKeys)}
+              {renderDetailSection("Party Details", sourceDetailRecord, partyExtraKeys)}
+              {renderDetailSection("Voucher Audit", sourceDetailRecord, voucherAuditKeys)}
+              {formatDetailFieldValue("narration", sourceDetailRecord.narration) !== "-" ? (
+                <DetailSection title="Narration">
+                  <div className="rounded border border-slate-100 bg-slate-50 px-3 py-2">
+                    <p className="whitespace-pre-wrap text-xs text-slate-800">
+                      {formatDetailFieldValue("narration", sourceDetailRecord.narration)}
+                    </p>
+                  </div>
+                </DetailSection>
+              ) : null}
+              {billWiseRows.length ? (
+                <DetailSection title="Bill-Wise Details">
+                  <DetailArrayTable
+                    rows={billWiseRows}
+                    columns={[
+                      { key: "type_of_ref", label: "Type of Ref" },
+                      { key: "name", label: "Name" },
+                      { key: "credit_period", label: "Credit Period" },
+                      { key: "due_date", label: "Due Date" },
+                      { key: "ledger_name", label: "Ledger" },
+                      { key: "amount", label: "Amount" },
+                      { key: "dr_cr", label: "Dr/Cr" },
+                    ]}
+                  />
+                </DetailSection>
+              ) : null}
+              <DetailSection title="Ledger Lines">
+                <DetailArrayTable
+                  rows={toRecordArray(sourceDetails.ledger_lines)}
+                  columns={[
+                    { key: "ledger_name", label: "Ledger" },
+                    { key: "dr_cr", label: "Dr/Cr" },
+                    { key: "amount", label: "Amount" },
+                    { key: "cost_centre", label: "Cost Centre" },
+                  ]}
+                />
+              </DetailSection>
+              <DetailSection title="Tax Lines">
+                <DetailArrayTable
+                  rows={toRecordArray(sourceDetails.tax_lines)}
+                  columns={[
+                    { key: "tax_type", label: "Tax Type" },
+                    { key: "tax_rate", label: "Rate" },
+                    { key: "taxable_amount", label: "Taxable" },
+                    { key: "tax_amount", label: "Tax" },
+                    { key: "ledger_name", label: "Ledger" },
+                  ]}
+                />
+              </DetailSection>
+              <DetailSection title="Inventory Lines">
+                <DetailArrayTable
+                  rows={toRecordArray(sourceDetails.inventory_lines)}
+                  columns={[
+                    { key: "item_name", label: "Item" },
+                    { key: "quantity", label: "Qty" },
+                    { key: "unit", label: "Unit" },
+                    { key: "rate", label: "Rate" },
+                    { key: "amount", label: "Amount" },
+                    { key: "hsn_code", label: "HSN/SAC" },
+                    { key: "godown", label: "Godown" },
+                    { key: "batch_name", label: "Batch" },
+                    { key: "tracking_number", label: "Tracking" },
+                    { key: "discount", label: "Discount" },
+                  ]}
+                />
+              </DetailSection>
+              <DetailSection title="Connector Exceptions">
+                <DetailArrayTable
+                  rows={toRecordArray(sourceDetails.exceptions)}
+                  columns={[
+                    { key: "issue", label: "Issue" },
+                    { key: "severity", label: "Severity" },
+                    { key: "why", label: "Reason" },
+                    { key: "amount", label: "Amount" },
+                    { key: "party_name", label: "Party" },
+                    { key: "gstin", label: "GSTIN" },
+                  ]}
+                />
+              </DetailSection>
+            </>
+          ) : null}
+          {existingRecord ? (
+            <DetailSection title="Matched Books Record">
+              <DetailGrid record={existingRecord} keys={existingKeys} includeEmpty={false} />
+            </DetailSection>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+}
+
+function BooksImportBatchHistoryModal({
+  module,
+  batch,
+  onClose,
+}: {
+  module: "sales" | "purchases";
+  batch: TableRow;
+  onClose: () => void;
+}) {
+  const batchId = toInteger(batch.id);
+  const [activeStatus, setActiveStatus] = useState<BooksBatchResultStatus>("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(BOOKS_IMPORT_REVIEW_PAGE_SIZE);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [rows, setRows] = useState<TableRow[]>([]);
+  const [summary, setSummary] = useState<Record<string, number>>({});
+  const [loadedBatch, setLoadedBatch] = useState<TableRow | null>(batch);
+  const [totalRows, setTotalRows] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [message, setMessage] = useState("");
+  const [detailRow, setDetailRow] = useState<TableRow | null>(null);
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    setActiveStatus("all");
+    setPage(1);
+    setPageSize(BOOKS_IMPORT_REVIEW_PAGE_SIZE);
+    setSearchInput("");
+    setSearch("");
+    setRows([]);
+    setSummary({});
+    setLoadedBatch(batch);
+    setTotalRows(0);
+    setErrorMessage("");
+    setMessage("");
+    setDetailRow(null);
+  }, [batch]);
+
+  const loadResults = useCallback(async () => {
+    if (!batchId) return;
+    setLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books-import/batch/${batchId}/results`, {
+        params: {
+          status: activeStatus,
+          page,
+          limit: pageSize,
+          search,
+        },
+      });
+      const payload = extractData(response.data);
+      const resultRows = toTableRows(getAtPath(payload, ["records"]));
+      setRows(resultRows);
+      const summaryPayload = getAtPath(payload, ["summary"]);
+      setSummary(
+        isRecord(summaryPayload)
+          ? Object.fromEntries(Object.entries(summaryPayload).map(([key, value]) => [key, toInteger(value) || 0]))
+          : {}
+      );
+      setLoadedBatch(toTableRow(getAtPath(payload, ["batch"])) || batch);
+      setTotalRows(toInteger(getAtPath(payload, ["total"])) || resultRows.length);
+    } catch (error: unknown) {
+      setRows([]);
+      setTotalRows(0);
+      setErrorMessage(toErrorMessage(error, "Failed to load batch import results."));
+    } finally {
+      setLoading(false);
+    }
+  }, [activeStatus, batch, batchId, page, pageSize, search]);
+
+  useEffect(() => {
+    void loadResults();
+  }, [loadResults]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeStatus, search]);
+
+  const exportResults = async () => {
+    if (!batchId) return;
+    setExporting(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books-import/batch/${batchId}/export-results`, {
+        params: { status: activeStatus, search },
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `batch_results_${batchId}_${activeStatus}.xlsx`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to export batch import results."));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const resultColumns = useMemo(() => {
+    const available = new Set<string>();
+    rows.forEach((row) => Object.keys(row).forEach((key) => available.add(key)));
+    return booksBatchResultColumnKeys(module).filter((column) => available.has(column));
+  }, [module, rows]);
+
+  const source = getBooksBatchSourceInfo(loadedBatch || batch);
+  const tabs = BOOKS_BATCH_RESULT_TABS.map((tab) => ({
+    key: tab.key,
+    label: tab.label,
+    count: summary[tab.key] || 0,
+  }));
+
+  const buildRowDetail = useCallback((row: TableRow) => {
+    const parsedWarnings = parseJsonCell(row.validation_warnings);
+    const warnings = Array.isArray(parsedWarnings) ? [...parsedWarnings] : parsedWarnings;
+    const sourceDetails = parseJsonCell(row.source_details);
+    if (String(row.record_scope ?? row.match_category ?? "") === "transfer" && isRecord(sourceDetails)) {
+      const warningList = Array.isArray(warnings) ? warnings : [];
+      warningList.push({
+        field: "connector_source",
+        message: "Tally transfer voucher staged from connector data.",
+        details: sourceDetails,
+      });
+      return {
+        warnings: warningList,
+        differences: [],
+        existingRecord: null,
+      };
+    }
+    return {
+      warnings,
+      differences: parseJsonCell(row.differences),
+      existingRecord: parseJsonCell(row.existing_record),
+    };
+  }, []);
+
+  const modal = (
+    <div
+      className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
+      style={{ zIndex: 60 }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="books-import-batch-history-title"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[90vh] w-full max-w-7xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
+          <div className="min-w-0">
+            <h4 id="books-import-batch-history-title" className="text-sm font-semibold text-slate-900">
+              Import Batch Results
+            </h4>
+            <p className="mt-0.5 truncate text-xs text-slate-500">
+              {formatCell((loadedBatch || batch).batch_code ?? batchId ?? null)} | {source.howImported} | {source.sourceLabel}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void exportResults()}
+              disabled={exporting || !batchId}
+              className="h-8 rounded-lg border border-sky-200 px-3 text-xs font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-50"
+            >
+              {exporting ? "Downloading..." : "Download"}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+
+        <div className="min-h-0 space-y-3 overflow-auto bg-slate-50 p-4">
+          <MessageBanner message={errorMessage} type="error" />
+          <MessageBanner message={message} type="success" />
+
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            <ContextTag label="How Imported" value={source.howImported} />
+            <ContextTag label="Source" value={source.sourceLabel} />
+            <ContextTag label="Updated By" value={getBooksBatchUpdatedBy(loadedBatch || batch)} />
+            <ContextTag label="Updated At" value={getBooksBatchUpdatedAt(loadedBatch || batch)} />
+            <ContextTag label="Rows" value={formatMetricNumber(summary.all || totalRows)} />
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <TabStrip
+              tabs={tabs}
+              activeKey={activeStatus}
+              onChange={(key) => {
+                setActiveStatus(key as BooksBatchResultStatus);
+                setPage(1);
+              }}
+            />
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Search">
+                <input
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  className="h-8 min-w-[220px] rounded-lg border border-slate-200 px-3 text-xs"
+                />
+              </Field>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch(searchInput.trim());
+                  setPage(1);
+                }}
+                className="h-8 rounded-lg bg-primary-600 px-3 text-xs font-medium text-white hover:bg-primary-700"
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput("");
+                  setSearch("");
+                  setPage(1);
+                }}
+                className="h-8 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="w-full min-w-0 max-w-full overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div
+              className="w-full pb-2"
+              style={{
+                maxHeight: "46vh",
+                minHeight: "18rem",
+                overflowX: "auto",
+                overflowY: "auto",
+              }}
+            >
+              <table
+                className="w-max table-auto whitespace-nowrap text-xs"
+                style={{ minWidth: `${Math.max(2200, resultColumns.length * 150 + 260)}px` }}
+              >
+                <thead className="sticky top-0 z-10 bg-slate-50 shadow-sm">
+                  <tr>
+                    <th className="px-2 py-2 text-left font-semibold text-slate-600">Details</th>
+                    {resultColumns.map((column) => (
+                      <th key={column} className="px-2 py-2 text-left font-semibold text-slate-600">
+                        {booksColumnLabel(column)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, index) => (
+                    <tr key={`${toInteger(row.id) || "row"}-${index}`} className="border-t border-slate-100">
+                      <td className="px-2 py-2 align-top">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setDetailRow(row);
+                          }}
+                          className="h-7 rounded border border-slate-200 px-2 text-[11px] text-slate-700 hover:bg-slate-50"
+                        >
+                          View
+                        </button>
+                      </td>
+                      {resultColumns.map((column) => {
+                        const rawValue = row[column] ?? null;
+                        const value = column.endsWith("_at")
+                          ? formatDateTimeLabel(rawValue)
+                          : column.endsWith("_date")
+                            ? formatDateLabel(rawValue)
+                            : Array.isArray(rawValue) || isRecord(rawValue)
+                              ? formatDetailValue(rawValue)
+                              : formatCell(rawValue as Primitive);
+                        return (
+                          <td key={column} className="max-w-[240px] px-2 py-2 align-top">
+                            <span className="block truncate" title={value}>
+                              {value}
+                            </span>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!rows.length ? (
+                <div className="p-4 text-sm text-slate-500">
+                  {loading ? "Loading batch import results..." : "No import result rows found."}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-slate-600">
+            <div>
+              Showing {formatMetricNumber(rows.length)} of {formatMetricNumber(totalRows)}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1">
+                Page size
+                <select
+                  value={pageSize}
+                  onChange={(event) => {
+                    setPageSize(Number(event.target.value));
+                    setPage(1);
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 px-2"
+                >
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => setPage((current) => Math.max(1, current - 1))}
+                disabled={page <= 1 || loading}
+                className="h-8 rounded-lg border border-slate-200 px-3 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                onClick={() => setPage((current) => (current * pageSize >= totalRows ? current : current + 1))}
+                disabled={page * pageSize >= totalRows || loading}
+                className="h-8 rounded-lg border border-slate-200 px-3 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        </div>
+        {detailRow ? (
+          <BooksImportDetailDialog
+            module={module}
+            row={detailRow}
+            detail={buildRowDetail(detailRow)}
+            onClose={() => setDetailRow(null)}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+}
 
 function getFilenameFromDisposition(disposition?: string | null, fallback = "download.bin") {
   if (!disposition) return fallback;
@@ -2530,10 +4011,16 @@ function formatPortalFileInfo(responseData: unknown): string {
   ).trim();
   const filename = toText(pickFirstValue(payload.portalFilename, payload.filename), "").trim();
   const source = toText(payload.downloadSource, "").trim();
+  const portalFileType = toText(pickFirstValue(payload.portalFileType, payload.fileType), "").trim().toLowerCase();
+  const code = toText(payload.code, "").trim().toUpperCase();
   const imported = toInteger(pickFirstValue(payload.portalImported, payload.importedRecords));
   const skipped = toInteger(pickFirstValue(payload.portalImportSkipped, payload.skippedRecords));
   const sourceLabel =
-    source === "available_file"
+    code === "IMS_REPORT_GENERATION_PENDING"
+      ? "GST IMS Excel report requested"
+      : portalFileType === "excel" || source === "online_excel_report" || source === "online_excel_report_response"
+        ? "Downloaded GST IMS Excel report"
+        : source === "available_file"
       ? "Downloaded available GST file"
       : source === "available_after_generate"
         ? "Downloaded file after generation"
@@ -2801,6 +4288,488 @@ function TabStrip({
   );
 }
 
+function portalReturnLabel(returnType: PortalImportReturnType): string {
+  if (returnType === "GSTR1") return "GSTR-1";
+  if (returnType === "GSTR2B") return "GSTR-2B";
+  if (returnType === "GSTR3B") return "GSTR-3B";
+  return "E-Invoice";
+}
+
+function formatPortalFileSize(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return "-";
+  if (size >= 1024 * 1024) return `${formatMetricNumber(size / (1024 * 1024))} MB`;
+  if (size >= 1024) return `${formatMetricNumber(size / 1024)} KB`;
+  return `${formatMetricNumber(size)} bytes`;
+}
+
+function formatPortalTimestamp(value: unknown): string {
+  const text = toText(value, "").trim();
+  if (!text) return "-";
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return text;
+  return parsed.toLocaleString("en-IN", {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function portalNumber(value: unknown): number {
+  return toNumber(value) ?? 0;
+}
+
+function normalizePortalFile(value: unknown): PortalImportFile | null {
+  if (!isRecord(value)) return null;
+  const filePath = toText(value.filePath, "");
+  if (!filePath) return null;
+  return {
+    filePath,
+    fileName: toText(value.fileName, filePath),
+    format: toText(value.format, "-"),
+    returnType: toText(value.returnType, ""),
+    inferredReturnPeriod: toText(value.inferredReturnPeriod, ""),
+    inferredPeriodLabel: toText(value.inferredPeriodLabel, ""),
+    size: toNumber(value.size) ?? 0,
+    modifiedAt: toText(value.modifiedAt, ""),
+    gstins: Array.isArray(value.gstins) ? value.gstins.map((item) => toText(item, "")).filter(Boolean) : [],
+    matchesSelectedPeriod: Boolean(value.matchesSelectedPeriod),
+    isLatestForPeriod: Boolean(value.isLatestForPeriod),
+    isPreferred: Boolean(value.isPreferred),
+  };
+}
+
+function normalizePortalDiagnostic(value: unknown): PortalImportDiagnostic | null {
+  if (!isRecord(value)) return null;
+  return {
+    runId: toText(value.runId, ""),
+    runStatus: toText(value.runStatus, ""),
+    month: toText(value.month, ""),
+    returnPeriod: toText(value.returnPeriod, ""),
+    returnType: toText(value.returnType, ""),
+    status: toText(value.status, "unknown"),
+    message: toText(value.message, ""),
+    filePath: toText(value.filePath, ""),
+    fileName: toText(value.fileName, ""),
+    fileExists: Boolean(value.fileExists),
+    downloadDate: toText(value.downloadDate, ""),
+  };
+}
+
+function PortalImportDialog({
+  open,
+  returnType,
+  context,
+  filters,
+  onClose,
+  onImported,
+}: {
+  open: boolean;
+  returnType: PortalImportReturnType;
+  context: GstContext | null;
+  filters: GstFilters;
+  onClose: () => void;
+  onImported: (result: PortalImportResult, message: string) => Promise<void> | void;
+}) {
+  const [files, setFiles] = useState<PortalImportFile[]>([]);
+  const [diagnostics, setDiagnostics] = useState<PortalImportDiagnostic[]>([]);
+  const [selectedFilePath, setSelectedFilePath] = useState("");
+  const [preview, setPreview] = useState<PortalImportPreview | null>(null);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [replacePeriod, setReplacePeriod] = useState(false);
+  const [message, setMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
+
+  const returnLabel = portalReturnLabel(returnType);
+  const currentReturnPeriod = /^\d{6}$/.test(filters.returnPeriod) ? filters.returnPeriod : "";
+  const canLoadFiles = Boolean(open && context?.clientId && filters.financialYearId);
+
+  const loadFiles = useCallback(async () => {
+    if (!canLoadFiles || !context?.clientId) {
+      setFiles([]);
+      setDiagnostics([]);
+      setSelectedFilePath("");
+      setPreview(null);
+      return;
+    }
+    setLoadingFiles(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.get("/compliance/gst/portal-import/files", {
+        params: {
+          clientId: context.clientId,
+          financialYearId: filters.financialYearId,
+          returnType,
+          ...(currentReturnPeriod ? { returnPeriod: currentReturnPeriod } : {}),
+        },
+      });
+      const payload = extractData(response.data);
+      const rawFiles = Array.isArray(getAtPath(payload, ["files"])) ? (getAtPath(payload, ["files"]) as unknown[]) : [];
+      const nextFiles = rawFiles.map(normalizePortalFile).filter((file): file is PortalImportFile => Boolean(file));
+      const rawDiagnostics = Array.isArray(getAtPath(payload, ["diagnostics"]))
+        ? (getAtPath(payload, ["diagnostics"]) as unknown[])
+        : [];
+      const nextDiagnostics = rawDiagnostics
+        .map(normalizePortalDiagnostic)
+        .filter((item): item is PortalImportDiagnostic => Boolean(item));
+      const preferredPath = toText(getAtPath(payload, ["preferred", "filePath"]), "");
+      setFiles(nextFiles);
+      setDiagnostics(nextDiagnostics);
+      setSelectedFilePath((current) => {
+        if (current && nextFiles.some((file) => file.filePath === current)) return current;
+        return preferredPath || nextFiles.find((file) => file.isPreferred)?.filePath || nextFiles[0]?.filePath || "";
+      });
+      if (!nextFiles.length) {
+        setPreview(null);
+      }
+    } catch (error: unknown) {
+      setFiles([]);
+      setDiagnostics([]);
+      setSelectedFilePath("");
+      setPreview(null);
+      setErrorMessage(toErrorMessage(error, "Failed to list GST Portal downloads."));
+    } finally {
+      setLoadingFiles(false);
+    }
+  }, [canLoadFiles, context?.clientId, currentReturnPeriod, filters.financialYearId, returnType]);
+
+  const previewFile = useCallback(
+    async (filePath: string) => {
+      if (!filePath || !context?.clientId || !filters.financialYearId) {
+        setPreview(null);
+        return;
+      }
+      setPreviewLoading(true);
+      setErrorMessage("");
+      setMessage("");
+      setReplacePeriod(false);
+      try {
+        const response = await api.post("/compliance/gst/portal-import/preview", {
+          clientId: context.clientId,
+          financialYearId: filters.financialYearId,
+          returnType,
+          filePath,
+          ...(currentReturnPeriod ? { returnPeriod: currentReturnPeriod } : {}),
+        });
+        const payload = extractData(response.data);
+        setPreview(isRecord(payload) ? (payload as PortalImportPreview) : null);
+      } catch (error: unknown) {
+        setPreview(null);
+        setErrorMessage(toErrorMessage(error, "Failed to preview GST Portal file."));
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [context?.clientId, currentReturnPeriod, filters.financialYearId, returnType]
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setFiles([]);
+      setDiagnostics([]);
+      setSelectedFilePath("");
+      setPreview(null);
+      setReplacePeriod(false);
+      setMessage("");
+      setErrorMessage("");
+      return;
+    }
+    void loadFiles();
+  }, [loadFiles, open]);
+
+  useEffect(() => {
+    if (!open || !selectedFilePath) {
+      setPreview(null);
+      return;
+    }
+    void previewFile(selectedFilePath);
+  }, [open, previewFile, selectedFilePath]);
+
+  const applyImport = async () => {
+    if (!selectedFilePath || !context?.clientId || !filters.financialYearId || !preview?.canApply) return;
+    setApplying(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.post("/compliance/gst/portal-import/apply", {
+        clientId: context.clientId,
+        financialYearId: filters.financialYearId,
+        returnType,
+        filePath: selectedFilePath,
+        applyMode: replacePeriod ? "replace_period" : "merge",
+        ...(currentReturnPeriod ? { returnPeriod: currentReturnPeriod } : {}),
+      });
+      const payload = extractData(response.data);
+      const result = isRecord(payload) ? payload : {};
+      const nextMessage = parseImportMessage(response.data, `Imported ${returnLabel} from GST Portal.`);
+      setMessage(nextMessage);
+      await onImported(result, nextMessage);
+      onClose();
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to import GST Portal file."));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  if (!open) return null;
+
+  const selectedFile = files.find((file) => file.filePath === selectedFilePath) || null;
+  const detected = isRecord(preview?.detected) ? preview.detected : {};
+  const summary = isRecord(preview?.summary) ? preview.summary : {};
+  const totals = isRecord(summary.totals) ? summary.totals : {};
+  const totalRecords = portalNumber(summary.totalRecords);
+  const newRecords = portalNumber(summary.newRecords);
+  const duplicates = portalNumber(summary.duplicates);
+  const mismatches = portalNumber(summary.mismatches);
+  const existingOnly = portalNumber(summary.existingOnly);
+  const canApply = Boolean(preview?.canApply && selectedFilePath && !previewLoading && !applying);
+  const replaceSupported = returnType !== "GSTR3B";
+  const hasReplaceReason = replaceSupported && (duplicates > 0 || mismatches > 0 || existingOnly > 0);
+  const missingFileDiagnostics = diagnostics.filter((item) => item.status === "missing_file");
+
+  const modal = (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 px-4 py-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="portal-import-title"
+    >
+      <div className="w-full max-w-4xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 id="portal-import-title" className="text-base font-semibold text-slate-900">
+              Import {returnLabel} from GST Portal
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Uses files fetched in GST Portal module for {context?.clientName || "selected client"}
+              {currentReturnPeriod ? `, period ${currentReturnPeriod}` : ""}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={applying}
+            className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="max-h-[calc(100vh-12rem)] space-y-4 overflow-auto p-5">
+          <MessageBanner message={errorMessage} type="error" />
+          <MessageBanner message={message} type="success" />
+
+          {!context?.clientId || !filters.financialYearId ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+              Select a client and financial year before importing from GST Portal.
+            </div>
+          ) : null}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-[280px] flex-1">
+                <label className="mb-1 block text-[11px] font-medium text-slate-500">Downloaded GST file</label>
+                <select
+                  value={selectedFilePath}
+                  onChange={(event) => setSelectedFilePath(event.target.value)}
+                  disabled={loadingFiles || applying || !files.length}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-800 disabled:opacity-50"
+                >
+                  {!files.length ? <option value="">No portal downloads found</option> : null}
+                  {files.map((file) => (
+                    <option key={file.filePath} value={file.filePath}>
+                      {file.fileName} - {file.inferredPeriodLabel || file.inferredReturnPeriod || "period not detected"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadFiles()}
+                disabled={loadingFiles || applying || !context?.clientId || !filters.financialYearId}
+                className="h-9 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {loadingFiles ? "Refreshing..." : "Refresh"}
+              </button>
+            </div>
+
+            {selectedFile ? (
+              <div className="mt-3 grid gap-2 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <span className="block text-[11px] uppercase tracking-wide text-slate-400">Format</span>
+                  <span className="font-medium text-slate-800">{selectedFile.format || "-"}</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] uppercase tracking-wide text-slate-400">Size</span>
+                  <span className="font-medium text-slate-800">{formatPortalFileSize(selectedFile.size)}</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] uppercase tracking-wide text-slate-400">Modified</span>
+                  <span className="font-medium text-slate-800">{formatPortalTimestamp(selectedFile.modifiedAt)}</span>
+                </div>
+                <div>
+                  <span className="block text-[11px] uppercase tracking-wide text-slate-400">GSTIN</span>
+                  <span className="font-medium text-slate-800">{selectedFile.gstins[0] || toText(detected.gstin, "-")}</span>
+                </div>
+              </div>
+            ) : !loadingFiles ? (
+              <div className="mt-3 space-y-3">
+                <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs text-slate-500">
+                  {missingFileDiagnostics.length
+                    ? `GST Portal history has ${returnLabel} download record(s), but the actual file is missing from this machine. Re-fetch the period in GST Portal module, then refresh here.`
+                    : `No downloaded ${returnLabel} files were found. Fetch data in the GST Portal module first, then refresh here.`}
+                </div>
+                {diagnostics.length ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-3">
+                    <p className="text-xs font-semibold text-amber-900">Recent GST Portal fetch result</p>
+                    <div className="mt-2 space-y-2">
+                      {diagnostics.slice(0, 4).map((item, index) => (
+                        <div key={`${item.runId}-${item.returnPeriod}-${index}`} className="rounded border border-amber-200 bg-white/70 px-3 py-2 text-xs text-amber-900">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold">{item.month || item.returnPeriod || "Selected period"}</span>
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold uppercase">
+                              {item.status === "missing_file" ? "Missing file" : item.status || "unknown"}
+                            </span>
+                            {item.downloadDate ? <span className="text-amber-700">{formatPortalTimestamp(item.downloadDate)}</span> : null}
+                          </div>
+                          {item.message ? <p className="mt-1 text-amber-800">{item.message}</p> : null}
+                          {item.filePath && !item.fileExists ? (
+                            <p className="mt-1 text-[11px] text-amber-700">
+                              Recorded path is not available on this machine: {item.filePath}
+                            </p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Preview</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {previewLoading ? "Validating selected portal file..." : "Review detected scope and import impact before applying."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => selectedFilePath && void previewFile(selectedFilePath)}
+                disabled={!selectedFilePath || previewLoading || applying}
+                className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {previewLoading ? "Previewing..." : "Preview Again"}
+              </button>
+            </div>
+
+            {preview ? (
+              <div className="mt-4 space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  {[
+                    { label: "Detected Period", value: toText(detected.periodLabel, "") || toText(detected.returnPeriod, "-") },
+                    { label: "Total Records", value: formatMetricNumber(totalRecords) },
+                    { label: "New Records", value: formatMetricNumber(newRecords) },
+                    { label: "Duplicates", value: formatMetricNumber(duplicates) },
+                  ].map((item) => (
+                    <div key={item.label} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                      <p className="text-[11px] uppercase tracking-wide text-slate-500">{item.label}</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-900">{item.value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <p className="text-[11px] uppercase tracking-wide text-slate-500">Mismatches</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">{formatMetricNumber(mismatches)}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <p className="text-[11px] uppercase tracking-wide text-slate-500">Existing Only</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">{formatMetricNumber(existingOnly)}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <p className="text-[11px] uppercase tracking-wide text-slate-500">Taxable Value</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">{formatMetricNumber(portalNumber(totals.taxable_value))}</p>
+                  </div>
+                </div>
+
+                {preview.warning ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                    {preview.warning}
+                  </div>
+                ) : null}
+
+                {hasReplaceReason ? (
+                  <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={replacePeriod}
+                      onChange={(event) => setReplacePeriod(event.target.checked)}
+                      disabled={applying}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      Replace selected period before import. This removes existing {returnLabel} rows for the detected period and imports the portal file as the source of truth.
+                    </span>
+                  </label>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs text-slate-500">
+                Select a downloaded GST Portal file to preview import impact.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={applying}
+            className="h-9 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void applyImport()}
+            disabled={!canApply}
+            className="h-9 rounded-lg bg-primary-600 px-4 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60"
+          >
+            {applying ? "Importing..." : "Apply Import"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
+}
+
+function applyImportedReturnPeriod(filters: GstFilters, result: PortalImportResult): boolean {
+  const importedPeriod = toText(result.returnPeriod, "");
+  if (!importedPeriod) return false;
+  let changed = false;
+  if (filters.filterMode !== "period") {
+    filters.setFilterMode("period");
+    changed = true;
+  }
+  if (importedPeriod !== filters.returnPeriod) {
+    filters.setReturnPeriod(importedPeriod);
+    changed = true;
+  }
+  return changed;
+}
+
 function PeriodDeleteButton({
   disabled,
   onDelete,
@@ -2831,6 +4800,7 @@ export function GstGstr1Page() {
   const [pageSize, setPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -2935,6 +4905,13 @@ export function GstGstr1Page() {
     }
   };
 
+  const handlePortalImported = async (result: PortalImportResult, nextMessage: string) => {
+    setMessage(nextMessage);
+    setErrorMessage("");
+    if (applyImportedReturnPeriod(filters, result)) return;
+    await load();
+  };
+
   return (
     <div className="space-y-4 max-w-7xl">
       <Header
@@ -2960,6 +4937,14 @@ export function GstGstr1Page() {
             {uploading ? "Importing..." : "Import JSON / Excel"}
           </button>
           <button
+            type="button"
+            onClick={() => setPortalImportOpen(true)}
+            disabled={!context?.clientId || !filters.financialYearId}
+            className="h-9 px-4 rounded-lg border border-sky-200 text-sky-700 text-sm font-medium hover:bg-sky-50 disabled:opacity-50"
+          >
+            Import from GST Portal
+          </button>
+          <button
             onClick={() => downloadRowsAsCsv(`gstr1_${filters.returnPeriod || "all"}.csv`, currentRows)}
             disabled={!currentRows.length}
             className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
@@ -2979,6 +4964,14 @@ export function GstGstr1Page() {
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
+      <PortalImportDialog
+        open={portalImportOpen}
+        returnType="GSTR1"
+        context={context}
+        filters={filters}
+        onClose={() => setPortalImportOpen(false)}
+        onImported={handlePortalImported}
+      />
 
       <Section
         title="Summary"
@@ -3014,6 +5007,7 @@ export function GstGstr2bPage() {
   const [pageSize, setPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const activeConfig = useMemo(
@@ -3176,6 +5170,13 @@ export function GstGstr2bPage() {
     }
   };
 
+  const handlePortalImported = async (result: PortalImportResult, nextMessage: string) => {
+    setMessage(nextMessage);
+    setErrorMessage("");
+    if (applyImportedReturnPeriod(filters, result)) return;
+    await load();
+  };
+
   return (
     <div className="space-y-4 max-w-7xl">
       <Header
@@ -3201,6 +5202,14 @@ export function GstGstr2bPage() {
             {uploading ? "Importing..." : "Import JSON / Excel"}
           </button>
           <button
+            type="button"
+            onClick={() => setPortalImportOpen(true)}
+            disabled={!context?.clientId || !filters.financialYearId}
+            className="h-9 px-4 rounded-lg border border-sky-200 text-sky-700 text-sm font-medium hover:bg-sky-50 disabled:opacity-50"
+          >
+            Import from GST Portal
+          </button>
+          <button
             onClick={() => downloadRowsAsCsv(`gstr2b_${activeConfig.key}.csv`, currentRows)}
             disabled={!currentRows.length}
             className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
@@ -3220,6 +5229,14 @@ export function GstGstr2bPage() {
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
+      <PortalImportDialog
+        open={portalImportOpen}
+        returnType="GSTR2B"
+        context={context}
+        filters={filters}
+        onClose={() => setPortalImportOpen(false)}
+        onImported={handlePortalImported}
+      />
 
       <Section
         title="Summary"
@@ -3270,6 +5287,7 @@ type ImsActionStatus = "ACCEPTED" | "REJECTED" | "PENDING" | "NO_ACTION";
 type ImsApprovalStatusFilter = "ALL" | "PENDING" | "APPROVED" | "REJECTED";
 type GstExportFormat = "csv" | "xlsx";
 type ImsPortalDownloadMode = "download_available" | "generate_latest";
+type ImsPortalFileType = "json" | "excel";
 
 const IMS_STATUS_TABS: Array<{ key: ImsStatusKey; label: string }> = [
   { key: "ALL", label: "All" },
@@ -3284,12 +5302,25 @@ const IMS_PORTAL_DOWNLOAD_MODE_OPTIONS: Array<{ value: ImsPortalDownloadMode; la
   {
     value: "download_available",
     label: "Download available file",
-    hint: "Use GST's existing JSON if the portal already shows the download link; otherwise request generation.",
+    hint: "Use GST's existing file/report if the portal already shows the download link; otherwise request generation.",
   },
   {
     value: "generate_latest",
     label: "Generate latest file",
-    hint: "Ask GST to generate a fresh JSON file. If GST accepts generation, retry later to download it.",
+    hint: "Ask GST to generate a fresh file/report. If GST accepts generation, retry later to download it.",
+  },
+];
+
+const IMS_PORTAL_FILE_TYPE_OPTIONS: Array<{ value: ImsPortalFileType; label: string; hint: string }> = [
+  {
+    value: "json",
+    label: "JSON",
+    hint: "Downloads the GST IMS offline JSON ZIP and imports it.",
+  },
+  {
+    value: "excel",
+    label: "Excel report",
+    hint: "Uses the online Download IMS Report flow. If GST starts generation, fetch again later to download.",
   },
 ];
 
@@ -3378,6 +5409,7 @@ export function GstImsPage() {
   const [portalInteractiveBusy, setPortalInteractiveBusy] = useState(false);
   const [portalInteractiveStatus, setPortalInteractiveStatus] = useState("");
   const [portalDownloadMode, setPortalDownloadMode] = useState<ImsPortalDownloadMode>("download_available");
+  const [portalFileType, setPortalFileType] = useState<ImsPortalFileType>("json");
   const [portalLastFileInfo, setPortalLastFileInfo] = useState("");
   const [portalFetchPanelOpen, setPortalFetchPanelOpen] = useState(false);
   const [portalPushBusy, setPortalPushBusy] = useState(false);
@@ -3583,6 +5615,8 @@ export function GstImsPage() {
   const selectedCount = selectedIds.size;
   const actionableCount = selectAllFiltered ? total : selectedCount;
   const hasActionSelection = actionableCount > 0;
+  const portalFileTypeHint =
+    IMS_PORTAL_FILE_TYPE_OPTIONS.find((option) => option.value === portalFileType)?.hint || "";
   const portalDownloadModeHint =
     IMS_PORTAL_DOWNLOAD_MODE_OPTIONS.find((option) => option.value === portalDownloadMode)?.hint || "";
   const portalBusy = portalInteractiveBusy || portalFetchBusy || portalCaptchaBusy || portalPushBusy;
@@ -3899,9 +5933,11 @@ export function GstImsPage() {
     if (!context?.clientId) return;
     setPortalInteractiveBusy(true);
     setPortalInteractiveStatus(
-      portalDownloadMode === "generate_latest"
-        ? "Opening browser window... Enter the captcha and click Login. GST will be asked to generate the latest IMS JSON file."
-        : "Opening browser window... Enter the captcha and click Login. If GST already has a file, it will be downloaded; otherwise generation will be requested."
+      portalFileType === "excel"
+        ? "Opening browser window... Enter the captcha and click Login. The GST online IMS report will be downloaded if ready, or requested for generation."
+        : portalDownloadMode === "generate_latest"
+          ? "Opening browser window... Enter the captcha and click Login. GST will be asked to generate the latest IMS JSON file."
+          : "Opening browser window... Enter the captcha and click Login. If GST already has a JSON file, it will be downloaded; otherwise generation will be requested."
     );
     setMessage("");
     setErrorMessage("");
@@ -3909,6 +5945,7 @@ export function GstImsPage() {
     try {
       const payload: Record<string, unknown> = {
         downloadMode: portalDownloadMode,
+        portalFileType,
       };
       if (filters.financialYearId) {
         payload.financialYearId = Number(filters.financialYearId);
@@ -3925,14 +5962,14 @@ export function GstImsPage() {
         response = await api.post(
           `/compliance/gst/ims/fetch-portal-interactive/${context.clientId}`,
           payload,
-          { timeout: 480000 }
+          { timeout: GST_INTERACTIVE_PORTAL_TIMEOUT_MS }
         );
       } catch (primaryError) {
         if (!isRouteNotFoundError(primaryError)) throw primaryError;
         response = await api.post(
           "/compliance/gst/ims/fetch-portal-interactive",
           { ...payload, clientId: Number(context.clientId) },
-          { timeout: 480000 }
+          { timeout: GST_INTERACTIVE_PORTAL_TIMEOUT_MS }
         );
       }
       setPortalInteractiveStatus("");
@@ -3970,6 +6007,7 @@ export function GstImsPage() {
         captchaToken: portalCaptchaToken,
         captcha: portalCaptchaValue.trim(),
         downloadMode: portalDownloadMode,
+        portalFileType,
       };
       if (filters.filterMode === "period" && filters.returnPeriod) {
         payload.returnPeriod = filters.returnPeriod;
@@ -4061,40 +6099,82 @@ export function GstImsPage() {
 
   const portalFetchContent = (
     <div className="space-y-4">
-      <div className="grid gap-3 md:grid-cols-2">
-        {IMS_PORTAL_DOWNLOAD_MODE_OPTIONS.map((option) => {
-          const active = option.value === portalDownloadMode;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => setPortalDownloadMode(option.value)}
-              disabled={portalInteractiveBusy || portalFetchBusy}
-              className={`rounded-xl border p-3 text-left transition disabled:opacity-60 ${
-                active
-                  ? "border-blue-300 bg-blue-50 shadow-sm"
-                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className={`text-sm font-semibold ${active ? "text-blue-800" : "text-slate-800"}`}>
-                    {option.label}
-                  </p>
-                  <p className={`mt-1 text-xs leading-5 ${active ? "text-blue-700" : "text-slate-500"}`}>
-                    {option.hint}
-                  </p>
+      <div className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Portal file</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          {IMS_PORTAL_FILE_TYPE_OPTIONS.map((option) => {
+            const active = option.value === portalFileType;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => setPortalFileType(option.value)}
+                disabled={portalInteractiveBusy || portalFetchBusy}
+                className={`rounded-xl border p-3 text-left transition disabled:opacity-60 ${
+                  active
+                    ? "border-blue-300 bg-blue-50 shadow-sm"
+                    : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${active ? "text-blue-800" : "text-slate-800"}`}>
+                      {option.label}
+                    </p>
+                    <p className={`mt-1 text-xs leading-5 ${active ? "text-blue-700" : "text-slate-500"}`}>
+                      {option.hint}
+                    </p>
+                  </div>
+                  <span
+                    className={`mt-0.5 h-4 w-4 rounded-full border ${
+                      active ? "border-blue-600 bg-blue-600 shadow-[inset_0_0_0_3px_white]" : "border-slate-300"
+                    }`}
+                    aria-hidden="true"
+                  />
                 </div>
-                <span
-                  className={`mt-0.5 h-4 w-4 rounded-full border ${
-                    active ? "border-blue-600 bg-blue-600 shadow-[inset_0_0_0_3px_white]" : "border-slate-300"
-                  }`}
-                  aria-hidden="true"
-                />
-              </div>
-            </button>
-          );
-        })}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">GST option</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          {IMS_PORTAL_DOWNLOAD_MODE_OPTIONS.map((option) => {
+            const active = option.value === portalDownloadMode;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => setPortalDownloadMode(option.value)}
+                disabled={portalInteractiveBusy || portalFetchBusy}
+                className={`rounded-xl border p-3 text-left transition disabled:opacity-60 ${
+                  active
+                    ? "border-blue-300 bg-blue-50 shadow-sm"
+                    : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className={`text-sm font-semibold ${active ? "text-blue-800" : "text-slate-800"}`}>
+                      {option.label}
+                    </p>
+                    <p className={`mt-1 text-xs leading-5 ${active ? "text-blue-700" : "text-slate-500"}`}>
+                      {option.hint}
+                    </p>
+                  </div>
+                  <span
+                    className={`mt-0.5 h-4 w-4 rounded-full border ${
+                      active ? "border-blue-600 bg-blue-600 shadow-[inset_0_0_0_3px_white]" : "border-slate-300"
+                    }`}
+                    aria-hidden="true"
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {portalInteractiveStatus ? (
@@ -4116,7 +6196,7 @@ export function GstImsPage() {
               <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">Method 1</p>
               <h3 className="mt-1 text-base font-semibold text-slate-900">Browser login</h3>
               <p className="mt-1 text-xs leading-5 text-slate-600">
-                Opens the GST portal window. Enter captcha and login there; the app downloads and imports the IMS file.
+                Opens the GST portal window. Enter captcha and login there; the app downloads or requests the selected IMS file.
               </p>
             </div>
             <span className="rounded-full bg-blue-100 px-2 py-1 text-[11px] font-semibold text-blue-700">
@@ -4184,7 +6264,7 @@ export function GstImsPage() {
             </div>
           ) : (
             <div className="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs text-slate-500">
-              Captcha will appear here after loading. This method uses the same file option selected above.
+              Captcha will appear here after loading. This method uses the same portal file and GST option selected above.
             </div>
           )}
         </div>
@@ -4199,7 +6279,11 @@ export function GstImsPage() {
         >
           {uploading ? "Importing..." : "Import IMS JSON / Excel"}
         </button>
-        {portalDownloadModeHint ? <span className="text-[11px] text-slate-500">{portalDownloadModeHint}</span> : null}
+        {[portalFileTypeHint, portalDownloadModeHint].filter(Boolean).map((hint) => (
+          <span key={hint} className="text-[11px] text-slate-500">
+            {hint}
+          </span>
+        ))}
         <input
           ref={imsFileInputRef}
           type="file"
@@ -4322,7 +6406,7 @@ export function GstImsPage() {
                       GST Portal Fetch
                     </h2>
                     <p className="mt-1 text-xs text-slate-500">
-                      Scope: {scopeLabel}. Choose the file option once; both fetch methods use the same setting.
+                      Scope: {scopeLabel}. Choose the portal file and GST option once; both fetch methods use the same setting.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -4343,6 +6427,12 @@ export function GstImsPage() {
                     </button>
                   </div>
                 </div>
+                {errorMessage || message ? (
+                  <div className="space-y-2 border-b border-slate-100 px-5 py-3">
+                    <MessageBanner message={errorMessage} type="error" />
+                    <MessageBanner message={message} type="success" />
+                  </div>
+                ) : null}
                 <div className="max-h-[calc(100vh-12rem)] overflow-auto p-5">{portalFetchContent}</div>
               </div>
             </div>,
@@ -5000,6 +7090,7 @@ export function GstGstr3bPage() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [actioning, setActioning] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [viewMode, setViewMode] = useState<"single" | "monthly">("single");
@@ -5248,6 +7339,13 @@ export function GstGstr3bPage() {
     }
   };
 
+  const handlePortalImported = async (result: PortalImportResult, nextMessage: string) => {
+    setMessage(nextMessage);
+    setErrorMessage("");
+    if (applyImportedReturnPeriod(filters, result)) return;
+    await load();
+  };
+
   const selectedMetrics = useMemo(() => inferMetrics(selectedRecord, 16), [selectedRecord]);
 
   return (
@@ -5274,6 +7372,14 @@ export function GstGstr3bPage() {
             className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
           >
             {uploading ? "Importing..." : "Import 3B PDF"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPortalImportOpen(true)}
+            disabled={!context?.clientId || !filters.financialYearId}
+            className="h-9 px-4 rounded-lg border border-sky-200 text-sky-700 text-sm font-medium hover:bg-sky-50 disabled:opacity-50"
+          >
+            Import from GST Portal
           </button>
           <button
             onClick={() => void toggleFreeze()}
@@ -5309,6 +7415,14 @@ export function GstGstr3bPage() {
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
+      <PortalImportDialog
+        open={portalImportOpen}
+        returnType="GSTR3B"
+        context={context}
+        filters={filters}
+        onClose={() => setPortalImportOpen(false)}
+        onImported={handlePortalImported}
+      />
 
       <Section title="Selected Period Snapshot" subtitle={`Portal view for period ${filters.returnPeriod || "-"}`}>
         <div className="space-y-3">
@@ -5646,6 +7760,7 @@ export function GstEinvoicePage() {
   const [pageSize, setPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [portalImportOpen, setPortalImportOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
@@ -5799,6 +7914,13 @@ export function GstEinvoicePage() {
     }
   };
 
+  const handlePortalImported = async (result: PortalImportResult, nextMessage: string) => {
+    setMessage(nextMessage);
+    setErrorMessage("");
+    if (applyImportedReturnPeriod(filters, result)) return;
+    await load();
+  };
+
   return (
     <div className="space-y-4 max-w-7xl">
       <Header
@@ -5822,6 +7944,14 @@ export function GstEinvoicePage() {
             className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-60"
           >
             {uploading ? "Importing..." : "Import Excel"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPortalImportOpen(true)}
+            disabled={!context?.clientId || !filters.financialYearId}
+            className="h-9 px-4 rounded-lg border border-sky-200 text-sky-700 text-sm font-medium hover:bg-sky-50 disabled:opacity-50"
+          >
+            Import from GST Portal
           </button>
           <button
             onClick={() => void openGstPortal()}
@@ -5849,6 +7979,14 @@ export function GstEinvoicePage() {
 
       <MessageBanner message={errorMessage} type="error" />
       <MessageBanner message={message} type="success" />
+      <PortalImportDialog
+        open={portalImportOpen}
+        returnType="EINVOICE"
+        context={context}
+        filters={filters}
+        onClose={() => setPortalImportOpen(false)}
+        onImported={handlePortalImported}
+      />
 
       <Section title="Summary" subtitle={total !== null ? `Total records: ${formatMetricNumber(total)}` : "IRN summary"}>
         <MetricGrid metrics={metrics} />
@@ -5884,31 +8022,44 @@ function BooksImportWizardModal({
   module,
   context,
   filters,
+  sessionKey,
+  resumeBatchId,
   onClose,
   onApplied,
+  onCancelled,
 }: {
   open: boolean;
   module: "sales" | "purchases";
   context: GstContext | null;
   filters: GstFilters;
+  sessionKey: number;
+  resumeBatchId?: number | null;
   onClose: () => void;
   onApplied: () => Promise<void>;
+  onCancelled?: () => Promise<void> | void;
 }) {
+  const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const reviewWorkbookInputRef = useRef<HTMLInputElement | null>(null);
+  const initialPeriod = getBooksImportPeriodDefaults(filters);
   const [activeStep, setActiveStep] = useState(0);
-  const [importMode, setImportMode] = useState("strict");
-  const [periodType, setPeriodType] = useState<"month" | "range">("month");
-  const [returnPeriod, setReturnPeriod] = useState(filters.returnPeriod);
-  const [startDate, setStartDate] = useState(filters.startDate);
-  const [endDate, setEndDate] = useState(filters.endDate);
+  const [importSource, setImportSource] = useState<BooksImportSource>("file");
+  const [periodType, setPeriodType] = useState<"month" | "range">(initialPeriod.periodType);
+  const [returnPeriod, setReturnPeriod] = useState(initialPeriod.returnPeriod);
+  const [startDate, setStartDate] = useState(initialPeriod.startDate);
+  const [endDate, setEndDate] = useState(initialPeriod.endDate);
+  const [selectedBookId, setSelectedBookId] = useState<number | null>(() => getSelectedBookIdFromStorage());
+  const [transferTolerance, setTransferTolerance] = useState("0.01");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [batchId, setBatchId] = useState<number | null>(null);
   const [batchSummary, setBatchSummary] = useState<BooksBatchSummary | null>(null);
+  const [reviewMode, setReviewMode] = useState<BooksReviewMode>("entries");
   const [activeCategory, setActiveCategory] = useState<BooksCategoryKey>("matched");
+  const [activeTransferStatus, setActiveTransferStatus] = useState<BooksTransferStatus>("balanced");
   const [records, setRecords] = useState<TableRow[]>([]);
   const [totalRecords, setTotalRecords] = useState(0);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(BOOKS_IMPORT_REVIEW_PAGE_SIZE);
   const [search, setSearch] = useState("");
   const [showOnlyIssues, setShowOnlyIssues] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -5923,40 +8074,53 @@ function BooksImportWizardModal({
   const [bulkProgress, setBulkProgress] = useState<{ label: string; current: number; total: number } | null>(null);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
+  const [connectorRedirectSuggested, setConnectorRedirectSuggested] = useState(false);
+  const [detailRow, setDetailRow] = useState<TableRow | null>(null);
+
+  const resetWizardState = useCallback(() => {
+    const defaults = getBooksImportPeriodDefaults(filters);
+    setActiveStep(0);
+    setImportSource("file");
+    setPeriodType(defaults.periodType);
+    setReturnPeriod(defaults.returnPeriod);
+    setStartDate(defaults.startDate);
+    setEndDate(defaults.endDate);
+    setSelectedBookId(getSelectedBookIdFromStorage());
+    setTransferTolerance("0.01");
+    setSelectedFile(null);
+    setBatchId(null);
+    setBatchSummary(null);
+    setReviewMode("entries");
+    setActiveCategory("matched");
+    setActiveTransferStatus("balanced");
+    setRecords([]);
+    setTotalRecords(0);
+    setPage(1);
+    setPageSize(BOOKS_IMPORT_REVIEW_PAGE_SIZE);
+    setSearch("");
+    setShowOnlyIssues(false);
+    setSelectedIds(new Set());
+    setCategoryDecisionDefaults(BOOKS_DEFAULT_DECISIONS);
+    setDecision("pending");
+    setDecisionReason("");
+    setDryRun(null);
+    setApplyResult(null);
+    setLoading(false);
+    setBulkProgress(null);
+    setMessage("");
+    setErrorMessage("");
+    setConnectorRedirectSuggested(false);
+    setDetailRow(null);
+  }, [filters.endDate, filters.filterMode, filters.returnPeriod, filters.startDate]);
 
   useEffect(() => {
-    if (!open) {
-      setActiveStep(0);
-      setImportMode("strict");
-      setPeriodType("month");
-      setReturnPeriod(filters.returnPeriod);
-      setStartDate(filters.startDate);
-      setEndDate(filters.endDate);
-      setSelectedFile(null);
-      setBatchId(null);
-      setBatchSummary(null);
-      setActiveCategory("matched");
-      setRecords([]);
-      setTotalRecords(0);
-      setPage(1);
-      setPageSize(25);
-      setSearch("");
-      setShowOnlyIssues(false);
+    if (reviewMode === "transfers") {
+      const nextDecision = activeTransferStatus === "needs_review" ? "needs_review" : "confirm_transfer";
+      setDecision(nextDecision);
       setSelectedIds(new Set());
-      setCategoryDecisionDefaults(BOOKS_DEFAULT_DECISIONS);
-      setDecision("pending");
-      setDecisionReason("");
-      setDryRun(null);
-      setApplyResult(null);
-      setLoading(false);
-      setBulkProgress(null);
-      setMessage("");
-      setErrorMessage("");
+      return;
     }
-  }, [filters.endDate, filters.returnPeriod, filters.startDate, open]);
-
-  useEffect(() => {
-    const options = BOOKS_DECISION_OPTIONS[activeCategory] || [];
+    const options = booksDecisionOptions(activeCategory, importSource);
     const categoryDefault = categoryDecisionDefaults[activeCategory];
     const isValidDefault = options.some((option) => option.value === categoryDefault);
     const nextDecision = isValidDefault ? categoryDefault : options[0]?.value || "pending";
@@ -5965,7 +8129,38 @@ function BooksImportWizardModal({
       setCategoryDecisionDefaults((current) => ({ ...current, [activeCategory]: nextDecision }));
     }
     setSelectedIds(new Set());
-  }, [activeCategory, categoryDecisionDefaults]);
+  }, [activeCategory, activeTransferStatus, categoryDecisionDefaults, importSource, reviewMode]);
+
+  useEffect(() => {
+    if (!open) return;
+    const syncSelectedBook = () => setSelectedBookId(getSelectedBookIdFromStorage());
+    const handleBookChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ bookId?: number | null }>).detail;
+      if (detail && typeof detail.bookId === "number") {
+        setSelectedBookId(detail.bookId);
+        return;
+      }
+      if (detail && detail.bookId === null) {
+        setSelectedBookId(null);
+        return;
+      }
+      syncSelectedBook();
+    };
+    window.addEventListener(SELECTED_BOOK_EVENT, handleBookChange as EventListener);
+    window.addEventListener("storage", syncSelectedBook);
+    window.addEventListener("focus", syncSelectedBook);
+    syncSelectedBook();
+    return () => {
+      window.removeEventListener(SELECTED_BOOK_EVENT, handleBookChange as EventListener);
+      window.removeEventListener("storage", syncSelectedBook);
+      window.removeEventListener("focus", syncSelectedBook);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    setPage(1);
+    setSelectedIds(new Set());
+  }, [activeCategory, activeTransferStatus, reviewMode]);
 
   const loadBatchSummary = useCallback(async () => {
     if (!batchId) return;
@@ -5978,20 +8173,93 @@ function BooksImportWizardModal({
     }
   }, [batchId]);
 
+  const loadBatchForResume = useCallback(async (nextBatchId: number) => {
+    setLoading(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books-import/batch/${nextBatchId}`);
+      const payload = extractData(response.data);
+      if (!isRecord(payload)) {
+        throw new Error("Batch details missing in response.");
+      }
+      const status = toText(payload.status ?? null, "").toLowerCase();
+      if (status === "completed") {
+        throw new Error("Completed batches cannot be continued.");
+      }
+      const batchRow = toTableRow(payload) || {};
+      const source = getBooksBatchSourceInfo(batchRow);
+      const sourceType = source.sourceType === "tally_connector" ? "tally_connector" : "file";
+      const resumePeriodType = toText(payload.period_type ?? null, "month") === "range" ? "range" : "month";
+      setImportSource(sourceType);
+      setBatchId(nextBatchId);
+      setBatchSummary({
+        matched_count: toInteger(payload.matched_count) || 0,
+        conflict_count: toInteger(payload.conflict_count) || 0,
+        missing_count: toInteger(payload.missing_count) || 0,
+        new_count: toInteger(payload.new_count) || 0,
+        transfer_count: toInteger(payload.transfer_count) || 0,
+        transfer_balanced: toInteger(payload.transfer_balanced) || 0,
+        transfer_needs_review: toInteger(payload.transfer_needs_review) || 0,
+        transfer_confirmed: toInteger(payload.transfer_confirmed) || 0,
+        total_rows: toInteger(payload.total_rows) || 0,
+        batch_code: toText(payload.batch_code ?? null, ""),
+        module,
+        status,
+        source_type: sourceType,
+      });
+      setPeriodType(resumePeriodType);
+      setReturnPeriod(toText(payload.return_period ?? null, filters.returnPeriod));
+      setStartDate(toText(payload.start_date ?? null, filters.startDate));
+      setEndDate(toText(payload.end_date ?? null, filters.endDate));
+      setSelectedFile(null);
+      setReviewMode("entries");
+      setActiveCategory("matched");
+      setActiveTransferStatus((toInteger(payload.transfer_balanced) || 0) > 0 ? "balanced" : "needs_review");
+      setSelectedIds(new Set());
+      setDryRun(null);
+      setApplyResult(null);
+      setPage(1);
+      setSearch("");
+      setShowOnlyIssues(false);
+      setDetailRow(null);
+      setActiveStep(2);
+      setMessage(`Resumed staged import batch ${toText(payload.batch_code ?? null, `#${nextBatchId}`)}.`);
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to continue import batch."));
+    } finally {
+      setLoading(false);
+    }
+  }, [filters.endDate, filters.returnPeriod, filters.startDate, module]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (resumeBatchId) {
+      void loadBatchForResume(resumeBatchId);
+      return;
+    }
+    resetWizardState();
+  }, [loadBatchForResume, open, resetWizardState, resumeBatchId, sessionKey]);
+
   const loadReviewRecords = useCallback(async () => {
     if (!batchId || activeStep < 2) return;
     setLoading(true);
     setErrorMessage("");
     try {
       const missingMode = activeCategory === "missing_in_upload";
-      const endpoint = missingMode
-        ? `/compliance/gst/books-import/batch/${batchId}/missing`
-        : `/compliance/gst/books-import/batch/${batchId}/staged`;
+      const endpoint =
+        reviewMode === "transfers"
+          ? `/compliance/gst/books-import/batch/${batchId}/transfers`
+          : missingMode
+            ? `/compliance/gst/books-import/batch/${batchId}/missing`
+            : `/compliance/gst/books-import/batch/${batchId}/staged`;
       const params: Record<string, unknown> = {
         page,
         limit: pageSize,
       };
-      if (!missingMode) {
+      if (reviewMode === "transfers") {
+        params.status = activeTransferStatus;
+      } else if (!missingMode) {
         params.category = activeCategory;
         if (showOnlyIssues) params.showOnlyIssues = true;
       }
@@ -6007,11 +8275,48 @@ function BooksImportWizardModal({
     } finally {
       setLoading(false);
     }
-  }, [activeCategory, activeStep, batchId, page, pageSize, search, showOnlyIssues]);
+  }, [activeCategory, activeStep, activeTransferStatus, batchId, page, pageSize, reviewMode, search, showOnlyIssues]);
 
   useEffect(() => {
     void loadReviewRecords();
   }, [loadReviewRecords]);
+
+  const selectedFinancialYear = useMemo(
+    () => context?.financialYears.find((year) => String(year.id) === filters.financialYearId) || null,
+    [context?.financialYears, filters.financialYearId]
+  );
+
+  const connectorDateRange = useMemo(() => {
+    if (periodType === "month" && returnPeriod) {
+      return resolveReturnPeriodBounds(returnPeriod);
+    }
+    if (periodType === "range" && startDate && endDate) {
+      return { startDate, endDate };
+    }
+    if (selectedFinancialYear) {
+      const bounds = resolveFinancialYearBounds(selectedFinancialYear);
+      if (bounds) return { startDate: toIsoDateOnly(bounds.start), endDate: toIsoDateOnly(bounds.end) };
+    }
+    return null;
+  }, [endDate, periodType, returnPeriod, selectedFinancialYear, startDate]);
+
+  const categoryTabs = useMemo(
+    () => BOOKS_CATEGORIES.map((item) => ({ ...item, label: booksCategoryLabel(item.key, importSource) })),
+    [importSource]
+  );
+
+  const validateSetupBeforeUploadStep = useCallback(() => {
+    if (!context?.clientId || !filters.financialYearId) {
+      setErrorMessage("Select entity and financial year before starting Books import.");
+      return false;
+    }
+    if (periodType === "range" && (!startDate || !endDate)) {
+      setErrorMessage("Start date and end date are required for range import.");
+      return false;
+    }
+    setErrorMessage("");
+    return true;
+  }, [context?.clientId, endDate, filters.financialYearId, periodType, startDate]);
 
   const stageUpload = async () => {
     if (!selectedFile || !context?.clientId || !filters.financialYearId) {
@@ -6023,7 +8328,7 @@ function BooksImportWizardModal({
     body.append("clientId", String(context.clientId));
     body.append("financialYearId", filters.financialYearId);
     body.append("module", module);
-    body.append("importMode", importMode);
+    body.append("importMode", "strict");
     body.append("periodType", periodType);
     if (periodType === "month" && returnPeriod) body.append("returnPeriod", returnPeriod);
     if (periodType === "range" && startDate) body.append("startDate", startDate);
@@ -6032,6 +8337,7 @@ function BooksImportWizardModal({
     setLoading(true);
     setErrorMessage("");
     setMessage("");
+    setConnectorRedirectSuggested(false);
     try {
       const response = await api.post("/compliance/gst/books-import/upload", body, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -6048,8 +8354,12 @@ function BooksImportWizardModal({
         conflict_count: toInteger(batch.conflicts) || 0,
         missing_count: toInteger(batch.missingInUpload) || 0,
         new_count: toInteger(batch.newRecords) || 0,
+        transfer_count: 0,
+        transfer_balanced: 0,
+        transfer_needs_review: 0,
         total_rows: toInteger(batch.totalRows) || 0,
         module,
+        source_type: "file",
       });
       setMessage(parseImportMessage(response.data, "File staged successfully."));
       setActiveStep(2);
@@ -6060,14 +8370,102 @@ function BooksImportWizardModal({
     }
   };
 
+  const stageConnectorFetch = async () => {
+    if (!context?.clientId || !filters.financialYearId) {
+      setErrorMessage("Entity and financial year are required.");
+      return;
+    }
+    if (!selectedBookId) {
+      setConnectorRedirectSuggested(true);
+      setErrorMessage("Select a Tally connector book before fetching connector data.");
+      return;
+    }
+    if (!connectorDateRange) {
+      setErrorMessage("Select a return period, date range, or financial year before fetching connector data.");
+      return;
+    }
+
+    const selectedCompanyId = getSelectedCompanyIdFromStorage();
+    const effectivePeriodType = periodType === "month" && returnPeriod ? "month" : "range";
+    const effectiveStartDate = effectivePeriodType === "range" ? connectorDateRange.startDate : "";
+    const effectiveEndDate = effectivePeriodType === "range" ? connectorDateRange.endDate : "";
+
+    setLoading(true);
+    setErrorMessage("");
+    setMessage("");
+    setConnectorRedirectSuggested(false);
+    try {
+      const response = await api.post(
+        "/compliance/gst/books-import/from-connector",
+        {
+          clientId: context.clientId,
+          financialYearId: filters.financialYearId,
+          module,
+          importMode: "strict",
+          periodType: effectivePeriodType,
+          returnPeriod: effectivePeriodType === "month" ? returnPeriod : "",
+          startDate: effectiveStartDate,
+          endDate: effectiveEndDate,
+          dateFrom: connectorDateRange.startDate,
+          dateTo: connectorDateRange.endDate,
+          entityBookId: selectedBookId,
+          transferTolerance: Number(transferTolerance) || 0,
+        },
+        {
+          params: selectedCompanyId ? { company_id: selectedCompanyId } : undefined,
+        }
+      );
+      const payload = extractData(response.data);
+      const batch = isRecord(payload) ? payload : {};
+      const id = toInteger(batch.batchId);
+      if (!id) {
+        throw new Error("Batch ID missing in response.");
+      }
+      setImportSource("tally_connector");
+      setBatchId(id);
+      setBatchSummary({
+        matched_count: toInteger(batch.matched) || 0,
+        conflict_count: toInteger(batch.conflicts) || 0,
+        missing_count: toInteger(batch.missingInUpload) || 0,
+        new_count: toInteger(batch.newRecords) || 0,
+        transfer_count: toInteger(batch.transferCount) || 0,
+        transfer_balanced: toInteger(batch.transferBalanced) || 0,
+        transfer_needs_review: toInteger(batch.transferNeedsReview) || 0,
+        total_rows: toInteger(batch.totalRows) || 0,
+        module,
+        source_type: "tally_connector",
+      });
+      if (
+        (toInteger(batch.transferCount) || 0) > 0 &&
+        (toInteger(batch.matched) || 0) +
+          (toInteger(batch.conflicts) || 0) +
+          (toInteger(batch.missingInUpload) || 0) +
+          (toInteger(batch.newRecords) || 0) === 0
+      ) {
+        setReviewMode("transfers");
+        setActiveTransferStatus((toInteger(batch.transferBalanced) || 0) > 0 ? "balanced" : "needs_review");
+      }
+      setMessage(parseImportMessage(response.data, "Tally connector data staged successfully."));
+      setActiveStep(2);
+    } catch (error: unknown) {
+      const text = toErrorMessage(error, "Failed to fetch connector data.");
+      if (/connector|sync|mapping|tally/i.test(text)) {
+        setConnectorRedirectSuggested(true);
+      }
+      setErrorMessage(text);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const resolveDecisionForCategory = useCallback((category: BooksCategoryKey) => {
-    const options = BOOKS_DECISION_OPTIONS[category] || [];
+    const options = booksDecisionOptions(category, importSource);
     const configured = categoryDecisionDefaults[category];
     if (options.some((option) => option.value === configured)) {
       return configured;
     }
     return options[0]?.value || "pending";
-  }, [categoryDecisionDefaults]);
+  }, [categoryDecisionDefaults, importSource]);
 
   const confirmLargeBulkAction = useCallback((actionLabel: string, rowCount: number) => {
     if (rowCount <= BOOKS_BULK_CONFIRM_THRESHOLD) return true;
@@ -6081,6 +8479,14 @@ function BooksImportWizardModal({
     options?: { includeSearch?: boolean; includeIssueFilter?: boolean }
   ) => {
     if (!batchId) return [];
+    if (reviewMode === "transfers") {
+      const params: Record<string, unknown> = { status: activeTransferStatus };
+      if (options?.includeSearch && search) params.search = search;
+      const response = await api.get(`/compliance/gst/books-import/batch/${batchId}/transfers/ids`, { params });
+      const payload = extractData(response.data);
+      const idsRaw = Array.isArray(getAtPath(payload, ["ids"])) ? (getAtPath(payload, ["ids"]) as unknown[]) : [];
+      return idsRaw.map((item) => toInteger(item)).filter((id): id is number => id !== null);
+    }
     const missingMode = category === "missing_in_upload";
     const endpoint = missingMode
       ? `/compliance/gst/books-import/batch/${batchId}/missing/ids`
@@ -6095,7 +8501,7 @@ function BooksImportWizardModal({
     const payload = extractData(response.data);
     const idsRaw = Array.isArray(getAtPath(payload, ["ids"])) ? (getAtPath(payload, ["ids"]) as unknown[]) : [];
     return idsRaw.map((item) => toInteger(item)).filter((id): id is number => id !== null);
-  }, [batchId, search, showOnlyIssues]);
+  }, [activeTransferStatus, batchId, reviewMode, search, showOnlyIssues]);
 
   const applyDecisionToIds = useCallback(async (recordIds: number[], decisionValue: string) => {
     if (!batchId) return;
@@ -6114,7 +8520,8 @@ function BooksImportWizardModal({
         recordIds,
         decision: decisionValue,
         reason: decisionReason || undefined,
-        isMissing: activeCategory === "missing_in_upload",
+        isMissing: reviewMode === "entries" && activeCategory === "missing_in_upload",
+        isTransfer: reviewMode === "transfers",
       });
       setBulkProgress({ label: "Applying decision", current: recordIds.length, total: recordIds.length });
       setMessage(`Updated ${recordIds.length} row(s) to '${decisionValue}'.`);
@@ -6127,7 +8534,7 @@ function BooksImportWizardModal({
       setBulkProgress(null);
       setLoading(false);
     }
-  }, [activeCategory, batchId, confirmLargeBulkAction, decisionReason, loadBatchSummary, loadReviewRecords]);
+  }, [activeCategory, batchId, confirmLargeBulkAction, decisionReason, loadBatchSummary, loadReviewRecords, reviewMode]);
 
   const applyDecision = async () => {
     if (selectedIds.size === 0) {
@@ -6143,7 +8550,10 @@ function BooksImportWizardModal({
     setBulkProgress({ label: "Loading all row IDs", current: 0, total: 1 });
     setErrorMessage("");
     try {
-      const allIds = await loadSelectableIds(activeCategory, { includeSearch: true, includeIssueFilter: true });
+      let allIds = await loadSelectableIds(activeCategory, { includeSearch: true, includeIssueFilter: true });
+      if (!allIds.length && pageRecordIds.length) {
+        allIds = pageRecordIds;
+      }
       setSelectedIds(new Set(allIds));
       setBulkProgress({ label: "Loading all row IDs", current: 1, total: 1 });
       setMessage(`Selected ${allIds.length} row(s).`);
@@ -6157,7 +8567,10 @@ function BooksImportWizardModal({
 
   const applyDefaultToAllRows = async () => {
     if (!batchId) return;
-    const defaultDecision = resolveDecisionForCategory(activeCategory);
+    const defaultDecision =
+      reviewMode === "transfers"
+        ? activeTransferStatus === "needs_review" ? "needs_review" : "confirm_transfer"
+        : resolveDecisionForCategory(activeCategory);
     setLoading(true);
     setBulkProgress({ label: "Applying default decision", current: 0, total: 2 });
     setErrorMessage("");
@@ -6175,7 +8588,8 @@ function BooksImportWizardModal({
         recordIds: allIds,
         decision: defaultDecision,
         reason: decisionReason || undefined,
-        isMissing: activeCategory === "missing_in_upload",
+        isMissing: reviewMode === "entries" && activeCategory === "missing_in_upload",
+        isTransfer: reviewMode === "transfers",
       });
       setBulkProgress({ label: "Applying default decision", current: 2, total: 2 });
       setSelectedIds(new Set());
@@ -6192,6 +8606,10 @@ function BooksImportWizardModal({
 
   const applyDefaultsForAllCategories = async () => {
     if (!batchId) return;
+    if (reviewMode === "transfers") {
+      await applyDefaultToAllRows();
+      return;
+    }
     const categories = BOOKS_CATEGORIES.filter((item) => categoryCount(item.key) > 0);
     if (!categories.length) {
       setErrorMessage("No rows available to apply defaults.");
@@ -6266,6 +8684,27 @@ function BooksImportWizardModal({
     }
   };
 
+  const cancelCurrentBatch = async () => {
+    if (!batchId) {
+      resetWizardState();
+      onClose();
+      return;
+    }
+    if (!window.confirm("Cancel this import job? This staged batch will be deleted and cannot be continued.")) return;
+    setLoading(true);
+    setErrorMessage("");
+    try {
+      await api.delete(`/compliance/gst/books-import/batch/${batchId}`);
+      resetWizardState();
+      await onCancelled?.();
+      onClose();
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to cancel import job."));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const downloadConflicts = async () => {
     if (!batchId) return;
     setLoading(true);
@@ -6286,6 +8725,56 @@ function BooksImportWizardModal({
     }
   };
 
+  const downloadReviewWorkbook = async () => {
+    if (!batchId) return;
+    setLoading(true);
+    setErrorMessage("");
+    try {
+      const response = await api.get(`/compliance/gst/books-import/batch/${batchId}/export-review-workbook`, {
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `review_workbook_batch_${batchId}.xlsx`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to download review workbook."));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const uploadReviewWorkbook = async (file: File | null) => {
+    if (!batchId || !file) return;
+    const body = new FormData();
+    body.append("file", file);
+    setLoading(true);
+    setErrorMessage("");
+    setMessage("");
+    try {
+      const response = await api.post(`/compliance/gst/books-import/batch/${batchId}/import-review-workbook`, body, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const payload = extractData(response.data);
+      const updated = toInteger(getAtPath(payload, ["updated"])) || 0;
+      const skipped = toInteger(getAtPath(payload, ["skipped"])) || 0;
+      setMessage(`Review workbook updated ${formatMetricNumber(updated)} decision(s).${skipped ? ` Skipped ${formatMetricNumber(skipped)} blank row(s).` : ""}`);
+      setSelectedIds(new Set());
+      setDryRun(null);
+      await loadReviewRecords();
+      await loadBatchSummary();
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to upload review workbook."));
+    } finally {
+      setLoading(false);
+      if (reviewWorkbookInputRef.current) {
+        reviewWorkbookInputRef.current.value = "";
+      }
+    }
+  };
+
   const categoryCount = (category: BooksCategoryKey) => {
     if (!batchSummary) return 0;
     if (category === "matched") return batchSummary.matched_count || 0;
@@ -6294,25 +8783,32 @@ function BooksImportWizardModal({
     return batchSummary.new_count || 0;
   };
 
+  const transferCount = (status: BooksTransferStatus) => {
+    if (!batchSummary) return 0;
+    if (status === "balanced") return batchSummary.transfer_balanced || 0;
+    if (status === "needs_review") return batchSummary.transfer_needs_review || 0;
+    return batchSummary.transfer_count || 0;
+  };
+
   const pageRecordIds = useMemo(
     () => records.map((row) => toInteger(row.id)).filter((id): id is number => id !== null),
     [records]
   );
   const isPageFullySelected = pageRecordIds.length > 0 && pageRecordIds.every((id) => selectedIds.has(id));
   const reviewColumns = useMemo(() => {
-    const priority = activeCategory === "missing_in_upload"
-      ? ["id", "invoice_number", "invoice_date", "party_name", "party_gstin", "taxable_value", "igst", "cgst", "sgst", "invoice_value"]
-      : module === "sales"
-        ? ["id", "row_number", "invoice_number", "book_date", "invoice_date", "customer_name", "customer_gstin", "taxable_value", "invoice_value"]
-        : ["id", "row_number", "invoice_number", "book_voucher_date", "invoice_date", "supplier_name", "supplier_gstin", "taxable_value", "invoice_value"];
     const available = new Set<string>();
     records.forEach((row) => {
       Object.keys(row).forEach((key) => available.add(key));
     });
-    return priority.filter((column) => available.has(column));
-  }, [activeCategory, module, records]);
+    return booksReviewColumnKeys(module, activeCategory, reviewMode).filter((column) => available.has(column));
+  }, [activeCategory, module, records, reviewMode]);
 
   const getDecisionLabel = useCallback((row: TableRow) => {
+    if (reviewMode === "transfers") {
+      const value = toText(row.decision ?? null, "pending");
+      if (value === "pending") return "Pending Confirmation";
+      return BOOKS_TRANSFER_DECISION_OPTIONS.find((option) => option.value === value)?.label || humanize(value);
+    }
     const rawCategory =
       activeCategory === "missing_in_upload"
         ? "missing_in_upload"
@@ -6320,10 +8816,47 @@ function BooksImportWizardModal({
     const rowCategory: BooksCategoryKey = BOOKS_CATEGORIES.some((item) => item.key === rawCategory)
       ? (rawCategory as BooksCategoryKey)
       : activeCategory;
-    const options = BOOKS_DECISION_OPTIONS[rowCategory] || [];
+    const options = booksDecisionOptions(rowCategory, importSource);
     const value = toText(row.decision ?? null, "pending");
     return options.find((option) => option.value === value)?.label || humanize(value);
-  }, [activeCategory]);
+  }, [activeCategory, importSource, reviewMode]);
+
+  const buildRowDetail = useCallback((row: TableRow) => {
+    const parsedWarnings = parseJsonCell(row.validation_warnings);
+    const warnings = Array.isArray(parsedWarnings) ? [...parsedWarnings] : parsedWarnings;
+    if (reviewMode === "transfers" && isRecord(row.source_details)) {
+      const warningList = Array.isArray(warnings) ? warnings : [];
+      warningList.push({
+        field: "connector_source",
+        message: "Tally transfer voucher staged from connector data.",
+        details: row.source_details,
+      });
+      const ledgerWarnings = Array.isArray(row.unknown_ledgers) && row.unknown_ledgers.length > 0
+        ? row.unknown_ledgers
+        : [];
+      if (ledgerWarnings.length) {
+        warningList.push({
+          field: "ledger_tax_map",
+          message: "Ledger Tax Map is incomplete for one or more GST-looking ledgers.",
+          ledgers: ledgerWarnings,
+        });
+      }
+      return {
+        row,
+        warnings: warningList,
+        differences: [],
+        existingRecord: null,
+      };
+    }
+    const differences = parseJsonCell(row.differences);
+    const existing = parseJsonCell(row.existing_record);
+    return {
+      row,
+      warnings,
+      differences,
+      existingRecord: existing,
+    };
+  }, [reviewMode]);
 
   const toggleRowSelection = (id: number) => {
     setSelectedIds((current) => {
@@ -6349,7 +8882,10 @@ function BooksImportWizardModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-      <div className="w-full max-w-[96vw] max-h-[92vh] overflow-hidden bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col">
+      <div
+        className="w-full overflow-hidden bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col"
+        style={{ maxWidth: "96vw", maxHeight: "92vh" }}
+      >
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Books Import Wizard ({module})</h3>
@@ -6357,15 +8893,29 @@ function BooksImportWizardModal({
               Step {activeStep + 1} of 4 {batchSummary?.batch_code ? `• ${batchSummary.batch_code}` : ""}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
-          >
-            Close
-          </button>
+          <div className="flex items-center gap-2">
+            {batchId && !applyResult ? (
+              <button
+                onClick={() => void cancelCurrentBatch()}
+                disabled={loading}
+                className="h-8 px-3 rounded-lg border border-red-200 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+              >
+                Cancel Job
+              </button>
+            ) : null}
+            <button
+              onClick={onClose}
+              className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              Close
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 space-y-3 overflow-auto">
+        <div
+          className="min-h-0 min-w-0 flex-1 space-y-3 p-4"
+          style={{ overflowY: "auto", overflowX: "hidden" }}
+        >
           <div className="flex items-center gap-2">
             {["Setup", "Upload", "Review", "Apply"].map((step, index) => (
               <div
@@ -6388,15 +8938,20 @@ function BooksImportWizardModal({
 
           {activeStep === 0 ? (
             <Section title="Import Setup" subtitle="Choose period scope and import behavior">
-              <div className="grid md:grid-cols-3 gap-3">
-                <Field label="Import Mode">
+              <div className="grid md:grid-cols-4 gap-3">
+                <Field label="Source">
                   <select
-                    value={importMode}
-                    onChange={(event) => setImportMode(event.target.value)}
+                    value={importSource}
+                    onChange={(event) => {
+                      const next = event.target.value as BooksImportSource;
+                      setImportSource(next);
+                      setSelectedFile(null);
+                      setConnectorRedirectSuggested(false);
+                    }}
                     className="h-9 rounded-lg border border-slate-200 px-3 text-sm w-full"
                   >
-                    <option value="strict">Strict</option>
-                    <option value="flexible">Flexible</option>
+                    <option value="file">Excel / CSV Upload</option>
+                    <option value="tally_connector">Tally Connector</option>
                   </select>
                 </Field>
                 <Field label="Period Type">
@@ -6445,10 +9000,27 @@ function BooksImportWizardModal({
                     </Field>
                   </>
                 )}
+                {importSource === "tally_connector" ? (
+                  <Field label="Transfer Balance Tolerance">
+                    <select
+                      value={transferTolerance}
+                      onChange={(event) => setTransferTolerance(event.target.value)}
+                      className="h-9 rounded-lg border border-slate-200 px-3 text-sm w-full"
+                    >
+                      {BOOKS_TRANSFER_TOLERANCE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                ) : null}
               </div>
               <div className="pt-2">
                 <button
-                  onClick={() => setActiveStep(1)}
+                  onClick={() => {
+                    if (validateSetupBeforeUploadStep()) setActiveStep(1);
+                  }}
                   className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700"
                 >
                   Continue
@@ -6458,29 +9030,67 @@ function BooksImportWizardModal({
           ) : null}
 
           {activeStep === 1 ? (
-            <Section title="Upload File" subtitle="Upload Excel/CSV and stage records for validation">
+            <Section
+              title={importSource === "tally_connector" ? "Fetch from Tally Connector" : "Upload File"}
+              subtitle={
+                importSource === "tally_connector"
+                  ? "Fetch already-synced Tally data into a Books review batch"
+                  : "Upload Excel/CSV and stage records for validation"
+              }
+            >
               <div className="space-y-3">
+                {importSource === "tally_connector" ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                    <div className="grid sm:grid-cols-4 gap-2">
+                      <ContextTag label="Connector Book" value={selectedBookId ? `Book #${selectedBookId}` : "Not selected"} />
+                      <ContextTag label="From" value={connectorDateRange?.startDate || "-"} />
+                      <ContextTag label="To" value={connectorDateRange?.endDate || "-"} />
+                      <ContextTag label="Transfer Tolerance" value={transferTolerance === "0" ? "Exact zero" : transferTolerance} />
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
-                  >
-                    {selectedFile ? `Selected: ${selectedFile.name}` : "Select File"}
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    className="hidden"
-                    accept=".xlsx,.xls,.csv"
-                    onChange={(event) => setSelectedFile(event.target.files?.[0] || null)}
-                  />
-                  <button
-                    onClick={() => void stageUpload()}
-                    disabled={!selectedFile || loading}
-                    className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
-                  >
-                    {loading ? "Staging..." : "Stage Upload"}
-                  </button>
+                  {importSource === "file" ? (
+                    <>
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        {selectedFile ? `Selected: ${selectedFile.name}` : "Select File"}
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        className="hidden"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={(event) => setSelectedFile(event.target.files?.[0] || null)}
+                      />
+                      <button
+                        onClick={() => void stageUpload()}
+                        disabled={!selectedFile || loading}
+                        className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
+                      >
+                        {loading ? "Staging..." : "Stage Upload"}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => void stageConnectorFetch()}
+                        disabled={!selectedBookId || !connectorDateRange || loading}
+                        className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
+                      >
+                        {loading ? "Fetching..." : "Fetch from Tally Connector"}
+                      </button>
+                      <button
+                        onClick={() => navigate("/module/connectors/sync")}
+                        className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        Open Connectors
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() => setActiveStep(0)}
                     className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50"
@@ -6488,54 +9098,123 @@ function BooksImportWizardModal({
                     Back
                   </button>
                 </div>
+                {connectorRedirectSuggested ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    Connector data or mapping is not ready for this scope. Open Connectors to sync data or complete mapping.
+                  </div>
+                ) : null}
               </div>
             </Section>
           ) : null}
 
           {activeStep === 2 ? (
-            <div className="space-y-3">
+            <div className="min-w-0 space-y-3">
               <Section title="Batch Summary" subtitle="Matched, conflict, missing, and new counts">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-                  {BOOKS_CATEGORIES.map((item) => (
-                    <button
-                      key={item.key}
-                      onClick={() => setActiveCategory(item.key)}
-                      className={`rounded-lg border px-3 py-2 text-left ${
-                        activeCategory === item.key
-                          ? "border-primary-600 bg-primary-50"
-                          : "border-slate-200 hover:bg-slate-50"
-                      }`}
-                    >
-                      <p className="text-[11px] uppercase tracking-wide text-slate-500">{item.label}</p>
-                      <p className="text-sm font-semibold text-slate-900 mt-1">{formatMetricNumber(categoryCount(item.key))}</p>
-                    </button>
-                  ))}
+                <div className="space-y-3">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+                    {(["entries", "transfers"] as BooksReviewMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setReviewMode(mode)}
+                        className={`h-8 rounded-md px-3 text-xs font-medium ${
+                          reviewMode === mode
+                            ? "bg-white text-primary-700 shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {mode === "entries" ? "Entries" : `Transfers (${formatMetricNumber(transferCount("all"))})`}
+                      </button>
+                    ))}
+                  </div>
+                  {reviewMode === "entries" ? (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                      {categoryTabs.map((item) => (
+                        <button
+                          key={item.key}
+                          onClick={() => setActiveCategory(item.key)}
+                          className={`rounded-lg border px-3 py-2 text-left ${
+                            activeCategory === item.key
+                              ? "border-primary-600 bg-primary-50"
+                              : "border-slate-200 hover:bg-slate-50"
+                          }`}
+                        >
+                          <p className="text-[11px] uppercase tracking-wide text-slate-500">{item.label}</p>
+                          <p className="text-sm font-semibold text-slate-900 mt-1">{formatMetricNumber(categoryCount(item.key))}</p>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {BOOKS_TRANSFER_TABS.map((item) => (
+                        <button
+                          key={item.key}
+                          onClick={() => setActiveTransferStatus(item.key)}
+                          className={`rounded-lg border px-3 py-2 text-left ${
+                            activeTransferStatus === item.key
+                              ? "border-primary-600 bg-primary-50"
+                              : "border-slate-200 hover:bg-slate-50"
+                          }`}
+                        >
+                          <p className="text-[11px] uppercase tracking-wide text-slate-500">{item.label}</p>
+                          <p className="text-sm font-semibold text-slate-900 mt-1">{formatMetricNumber(transferCount(item.key))}</p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </Section>
 
               <Section
                 title="Review Records"
-                subtitle={`${activeCategory.replace(/_/g, " ")} • Page ${page}`}
+                subtitle={`${
+                  reviewMode === "transfers"
+                    ? BOOKS_TRANSFER_TABS.find((item) => item.key === activeTransferStatus)?.label || "Transfers"
+                    : booksCategoryLabel(activeCategory, importSource)
+                } - Page ${page}`}
                 actions={
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={reviewWorkbookInputRef}
+                      type="file"
+                      accept=".xlsx"
+                      className="hidden"
+                      onChange={(event) => void uploadReviewWorkbook(event.target.files?.[0] || null)}
+                    />
                     <button
-                      onClick={() => void downloadConflicts()}
+                      onClick={() => void downloadReviewWorkbook()}
                       disabled={!batchId || loading}
                       className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
-                      Export Conflicts
+                      Download Review Workbook
                     </button>
+                    <button
+                      onClick={() => reviewWorkbookInputRef.current?.click()}
+                      disabled={!batchId || loading}
+                      className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Upload Review Workbook
+                    </button>
+                    {reviewMode === "entries" ? (
+                      <button
+                        onClick={() => void downloadConflicts()}
+                        disabled={!batchId || loading}
+                        className="h-8 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Export Conflicts
+                      </button>
+                    ) : null}
                     <button
                       onClick={() => void previewApply()}
                       disabled={!batchId || loading}
                       className="h-8 px-3 rounded-lg bg-primary-600 text-white text-xs font-medium hover:bg-primary-700 disabled:opacity-50"
                     >
-                      Dry Run Preview
+                      Next
                     </button>
                   </div>
                 }
               >
-                <div className="space-y-3">
+                <div className="min-w-0 space-y-3">
                   <div className="flex flex-wrap items-end gap-2">
                     <Field label="Search">
                       <input
@@ -6548,20 +9227,22 @@ function BooksImportWizardModal({
                         className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[220px]"
                       />
                     </Field>
-                    <Field label="Decision (Category Default)">
+                    <Field label={reviewMode === "transfers" ? "Transfer Decision" : "Decision (Category Default)"}>
                       <select
                         value={decision}
                         onChange={(event) => {
                           const value = event.target.value;
                           setDecision(value);
-                          setCategoryDecisionDefaults((current) => ({
-                            ...current,
-                            [activeCategory]: value,
-                          }));
+                          if (reviewMode === "entries") {
+                            setCategoryDecisionDefaults((current) => ({
+                              ...current,
+                              [activeCategory]: value,
+                            }));
+                          }
                         }}
                         className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[180px]"
                       >
-                        {(BOOKS_DECISION_OPTIONS[activeCategory] || []).map((option) => (
+                        {(reviewMode === "transfers" ? BOOKS_TRANSFER_DECISION_OPTIONS : booksDecisionOptions(activeCategory, importSource)).map((option) => (
                           <option key={option.value} value={option.value}>
                             {option.label}
                           </option>
@@ -6576,28 +9257,30 @@ function BooksImportWizardModal({
                         className="h-9 rounded-lg border border-slate-200 px-3 text-sm min-w-[220px]"
                       />
                     </Field>
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 pb-2">
-                      <input
-                        type="checkbox"
-                        checked={showOnlyIssues}
-                        onChange={(event) => setShowOnlyIssues(event.target.checked)}
-                        disabled={activeCategory === "missing_in_upload"}
-                      />
-                      Show only issues
-                    </label>
+                    {reviewMode === "entries" ? (
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-600 pb-2">
+                        <input
+                          type="checkbox"
+                          checked={showOnlyIssues}
+                          onChange={(event) => setShowOnlyIssues(event.target.checked)}
+                          disabled={activeCategory === "missing_in_upload"}
+                        />
+                        Show only issues
+                      </label>
+                    ) : null}
                     <button
                       onClick={() => void applyDecision()}
                       disabled={selectedIds.size === 0 || loading}
                       className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 disabled:opacity-50"
                     >
-                      Apply to {selectedIds.size || 0} Row(s)
+                      Apply to {selectedIds.size || 0} {reviewMode === "transfers" ? "Voucher(s)" : "Row(s)"}
                     </button>
                     <button
                       onClick={() => void selectAllRows()}
                       disabled={loading || totalRecords === 0}
                       className="h-9 px-4 rounded-lg border border-slate-200 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
-                      Select All {formatMetricNumber(totalRecords)} Rows
+                      Select All {formatMetricNumber(totalRecords)} {reviewMode === "transfers" ? "Vouchers" : "Rows"}
                     </button>
                     <button
                       onClick={() => setSelectedIds(new Set())}
@@ -6611,15 +9294,25 @@ function BooksImportWizardModal({
                       disabled={loading || totalRecords === 0}
                       className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      Apply Default to All Rows
+                      Apply Default to All {reviewMode === "transfers" ? "Vouchers" : "Rows"}
                     </button>
-                    <button
-                      onClick={() => void applyDefaultsForAllCategories()}
-                      disabled={loading || !batchSummary}
-                      className="h-9 px-4 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
-                    >
-                      Apply Defaults For All Categories
-                    </button>
+                    {reviewMode === "entries" ? (
+                      <button
+                        onClick={() => void applyDefaultsForAllCategories()}
+                        disabled={loading || !batchSummary}
+                        className="h-9 px-4 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        Apply Defaults For All Categories
+                      </button>
+                    ) : null}
+                    {reviewMode === "transfers" ? (
+                      <button
+                        onClick={() => navigate("/module/connectors/masters/ledger-tax-map")}
+                        className="h-9 px-4 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-900 hover:bg-amber-100"
+                      >
+                        Open Ledger Tax Map
+                      </button>
+                    ) : null}
                   </div>
 
                   {bulkProgress ? (
@@ -6641,9 +9334,21 @@ function BooksImportWizardModal({
                     </div>
                   ) : null}
 
-                  <div className="overflow-auto border border-slate-200 rounded-lg">
-                    <table className="min-w-full text-xs whitespace-nowrap">
-                      <thead className="bg-slate-50">
+                  <div className="w-full min-w-0 max-w-full overflow-hidden rounded-lg border border-slate-200">
+                    <div
+                      className="w-full pb-2"
+                      style={{
+                        maxHeight: "42vh",
+                        minHeight: "18rem",
+                        overflowX: "auto",
+                        overflowY: "auto",
+                      }}
+                    >
+                      <table
+                        className="w-max table-auto text-xs whitespace-nowrap"
+                        style={{ minWidth: `${Math.max(2200, reviewColumns.length * 150 + 520)}px` }}
+                      >
+                      <thead className="sticky top-0 z-10 bg-slate-50 shadow-sm">
                         <tr>
                           <th className="px-2 py-2 text-left">
                             <input
@@ -6652,9 +9357,10 @@ function BooksImportWizardModal({
                               onChange={(event) => togglePageSelection(event.target.checked)}
                             />
                           </th>
+                          <th className="px-2 py-2 text-left font-semibold text-slate-600 whitespace-nowrap">Details</th>
                           {reviewColumns.map((column) => (
                             <th key={column} className="px-2 py-2 text-left font-semibold text-slate-600 whitespace-nowrap">
-                              {humanize(column)}
+                              {booksColumnLabel(column)}
                             </th>
                           ))}
                           <th className="px-2 py-2 text-left font-semibold text-slate-600 whitespace-nowrap">Decision</th>
@@ -6678,9 +9384,32 @@ function BooksImportWizardModal({
                                   onChange={() => rowId && toggleRowSelection(rowId)}
                                 />
                               </td>
+                              <td className="px-2 py-2 align-top">
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setDetailRow(row);
+                                  }}
+                                  className="h-7 px-2 rounded border border-slate-200 text-[11px] text-slate-700 hover:bg-slate-50"
+                                >
+                                  View
+                                </button>
+                              </td>
                               {reviewColumns.map((column) => (
-                                <td key={column} className="px-2 py-2 align-top">
-                                  <span className="inline-block">{formatCell(row[column] ?? null)}</span>
+                                <td key={column} className="max-w-[240px] px-2 py-2 align-top">
+                                  {(() => {
+                                    const rawValue = row[column] ?? null;
+                                    const value = Array.isArray(rawValue) || isRecord(rawValue)
+                                      ? formatDetailValue(rawValue)
+                                      : formatCell(rawValue as Primitive);
+                                    return (
+                                      <span className="block truncate" title={value}>
+                                        {value}
+                                      </span>
+                                    );
+                                  })()}
                                 </td>
                               ))}
                               <td className="px-2 py-2 align-top">
@@ -6697,7 +9426,8 @@ function BooksImportWizardModal({
                           );
                         })}
                       </tbody>
-                    </table>
+                      </table>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between text-xs text-slate-600">
@@ -6715,7 +9445,7 @@ function BooksImportWizardModal({
                           }}
                           className="h-8 rounded-lg border border-slate-200 px-2"
                         >
-                          <option value={25}>25</option>
+                          <option value={20}>20</option>
                           <option value={50}>50</option>
                           <option value={100}>100</option>
                         </select>
@@ -6776,6 +9506,15 @@ function BooksImportWizardModal({
               </div>
             </Section>
           ) : null}
+
+          {detailRow ? (
+            <BooksImportDetailDialog
+              module={module}
+              row={detailRow}
+              detail={buildRowDetail(detailRow)}
+              onClose={() => setDetailRow(null)}
+            />
+          ) : null}
         </div>
       </div>
     </div>
@@ -6800,6 +9539,8 @@ function BooksPage({
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardSessionKey, setWizardSessionKey] = useState(0);
+  const [resumeBatchId, setResumeBatchId] = useState<number | null>(null);
   const [selectedRowIds, setSelectedRowIds] = useState<Set<number>>(new Set());
 
   const [searchInput, setSearchInput] = useState("");
@@ -6830,6 +9571,7 @@ function BooksPage({
   const [batches, setBatches] = useState<TableRow[]>([]);
   const [batchesLoading, setBatchesLoading] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<TableRow | null>(null);
+  const [selectedBatchReview, setSelectedBatchReview] = useState<TableRow | null>(null);
   const [batchPage, setBatchPage] = useState(1);
   const [batchPageSize, setBatchPageSize] = useState(DEFAULT_GST_PAGE_SIZE);
   const [batchTotal, setBatchTotal] = useState(0);
@@ -7292,6 +10034,9 @@ function BooksPage({
       if (toInteger(selectedBatch?.id ?? null) === batchId) {
         setSelectedBatch(null);
       }
+      if (toInteger(selectedBatchReview?.id ?? null) === batchId) {
+        setSelectedBatchReview(null);
+      }
       await loadBatches();
     } catch (error: unknown) {
       setErrorMessage(toErrorMessage(error, "Failed to delete batch."));
@@ -7311,6 +10056,23 @@ function BooksPage({
       setMessage(`Downloaded ${filename}.`);
     } catch (error: unknown) {
       setErrorMessage(toErrorMessage(error, "Failed to export import issues."));
+    }
+  };
+
+  const exportBatchResults = async (batchId: number) => {
+    try {
+      const response = await api.get(`/compliance/gst/books-import/batch/${batchId}/export-results`, {
+        params: { status: "all" },
+        responseType: "blob",
+      });
+      const filename = getFilenameFromDisposition(
+        (response.headers as Record<string, string>)["content-disposition"],
+        `books_import_results_${batchId}.xlsx`
+      );
+      downloadBlob(response.data, filename, (response.headers as Record<string, string>)["content-type"]);
+      setMessage(`Downloaded ${filename}.`);
+    } catch (error: unknown) {
+      setErrorMessage(toErrorMessage(error, "Failed to export batch import results."));
     }
   };
 
@@ -7343,6 +10105,18 @@ function BooksPage({
     navigate(endpoint === "sales" ? "/module/compliance/gst/reconciliation/sales" : "/module/compliance/gst/reconciliation/purchases");
   };
 
+  const openNewImportWizard = () => {
+    setResumeBatchId(null);
+    setWizardSessionKey((current) => current + 1);
+    setWizardOpen(true);
+  };
+
+  const continueImportBatch = (batchId: number) => {
+    setResumeBatchId(batchId);
+    setWizardSessionKey((current) => current + 1);
+    setWizardOpen(true);
+  };
+
   return (
     <div className="space-y-4 max-w-7xl">
       <Header
@@ -7361,7 +10135,7 @@ function BooksPage({
             refreshing={loading}
           />
           <button
-            onClick={() => setWizardOpen(true)}
+            onClick={openNewImportWizard}
             className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700"
           >
             Import with Validation
@@ -7696,10 +10470,16 @@ function BooksPage({
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-2 py-2 text-left font-semibold">Batch</th>
+                    <th className="px-2 py-2 text-left font-semibold">How Imported</th>
+                    <th className="px-2 py-2 text-left font-semibold">Source</th>
                     <th className="px-2 py-2 text-left font-semibold">Status</th>
                     <th className="px-2 py-2 text-left font-semibold">Rows</th>
                     <th className="px-2 py-2 text-left font-semibold">Inserted</th>
                     <th className="px-2 py-2 text-left font-semibold">Updated</th>
+                    <th className="px-2 py-2 text-left font-semibold">Ignored</th>
+                    <th className="px-2 py-2 text-left font-semibold">Flagged</th>
+                    <th className="px-2 py-2 text-left font-semibold">Updated By</th>
+                    <th className="px-2 py-2 text-left font-semibold">Updated At</th>
                     <th className="px-2 py-2 text-left font-semibold">Created</th>
                     <th className="px-2 py-2 text-left font-semibold">Actions</th>
                   </tr>
@@ -7708,9 +10488,16 @@ function BooksPage({
                   {batches.map((batch, index) => {
                     const batchId = toInteger(batch.id);
                     const status = toText(batch.status ?? null, "unknown").toLowerCase();
+                    const source = getBooksBatchSourceInfo(batch);
                     return (
                       <tr key={`${batchId || index}`} className="border-t border-slate-100">
                         <td className="px-2 py-2">{formatCell(batch.batch_code ?? batch.id ?? null)}</td>
+                        <td className="px-2 py-2">{source.howImported}</td>
+                        <td className="max-w-[220px] px-2 py-2">
+                          <span className="block truncate" title={source.sourceLabel}>
+                            {source.sourceLabel}
+                          </span>
+                        </td>
                         <td className="px-2 py-2">
                           <span className={`inline-flex items-center px-2 py-0.5 rounded border ${statusBadgeClass(status)}`}>
                             {status}
@@ -7719,9 +10506,27 @@ function BooksPage({
                         <td className="px-2 py-2">{formatCell(batch.total_rows ?? null)}</td>
                         <td className="px-2 py-2">{formatCell(batch.inserted_count ?? null)}</td>
                         <td className="px-2 py-2">{formatCell(batch.updated_count ?? null)}</td>
+                        <td className="px-2 py-2">{formatCell(batch.ignored_count ?? null)}</td>
+                        <td className="px-2 py-2">{formatCell(batch.flagged_count ?? null)}</td>
+                        <td className="px-2 py-2">{getBooksBatchUpdatedBy(batch)}</td>
+                        <td className="px-2 py-2">{getBooksBatchUpdatedAt(batch)}</td>
                         <td className="px-2 py-2">{formatCell(batch.created_at ?? null)}</td>
                         <td className="px-2 py-2">
                           <div className="flex items-center gap-2">
+                            {status === "staged" && batchId ? (
+                              <button
+                                onClick={() => continueImportBatch(batchId)}
+                                className="h-7 px-2 rounded border border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                              >
+                                Continue
+                              </button>
+                            ) : null}
+                            <button
+                              onClick={() => setSelectedBatchReview(batch)}
+                              className="h-7 px-2 rounded border border-primary-200 text-primary-700 hover:bg-primary-50"
+                            >
+                              View Import
+                            </button>
                             <button
                               onClick={() => batchId && void openBatch(batchId)}
                               className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50"
@@ -7740,6 +10545,12 @@ function BooksPage({
                               className="h-7 px-2 rounded border border-sky-200 text-sky-700 hover:bg-sky-50"
                             >
                               Export Issues
+                            </button>
+                            <button
+                              onClick={() => batchId && void exportBatchResults(batchId)}
+                              className="h-7 px-2 rounded border border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                            >
+                              Export Import
                             </button>
                             <button
                               onClick={() => batchId && void deleteBatch(batchId)}
@@ -7778,14 +10589,28 @@ function BooksPage({
         </Section>
       ) : null}
 
+      {selectedBatchReview ? (
+        <BooksImportBatchHistoryModal
+          module={endpoint}
+          batch={selectedBatchReview}
+          onClose={() => setSelectedBatchReview(null)}
+        />
+      ) : null}
+
       <BooksImportWizardModal
         open={wizardOpen}
         module={endpoint}
         context={context}
         filters={filters}
+        sessionKey={wizardSessionKey}
+        resumeBatchId={resumeBatchId}
         onClose={() => setWizardOpen(false)}
         onApplied={async () => {
           await load();
+          await loadBatches();
+        }}
+        onCancelled={async () => {
+          setMessage("Import job cancelled.");
           await loadBatches();
         }}
       />
@@ -8818,6 +11643,22 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
           rows: toReconciliationRowsFromPairs(getAtPath(data, ["mismatched"]), "gstr2b", "mismatched"),
         });
         builtSections.push({
+          key: "needCorrection",
+          rows: toReconciliationRowsFromMixed(getAtPath(data, ["needCorrection"]), "gstr2b", "Need Correction"),
+        });
+        builtSections.push({
+          key: "itcAtRisk",
+          rows: toReconciliationRowsFromMixed(getAtPath(data, ["itcAtRisk"]), "gstr2b", "ITC At Risk"),
+        });
+        builtSections.push({
+          key: "itcOpportunity",
+          rows: toReconciliationRowsFromMixed(getAtPath(data, ["itcOpportunity"]), "gstr2b", "ITC Opportunity"),
+        });
+        builtSections.push({
+          key: "classificationIssues",
+          rows: toReconciliationRowsFromMixed(getAtPath(data, ["classificationIssues"]), "gstr2b", "Classification Issue"),
+        });
+        builtSections.push({
           key: "missingIn2B",
           rows: toReconciliationRowsFromSingleSide(getAtPath(data, ["missingIn2B"]), "books", "Missing in GST"),
         });
@@ -8828,6 +11669,10 @@ export function GstReconciliationPage({ fixedMode }: { fixedMode?: GstReconcilia
         builtSections.push({
           key: "itcMismatches",
           rows: toReconciliationRowsFromPairs(getAtPath(data, ["itcMismatches"]), "gstr2b", "itc-mismatch"),
+        });
+        builtSections.push({
+          key: "reviewRequired",
+          rows: toReconciliationRowsFromMixed(getAtPath(data, ["reviewRequired"]), "gstr2b", "Review Required"),
         });
         setSummary(getAtPath(data, ["summary"]) ?? null);
       } else if (mode === "einvoice") {
@@ -11502,6 +14347,7 @@ export function GstUploadsPage() {
                             ? "bg-amber-100 text-amber-700 border-amber-200"
                             : "bg-emerald-100 text-emerald-700 border-emerald-200";
                       const fileText = formatCell(row.portal_download_filename ?? row.portal_file ?? null);
+                      const typeText = formatCell(row.portal_file_type ?? null);
                       const sourceText = formatCell(row.download_source ?? null);
                       const modeText = formatCell(row.download_mode ?? null);
                       const generatedText = formatDateTimeLabel(row.generated_at ?? null);
@@ -11530,6 +14376,9 @@ export function GstUploadsPage() {
                                 {fileText}
                               </div>
                               <div className="flex flex-wrap gap-1">
+                                <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                  <span className="truncate">Type: {typeText}</span>
+                                </span>
                                 <span className="inline-flex max-w-full items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600">
                                   <span className="truncate">Mode: {modeText}</span>
                                 </span>
@@ -11568,7 +14417,7 @@ export function GstUploadsPage() {
                             <button
                               onClick={() => requestId && void downloadPortalFetchFile(requestId)}
                               disabled={!requestId || !hasDownload}
-                              title={hasDownload ? "Download portal ZIP/JSON" : "File was not stored for this request"}
+                              title={hasDownload ? "Download portal file" : "File was not stored for this request"}
                               className="h-7 px-2 rounded border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:hover:bg-transparent"
                             >
                               Download

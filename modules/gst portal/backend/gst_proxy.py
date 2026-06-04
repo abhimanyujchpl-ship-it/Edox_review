@@ -7,6 +7,7 @@ import csv
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import gzip
+import mimetypes
 import html as html_lib
 import io
 import json
@@ -1686,6 +1687,7 @@ def _filesystem_download_history_runs(
                 "status": "downloaded",
                 "file_path": resolved_path,
                 "file_name": file_path.name,
+                "file_exists": True,
                 "download_date": modified_at,
                 "message": "Imported from local GSTDownloads storage.",
             }
@@ -2073,7 +2075,7 @@ def _run_snapshot(run_id: str, *, resolve_file_references: bool = True) -> dict:
             fallback_at = str(run.get("updated_at") or run.get("created_at") or "")
             run["log_entries"] = [{"at": fallback_at, "message": str(msg)} for msg in run.get("messages", []) if str(msg).strip()]
         run["downloaded_files"] = list(run.get("downloaded_files", []))
-        run["download_records"] = [dict(item) for item in run.get("download_records", [])]
+        run["download_records"] = [_enrich_download_record_file_state(dict(item)) for item in run.get("download_records", [])]
         run["tracker"] = dict(run.get("tracker", {}))
         should_resolve_files = resolve_file_references and str(run.get("automation_kind") or "").strip().lower() == "ledgers"
 
@@ -2141,9 +2143,7 @@ def _run_matches_scope(run: dict, scope: ScopeSnapshot) -> bool:
     run_gstin = _normalize_scope_gstin(
         run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
     )
-    if scope_gstin:
-        if not run_gstin:
-            return False
+    if scope_gstin and run_gstin:
         if run_gstin != scope_gstin:
             return False
 
@@ -2364,6 +2364,125 @@ def _set_automation_tracker(
         _persist_automation_store_locked()
 
 
+def _return_period_from_month_label(month: str, financial_year: str) -> str:
+    for candidate in _month_period_value_candidates(month, financial_year):
+        token = str(candidate or "").strip()
+        if re.fullmatch(r"\d{6}", token):
+            return token
+    return ""
+
+
+def _compliance_gateway_headers_for_run(run: dict) -> dict[str, str] | None:
+    settings = get_settings()
+    token = str(getattr(settings, "COMPLIANCE_GST_GATEWAY_TOKEN", "") or "").strip()
+    workspace_id = _parse_positive_int(str(run.get("workspace_id") or "")) if run.get("workspace_id") else None
+    company_id = _parse_positive_int(str(run.get("company_id") or "")) if run.get("company_id") else None
+    if not token or not workspace_id or not company_id:
+        return None
+
+    created_by = str(run.get("created_by") or "platform-user").strip() or "platform-user"
+    user_email = created_by if "@" in created_by else f"{re.sub(r'[^a-zA-Z0-9_.-]+', '-', created_by).strip('-') or 'platform-user'}@edox.local"
+    headers = {
+        "x-platform-gateway-token": token,
+        "x-workspace-id": str(workspace_id),
+        "x-workspace-name": str(run.get("workspace_name") or f"Workspace {workspace_id}"),
+        "x-company-id": str(company_id),
+        "x-company-name": str(run.get("company_name") or f"Entity {company_id}"),
+        "x-user-id": f"platform-user-{created_by}",
+        "x-user-name": created_by,
+        "x-user-email": user_email,
+        "x-user-role": "admin",
+        "x-company-role": "admin",
+    }
+    selected_gstin = _normalize_scope_gstin(
+        run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
+    )
+    company_gstin = _normalize_scope_gstin(run.get("company_gstin") or selected_gstin)
+    if company_gstin:
+        headers["x-company-gstin"] = company_gstin
+    if selected_gstin:
+        headers["x-selected-gstin"] = selected_gstin
+    entity_gstin_id = _parse_positive_int(str(run.get("entity_gstin_id") or "")) if run.get("entity_gstin_id") else None
+    if entity_gstin_id:
+        headers["x-entity-gstin-id"] = str(entity_gstin_id)
+    return headers
+
+
+def _store_portal_download_file_in_compliance_db(run_id: str, run: dict, record: dict) -> dict[str, Any]:
+    file_path = Path(str(record.get("file_path") or "").strip())
+    if not file_path.exists() or not file_path.is_file():
+        return {"cloud_file_available": False, "cloud_upload_error": "Downloaded file is not available for database storage."}
+
+    settings = get_settings()
+    base_url = str(getattr(settings, "COMPLIANCE_GST_BASE_URL", "") or "").strip().rstrip("/")
+    if not base_url:
+        return {"cloud_file_available": False, "cloud_upload_error": "Compliance GST base URL is not configured."}
+
+    headers = _compliance_gateway_headers_for_run(run)
+    if not headers:
+        return {"cloud_file_available": False, "cloud_upload_error": "Automation run scope is incomplete for database storage."}
+
+    file_name = str(record.get("file_name") or file_path.name).strip() or file_path.name
+    return_period = str(record.get("return_period") or "").strip() or _return_period_from_month_label(
+        str(record.get("month") or ""),
+        str(run.get("financial_year") or ""),
+    )
+    content_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+    data = {
+        "runId": run_id,
+        "clientId": str(run.get("company_id") or ""),
+        "workspaceId": str(run.get("workspace_id") or ""),
+        "companyName": str(run.get("company_name") or ""),
+        "gstin": _normalize_scope_gstin(
+            run.get("entity_gstin") or run.get("selected_gstin") or run.get("gstin") or run.get("company_gstin")
+        ),
+        "financialYear": str(run.get("financial_year") or ""),
+        "returnPeriod": return_period,
+        "returnType": str(record.get("return_type") or run.get("active_return_tab") or run.get("return_type") or ""),
+        "quarter": str(record.get("quarter") or ""),
+        "month": str(record.get("month") or ""),
+        "fileFormat": str(record.get("format") or ""),
+        "fileName": file_name,
+        "localFilePath": str(file_path),
+        "downloadedAt": str(record.get("download_date") or datetime.utcnow().isoformat()),
+        "metadata": json.dumps(
+            {
+                "source": "gst_portal_automation",
+                "automation_kind": run.get("automation_kind") or "",
+                "record_message": record.get("message") or "",
+                "created_by": run.get("created_by") or "",
+            }
+        ),
+    }
+
+    try:
+        with file_path.open("rb") as handle:
+            response = httpx.post(
+                f"{base_url}/portal-import/cloud-files",
+                headers=headers,
+                data=data,
+                files={"file": (file_name, handle, content_type)},
+                timeout=120.0,
+            )
+        response.raise_for_status()
+        payload = response.json()
+        cloud = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(cloud, dict):
+            raise RuntimeError("Cloud file store did not return file metadata.")
+        return {
+            "cloud_storage": "database",
+            "cloud_file_available": True,
+            "cloud_file_id": cloud.get("id"),
+            "cloud_file_path": cloud.get("filePath") or "",
+            "cloud_file_sha256": cloud.get("sha256") or "",
+            "cloud_uploaded_at": datetime.utcnow().isoformat(),
+        }
+    except Exception as exc:
+        message = (str(exc) or exc.__class__.__name__).strip()[:500]
+        LOGGER.warning("Failed to persist GST Portal download %s to Compliance GST database: %s", file_path, message)
+        return {"cloud_file_available": False, "cloud_upload_error": message}
+
+
 def _append_download_record(
     run_id: str,
     *,
@@ -2377,21 +2496,28 @@ def _append_download_record(
     message: str = "",
 ) -> None:
     now = datetime.utcnow().isoformat()
+    record = {
+        "quarter": quarter,
+        "month": month,
+        "return_type": return_type,
+        "format": file_format,
+        "status": status,
+        "file_path": file_path,
+        "file_name": file_name or (Path(file_path).name if file_path else ""),
+        "download_date": now,
+        "message": message,
+    }
+    with _automation_lock:
+        run_for_cloud = dict(_automation_runs.get(run_id) or {})
+
+    if status == "downloaded" and file_path:
+        cloud_fields = _store_portal_download_file_in_compliance_db(run_id, run_for_cloud, record)
+        record.update(cloud_fields)
+
     with _automation_lock:
         run = _automation_runs.get(run_id)
         if not run:
             return
-        record = {
-            "quarter": quarter,
-            "month": month,
-            "return_type": return_type,
-            "format": file_format,
-            "status": status,
-            "file_path": file_path,
-            "file_name": file_name or (Path(file_path).name if file_path else ""),
-            "download_date": now,
-            "message": message,
-        }
         run.setdefault("download_records", []).append(record)
         tracker = run.setdefault("tracker", {})
         if status == "downloaded":
@@ -6545,6 +6671,69 @@ def _recover_missing_ledger_download(file_path: str) -> Path | None:
         return target
 
     return None
+
+
+def _recorded_download_file_exists(file_path: str | Path) -> bool:
+    raw = str(file_path or "").strip()
+    if not raw:
+        return False
+
+    downloads_root = (_repo_root() / "GSTDownloads").resolve()
+
+    for candidate in _download_file_candidates(raw, downloads_root):
+        try:
+            target = candidate.resolve()
+        except Exception:
+            continue
+        try:
+            target.relative_to(downloads_root)
+            allowed = True
+        except ValueError:
+            allowed = _path_has_gstdownloads_segment(target)
+        if not allowed:
+            continue
+        try:
+            if target.exists() and target.is_file() and not _is_generated_ledger_recovery_file(target, downloads_root):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _download_record_status_is_usable(value: Any) -> bool:
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return True
+    if "missing" in normalized or "failed" in normalized or "error" in normalized:
+        return False
+    return any(token in normalized for token in ("downloaded", "success", "completed", "skipped"))
+
+
+def _enrich_download_record_file_state(record: dict) -> dict:
+    file_path = str(record.get("file_path") or record.get("filePath") or "").strip()
+    if not file_path:
+        record["file_exists"] = False
+        return record
+
+    exists = _recorded_download_file_exists(file_path)
+    cloud_available = bool(record.get("cloud_file_available") or record.get("cloud_file_id") or record.get("cloud_file_path"))
+    record["file_exists"] = exists
+    record["cloud_file_available"] = cloud_available
+    if not exists and _download_record_status_is_usable(record.get("status")):
+        if cloud_available:
+            record["status"] = "downloaded"
+            original_message = str(record.get("message") or "").strip()
+            if not original_message or original_message.lower() in {"downloaded", "success", "completed"}:
+                record["message"] = "Downloaded file is available in shared database storage."
+            return record
+        original_message = str(record.get("message") or "").strip()
+        record["status"] = "missing_file"
+        missing_message = "Recorded download file is missing on this machine."
+        if original_message and original_message.lower() not in {"downloaded", "success", "completed"}:
+            record["message"] = f"{missing_message} Previous message: {original_message}"
+        else:
+            record["message"] = missing_message
+    return record
 
 
 def _return_types_to_fetch(return_type: str) -> list[str]:
@@ -16680,7 +16869,7 @@ async def process_gstr1_download(
                 page,
                 download_events,
                 month=month,
-                timeout_ms=6000,
+                timeout_ms=45000,
             )
             if not download:
                 if await _gst_file_generation_in_progress_visible(page):
@@ -16692,7 +16881,8 @@ async def process_gstr1_download(
                         file_format="JSON",
                     )
                     return "generation_triggered"
-                raise RuntimeError("Download Button Visible But File Download Failed")
+                debug_path = await _capture_page_debug(run_id, page, f"gstr1_download_event_missing_{quarter}_{month}")
+                raise RuntimeError(f"Download Button Visible But File Download Failed. Debug saved: {debug_path}")
 
             suggested = (download.suggested_filename or "").strip()
             suffix, file_format = _format_from_download_suffix(Path(suggested).suffix)

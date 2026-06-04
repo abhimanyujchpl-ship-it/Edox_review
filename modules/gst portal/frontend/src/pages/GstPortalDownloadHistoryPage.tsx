@@ -11,6 +11,7 @@ type DownloadRecord = {
   status: string;
   file_path: string;
   file_name: string;
+  file_exists?: boolean;
   download_date: string;
   message?: string;
 };
@@ -51,6 +52,16 @@ function asNumber(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function asOptionalBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  return undefined;
+}
+
 function fileNameFromPath(filePath: string): string {
   return filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
 }
@@ -74,9 +85,28 @@ function normalizeDownloadRecord(raw: unknown): DownloadRecord {
     status: asText(row.status, "-"),
     file_path: asText(row.file_path, ""),
     file_name: asText(row.file_name, ""),
+    file_exists: asOptionalBoolean(row.file_exists ?? row.fileExists),
     download_date: asText(row.download_date, new Date().toISOString()),
     message: asText(row.message, ""),
   };
+}
+
+function recordFileMissing(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+  const status = String(row.status || "").trim().toLowerCase();
+  return Boolean(row.file_path) && (row.file_exists === false || status === "missing_file" || status.includes("missing file"));
+}
+
+function canUseDownloadedFile(row: Pick<DownloadRecord, "file_path" | "file_exists" | "status">): boolean {
+  return Boolean(row.file_path) && !recordFileMissing(row);
+}
+
+function formatRecordStatus(value: string): string {
+  const status = String(value || "").trim().toLowerCase();
+  if (status === "missing_file" || status.includes("missing file")) return "Missing file";
+  if (status === "downloaded") return "Downloaded";
+  if (status === "failed") return "Failed";
+  if (status === "completed") return "Completed";
+  return value || "-";
 }
 
 function normalizeAutomationRun(raw: unknown): AutomationRun {
@@ -120,7 +150,9 @@ export default function GstPortalDownloadHistoryPage() {
       setLoading(true);
       setError("");
       try {
-        const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history");
+        const response = await api.get<AutomationRun[]>("/compliance/gst/automation/history", {
+          params: { include_all_users: 1 },
+        });
         if (cancelled) return;
         const rows = Array.isArray(response.data) ? response.data.map((item) => normalizeAutomationRun(item)) : [];
         setHistory(rows);
@@ -156,6 +188,7 @@ export default function GstPortalDownloadHistoryPage() {
               status: item.status || "-",
               file_path: filePath,
               file_name: fileNameFromPath(filePath),
+              file_exists: undefined,
               download_date: item.updated_at || item.created_at,
               message: "",
             }));
@@ -241,40 +274,47 @@ export default function GstPortalDownloadHistoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {historyRows.map((row, index) => (
-                  <tr key={`${row.run_id}-${row.file_path}-${index}`} className="border-t border-slate-100">
-                    <td className="px-3 py-2 text-slate-600">{new Date(row.download_date || row.created_at).toLocaleString()}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.financial_year || "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{formatQuarterLabel(row.quarter)}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.month || "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.return_type || "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.format || "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.file_name || "-"}</td>
-                    <td className="px-3 py-2 text-slate-600">{row.status || "-"}</td>
-                    <td className="px-3 py-2 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        {row.file_path ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void openDownloadedFile(row.file_path)}
-                              className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                            >
-                              View
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void downloadFile(row.file_path)}
-                              className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                            >
-                              Download
-                            </button>
-                          </>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {historyRows.map((row, index) => {
+                  const usableFile = canUseDownloadedFile(row);
+                  return (
+                    <tr key={`${row.run_id}-${row.file_path}-${index}`} className="border-t border-slate-100">
+                      <td className="px-3 py-2 text-slate-600">{new Date(row.download_date || row.created_at).toLocaleString()}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.financial_year || "-"}</td>
+                      <td className="px-3 py-2 text-slate-600">{formatQuarterLabel(row.quarter)}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.month || "-"}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.return_type || "-"}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.format || "-"}</td>
+                      <td className="px-3 py-2 text-slate-600">{row.file_name || "-"}</td>
+                      <td className="px-3 py-2 text-slate-600">{formatRecordStatus(row.status)}</td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          {usableFile ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void openDownloadedFile(row.file_path)}
+                                className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                              >
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void downloadFile(row.file_path)}
+                                className="h-7 px-2 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                              >
+                                Download
+                              </button>
+                            </>
+                          ) : row.file_path ? (
+                            <span className="text-[11px] text-amber-700">File missing</span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">No file</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
