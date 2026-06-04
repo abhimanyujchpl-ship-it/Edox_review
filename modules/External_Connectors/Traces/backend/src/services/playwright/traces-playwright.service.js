@@ -89,6 +89,18 @@ const INVALID_CAPTCHA_DOM_SELECTORS = [
 ];
 const TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE = "Alert : Kindly 'Verify and Update Profile' information to ensure that you're able to login to TRACES Portal and to avoid any inconvenience.";
 const TAXPAYER_PROFILE_ALERT_FRONTEND_MESSAGE_SAFE = `${TAXPAYER_PROFILE_ALERT_MESSAGE_SAFE}\n\nGo to TRACES original portal and verify your profile with OTP to continue in future.`;
+const TAXPAYER_OTP_MODE_SELECTION_RESPONSE = {
+  success: true,
+  requiresOtpModeSelection: true,
+  sessionType: SESSION_TYPES.TAXPAYER,
+  dialogType: 'TAXPAYER_OTP_MODE_SELECTION',
+  title: 'Select OTP Mode',
+  message: 'Select mode to receive the OTP for logging in as a Tax Payer.',
+  otpModes: [
+    { value: 'mobile', label: 'Registered Mobile Number' },
+    { value: 'email', label: 'Registered Email Address' }
+  ]
+};
 
 class TracesPlaywrightService {
   constructor() {
@@ -1977,6 +1989,15 @@ class TracesPlaywrightService {
           return { success: true, previousSessionHandled };
         }
 
+        if (await this.isTaxpayerOtpModeSelectionVisible(page, 800)) {
+          console.log('[traces][taxpayer-login] TAX PAYER OTP mode selection detected');
+          return {
+            success: true,
+            previousSessionHandled,
+            requiresOtpModeSelection: true
+          };
+        }
+
         try {
           const handled = await this.handleTaxpayerPreviousSessionPopupAfterSubmit(page);
           previousSessionHandled = handled || previousSessionHandled;
@@ -1991,6 +2012,15 @@ class TracesPlaywrightService {
         if (await this.hasTaxpayerLoginSuccessSignal(page)) {
           console.log('[traces][taxpayer-login] TAX PAYER login success detected');
           return { success: true, previousSessionHandled };
+        }
+
+        if (await this.isTaxpayerOtpModeSelectionVisible(page, 800)) {
+          console.log('[traces][taxpayer-login] TAX PAYER OTP mode selection detected after Continue');
+          return {
+            success: true,
+            previousSessionHandled,
+            requiresOtpModeSelection: true
+          };
         }
 
         const failure = await this.getLoginFailureFromPage(page);
@@ -2039,6 +2069,439 @@ class TracesPlaywrightService {
       el.style.outline = '3px solid red';
       el.style.backgroundColor = '#ffe5e5';
     });
+  }
+
+  async markLocatorRedSafely(locator) {
+    await locator.evaluate((el) => {
+      el.style.outline = '3px solid red';
+      el.style.backgroundColor = '#ffe5e5';
+    }).catch(() => {});
+  }
+
+  taxpayerOtpModeResponse(extra = {}) {
+    return {
+      ...TAXPAYER_OTP_MODE_SELECTION_RESPONSE,
+      ...extra,
+      otpModes: [...TAXPAYER_OTP_MODE_SELECTION_RESPONSE.otpModes]
+    };
+  }
+
+  taxpayerOtpMobileOption(page) {
+    return page
+      .locator('flt-semantics[role="button"]')
+      .filter({ hasText: /Registered Mobile Number/i })
+      .first();
+  }
+
+  taxpayerOtpEmailOption(page) {
+    return page
+      .locator('flt-semantics[role="button"]')
+      .filter({ hasText: /Registered Email Address/i })
+      .first();
+  }
+
+  taxpayerSendOtpButton(page) {
+    return page
+      .locator('flt-semantics[role="button"]')
+      .filter({ hasText: /^Send OTP$/i })
+      .first();
+  }
+
+  taxpayerOtpInput(page) {
+    return page
+      .locator('input[data-semantics-role="text-field"][aria-label*="Enter OTP"]')
+      .first();
+  }
+
+  taxpayerOtpInputFallback(page) {
+    return page.locator('input[aria-label*="Enter OTP"]').first();
+  }
+
+  taxpayerResendOtpLink(page) {
+    return page
+      .locator('a[flt-tappable]', { hasText: /^Resend OTP$/i })
+      .first();
+  }
+
+  taxpayerOtpSubmitButton(page) {
+    return this.taxpayerOtpSubmitButtonLocators(page)[0].first();
+  }
+
+  taxpayerOtpSubmitButtonLocators(page) {
+    return [
+      page
+        .locator('flt-semantics[role="button"][flt-tappable][tabindex="0"]')
+        .filter({ hasText: /^\s*Submit\s*$/i }),
+      page.locator('flt-semantics[role="button"][aria-label="Submit"]'),
+      page
+        .locator('flt-semantics[role="button"]')
+        .filter({ hasText: /^\s*Submit\s*$/i }),
+      page.getByRole('button', { name: /^Submit$/i })
+    ];
+  }
+
+  taxpayerOtpSubmitButtons(page) {
+    return this.taxpayerOtpSubmitButtonLocators(page)[0];
+  }
+
+  taxpayerInvalidOtpMessage(page) {
+    return page
+      .locator('span, flt-semantics, div')
+      .filter({ hasText: /Invalid OTP/i })
+      .first();
+  }
+
+  normalizeTaxpayerInvalidOtpMessage(message) {
+    const clean = String(message || '').replace(/\s+/g, ' ').trim();
+    const match = clean.match(/Invalid OTP(?:\.\s*\d+\s*attempts?\s*remaining\.)?/i);
+    return match?.[0] || clean || 'Invalid OTP.';
+  }
+
+  async clickTaxpayerOtpLocator(page, locator, label, { allowKeyboardFallback = true } = {}) {
+    await this.markLocatorRedSafely(locator);
+    try {
+      await locator.click({ timeout: 4000 });
+      await page.waitForTimeout(500);
+      return true;
+    } catch {
+      // Fall through to Flutter-friendly fallbacks.
+    }
+
+    const box = await locator.boundingBox().catch(() => null);
+    if (box) {
+      await this.drawRedMarker(page, box.x + (box.width / 2), box.y + (box.height / 2), label).catch(() => {});
+      await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2)).catch(() => {});
+      await page.waitForTimeout(500);
+      return true;
+    }
+
+    if (!allowKeyboardFallback) {
+      return false;
+    }
+
+    await this.focusFlutterView(page).catch(() => {});
+    await locator.focus().catch(() => {});
+    await page.keyboard.press('Enter').catch(() => {});
+    await page.waitForTimeout(500);
+    return true;
+  }
+
+  async enableTaxpayerOtpAccessibilityIfPresent(page) {
+    await page.evaluate(() => {
+      const placeholder = document.querySelector('flt-semantics-placeholder[role="button"][aria-label="Enable accessibility"]');
+      if (!placeholder) return false;
+      placeholder.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      placeholder.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+      placeholder.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      placeholder.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      placeholder.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (typeof placeholder.click === 'function') {
+        placeholder.click();
+      }
+      return true;
+    }).catch(() => false);
+    await page.waitForTimeout(250).catch(() => {});
+  }
+
+  async isTaxpayerOtpModeSelectionVisible(page, timeout = 1500) {
+    await this.enableTaxpayerOtpAccessibilityIfPresent(page).catch(() => false);
+    const mobileVisible = await this.taxpayerOtpMobileOption(page)
+      .isVisible({ timeout })
+      .catch(() => false);
+    const emailVisible = await this.taxpayerOtpEmailOption(page)
+      .isVisible({ timeout: 500 })
+      .catch(() => false);
+    const sendVisible = await this.taxpayerSendOtpButton(page)
+      .isVisible({ timeout: 500 })
+      .catch(() => false);
+    return Boolean((mobileVisible || emailVisible) && sendVisible);
+  }
+
+  async waitForTaxpayerOtpInput(page, timeout = 20000) {
+    const primary = this.taxpayerOtpInput(page);
+    if (await primary.isVisible({ timeout }).catch(() => false)) {
+      return primary;
+    }
+    const aria = this.taxpayerOtpInputFallback(page);
+    if (await aria.isVisible({ timeout: 2000 }).catch(() => false)) {
+      return aria;
+    }
+    const passwordFallback = page.locator('input[type="password"]').first();
+    if (await passwordFallback.isVisible({ timeout: 2000 }).catch(() => false)) {
+      return passwordFallback;
+    }
+    return null;
+  }
+
+  async readTaxpayerOtpInputValue(otpInput) {
+    return otpInput.inputValue({ timeout: 1000 }).catch(async () => {
+      return otpInput.evaluate((el) => String(el?.value || '')).catch(() => '');
+    });
+  }
+
+  async typeTaxpayerOtpValue(page, otpInput, safeOtp) {
+    await this.markLocatorRedSafely(otpInput);
+    await otpInput.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    await otpInput.click({ timeout: 5000 }).catch(async () => {
+      const box = await otpInput.boundingBox().catch(() => null);
+      if (box) {
+        await this.drawRedMarker(page, box.x + (box.width / 2), box.y + (box.height / 2), 'taxpayer-otp-input').catch(() => {});
+        await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2)).catch(() => {});
+      } else {
+        await otpInput.evaluate((el) => {
+          el.focus?.();
+          el.click?.();
+        }).catch(() => {});
+      }
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.press('Backspace');
+    }
+    await otpInput.fill('').catch(() => {});
+    await otpInput.type(safeOtp, { delay: 50 }).catch(async () => {
+      await page.keyboard.type(safeOtp, { delay: 50 });
+    });
+
+    let enteredValue = await this.readTaxpayerOtpInputValue(otpInput);
+    if (enteredValue === safeOtp) {
+      return true;
+    }
+
+    await otpInput.click({ force: true, timeout: 3000 }).catch(() => {});
+    await page.keyboard.press('Control+A').catch(() => {});
+    await page.keyboard.press('Backspace').catch(() => {});
+    await page.keyboard.type(safeOtp, { delay: 50 }).catch(() => {});
+    enteredValue = await this.readTaxpayerOtpInputValue(otpInput);
+    if (enteredValue === safeOtp) {
+      return true;
+    }
+
+    await otpInput.evaluate((el, value) => {
+      el.focus?.();
+      el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }, safeOtp).catch(() => {});
+
+    enteredValue = await this.readTaxpayerOtpInputValue(otpInput);
+    return enteredValue === safeOtp;
+  }
+
+  async waitForTaxpayerOtpSubmitButton(page, timeout = 8000) {
+    const buttonLocators = this.taxpayerOtpSubmitButtonLocators(page);
+    const deadline = Date.now() + timeout;
+    let visibleFallback = null;
+    while (Date.now() < deadline) {
+      for (const buttons of buttonLocators) {
+        const count = await buttons.count().catch(() => 0);
+        for (let index = 0; index < count; index += 1) {
+          const candidate = buttons.nth(index);
+          const visible = await candidate.isVisible({ timeout: 500 }).catch(() => false);
+          if (!visible) continue;
+          visibleFallback = candidate;
+          const ariaDisabled = await candidate.getAttribute('aria-disabled').catch(() => null);
+          if (String(ariaDisabled || '').toLowerCase() !== 'true') {
+            return { button: candidate, disabled: false };
+          }
+        }
+      }
+      await page.waitForTimeout(300);
+    }
+    if (visibleFallback) {
+      return { button: visibleFallback, disabled: true };
+    }
+    return { button: null, disabled: false };
+  }
+
+  async requireTaxpayerOtpSession(userId) {
+    const session = await this.requireSession(userId);
+    if (this.normalizeSessionType(session.sessionType) !== SESSION_TYPES.TAXPAYER) {
+      throw new Error('Only TAX PAYER session can use OTP verification.');
+    }
+    if (!session.page || session.page.isClosed?.()) {
+      throw new Error('TAX PAYER TRACES page is not active.');
+    }
+    return session;
+  }
+
+  async sendTaxpayerOtp({ userId, otpMode }) {
+    const session = await this.requireTaxpayerOtpSession(userId);
+    const { page } = session;
+    const normalizedMode = String(otpMode || '').trim().toLowerCase();
+    if (!['mobile', 'email'].includes(normalizedMode)) {
+      return { success: false, status_code: 400, error: 'otpMode must be mobile or email.' };
+    }
+
+    const otpModeVisible = await this.isTaxpayerOtpModeSelectionVisible(page, 5000);
+    if (!otpModeVisible) {
+      return { success: false, status_code: 400, error: 'TAX PAYER OTP mode selection screen is not visible.' };
+    }
+
+    const option = normalizedMode === 'mobile'
+      ? this.taxpayerOtpMobileOption(page)
+      : this.taxpayerOtpEmailOption(page);
+    const optionVisible = await option.isVisible({ timeout: 5000 }).catch(() => false);
+    if (!optionVisible) {
+      return { success: false, status_code: 400, error: 'Selected OTP mode option is not visible on TRACES page.' };
+    }
+
+    await this.clickTaxpayerOtpLocator(page, option, `taxpayer-otp-${normalizedMode}`);
+
+    const sendOtpButton = this.taxpayerSendOtpButton(page);
+    const sendVisible = await sendOtpButton.isVisible({ timeout: 8000 }).catch(() => false);
+    if (!sendVisible) {
+      return { success: false, status_code: 400, error: 'Send OTP button is not visible on TRACES page.' };
+    }
+    await this.clickTaxpayerOtpLocator(page, sendOtpButton, 'taxpayer-send-otp');
+
+    const otpInput = await this.waitForTaxpayerOtpInput(page, 25000);
+    if (!otpInput) {
+      return { success: false, status_code: 400, error: 'OTP input screen did not appear after Send OTP.' };
+    }
+
+    session.taxpayerOtpMode = normalizedMode;
+    session.taxpayerOtpPending = true;
+    session.lastActiveAt = new Date().toISOString();
+    this.sessions.set(userId, session);
+
+    return {
+      success: true,
+      sessionType: SESSION_TYPES.TAXPAYER,
+      requiresOtpSubmit: true,
+      otpMode: normalizedMode,
+      message: 'OTP sent successfully.'
+    };
+  }
+
+  async detectInvalidTaxpayerOtp(page, timeout = 5000) {
+    const invalidOtpMessage = this.taxpayerInvalidOtpMessage(page);
+    const isInvalidOtp = await invalidOtpMessage
+      .isVisible({ timeout })
+      .catch(() => false);
+    if (!isInvalidOtp) {
+      return null;
+    }
+    const tracesMessage = await invalidOtpMessage
+      .innerText({ timeout: 1000 })
+      .catch(() => 'Invalid OTP.');
+    return {
+      success: false,
+      otpInvalid: true,
+      requiresOtpSubmit: true,
+      message: 'Entered OTP is Incorrect',
+      tracesMessage: this.normalizeTaxpayerInvalidOtpMessage(tracesMessage)
+    };
+  }
+
+  async submitTaxpayerOtp({ userId, otp }) {
+    const session = await this.requireTaxpayerOtpSession(userId);
+    const { page } = session;
+    const safeOtp = String(otp || '').replace(/\D/g, '').slice(0, 6);
+    if (safeOtp.length !== 6) {
+      return { success: false, status_code: 400, error: 'OTP must be 6 digits.' };
+    }
+
+    const otpInput = await this.waitForTaxpayerOtpInput(page, 10000);
+    if (!otpInput) {
+      return { success: false, status_code: 400, error: 'OTP input field is not visible on TRACES page.' };
+    }
+
+    const otpEntered = await this.typeTaxpayerOtpValue(page, otpInput, safeOtp);
+    if (!otpEntered) {
+      return { success: false, status_code: 400, error: 'Unable to enter OTP in TRACES page. Please try again.' };
+    }
+
+    const { button: otpSubmitButton, disabled: submitDisabled } = await this.waitForTaxpayerOtpSubmitButton(page, 8000);
+    if (!otpSubmitButton) {
+      await this.saveDebugArtifacts(page, 'taxpayer-otp-submit-not-visible').catch(() => {});
+      return { success: false, status_code: 400, error: 'OTP Submit button is not visible on TRACES page.' };
+    }
+    if (submitDisabled) {
+      await this.saveDebugArtifacts(page, 'taxpayer-otp-submit-disabled').catch(() => {});
+      return { success: false, status_code: 400, error: 'OTP Submit button is disabled after entering OTP on TRACES page.' };
+    }
+    await this.clickTaxpayerOtpLocator(page, otpSubmitButton, 'taxpayer-submit-otp');
+
+    const invalidOtp = await this.detectInvalidTaxpayerOtp(page, 12000);
+    if (invalidOtp) {
+      return invalidOtp;
+    }
+
+    const result = await this.completeTaxpayerPostSubmitLoginFlow({
+      userId,
+      page,
+      previousSessionHandled: false,
+      successMessage: 'TAX PAYER login successful.'
+    }).catch((error) => ({
+      success: false,
+      status_code: 400,
+      requiresOtpSubmit: true,
+      error: error?.message || 'TAX PAYER OTP submit failed.'
+    }));
+
+    const invalidOtpAfterWait = await this.detectInvalidTaxpayerOtp(page, 2000);
+    if (invalidOtpAfterWait) {
+      return invalidOtpAfterWait;
+    }
+
+    if (!result) {
+      return {
+        success: false,
+        status_code: 400,
+        requiresOtpSubmit: true,
+        error: 'TAX PAYER OTP submit did not return a response. Please try again.'
+      };
+    }
+
+    if (!result.success && await this.waitForTaxpayerOtpInput(page, 1000)) {
+      return {
+        ...result,
+        requiresOtpSubmit: true,
+        error: result.error || result.message || 'TAX PAYER OTP verification is still pending.'
+      };
+    }
+
+    if (result?.success) {
+      const latest = this.getSessionByUser(userId);
+      if (latest) {
+        latest.taxpayerOtpPending = false;
+        latest.lastActiveAt = new Date().toISOString();
+        this.sessions.set(userId, latest);
+      }
+    }
+    return result;
+  }
+
+  async resendTaxpayerOtp({ userId, otpMode }) {
+    const session = await this.requireTaxpayerOtpSession(userId);
+    const { page } = session;
+    const resendOtpLink = this.taxpayerResendOtpLink(page);
+    const resendVisible = await resendOtpLink.isVisible({ timeout: 8000 }).catch(() => false);
+    if (!resendVisible) {
+      return { success: false, status_code: 400, error: 'Resend OTP link is not visible on TRACES page.' };
+    }
+
+    const clicked = await this.clickTaxpayerOtpLocator(page, resendOtpLink, 'taxpayer-resend-otp', {
+      allowKeyboardFallback: false
+    });
+    if (!clicked) {
+      return { success: false, status_code: 400, error: 'Unable to click exact Resend OTP link on TRACES page.' };
+    }
+    session.taxpayerOtpMode = String(otpMode || session.taxpayerOtpMode || '').trim().toLowerCase() || null;
+    session.taxpayerOtpPending = true;
+    session.lastActiveAt = new Date().toISOString();
+    this.sessions.set(userId, session);
+
+    return {
+      success: true,
+      sessionType: SESSION_TYPES.TAXPAYER,
+      requiresOtpSubmit: true,
+      otpMode: session.taxpayerOtpMode,
+      message: 'OTP resent successfully.'
+    };
   }
 
   async completeTaxpayerWelcomePopup(page) {
@@ -2383,6 +2846,24 @@ class TracesPlaywrightService {
         code: loginReady.code,
         error: loginReady.error || 'TAX PAYER TRACES login failed.'
       };
+    }
+
+    if (loginReady.requiresOtpModeSelection) {
+      const session = this.getSessionByUser(userId);
+      if (session) {
+        session.status = 'OTP_MODE_REQUIRED';
+        session.hasValidSession = false;
+        session.complianceReady = false;
+        session.taxpayerOtpPending = true;
+        session.lastActiveAt = new Date().toISOString();
+        this.sessions.set(userId, session);
+      }
+      return this.taxpayerOtpModeResponse({
+        previousSessionHandled: popupHandled,
+        hasValidSession: false,
+        complianceReady: false,
+        status: 'OTP_MODE_REQUIRED'
+      });
     }
 
     const compliance = await this.ensureComplianceAndProceed(userId);
@@ -2966,6 +3447,43 @@ class TracesPlaywrightService {
     } finally {
       console.timeEnd('[taxpayer-login] proceed-popup');
     }
+  }
+
+  async acceptTaxpayerOldWebsitePermissionPopupIfPresent(page, timeout = 10000) {
+    const checkbox = page.locator('input#Details[name="Details"]').first();
+    const visible = await checkbox.isVisible({ timeout }).catch(() => false);
+    if (!visible) {
+      return { success: true, skipped: true };
+    }
+
+    console.log('[traces][taxpayer-login] TAX PAYER old website permission popup detected');
+    await this.markLocatorRedSafely(checkbox);
+    const alreadyChecked = await checkbox.isChecked({ timeout: 1000 }).catch(async () => {
+      return checkbox.evaluate((el) => Boolean(el?.checked)).catch(() => false);
+    });
+    if (!alreadyChecked) {
+      await checkbox.click({ force: true });
+      await page.waitForTimeout(300);
+    }
+
+    await page.waitForFunction(() => {
+      const details = document.querySelector('input#Details[name="Details"]');
+      const proceed = document.querySelector('input#btn[type="button"], input#btn');
+      if (!details || !proceed) return false;
+      const style = window.getComputedStyle(proceed);
+      return Boolean(details.checked)
+        && !proceed.disabled
+        && !proceed.hasAttribute('disabled')
+        && style.display !== 'none'
+        && style.visibility !== 'hidden';
+    }, null, { timeout: 10000 });
+
+    const proceedButton = page.locator('input#btn[type="button"], input#btn').first();
+    await this.markLocatorRedSafely(proceedButton);
+    await proceedButton.click({ force: true });
+    await page.waitForTimeout(700);
+    console.log('[traces][taxpayer-login] TAX PAYER old website permission popup Proceed clicked');
+    return { success: true, skipped: false };
   }
 
   async acceptAlerts(page) {
@@ -4689,6 +5207,13 @@ class TracesPlaywrightService {
             console.log('[traces][taxpayer-login] TAX PAYER post-compliance browser dialog accepted if present');
           } catch {
             // No dialog after proceed.
+          }
+        });
+
+        await safeStep('Accept TAX PAYER old website permission popup if present', async () => {
+          const permission = await this.acceptTaxpayerOldWebsitePermissionPopupIfPresent(page, 12000);
+          if (!permission.skipped) {
+            session.taxpayerOldWebsitePermissionAccepted = true;
           }
         });
       } else {

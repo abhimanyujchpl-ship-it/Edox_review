@@ -55,6 +55,20 @@ class TracesTaxpayerTaxCreditRequest(BaseModel):
     viewType: str = "HTML"
 
 
+class TracesTaxpayerOtpSendRequest(BaseModel):
+    entity_id: str = Field(..., min_length=1)
+    userId: str | None = None
+    sessionType: str = "taxpayer"
+    otpMode: str = Field(..., min_length=1)
+
+
+class TracesTaxpayerOtpSubmitRequest(BaseModel):
+    entity_id: str = Field(..., min_length=1)
+    userId: str | None = None
+    sessionType: str = "taxpayer"
+    otp: str = Field(..., min_length=1)
+
+
 class TracesDownloadsFetchRequest(BaseModel):
     entity_id: str = Field(..., min_length=1)
     sessionType: str | None = None
@@ -738,6 +752,57 @@ def traces_submit_login(payload: TracesSubmitLoginRequest, current_user: LocalAu
     if not result.get("success"):
         status_code = int(result.get("status_code") or 400)
         raise HTTPException(status_code=status_code, detail=result.get("error") or result.get("message") or "TRACES login failed.")
+    return result
+
+
+@router.post("/traces/taxpayer/otp/send")
+def traces_taxpayer_otp_send(payload: TracesTaxpayerOtpSendRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    result = traces_service_module.send_taxpayer_login_otp(
+        payload.entity_id.strip(),
+        payload.model_dump(),
+        user_id=current_user.id,
+    )
+    if not result.get("success"):
+        status_code = int(result.get("status_code") or 400)
+        raise HTTPException(status_code=status_code, detail=result.get("error") or result.get("message") or "Failed to send TAX PAYER OTP.")
+    return result
+
+
+@router.post("/traces/taxpayer/otp/submit")
+def traces_taxpayer_otp_submit(payload: TracesTaxpayerOtpSubmitRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    try:
+        result = traces_service_module.submit_taxpayer_login_otp(
+            payload.entity_id.strip(),
+            payload.model_dump(),
+            user_id=current_user.id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc) or "Entity is not accessible for this user.") from exc
+    except Exception as exc:
+        return {
+            "success": False,
+            "status_code": 400,
+            "requiresOtpSubmit": True,
+            "message": str(exc) or "Failed to submit TAX PAYER OTP.",
+        }
+    if result.get("otpInvalid") or result.get("requiresOtpSubmit"):
+        return result
+    if not result.get("success"):
+        status_code = int(result.get("status_code") or 400)
+        raise HTTPException(status_code=status_code, detail=result.get("error") or result.get("message") or "Failed to submit TAX PAYER OTP.")
+    return result
+
+
+@router.post("/traces/taxpayer/otp/resend")
+def traces_taxpayer_otp_resend(payload: TracesTaxpayerOtpSendRequest, current_user: LocalAuthUser = Depends(get_current_user)) -> dict:
+    result = traces_service_module.resend_taxpayer_login_otp(
+        payload.entity_id.strip(),
+        payload.model_dump(),
+        user_id=current_user.id,
+    )
+    if not result.get("success"):
+        status_code = int(result.get("status_code") or 400)
+        raise HTTPException(status_code=status_code, detail=result.get("error") or result.get("message") or "Failed to resend TAX PAYER OTP.")
     return result
 
 

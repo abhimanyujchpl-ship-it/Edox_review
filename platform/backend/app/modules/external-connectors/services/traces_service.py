@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -1079,10 +1080,19 @@ def submit_assisted_login(
         timeout=240.0,
     )
     requires_profile_verification = bool(result.get("requiresProfileVerification"))
-    if result.get("success") and not requires_profile_verification:
+    requires_otp_mode_selection = bool(result.get("requiresOtpModeSelection"))
+    if result.get("success") and not requires_profile_verification and not requires_otp_mode_selection:
         _update_account_status(
             entity_id,
             STATUS_ACTIVE,
+            tan_number=clean_identifier or None,
+            user_id=user_id,
+            session_type=normalized_session_type,
+        )
+    elif requires_otp_mode_selection:
+        _update_account_status(
+            entity_id,
+            STATUS_INACTIVE,
             tan_number=clean_identifier or None,
             user_id=user_id,
             session_type=normalized_session_type,
@@ -1103,6 +1113,70 @@ def submit_assisted_login(
         user_id=user_id,
     )
     return result
+
+
+def send_taxpayer_login_otp(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_node_server()
+    otp_mode = str(payload.get("otpMode") or payload.get("otp_mode") or "").strip().lower()
+    if otp_mode not in {"mobile", "email"}:
+        return {"success": False, "status_code": 400, "error": "otpMode must be mobile or email."}
+
+    return _run_json_request(
+        "/api/traces/taxpayer/otp/send",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            "otpMode": otp_mode,
+        },
+        timeout=120.0,
+    )
+
+
+def submit_taxpayer_login_otp(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_node_server()
+    otp = re.sub(r"\D", "", str(payload.get("otp") or ""))[:6]
+    if len(otp) != 6:
+        return {"success": False, "status_code": 400, "error": "OTP must be 6 digits."}
+
+    result = _run_json_request(
+        "/api/traces/taxpayer/otp/submit",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            "otp": otp,
+        },
+        timeout=240.0,
+    )
+    if result.get("success"):
+        try:
+            ensure_traces_tables()
+            _update_account_status(
+                entity_id,
+                STATUS_ACTIVE,
+                tan_number=None,
+                user_id=user_id,
+                session_type=SESSION_TYPE_TAXPAYER,
+            )
+        except Exception as exc:
+            result["accountStatusUpdateError"] = str(exc)
+    return result
+
+
+def resend_taxpayer_login_otp(entity_id: str, payload: dict, user_id: int | None = None) -> dict:
+    _assert_entity_access(entity_id, user_id)
+    ensure_traces_node_server()
+    otp_mode = str(payload.get("otpMode") or payload.get("otp_mode") or "").strip().lower()
+    if otp_mode not in {"mobile", "email"}:
+        return {"success": False, "status_code": 400, "error": "otpMode must be mobile or email."}
+
+    return _run_json_request(
+        "/api/traces/taxpayer/otp/resend",
+        {
+            **_node_session_payload(entity_id, SESSION_TYPE_TAXPAYER),
+            "otpMode": otp_mode,
+        },
+        timeout=120.0,
+    )
 
 
 def request_taxpayer_tax_credit(entity_id: str, payload: dict, user_id: int | None = None) -> dict:

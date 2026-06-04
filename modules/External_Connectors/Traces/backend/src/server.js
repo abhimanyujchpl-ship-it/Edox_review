@@ -230,6 +230,91 @@ app.post("/api/traces/submit-login", async (req, res) => {
   }
 });
 
+app.post("/api/traces/taxpayer/otp/send", async (req, res) => {
+  try {
+    const entityId = String(req.body?.entityId || "").trim();
+    const userId = String(req.body?.userId || "").trim();
+    const sessionType = normalizeSessionType(req.body?.sessionType || req.body?.session_type);
+    const sessionKey = resolveSessionKey({ entityId, userId, sessionType });
+    if (!entityId || !sessionKey) {
+      return res.status(400).json({ success: false, message: "entityId is required" });
+    }
+    if (sessionType !== "taxpayer") {
+      return res.status(400).json({ success: false, message: "Only TAX PAYER session can send OTP." });
+    }
+    const result = await tracesPlaywrightService.sendTaxpayerOtp({
+      userId: sessionKey,
+      otpMode: req.body?.otpMode,
+    });
+    return res.status(result.success ? 200 : (result.status_code || 400)).json(result);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      status_code: 400,
+      message: error?.message || "Failed to send TAX PAYER OTP."
+    });
+  }
+});
+
+app.post("/api/traces/taxpayer/otp/submit", async (req, res) => {
+  try {
+    const entityId = String(req.body?.entityId || "").trim();
+    const userId = String(req.body?.userId || "").trim();
+    const sessionType = normalizeSessionType(req.body?.sessionType || req.body?.session_type);
+    const sessionKey = resolveSessionKey({ entityId, userId, sessionType });
+    if (!entityId || !sessionKey) {
+      return res.status(400).json({ success: false, message: "entityId is required" });
+    }
+    if (sessionType !== "taxpayer") {
+      return res.status(400).json({ success: false, message: "Only TAX PAYER session can submit OTP." });
+    }
+    const result = await tracesPlaywrightService.submitTaxpayerOtp({
+      userId: sessionKey,
+      otp: req.body?.otp,
+    });
+    const safeResult = result || {
+      success: false,
+      status_code: 400,
+      requiresOtpSubmit: true,
+      message: "TAX PAYER OTP submit did not return a response. Please try again."
+    };
+    return res.status(safeResult.otpInvalid ? 200 : (safeResult.success ? 200 : (safeResult.status_code || 400))).json(safeResult);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      status_code: 400,
+      requiresOtpSubmit: true,
+      message: error?.message || "Failed to submit TAX PAYER OTP."
+    });
+  }
+});
+
+app.post("/api/traces/taxpayer/otp/resend", async (req, res) => {
+  try {
+    const entityId = String(req.body?.entityId || "").trim();
+    const userId = String(req.body?.userId || "").trim();
+    const sessionType = normalizeSessionType(req.body?.sessionType || req.body?.session_type);
+    const sessionKey = resolveSessionKey({ entityId, userId, sessionType });
+    if (!entityId || !sessionKey) {
+      return res.status(400).json({ success: false, message: "entityId is required" });
+    }
+    if (sessionType !== "taxpayer") {
+      return res.status(400).json({ success: false, message: "Only TAX PAYER session can resend OTP." });
+    }
+    const result = await tracesPlaywrightService.resendTaxpayerOtp({
+      userId: sessionKey,
+      otpMode: req.body?.otpMode,
+    });
+    return res.status(result.success ? 200 : (result.status_code || 400)).json(result);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      status_code: 400,
+      message: error?.message || "Failed to resend TAX PAYER OTP."
+    });
+  }
+});
+
 app.post("/api/traces/fetch-rows", async (req, res) => {
   try {
     const entityId = String(req.body?.entityId || "").trim();

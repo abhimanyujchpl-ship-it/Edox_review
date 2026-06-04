@@ -22,6 +22,12 @@ function nullableString(value, { upper = false } = {}) {
   return upper ? text.toUpperCase() : text;
 }
 
+function nullableNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function getIndiaDateParts() {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
@@ -119,6 +125,9 @@ function selfPayload({
   payrollMonth,
   time,
   location,
+  locationAddress,
+  latitude,
+  longitude,
   remark,
   status,
   existingPayload = {}
@@ -140,6 +149,9 @@ function selfPayload({
     current_status: currentStatus,
     status,
     location_placeholder: location,
+    location_address: locationAddress,
+    latitude,
+    longitude,
     remarks: remark
   };
 }
@@ -151,13 +163,16 @@ function normalizeSelfRequest(req) {
     entityId,
     employee,
     location: nullableString(req.body?.location),
+    locationAddress: nullableString(req.body?.location_address),
+    latitude: nullableNumber(req.body?.latitude),
+    longitude: nullableNumber(req.body?.longitude),
     remark: nullableString(req.body?.remark)
   };
 }
 
 router.post("/checkin/self", async (req, res, next) => {
   try {
-    const { entityId, employee, location, remark } = normalizeSelfRequest(req);
+    const { entityId, employee, location, locationAddress, latitude, longitude, remark } = normalizeSelfRequest(req);
     if (!entityId || !employee) {
       respondUnauthorized(res);
       return;
@@ -179,12 +194,18 @@ router.post("/checkin/self", async (req, res, next) => {
         payrollMonth,
         time,
         location,
+        locationAddress,
+        latitude,
+        longitude,
         remark,
         status: "checked_in"
       }),
       checkin_key: operationKey,
       check_in_time: time,
       check_in_location: location,
+      check_in_location_address: locationAddress,
+      check_in_latitude: latitude,
+      check_in_longitude: longitude,
       check_in_remark: remark
     };
     const userId = parseUserId(req);
@@ -233,7 +254,7 @@ router.post("/checkin/self", async (req, res, next) => {
 
 router.post("/checkout/self", async (req, res, next) => {
   try {
-    const { entityId, employee, location, remark } = normalizeSelfRequest(req);
+    const { entityId, employee, location, locationAddress, latitude, longitude, remark } = normalizeSelfRequest(req);
     if (!entityId || !employee) {
       respondUnauthorized(res);
       return;
@@ -258,12 +279,18 @@ router.post("/checkout/self", async (req, res, next) => {
         payrollMonth,
         time,
         location,
+        locationAddress,
+        latitude,
+        longitude,
         remark,
         status: "checked_out",
         existingPayload: existing.payload || {}
       }),
       check_out_time: time,
       check_out_location: location,
+      check_out_location_address: locationAddress,
+      check_out_latitude: latitude,
+      check_out_longitude: longitude,
       check_out_remark: remark
     };
 

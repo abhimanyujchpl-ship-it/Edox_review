@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import {
   refreshTracesCaptcha,
+  resendTaxpayerLoginOtp,
+  sendTaxpayerLoginOtp,
+  submitTaxpayerLoginOtp,
   submitTracesLogin,
   triggerTracesLogin,
+  type TaxpayerOtpMode,
   type TracesSessionType,
 } from "../../services/tracesApi";
 import { useTracesSessionStatus } from "../../components/traces/useTracesSessionStatus";
@@ -28,6 +32,18 @@ type ProfileVerificationPrompt = {
   title: string;
   message: string;
   variant?: "warning" | "error";
+};
+
+type TaxpayerOtpState = {
+  open: boolean;
+  step: "mode" | "otp";
+  mode: TaxpayerOtpMode | null;
+  otp: string;
+  loading: boolean;
+  resendLoading: boolean;
+  resendCooldownSeconds: number;
+  error: string;
+  message: string;
 };
 
 type LoginCardConfig = {
@@ -72,6 +88,20 @@ function createLoginState(): LoginState {
     captchaLoading: false,
     message: "",
     error: "",
+  };
+}
+
+function createTaxpayerOtpState(): TaxpayerOtpState {
+  return {
+    open: false,
+    step: "mode",
+    mode: null,
+    otp: "",
+    loading: false,
+    resendLoading: false,
+    resendCooldownSeconds: 0,
+    error: "",
+    message: "",
   };
 }
 
@@ -219,10 +249,159 @@ function TracesLoginCard({
   );
 }
 
+function TaxpayerOtpDialog({
+  state,
+  onChange,
+  onCancel,
+  onSendOtp,
+  onSubmitOtp,
+  onResendOtp,
+}: {
+  state: TaxpayerOtpState;
+  onChange: (patch: Partial<TaxpayerOtpState>) => void;
+  onCancel: () => void;
+  onSendOtp: () => void;
+  onSubmitOtp: () => void;
+  onResendOtp: () => void;
+}) {
+  useEffect(() => {
+    if (!state.open || state.step !== "otp" || state.resendCooldownSeconds <= 0) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      onChange({ resendCooldownSeconds: Math.max(state.resendCooldownSeconds - 1, 0) });
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [state.open, state.step, state.resendCooldownSeconds, onChange]);
+
+  if (!state.open) return null;
+
+  const isMobile = state.mode === "mobile";
+  const resendCooldownSeconds = Math.max(state.resendCooldownSeconds, 0);
+  const isResendDisabled = state.resendLoading || resendCooldownSeconds > 0;
+  const otpMessage = isMobile
+    ? "Please enter the OTP received on your registered mobile number"
+    : "Please enter the OTP received on your Registered Email Address";
+
+  return (
+    <>
+      <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl">
+          {state.step === "mode" ? (
+            <>
+              <div className="px-5 py-4 border-b border-slate-200">
+                <h3 className="text-base font-semibold text-slate-900">Select OTP Mode</h3>
+                <p className="mt-1 text-sm text-slate-600">Select mode to receive the OTP for logging in as a Tax Payer.</p>
+              </div>
+              <div className="px-5 py-4 space-y-3">
+                <label className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-3 text-sm text-slate-800">
+                  <input
+                    type="radio"
+                    name="taxpayer-otp-mode"
+                    checked={state.mode === "mobile"}
+                    onChange={() => onChange({ mode: "mobile", error: "", message: "" })}
+                  />
+                  Registered Mobile Number
+                </label>
+                <label className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-3 text-sm text-slate-800">
+                  <input
+                    type="radio"
+                    name="taxpayer-otp-mode"
+                    checked={state.mode === "email"}
+                    onChange={() => onChange({ mode: "email", error: "", message: "" })}
+                  />
+                  Registered Email Address
+                </label>
+                {state.message ? <p className="text-sm text-emerald-700">{state.message}</p> : null}
+              </div>
+              <div className="px-5 py-4 border-t border-slate-200 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onSendOtp}
+                  disabled={!state.mode || state.loading}
+                  className="h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 inline-flex items-center gap-2"
+                >
+                  {state.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  Send OTP
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="px-5 py-4 border-b border-slate-200">
+                <h3 className="text-base font-semibold text-slate-900">Enter the 6-digit OTP</h3>
+                <p className="mt-1 text-sm text-slate-600">{otpMessage}</p>
+              </div>
+              <div className="px-5 py-4 space-y-3">
+                <label htmlFor="taxpayer-otp-input" className="block space-y-2 text-sm font-medium text-slate-700">
+                  <span>Enter OTP</span>
+                  <input
+                    id="taxpayer-otp-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="Enter OTP here"
+                    value={state.otp}
+                    onChange={(event) => onChange({
+                      otp: event.target.value.replace(/\D/g, "").slice(0, 6),
+                      error: "",
+                      message: "",
+                    })}
+                    className="w-full h-11 rounded-lg border border-slate-300 px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400/50"
+                  />
+                </label>
+                <p className="text-xs text-slate-500">OTP will expire in 10 minutes</p>
+                {state.message ? <p className="text-sm text-emerald-700">{state.message}</p> : null}
+              </div>
+              <div className="px-5 py-4 border-t border-slate-200 flex flex-wrap justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onResendOtp}
+                  disabled={isResendDisabled}
+                  className="h-10 px-4 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 disabled:opacity-60 inline-flex items-center gap-2"
+                >
+                  {state.resendLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  {resendCooldownSeconds > 0 ? `Resend OTP (${resendCooldownSeconds}s)` : "Resend OTP"}
+                </button>
+                <button
+                  type="button"
+                  onClick={onSubmitOtp}
+                  disabled={state.loading || state.otp.length !== 6}
+                  className="h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-60 inline-flex items-center gap-2"
+                >
+                  {state.loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  Submit
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function TracesDashboardPage() {
   const currentEntityId = useSelectedCompanyId();
   const [deductorLogin, setDeductorLogin] = useState<LoginState>(() => createLoginState());
   const [taxpayerLogin, setTaxpayerLogin] = useState<LoginState>(() => createLoginState());
+  const [taxpayerOtp, setTaxpayerOtp] = useState<TaxpayerOtpState>(() => createTaxpayerOtpState());
   const [profilePrompt, setProfilePrompt] = useState<ProfileVerificationPrompt | null>(null);
   const deductorStatus = useTracesSessionStatus(currentEntityId, 30000, "deductor");
   const taxpayerStatus = useTracesSessionStatus(currentEntityId, 30000, "taxpayer");
@@ -238,6 +417,10 @@ export default function TracesDashboardPage() {
     setter((current) => ({ ...current, ...patch }));
   }
 
+  function updateTaxpayerOtp(patch: Partial<TaxpayerOtpState>) {
+    setTaxpayerOtp((current) => ({ ...current, ...patch }));
+  }
+
   async function refreshStatusFor(kind: TracesSessionType, selectedEntityId?: string) {
     if (kind === "deductor") {
       if (tracesModule) {
@@ -248,6 +431,36 @@ export default function TracesDashboardPage() {
       return;
     }
     await taxpayerStatus.refreshStatus();
+  }
+
+  async function handleTaxpayerCompletedLogin(result: any) {
+    updateLoginState("taxpayer", {
+      message: "TAX PAYER login successful.",
+      password: "",
+      captchaValue: "",
+    });
+    showSuccess("TAX PAYER login successful.");
+    if (result?.hasValidSession || String(result?.status || "").toUpperCase() === "ACTIVE") {
+      taxpayerStatus.markActive();
+    }
+    if (result?.welcomeCompleted) {
+      showSuccess("TAX PAYER welcome popup completed.");
+    }
+    if (result?.taxCreditPageOpened) {
+      showSuccess("View/Verify Tax Credit page opened successfully.");
+    }
+    if (result?.profileVerificationAlert) {
+      const profileAlertMessage = normalizeTaxpayerProfileAlertMessageSafe(
+        result?.frontendAlertMessage || result?.profileVerificationMessage
+      );
+      setProfilePrompt({
+        kind: "taxpayer",
+        title: "TRACES Alert",
+        message: profileAlertMessage,
+        variant: "warning",
+      });
+    }
+    void refreshStatusFor("taxpayer", currentEntityId);
   }
 
   async function handleOpenTracesLogin(kind: TracesSessionType) {
@@ -329,6 +542,20 @@ export default function TracesDashboardPage() {
         captchaValue: cleanedCaptcha,
       };
       const result = await (tracesModule?.runOperation(() => submitTracesLogin(loginPayload)) || submitTracesLogin(loginPayload));
+
+      if (kind === "taxpayer" && result?.requiresOtpModeSelection) {
+        setTaxpayerOtp({
+          ...createTaxpayerOtpState(),
+          open: true,
+          step: "mode",
+          message: "",
+        });
+        updateLoginState("taxpayer", {
+          message: "OTP verification is required to complete TAX PAYER login.",
+          error: "",
+        });
+        return;
+      }
 
       if (result?.requiresProfileVerification || result?.dialogType === "TRACES_PROFILE_UPDATE_REQUIRED") {
         const profileMessage = normalizeProfileVerificationMessage(result?.message);
@@ -430,6 +657,93 @@ export default function TracesDashboardPage() {
     }
   }
 
+  function handleCancelTaxpayerOtp() {
+    setTaxpayerOtp(createTaxpayerOtpState());
+    updateLoginState("taxpayer", { loginLoading: false, message: "", error: "" });
+  }
+
+  async function handleSendTaxpayerOtp() {
+    if (!taxpayerOtp.mode) return;
+    updateTaxpayerOtp({ loading: true, error: "", message: "" });
+    try {
+      await sendTaxpayerLoginOtp({ otpMode: taxpayerOtp.mode });
+      setTaxpayerOtp((current) => ({
+        ...current,
+        step: "otp",
+        otp: "",
+        loading: false,
+        resendCooldownSeconds: 60,
+        error: "",
+        message: "",
+      }));
+    } catch (requestError: any) {
+      const apiMessage = requestError?.response?.data?.detail || requestError?.response?.data?.message || requestError?.message;
+      updateTaxpayerOtp({
+        loading: false,
+        error: apiMessage || "Failed to send OTP.",
+      });
+      showError("Failed to send OTP.");
+    }
+  }
+
+  async function handleSubmitTaxpayerOtp() {
+    const cleanedOtp = taxpayerOtp.otp.replace(/\D/g, "").slice(0, 6);
+    if (cleanedOtp.length !== 6) return;
+    updateTaxpayerOtp({ loading: true, error: "", message: "" });
+    try {
+      const result = await submitTaxpayerLoginOtp({ otp: cleanedOtp });
+      if (result?.otpInvalid) {
+        updateTaxpayerOtp({
+          loading: false,
+          error: "Entered OTP is Incorrect",
+          otp: "",
+        });
+        return;
+      }
+      if (!result?.success || result?.requiresOtpSubmit) {
+        const retryMessage = result?.message || result?.error || "Failed to submit OTP.";
+        updateTaxpayerOtp({
+          loading: false,
+          error: retryMessage,
+          otp: "",
+        });
+        showError(retryMessage);
+        return;
+      }
+      setTaxpayerOtp(createTaxpayerOtpState());
+      await handleTaxpayerCompletedLogin(result);
+    } catch (requestError: any) {
+      const apiMessage = requestError?.response?.data?.detail || requestError?.response?.data?.message || requestError?.message;
+      updateTaxpayerOtp({
+        loading: false,
+        error: apiMessage || "Failed to submit OTP.",
+      });
+      showError(apiMessage || "Failed to submit OTP.");
+    }
+  }
+
+  async function handleResendTaxpayerOtp() {
+    if (!taxpayerOtp.mode) return;
+    updateTaxpayerOtp({ resendLoading: true, error: "", message: "" });
+    try {
+      await resendTaxpayerLoginOtp({ otpMode: taxpayerOtp.mode });
+      updateTaxpayerOtp({
+        resendLoading: false,
+        resendCooldownSeconds: 60,
+        otp: "",
+        message: "OTP resent successfully.",
+      });
+      showSuccess("OTP resent successfully.");
+    } catch (requestError: any) {
+      const apiMessage = requestError?.response?.data?.detail || requestError?.response?.data?.message || requestError?.message;
+      updateTaxpayerOtp({
+        resendLoading: false,
+        error: apiMessage || "Failed to resend OTP.",
+      });
+      showError("Failed to resend OTP.");
+    }
+  }
+
   return (
     <section className="w-full max-w-[1500px] space-y-5">
       <div>
@@ -457,6 +771,15 @@ export default function TracesDashboardPage() {
           onSubmit={() => void handleSubmitLogin("taxpayer")}
         />
       </div>
+
+      <TaxpayerOtpDialog
+        state={taxpayerOtp}
+        onChange={updateTaxpayerOtp}
+        onCancel={handleCancelTaxpayerOtp}
+        onSendOtp={() => void handleSendTaxpayerOtp()}
+        onSubmitOtp={() => void handleSubmitTaxpayerOtp()}
+        onResendOtp={() => void handleResendTaxpayerOtp()}
+      />
 
       {profilePrompt ? (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4">

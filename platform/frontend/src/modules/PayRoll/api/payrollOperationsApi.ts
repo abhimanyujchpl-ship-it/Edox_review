@@ -112,24 +112,30 @@ export async function deleteOperationRecord(
 
 export async function selfCheckIn(
   entityId: number,
-  payload: { remark?: string; location?: string },
+  payload: { remark?: string; location?: string; locationAddress?: string; latitude?: number | null; longitude?: number | null },
 ): Promise<PayrollOperationEnvelope> {
   const response = await api.post<PayrollOperationEnvelope>("/payroll/checkin/self", {
     entity_id: entityId,
     remark: payload.remark || null,
     location: payload.location || null,
+    location_address: payload.locationAddress || null,
+    latitude: payload.latitude ?? null,
+    longitude: payload.longitude ?? null,
   });
   return response.data;
 }
 
 export async function selfCheckOut(
   entityId: number,
-  payload: { remark?: string; location?: string },
+  payload: { remark?: string; location?: string; locationAddress?: string; latitude?: number | null; longitude?: number | null },
 ): Promise<PayrollOperationEnvelope> {
   const response = await api.post<PayrollOperationEnvelope>("/payroll/checkout/self", {
     entity_id: entityId,
     remark: payload.remark || null,
     location: payload.location || null,
+    location_address: payload.locationAddress || null,
+    latitude: payload.latitude ?? null,
+    longitude: payload.longitude ?? null,
   });
   return response.data;
 }

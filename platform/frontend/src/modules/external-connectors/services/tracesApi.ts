@@ -65,6 +65,32 @@ export async function submitTracesLogin(payload: { tanNumber?: string; panNumber
   return response.data;
 }
 
+export type TaxpayerOtpMode = "mobile" | "email";
+
+export async function sendTaxpayerLoginOtp(payload: { otpMode: TaxpayerOtpMode }) {
+  const response = await api.post("/external-connectors/traces/taxpayer/otp/send", withTracesUserContext({
+    sessionType: TRACES_TAXPAYER_SESSION_TYPE,
+    otpMode: payload.otpMode,
+  }));
+  return response.data;
+}
+
+export async function submitTaxpayerLoginOtp(payload: { otp: string }) {
+  const response = await api.post("/external-connectors/traces/taxpayer/otp/submit", withTracesUserContext({
+    sessionType: TRACES_TAXPAYER_SESSION_TYPE,
+    otp: payload.otp,
+  }));
+  return response.data;
+}
+
+export async function resendTaxpayerLoginOtp(payload: { otpMode: TaxpayerOtpMode }) {
+  const response = await api.post("/external-connectors/traces/taxpayer/otp/resend", withTracesUserContext({
+    sessionType: TRACES_TAXPAYER_SESSION_TYPE,
+    otpMode: payload.otpMode,
+  }));
+  return response.data;
+}
+
 export async function requestTaxpayerTaxCredit(payload: { assessmentYear: string; assessmentYearLabel?: string; viewType: string }) {
   const entity_id = getSelectedEntityId();
   const token = window.localStorage.getItem(AUTH_TOKEN_KEY) || "";

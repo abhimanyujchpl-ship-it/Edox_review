@@ -24,6 +24,12 @@ import type { PayrollMasterRecord } from "../../types/masterSetup";
 type FormValues = Record<string, string | boolean>;
 type Mode = "list" | "create" | "edit" | "view";
 type SelfCheckMode = "check_in" | "check_out";
+type SelfCheckLocationDetails = {
+  address: string;
+  latitude: number | null;
+  longitude: number | null;
+  display: string;
+};
 type LeaveBalanceBreakdown = {
   sick: number | null;
   casual: number | null;
@@ -162,6 +168,91 @@ function formatRunningTime(value: Date): string {
     second: "2-digit",
     hour12: true,
   }).replace(/\b(am|pm)\b/i, (match) => match.toUpperCase());
+}
+
+function formatCoordinate(value: number): string {
+  return value.toFixed(6);
+}
+
+function buildLocationDisplay(address: string, latitude: number, longitude: number): string {
+  const lat = formatCoordinate(latitude);
+  const long = formatCoordinate(longitude);
+  if (address.trim()) return `${address.trim()} | Lat: ${lat}, Long: ${long}`;
+  return `Location name unavailable. Lat: ${lat}, Long: ${long}`;
+}
+
+function compactAddressParts(parts: unknown[]): string {
+  const seen = new Set<string>();
+  return parts
+    .map((item) => String(item ?? "").trim())
+    .filter(Boolean)
+    .filter((item) => {
+      const key = item.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .join(", ");
+}
+
+function reverseGeocodeUrl(latitude: number, longitude: number): string {
+  const configured = String(import.meta.env.VITE_PAYROLL_REVERSE_GEOCODE_URL || "").trim();
+  if (configured) {
+    if (configured.includes("{lat}") || configured.includes("{lon}") || configured.includes("{long}")) {
+      return configured
+        .replace(/\{lat\}/g, encodeURIComponent(String(latitude)))
+        .replace(/\{lon\}/g, encodeURIComponent(String(longitude)))
+        .replace(/\{long\}/g, encodeURIComponent(String(longitude)));
+    }
+    const url = new URL(configured);
+    url.searchParams.set("lat", String(latitude));
+    url.searchParams.set("lon", String(longitude));
+    return url.toString();
+  }
+  const url = new URL("https://nominatim.openstreetmap.org/reverse");
+  url.searchParams.set("format", "jsonv2");
+  url.searchParams.set("lat", String(latitude));
+  url.searchParams.set("lon", String(longitude));
+  url.searchParams.set("zoom", "18");
+  url.searchParams.set("addressdetails", "1");
+  return url.toString();
+}
+
+async function reverseGeocode(latitude: number, longitude: number): Promise<string> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(reverseGeocodeUrl(latitude, longitude), {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) return "";
+    const data = await response.json() as {
+      display_name?: unknown;
+      location_address?: unknown;
+      address?: Record<string, unknown> | string;
+    };
+    if (typeof data.location_address === "string" && data.location_address.trim()) return data.location_address.trim();
+    if (typeof data.display_name === "string" && data.display_name.trim()) return data.display_name.trim();
+    if (typeof data.address === "string" && data.address.trim()) return data.address.trim();
+    const address = data.address && typeof data.address === "object" ? data.address : {};
+    return compactAddressParts([
+      address.building,
+      address.house_name,
+      address.house_number,
+      address.road,
+      address.neighbourhood,
+      address.suburb,
+      address.city_district,
+      address.city || address.town || address.village,
+      address.state,
+      address.country,
+    ]);
+  } catch {
+    return "";
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 function initialValues(config: PayrollOperationPageConfig): FormValues {
@@ -858,6 +949,12 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   const [selfCheckRemark, setSelfCheckRemark] = useState("");
   const [selfCheckClock, setSelfCheckClock] = useState(() => new Date());
   const [selfCheckLocation, setSelfCheckLocation] = useState("");
+  const [selfCheckLocationDetails, setSelfCheckLocationDetails] = useState<SelfCheckLocationDetails>({
+    address: "",
+    latitude: null,
+    longitude: null,
+    display: "",
+  });
   const [selfCheckLocationMessage, setSelfCheckLocationMessage] = useState("");
   const [selfCheckLocationLoading, setSelfCheckLocationLoading] = useState(false);
 
@@ -1396,7 +1493,8 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
   function refreshSelfCheckLocation() {
     if (!("geolocation" in navigator)) {
       setSelfCheckLocation("");
-      setSelfCheckLocationMessage("Unable to fetch location. Please try refresh location.");
+      setSelfCheckLocationDetails({ address: "", latitude: null, longitude: null, display: "" });
+      setSelfCheckLocationMessage("Unable to fetch location. Please click refresh and try again.");
       return;
     }
 
@@ -1404,19 +1502,25 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     setSelfCheckLocationMessage("");
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const latitude = position.coords.latitude.toFixed(6);
-        const longitude = position.coords.longitude.toFixed(6);
-        setSelfCheckLocation(`${latitude}, ${longitude}`);
-        setSelfCheckLocationMessage("");
-        setSelfCheckLocationLoading(false);
+        const latitude = Number(position.coords.latitude);
+        const longitude = Number(position.coords.longitude);
+        void reverseGeocode(latitude, longitude)
+          .then((address) => {
+            const display = buildLocationDisplay(address, latitude, longitude);
+            setSelfCheckLocation(display);
+            setSelfCheckLocationDetails({ address, latitude, longitude, display });
+            setSelfCheckLocationMessage(address ? "" : "Location name unavailable. Coordinates captured successfully.");
+          })
+          .finally(() => setSelfCheckLocationLoading(false));
       },
       (error) => {
+        setSelfCheckLocationDetails({ address: "", latitude: null, longitude: null, display: "" });
         if (error.code === error.PERMISSION_DENIED) {
-          setSelfCheckLocation("Permission denied");
-          setSelfCheckLocationMessage("Location permission denied. You can still continue if location is not mandatory.");
+          setSelfCheckLocation("Location permission denied");
+          setSelfCheckLocationMessage("Location permission denied. Please allow location access and click refresh.");
         } else {
           setSelfCheckLocation("");
-          setSelfCheckLocationMessage("Unable to fetch location. Please try refresh location.");
+          setSelfCheckLocationMessage("Unable to fetch location. Please click refresh and try again.");
         }
         setSelfCheckLocationLoading(false);
       },
@@ -1441,6 +1545,7 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
     setSelfCheckMode(nextMode);
     setSelfCheckRemark("");
     setSelfCheckLocation("");
+    setSelfCheckLocationDetails({ address: "", latitude: null, longitude: null, display: "" });
     setSelfCheckLocationMessage("");
     setSelfCheckClock(new Date());
     window.setTimeout(refreshSelfCheckLocation, 0);
@@ -1455,12 +1560,20 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
 
     setSaving(true);
     try {
+      const locationPayload = {
+        remark: selfCheckRemark,
+        location: selfCheckLocation,
+        locationAddress: selfCheckLocationDetails.address,
+        latitude: selfCheckLocationDetails.latitude,
+        longitude: selfCheckLocationDetails.longitude,
+      };
       const response = selfCheckMode === "check_in"
-        ? await selfCheckIn(selectedEntityId, { remark: selfCheckRemark, location: selfCheckLocation })
-        : await selfCheckOut(selectedEntityId, { remark: selfCheckRemark, location: selfCheckLocation });
+        ? await selfCheckIn(selectedEntityId, locationPayload)
+        : await selfCheckOut(selectedEntityId, locationPayload);
       setSelfCheckMode(null);
       setSelfCheckRemark("");
       setSelfCheckLocation("");
+      setSelfCheckLocationDetails({ address: "", latitude: null, longitude: null, display: "" });
       setSelfCheckLocationMessage("");
       await loadRecords(selectedEntityId);
       toast.success(response.message || (selfCheckMode === "check_in" ? "Check-in saved successfully." : "Check-out saved successfully."));
@@ -1883,14 +1996,15 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                   className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs text-slate-700 focus:outline-none"
                 />
               </label>
-              <label className="block">
+              <label className="block sm:col-span-2">
                 <span className="text-[11px] font-medium text-slate-600">Current Location</span>
                 <div className="mt-1 flex gap-2">
-                  <input
+                  <textarea
                     readOnly
                     value={selfCheckLocationLoading ? "Fetching location..." : selfCheckLocation}
                     placeholder="Location not available"
-                    className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-100 px-3 text-xs text-slate-700 focus:outline-none"
+                    rows={3}
+                    className="min-h-[5.25rem] min-w-0 flex-1 resize-none rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-700 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -1907,13 +2021,12 @@ export default function PayrollOperationPage({ config }: { config: PayrollOperat
                   <span className="mt-1 block text-[11px] leading-4 text-amber-700">{selfCheckLocationMessage}</span>
                 ) : null}
               </label>
-              <label className="block sm:col-span-2">
+              <label className="block">
                 <span className="text-[11px] font-medium text-slate-600">Remark</span>
-                <textarea
+                <input
                   value={selfCheckRemark}
                   onChange={(event) => setSelfCheckRemark(event.target.value)}
-                  rows={3}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
+                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-100"
                   placeholder="Optional remark"
                   disabled={saving}
                 />
