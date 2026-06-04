@@ -279,6 +279,7 @@ type LedgerTableView = {
   rows: TableRow[];
   labels: Record<string, string>;
   groupedCashHeader: boolean;
+  groupedLiabilityHeader: boolean;
 };
 
 const CASH_LEDGER_BASE_SPECS: LedgerColumnSpec[] = [
@@ -389,6 +390,175 @@ const CASH_LEDGER_BASE_COLUMN_KEYS = CASH_LEDGER_BASE_SPECS.map((item) => item.k
 const CASH_LEDGER_AMOUNT_COLUMN_KEYS = [...CASH_LEDGER_AMOUNT_SPECS.map((item) => item.key), CASH_LEDGER_AMOUNT_TOTAL_COLUMN];
 const CASH_LEDGER_BALANCE_COLUMN_KEYS = [...CASH_LEDGER_BALANCE_SPECS.map((item) => item.key), CASH_LEDGER_BALANCE_TOTAL_COLUMN];
 
+const LIABILITY_LEDGER_BASE_SPECS: LedgerColumnSpec[] = [
+  { key: "liability_sr_no", label: "Sr.No", candidates: ["Sr.No", "Sr. No.", "Sr No", "SrNo"], fallbackIndex: 0 },
+  { key: "liability_date", label: "Date", candidates: ["Date"], fallbackIndex: 1 },
+  { key: "liability_reference_no", label: "Reference No.", candidates: ["Reference No.", "Reference No"], fallbackIndex: 2 },
+  {
+    key: "liability_ledger_used",
+    label: "Ledger Used For Discharging Liability",
+    candidates: ["Ledger Used For Discharging Liability", "Ledger used for discharging liability"],
+    fallbackIndex: 3,
+  },
+  { key: "liability_description", label: "Description", candidates: ["Description"], fallbackIndex: 4 },
+  {
+    key: "liability_transaction_type",
+    label: "Transaction Type (Debit / Credit)",
+    candidates: ["Transaction Type (Debit / Credit)", "Transaction Type (Debit/Credit)", "Transaction Type Debit/Credit", "Transaction Type"],
+    fallbackIndex: 5,
+  },
+];
+
+type LiabilityLedgerColumnGroup = {
+  amountLabel: string;
+  balanceLabel: string;
+  amountSpecs: LedgerColumnSpec[];
+  balanceSpecs: LedgerColumnSpec[];
+  amountTotalColumn: string;
+  balanceTotalColumn: string;
+  amountColumnKeys: string[];
+  balanceColumnKeys: string[];
+};
+
+const LIABILITY_LEDGER_DETAIL_LABELS = ["Interest", "Penalty", "Fee", "Others"] as const;
+
+function buildLiabilityLedgerColumnGroup(config: {
+  keyPrefix: string;
+  taxLabel: string;
+  amountTaxCandidates: string[];
+  balanceTaxCandidates: string[];
+  amountFallbackIndex: number;
+  balanceFallbackIndex: number;
+}): LiabilityLedgerColumnGroup {
+  const detailAmountSpecs = LIABILITY_LEDGER_DETAIL_LABELS.map((label) => ({
+    key: `liability_${config.keyPrefix}_amount_${label.toLowerCase()}`,
+    label,
+    candidates: [
+      `${config.taxLabel} Amount Debited/Credited - ${label}`,
+      `${config.taxLabel} Amount Debited/Credited ${label}`,
+      `${config.taxLabel} Amount Debited / Credited - ${label}`,
+      `${config.taxLabel} Amount Debited / Credited ${label}`,
+    ],
+    fallbackIndex: -1,
+  }));
+  const detailBalanceSpecs = LIABILITY_LEDGER_DETAIL_LABELS.map((label) => ({
+    key: `liability_${config.keyPrefix}_balance_${label.toLowerCase()}`,
+    label,
+    candidates: [
+      `${config.taxLabel} Balance - ${label}`,
+      `${config.taxLabel} Balance ${label}`,
+    ],
+    fallbackIndex: -1,
+  }));
+  const amountSpecs: LedgerColumnSpec[] = [
+    {
+      key: `liability_${config.keyPrefix}_amount_tax`,
+      label: "Tax",
+      candidates: config.amountTaxCandidates,
+      fallbackIndex: config.amountFallbackIndex,
+    },
+    ...detailAmountSpecs,
+  ];
+  const balanceSpecs: LedgerColumnSpec[] = [
+    {
+      key: `liability_${config.keyPrefix}_balance_tax`,
+      label: "Tax",
+      candidates: config.balanceTaxCandidates,
+      fallbackIndex: config.balanceFallbackIndex,
+    },
+    ...detailBalanceSpecs,
+  ];
+  const amountTotalColumn = `liability_${config.keyPrefix}_amount_total`;
+  const balanceTotalColumn = `liability_${config.keyPrefix}_balance_total`;
+
+  return {
+    amountLabel: `${config.taxLabel} Amount Debited/Credited(₹)`,
+    balanceLabel: `${config.taxLabel} Balance(₹)`,
+    amountSpecs,
+    balanceSpecs,
+    amountTotalColumn,
+    balanceTotalColumn,
+    amountColumnKeys: [...amountSpecs.map((item) => item.key), amountTotalColumn],
+    balanceColumnKeys: [...balanceSpecs.map((item) => item.key), balanceTotalColumn],
+  };
+}
+
+const LIABILITY_LEDGER_BASE_COLUMN_KEYS = LIABILITY_LEDGER_BASE_SPECS.map((item) => item.key);
+const LIABILITY_LEDGER_COLUMN_GROUPS: LiabilityLedgerColumnGroup[] = [
+  buildLiabilityLedgerColumnGroup({
+    keyPrefix: "integrated_tax",
+    taxLabel: "Integrated Tax",
+    amountTaxCandidates: [
+      "Integrated Tax Amount Debited/Credited - Tax",
+      "Integrated Tax Amount Debited/Credited Tax",
+      "Integrated Tax Amount Debited / Credited - Tax",
+      "Integrated Tax Amount Debited / Credited Tax",
+      "Integrated tax (₹)",
+      "Integrated tax (â‚¹)",
+      "Integrated tax",
+    ],
+    balanceTaxCandidates: [
+      "Integrated Tax Balance - Tax",
+      "Integrated Tax Balance Tax",
+      "Integrated tax balance - Tax",
+      "Balance Integrated tax (₹)",
+      "Balance Integrated tax (â‚¹)",
+      "Integrated tax balance",
+    ],
+    amountFallbackIndex: 6,
+    balanceFallbackIndex: 11,
+  }),
+  buildLiabilityLedgerColumnGroup({
+    keyPrefix: "central_tax",
+    taxLabel: "Central Tax",
+    amountTaxCandidates: [
+      "Central Tax Amount Debited/Credited - Tax",
+      "Central Tax Amount Debited/Credited Tax",
+      "Central Tax Amount Debited / Credited - Tax",
+      "Central Tax Amount Debited / Credited Tax",
+      "Central tax",
+      "Central Tax",
+    ],
+    balanceTaxCandidates: [
+      "Central Tax Balance - Tax",
+      "Central Tax Balance Tax",
+      "Central tax balance - Tax",
+      "Balance Central tax",
+      "Balance Central Tax",
+      "Central tax balance",
+    ],
+    amountFallbackIndex: 7,
+    balanceFallbackIndex: 12,
+  }),
+  buildLiabilityLedgerColumnGroup({
+    keyPrefix: "state_tax",
+    taxLabel: "State Tax",
+    amountTaxCandidates: [
+      "State Tax Amount Debited/Credited - Tax",
+      "State Tax Amount Debited/Credited Tax",
+      "State Tax Amount Debited / Credited - Tax",
+      "State Tax Amount Debited / Credited Tax",
+      "State Tax",
+      "State tax",
+    ],
+    balanceTaxCandidates: [
+      "State Tax Balance - Tax",
+      "State Tax Balance Tax",
+      "State tax balance - Tax",
+      "Balance State Tax",
+      "Balance State tax",
+      "State tax balance",
+    ],
+    amountFallbackIndex: 8,
+    balanceFallbackIndex: 13,
+  }),
+];
+const LIABILITY_LEDGER_GROUPED_COLUMN_KEYS = LIABILITY_LEDGER_COLUMN_GROUPS.flatMap((group) => [
+  ...group.amountColumnKeys,
+  ...group.balanceColumnKeys,
+]);
+const LIABILITY_LEDGER_NUMERIC_COLUMN_KEYS = LIABILITY_LEDGER_GROUPED_COLUMN_KEYS;
+
 function normalizeLedgerHeaderKey(value: string): string {
   return value
     .replace(/\u00a0/g, " ")
@@ -403,12 +573,18 @@ function parseLedgerNumeric(value: Primitive): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const text = toText(value, "").trim();
   if (!text || text === "-" || text === "--") return null;
-  const parsed = Number(text.replace(/,/g, ""));
+  const normalized = text.replace(/[^0-9.,-]/g, "").replace(/,/g, "");
+  if (!normalized) return null;
+  const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
 function formatLedgerComputedAmount(value: number): string {
   return new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+}
+
+function formatLedgerPortalAmount(value: Primitive): string {
+  return formatLedgerComputedAmount(parseLedgerNumeric(value) ?? 0);
 }
 
 function readLedgerValueBySpec(row: TableRow, sourceColumns: string[], spec: LedgerColumnSpec): Primitive {
@@ -435,6 +611,26 @@ function readLedgerValueBySpec(row: TableRow, sourceColumns: string[], spec: Led
           return row[actual] ?? null;
         }
       }
+    }
+  }
+
+  const rowValues = sourceColumns.length ? sourceColumns.map((column) => row[column] ?? null) : Object.values(row);
+  return spec.fallbackIndex >= 0 && spec.fallbackIndex < rowValues.length ? rowValues[spec.fallbackIndex] : null;
+}
+
+function readLedgerExactValueBySpec(row: TableRow, sourceColumns: string[], spec: LedgerColumnSpec): Primitive {
+  const normalizedToActual = new Map<string, string>();
+  sourceColumns.forEach((column) => {
+    const normalized = normalizeLedgerHeaderKey(column);
+    if (normalized && !normalizedToActual.has(normalized)) {
+      normalizedToActual.set(normalized, column);
+    }
+  });
+
+  for (const candidate of spec.candidates) {
+    const actual = normalizedToActual.get(normalizeLedgerHeaderKey(candidate));
+    if (actual && Object.prototype.hasOwnProperty.call(row, actual)) {
+      return row[actual] ?? null;
     }
   }
 
@@ -484,12 +680,76 @@ function buildCashLedgerPortalView(sourceColumns: string[], sourceRows: TableRow
     rows,
     labels,
     groupedCashHeader: true,
+    groupedLiabilityHeader: false,
   };
+}
+
+function buildLiabilityLedgerPortalView(sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
+  const labels: Record<string, string> = {};
+  for (const spec of LIABILITY_LEDGER_BASE_SPECS) labels[spec.key] = spec.label;
+  for (const group of LIABILITY_LEDGER_COLUMN_GROUPS) {
+    for (const spec of group.amountSpecs) labels[spec.key] = spec.label;
+    for (const spec of group.balanceSpecs) labels[spec.key] = spec.label;
+    labels[group.amountTotalColumn] = "Total";
+    labels[group.balanceTotalColumn] = "Total";
+  }
+
+  const rows = sourceRows.map((row) => {
+    const next: TableRow = {};
+
+    LIABILITY_LEDGER_BASE_SPECS.forEach((spec) => {
+      next[spec.key] = readLedgerExactValueBySpec(row, sourceColumns, spec);
+    });
+
+    LIABILITY_LEDGER_COLUMN_GROUPS.forEach((group) => {
+      group.amountSpecs.forEach((spec) => {
+        next[spec.key] = formatLedgerPortalAmount(readLedgerExactValueBySpec(row, sourceColumns, spec));
+      });
+
+      group.balanceSpecs.forEach((spec) => {
+        next[spec.key] = formatLedgerPortalAmount(readLedgerExactValueBySpec(row, sourceColumns, spec));
+      });
+
+      const amountTotal = group.amountSpecs.reduce(
+        (sum, spec) => sum + (parseLedgerNumeric(next[spec.key] ?? null) ?? 0),
+        0,
+      );
+      const balanceTotal = group.balanceSpecs.reduce(
+        (sum, spec) => sum + (parseLedgerNumeric(next[spec.key] ?? null) ?? 0),
+        0,
+      );
+      next[group.amountTotalColumn] = formatLedgerComputedAmount(amountTotal);
+      next[group.balanceTotalColumn] = formatLedgerComputedAmount(balanceTotal);
+    });
+
+    return next;
+  });
+
+  return {
+    columns: [...LIABILITY_LEDGER_BASE_COLUMN_KEYS, ...LIABILITY_LEDGER_GROUPED_COLUMN_KEYS],
+    rows,
+    labels,
+    groupedCashHeader: false,
+    groupedLiabilityHeader: true,
+  };
+}
+
+function buildLiabilityLedgerTotals(rows: TableRow[]): Record<string, number> {
+  const totals = Object.fromEntries(LIABILITY_LEDGER_NUMERIC_COLUMN_KEYS.map((column) => [column, 0])) as Record<string, number>;
+  rows.forEach((row) => {
+    LIABILITY_LEDGER_NUMERIC_COLUMN_KEYS.forEach((column) => {
+      totals[column] += parseLedgerNumeric(row[column] ?? null) ?? 0;
+    });
+  });
+  return totals;
 }
 
 function buildLedgerTableView(ledgerType: "cash" | "credit" | "liability", sourceColumns: string[], sourceRows: TableRow[]): LedgerTableView {
   if (ledgerType === "cash" && sourceRows.length) {
     return buildCashLedgerPortalView(sourceColumns, sourceRows);
+  }
+  if (ledgerType === "liability" && sourceRows.length) {
+    return buildLiabilityLedgerPortalView(sourceColumns, sourceRows);
   }
   const labels = Object.fromEntries(sourceColumns.map((column) => [column, column]));
   return {
@@ -497,6 +757,7 @@ function buildLedgerTableView(ledgerType: "cash" | "credit" | "liability", sourc
     rows: sourceRows,
     labels,
     groupedCashHeader: false,
+    groupedLiabilityHeader: false,
   };
 }
 
@@ -6721,28 +6982,10 @@ export function GstLedgersPage() {
     "February",
     "March",
   ];
-  const LIABILITY_COLUMNS = [
-    "Sr. No.",
-    "Date",
-    "Reference No.",
-    "Ledger used for discharging liability",
-    "Description",
-    "Transaction Type (Debit/Credit)",
-    "Integrated tax (₹)",
-    "Central tax",
-    "State Tax",
-    "Cess",
-    "Total",
-    "Balance Integrated tax (₹)",
-    "Balance Central tax",
-    "Balance State Tax",
-    "Balance Cess",
-    "Balance Total",
-  ];
   const LIABILITY_TRANSACTION_FILTERS = ["All", "Debit", "Credit"] as const;
   const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
   const { context: ledgerContext, loading: ledgerContextLoading, error: ledgerContextError } = useGstContext();
-  const liabilityFinancialYearOptions = useMemo(() => {
+  const liabilityContextFinancialYearOptions = useMemo(() => {
     const normalized: string[] = (ledgerContext?.financialYears || [])
       .map((year) => normalizeFinancialYearLabel(toText(year.name, "").trim()))
       .filter((value) => value.length > 0);
@@ -6762,9 +7005,9 @@ export function GstLedgersPage() {
     const activeId = ledgerContext?.activeFinancialYearId ?? null;
     const activeYear = activeId ? years.find((year) => year.id === activeId) : null;
     const activeLabel = activeYear ? normalizeFinancialYearLabel(toText(activeYear.name, "").trim()) : "";
-    if (activeLabel && liabilityFinancialYearOptions.includes(activeLabel)) return activeLabel;
-    return liabilityFinancialYearOptions[0] || "";
-  }, [ledgerContext?.activeFinancialYearId, ledgerContext?.financialYears, liabilityFinancialYearOptions]);
+    if (activeLabel && liabilityContextFinancialYearOptions.includes(activeLabel)) return activeLabel;
+    return liabilityContextFinancialYearOptions[0] || "";
+  }, [ledgerContext?.activeFinancialYearId, ledgerContext?.financialYears, liabilityContextFinancialYearOptions]);
   const todayIso = new Date().toISOString().slice(0, 10);
   const [activeTab, setActiveTab] = useState<LedgerTabKey>("cash");
   const [fromDateByTab, setFromDateByTab] = useState<Record<LedgerTabKey, string>>({
@@ -6812,6 +7055,50 @@ export function GstLedgersPage() {
     credit: [],
     liability: [],
   });
+  const liabilityFinancialYearOptions = useMemo(() => {
+    const candidates: string[] = [...liabilityContextFinancialYearOptions];
+    const collect = (raw: unknown) => {
+      const normalized = normalizeFinancialYearLabel(toText(raw, "").trim());
+      if (normalized) candidates.push(normalized);
+    };
+
+    collect(runByTab.liability?.from_financial_year);
+    collect(runByTab.liability?.to_financial_year);
+    for (const report of savedReportsByTab.liability) {
+      collect(report.run.from_financial_year);
+      collect(report.run.to_financial_year);
+    }
+
+    if (!candidates.length) {
+      const current = deriveFinancialYearFromDate(new Date());
+      const match = /^(\d{4})-(\d{2})$/.exec(current);
+      if (match) {
+        const currentStartYear = Number(match[1]);
+        for (let offset = 0; offset < 4; offset += 1) {
+          const startYear = currentStartYear - offset;
+          candidates.push(`${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`);
+        }
+      } else {
+        candidates.push(current);
+      }
+    }
+
+    const unique = Array.from(new Set(candidates));
+    unique.sort((left, right) => {
+      const leftMatch = /^(\d{4})-(\d{2})$/.exec(left);
+      const rightMatch = /^(\d{4})-(\d{2})$/.exec(right);
+      const leftStart = leftMatch ? Number(leftMatch[1]) : Number.MIN_SAFE_INTEGER;
+      const rightStart = rightMatch ? Number(rightMatch[1]) : Number.MIN_SAFE_INTEGER;
+      if (leftStart !== rightStart) return rightStart - leftStart;
+      return right.localeCompare(left);
+    });
+    return unique;
+  }, [
+    liabilityContextFinancialYearOptions,
+    runByTab.liability?.from_financial_year,
+    runByTab.liability?.to_financial_year,
+    savedReportsByTab.liability,
+  ]);
   const [searchByTab, setSearchByTab] = useState<Record<LedgerTabKey, string>>({
     cash: "",
     credit: "",
@@ -6901,6 +7188,7 @@ export function GstLedgersPage() {
   const [liabilityFromMonth, setLiabilityFromMonth] = useState<string>(LIABILITY_MONTH_OPTIONS[0]);
   const [liabilityToFinancialYear, setLiabilityToFinancialYear] = useState<string>("");
   const [liabilityToMonth, setLiabilityToMonth] = useState<string>(LIABILITY_MONTH_OPTIONS[11]);
+  const liabilityPeriodManuallySelectedRef = useRef(false);
   const [liabilityTransactionFilter, setLiabilityTransactionFilter] = useState<(typeof LIABILITY_TRANSACTION_FILTERS)[number]>("All");
   const [transactionFilterByTab, setTransactionFilterByTab] = useState<
     Record<LedgerTabKey, (typeof LIABILITY_TRANSACTION_FILTERS)[number]>
@@ -7011,7 +7299,11 @@ export function GstLedgersPage() {
   };
 
   const fetchLedgerRunData = useCallback(async (runId: string): Promise<LedgerRunDataPayload> => {
-    const response = await api.get(`/compliance/gst/automation/ledgers/runs/${runId}/data`);
+    const response = await api.get(`/compliance/gst/automation/ledgers/runs/${runId}/data`, {
+      params: {
+        include_all_users: 1,
+      },
+    });
     const payload = isRecord(response.data) ? response.data : {};
     const rows = toTableRows(payload.rows);
     const explicitColumns = Array.isArray(payload.columns) ? payload.columns.map((item) => toText(item, "").trim()).filter(Boolean) : [];
@@ -7101,22 +7393,21 @@ export function GstLedgersPage() {
       };
 
       try {
-        const response = await api.get("/compliance/gst/automation/history");
-        const scopedRuns = Array.isArray(response.data) ? response.data : [];
-        let completedRuns = dedupeRunsById(normalizeCompletedRuns(scopedRuns));
-        let usedAllScopesFallback = false;
+        const response = await api.get("/compliance/gst/automation/history", {
+          params: {
+            include_all_users: 1,
+          },
+        });
+        const allHistoryRuns = Array.isArray(response.data) ? response.data : [];
+        const completedRuns = dedupeRunsById(normalizeCompletedRuns(allHistoryRuns));
 
         if (!completedRuns.length) {
-          const allScopesResponse = await api.get("/compliance/gst/automation/history", {
-            params: { include_all_scopes: 1 },
+          // Keep previously loaded reports in memory when history temporarily
+          // returns empty, so tables do not disappear between refreshes.
+          setSavedReportsByTab((prev) => {
+            if ((prev[tab] || []).length > 0) return prev;
+            return { ...prev, [tab]: [] };
           });
-          const allScopeRuns = Array.isArray(allScopesResponse.data) ? allScopesResponse.data : [];
-          completedRuns = dedupeRunsById(normalizeCompletedRuns(allScopeRuns));
-          usedAllScopesFallback = completedRuns.length > 0;
-        }
-
-        if (!completedRuns.length) {
-          setSavedReportsByTab((prev) => ({ ...prev, [tab]: [] }));
           return false;
         }
 
@@ -7158,10 +7449,12 @@ export function GstLedgersPage() {
             setToDateByTab((prev) => ({ ...prev, [tab]: latestReport.run.to_date }));
           }
           if (tab === "liability") {
-            setLiabilityFromFinancialYear(latestReport.run.from_financial_year || preferredLiabilityFinancialYear || "");
-            setLiabilityFromMonth(latestReport.run.from_month || LIABILITY_MONTH_OPTIONS[0]);
-            setLiabilityToFinancialYear(latestReport.run.to_financial_year || preferredLiabilityFinancialYear || "");
-            setLiabilityToMonth(latestReport.run.to_month || LIABILITY_MONTH_OPTIONS[11]);
+            if (!liabilityPeriodManuallySelectedRef.current) {
+              setLiabilityFromFinancialYear(latestReport.run.from_financial_year || preferredLiabilityFinancialYear || "");
+              setLiabilityFromMonth(latestReport.run.from_month || LIABILITY_MONTH_OPTIONS[0]);
+              setLiabilityToFinancialYear(latestReport.run.to_financial_year || preferredLiabilityFinancialYear || "");
+              setLiabilityToMonth(latestReport.run.to_month || LIABILITY_MONTH_OPTIONS[11]);
+            }
           }
           setRowsByTab((prev) => ({ ...prev, [tab]: latestReport.rows }));
           setColumnsByTab((prev) => ({ ...prev, [tab]: latestReport.columns }));
@@ -7169,9 +7462,7 @@ export function GstLedgersPage() {
         }
         setMessageByTab((prev) => ({
           ...prev,
-          [tab]: usedAllScopesFallback
-            ? `Loaded ${uniqueReports.length} saved report${uniqueReports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]} (all saved scopes).`
-            : `Loaded ${uniqueReports.length} saved report${uniqueReports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]}.`,
+          [tab]: `Loaded ${uniqueReports.length} saved report${uniqueReports.length === 1 ? "" : "s"} for ${LEDGER_TAB_LABELS[tab]} (selected scope, all saved users).`,
         }));
         return uniqueReports.length > 0;
       } catch (error: unknown) {
@@ -7513,6 +7804,7 @@ export function GstLedgersPage() {
   };
 
   const clearLedgerScopeState = useCallback(() => {
+    liabilityPeriodManuallySelectedRef.current = false;
     setRunByTab({ cash: null, credit: null, liability: null });
     setRunningByTab({ cash: false, credit: false, liability: false });
     setMessageByTab({ cash: "", credit: "", liability: "" });
@@ -7567,7 +7859,10 @@ export function GstLedgersPage() {
             setRunningByTab((prev) => ({ ...prev, [tab]: false }));
             setMessageByTab((prev) => ({ ...prev, [tab]: "Ledger automation completed. Loading table data..." }));
             setSessionLogsByTab((prev) => ({ ...prev, [tab]: [] }));
-            await loadSavedReportsForTab(tab);
+            const restored = await loadSavedReportsForTab(tab);
+            if (!restored && nextRun.id) {
+              await loadLedgerRunData(tab, nextRun.id);
+            }
           } else if (nextRun.status === "failed") {
             setRunningByTab((prev) => ({ ...prev, [tab]: false }));
             setErrorByTab((prev) => ({ ...prev, [tab]: nextRun.error || "Ledger automation failed." }));
@@ -7611,6 +7906,7 @@ export function GstLedgersPage() {
     runByTab.liability?.id,
     runByTab.liability?.status,
     loadSavedReportsForTab,
+    loadLedgerRunData,
   ]);
 
   useEffect(() => {
@@ -7652,6 +7948,7 @@ export function GstLedgersPage() {
   const tableColumns = ledgerView.columns;
   const tableLabels = ledgerView.labels;
   const groupedCashHeader = ledgerView.groupedCashHeader;
+  const groupedLiabilityHeader = ledgerView.groupedLiabilityHeader;
   const normalizeLedgerKey = useCallback((value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, ""), []);
   const parseTransactionTypeValue = useCallback((value: unknown): string => {
     const raw = toText(value, "").trim().toLowerCase();
@@ -7662,6 +7959,7 @@ export function GstLedgersPage() {
   }, []);
   const getReferenceNoText = useCallback((row: TableRow): string => {
     return toText(
+      row["liability_reference_no"] ??
       row["reference_no"] ??
       row["Reference No."] ??
       row["Reference No"] ??
@@ -7675,6 +7973,7 @@ export function GstLedgersPage() {
   }, []);
   const getTransactionTypeText = useCallback((row: TableRow): string => {
     const directValue =
+      row["liability_transaction_type"] ??
       row["transaction_type"] ??
       row["Transaction Type (Debit/Credit)"] ??
       row["Transaction Type Debit/Credit"] ??
@@ -7786,14 +8085,10 @@ export function GstLedgersPage() {
     if (activeTab === "liability") {
       let next = tableRows;
       if (searchText) {
-        next = next.filter((row) => toText(row["Reference No."] ?? null, "").toLowerCase().includes(searchText));
+        next = next.filter((row) => getReferenceNoText(row).includes(searchText));
       }
       if (liabilityTransactionFilter !== "All") {
-        next = next.filter((row) =>
-          toText(row["Transaction Type (Debit/Credit)"] ?? null, "")
-            .toLowerCase()
-            .includes(liabilityTransactionFilter.toLowerCase()),
-        );
+        next = next.filter((row) => getTransactionTypeText(row).includes(liabilityTransactionFilter.toLowerCase()));
       }
       return next;
     }
@@ -7863,8 +8158,8 @@ export function GstLedgersPage() {
   const liabilityReportYearLabel = useMemo(() => {
     const runFromFy = toText(latestSavedReport?.run.from_financial_year ?? run?.from_financial_year ?? null, "").trim();
     const runToFy = toText(latestSavedReport?.run.to_financial_year ?? run?.to_financial_year ?? null, "").trim();
-    const fromFy = runFromFy || liabilityFromFinancialYear;
-    const toFy = runToFy || liabilityToFinancialYear;
+    const fromFy = liabilityFromFinancialYear || runFromFy;
+    const toFy = liabilityToFinancialYear || runToFy;
     if (fromFy && toFy) return fromFy === toFy ? fromFy : `${fromFy} to ${toFy}`;
     return fromFy || toFy || "-";
   }, [
@@ -7877,48 +8172,10 @@ export function GstLedgersPage() {
   ]);
   const liabilityPdfPath = toText(latestSavedReport?.pdfFile ?? null, "").trim() || toText(run?.ledger_pdf_file ?? null, "").trim();
   const liabilityExcelPath = toText(latestSavedReport?.excelFile ?? null, "").trim() || toText(run?.ledger_excel_file ?? null, "").trim();
+  const liabilityPdfUnavailable = !liabilityPdfPath;
+  const liabilityFilesUnavailable = !liabilityPdfPath && !liabilityExcelPath;
   const liabilityTotals = useMemo(() => {
-    const parseAmount = (value: Primitive) => toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
-    const initialTotals: Record<
-      | "integrated"
-      | "central"
-      | "state"
-      | "cess"
-      | "total"
-      | "balanceIntegrated"
-      | "balanceCentral"
-      | "balanceState"
-      | "balanceCess"
-      | "balanceTotal",
-      number
-    > = {
-      integrated: 0,
-      central: 0,
-      state: 0,
-      cess: 0,
-      total: 0,
-      balanceIntegrated: 0,
-      balanceCentral: 0,
-      balanceState: 0,
-      balanceCess: 0,
-      balanceTotal: 0,
-    };
-    return sortedRows.reduce<typeof initialTotals>(
-      (acc, row) => {
-        acc.integrated += parseAmount(row["Integrated tax (₹)"] ?? null);
-        acc.central += parseAmount(row["Central tax"] ?? null);
-        acc.state += parseAmount(row["State Tax"] ?? null);
-        acc.cess += parseAmount(row["Cess"] ?? null);
-        acc.total += parseAmount(row["Total"] ?? null);
-        acc.balanceIntegrated += parseAmount(row["Balance Integrated tax (₹)"] ?? null);
-        acc.balanceCentral += parseAmount(row["Balance Central tax"] ?? null);
-        acc.balanceState += parseAmount(row["Balance State Tax"] ?? null);
-        acc.balanceCess += parseAmount(row["Balance Cess"] ?? null);
-        acc.balanceTotal += parseAmount(row["Balance Total"] ?? null);
-        return acc;
-      },
-      initialTotals,
-    );
+    return buildLiabilityLedgerTotals(sortedRows);
   }, [sortedRows]);
 
   const handleSort = (column: string) => {
@@ -8028,7 +8285,10 @@ export function GstLedgersPage() {
     filePath: string,
   ) => {
     const trimmed = toText(filePath, "").trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      setErrorByTab((prev) => ({ ...prev, [activeTab]: "Selected report file is not available." }));
+      return;
+    }
     setSelectedLiabilityActionByReport((prev) => ({ ...prev, [reportKey]: action }));
     if (action === "view_pdf" || action === "view_excel") {
       await viewAutomationFile(trimmed);
@@ -8044,6 +8304,10 @@ export function GstLedgersPage() {
       return;
     }
     const restored = await loadSavedReportsForTab(activeTab);
+    if (!restored && currentRun?.id) {
+      const directLoaded = await loadLedgerRunData(activeTab, currentRun.id);
+      if (directLoaded) return;
+    }
     if (!restored) {
       setMessageByTab((prev) => ({
         ...prev,
@@ -8086,7 +8350,10 @@ export function GstLedgersPage() {
                       <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Financial Year</label>
                       <select
                         value={liabilityFromFinancialYear}
-                        onChange={(event) => setLiabilityFromFinancialYear(event.target.value)}
+                        onChange={(event) => {
+                          liabilityPeriodManuallySelectedRef.current = true;
+                          setLiabilityFromFinancialYear(event.target.value);
+                        }}
                         disabled={!liabilityFinancialYearOptions.length}
                         className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
                       >
@@ -8102,7 +8369,10 @@ export function GstLedgersPage() {
                       <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Month</label>
                       <select
                         value={liabilityFromMonth}
-                        onChange={(event) => setLiabilityFromMonth(event.target.value)}
+                        onChange={(event) => {
+                          liabilityPeriodManuallySelectedRef.current = true;
+                          setLiabilityFromMonth(event.target.value);
+                        }}
                         className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
                       >
                         {LIABILITY_MONTH_OPTIONS.map((month) => (
@@ -8121,7 +8391,10 @@ export function GstLedgersPage() {
                       <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Financial Year</label>
                       <select
                         value={liabilityToFinancialYear}
-                        onChange={(event) => setLiabilityToFinancialYear(event.target.value)}
+                        onChange={(event) => {
+                          liabilityPeriodManuallySelectedRef.current = true;
+                          setLiabilityToFinancialYear(event.target.value);
+                        }}
                         disabled={!liabilityFinancialYearOptions.length}
                         className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
                       >
@@ -8137,7 +8410,10 @@ export function GstLedgersPage() {
                       <label className="block text-[11px] font-medium text-slate-500 mb-1 whitespace-nowrap">Month</label>
                       <select
                         value={liabilityToMonth}
-                        onChange={(event) => setLiabilityToMonth(event.target.value)}
+                        onChange={(event) => {
+                          liabilityPeriodManuallySelectedRef.current = true;
+                          setLiabilityToMonth(event.target.value);
+                        }}
                         className="h-9 !w-full min-w-0 rounded-lg border border-slate-200 px-3 pr-8 text-sm"
                       >
                         {LIABILITY_MONTH_OPTIONS.map((month) => (
@@ -8613,6 +8889,7 @@ export function GstLedgersPage() {
                     return (
                       <>
                   <button
+                    type="button"
                     onClick={() => void handleLiabilityFileAction(reportKey, "view_pdf", liabilityPdfPath)}
                     disabled={!liabilityPdfPath}
                     className={getLiabilityActionButtonClass(reportKey, "view_pdf")}
@@ -8620,6 +8897,7 @@ export function GstLedgersPage() {
                     View PDF
                   </button>
                   <button
+                    type="button"
                     onClick={() => void handleLiabilityFileAction(reportKey, "download_pdf", liabilityPdfPath)}
                     disabled={!liabilityPdfPath}
                     className={getLiabilityActionButtonClass(reportKey, "download_pdf")}
@@ -8627,6 +8905,7 @@ export function GstLedgersPage() {
                     Download PDF
                   </button>
                   <button
+                    type="button"
                     onClick={() => void handleLiabilityFileAction(reportKey, "view_excel", liabilityExcelPath)}
                     disabled={!liabilityExcelPath}
                     className={getLiabilityActionButtonClass(reportKey, "view_excel")}
@@ -8634,6 +8913,7 @@ export function GstLedgersPage() {
                     View Excel
                   </button>
                   <button
+                    type="button"
                     onClick={() => void handleLiabilityFileAction(reportKey, "download_excel", liabilityExcelPath)}
                     disabled={!liabilityExcelPath}
                     className={getLiabilityActionButtonClass(reportKey, "download_excel")}
@@ -8644,6 +8924,16 @@ export function GstLedgersPage() {
                     );
                   })()}
                 </div>
+                {liabilityPdfUnavailable && !liabilityFilesUnavailable ? (
+                  <p className="text-xs text-amber-700">
+                    Original portal PDF is unavailable for this report. Click GO to regenerate it from GST Portal.
+                  </p>
+                ) : null}
+                {liabilityFilesUnavailable ? (
+                  <p className="text-xs text-amber-700">
+                    Saved file links are unavailable for this report in the current workspace. Click GO to regenerate PDF/Excel files.
+                  </p>
+                ) : null}
                 {!sortedRows.length ? (
                   <p className="text-sm text-slate-500">No saved Electronic Liability Register rows available. Click GO to fetch data.</p>
                 ) : (
@@ -8651,24 +8941,65 @@ export function GstLedgersPage() {
                     <div className="overflow-auto max-h-[560px]">
                       <table className="min-w-full text-xs whitespace-nowrap">
                         <thead className="bg-slate-50 text-slate-600">
-                          <tr>
-                            {LIABILITY_COLUMNS.map((column) => (
-                              <th
-                                key={column}
-                                onClick={() => handleSort(column)}
-                                className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
-                                title="Click to sort"
-                              >
-                                {column}
-                                {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
-                              </th>
-                            ))}
-                          </tr>
+                          {groupedLiabilityHeader ? (
+                            <>
+                              <tr>
+                                {LIABILITY_LEDGER_BASE_COLUMN_KEYS.map((column) => (
+                                  <th
+                                    key={column}
+                                    rowSpan={2}
+                                    onClick={() => handleSort(column)}
+                                    className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                    title="Click to sort"
+                                  >
+                                    {tableLabels[column] || column}
+                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                  </th>
+                                ))}
+                                {LIABILITY_LEDGER_COLUMN_GROUPS.flatMap((group) => [
+                                  <th key={`${group.amountLabel}-current`} colSpan={group.amountColumnKeys.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                    {group.amountLabel}
+                                  </th>,
+                                  <th key={`${group.balanceLabel}-current`} colSpan={group.balanceColumnKeys.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                    {group.balanceLabel}
+                                  </th>,
+                                ])}
+                              </tr>
+                              <tr>
+                                {LIABILITY_LEDGER_GROUPED_COLUMN_KEYS.map((column) => (
+                                  <th
+                                    key={column}
+                                    onClick={() => handleSort(column)}
+                                    className="sticky z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                    style={{ top: "33px" }}
+                                    title="Click to sort"
+                                  >
+                                    {tableLabels[column] || column}
+                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                  </th>
+                                ))}
+                              </tr>
+                            </>
+                          ) : (
+                            <tr>
+                              {tableColumns.map((column) => (
+                                <th
+                                  key={column}
+                                  onClick={() => handleSort(column)}
+                                  className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                  title="Click to sort"
+                                >
+                                  {tableLabels[column] || column}
+                                  {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                </th>
+                              ))}
+                            </tr>
+                          )}
                         </thead>
                         <tbody>
                           {visibleRows.map((row, rowIndex) => (
                             <tr key={`liability-row-${rowIndex}`} className="border-t border-slate-100">
-                              {LIABILITY_COLUMNS.map((column) => {
+                              {tableColumns.map((column) => {
                                 const text = formatCell(row[column] ?? null);
                                 return (
                                   <td key={column} className="px-3 py-2 text-slate-700 align-top">
@@ -8680,21 +9011,18 @@ export function GstLedgersPage() {
                               })}
                             </tr>
                           ))}
-                          <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
-                            <td className="px-3 py-2" colSpan={6}>
-                              Total
-                            </td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.integrated)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.central)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.state)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.cess)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.total)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceIntegrated)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceCentral)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceState)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceCess)}</td>
-                            <td className="px-3 py-2">{formatMetricNumber(liabilityTotals.balanceTotal)}</td>
-                          </tr>
+                          {groupedLiabilityHeader ? (
+                            <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
+                              <td className="px-3 py-2" colSpan={LIABILITY_LEDGER_BASE_COLUMN_KEYS.length}>
+                                Total
+                              </td>
+                              {LIABILITY_LEDGER_GROUPED_COLUMN_KEYS.map((column) => (
+                                <td key={column} className="px-3 py-2">
+                                  {formatMetricNumber(liabilityTotals[column] ?? 0)}
+                                </td>
+                              ))}
+                            </tr>
+                          ) : null}
                         </tbody>
                       </table>
                     </div>
@@ -8716,6 +9044,9 @@ export function GstLedgersPage() {
                 {visibleSavedReports.map(({ report, originalIndex }) => {
                   const reportView = buildLedgerTableView("liability", report.columns, report.rows);
                   const reportRows = normalizeLiabilityRowsForDisplay(reportView.rows);
+                  const reportColumns = reportView.columns;
+                  const reportLabels = reportView.labels;
+                  const reportGroupedLiabilityHeader = reportView.groupedLiabilityHeader;
                   const reportFromFy = toText(report.run.from_financial_year, "").trim();
                   const reportToFy = toText(report.run.to_financial_year, "").trim();
                   const reportYearLabel = reportFromFy && reportToFy ? (reportFromFy === reportToFy ? reportFromFy : `${reportFromFy} to ${reportToFy}`) : reportFromFy || reportToFy || "-";
@@ -8730,16 +9061,16 @@ export function GstLedgersPage() {
                     || "";
                   const reportPdfPath = toText(report.pdfFile ?? null, "").trim() || toText(report.run.ledger_pdf_file ?? null, "").trim();
                   const reportExcelPath = toText(report.excelFile ?? null, "").trim() || toText(report.run.ledger_excel_file ?? null, "").trim();
+                  const reportPdfUnavailable = !reportPdfPath;
+                  const reportFilesUnavailable = !reportPdfPath && !reportExcelPath;
                   const reportRowsFiltered = reportRows
                     .filter((row) =>
-                      !searchText ? true : toText(row["Reference No."] ?? null, "").toLowerCase().includes(searchText),
+                      !searchText ? true : getReferenceNoText(row).includes(searchText),
                     )
                     .filter((row) =>
                       liabilityTransactionFilter === "All"
                         ? true
-                        : toText(row["Transaction Type (Debit/Credit)"] ?? null, "")
-                            .toLowerCase()
-                            .includes(liabilityTransactionFilter.toLowerCase()),
+                        : getTransactionTypeText(row).includes(liabilityTransactionFilter.toLowerCase()),
                     );
                   const reportRowsSorted = !sortKey
                     ? reportRowsFiltered
@@ -8756,45 +9087,7 @@ export function GstLedgersPage() {
                         if (as === bs) return 0;
                         return sortDirection === "asc" ? (as > bs ? 1 : -1) : (as > bs ? -1 : 1);
                       });
-                  const parseAmount = (value: Primitive) => toNumber(typeof value === "string" ? value.replace(/[^0-9.,-]/g, "") : value) ?? 0;
-                  const reportTotals = reportRowsSorted.reduce<{
-                    integrated: number;
-                    central: number;
-                    state: number;
-                    cess: number;
-                    total: number;
-                    balanceIntegrated: number;
-                    balanceCentral: number;
-                    balanceState: number;
-                    balanceCess: number;
-                    balanceTotal: number;
-                  }>(
-                    (acc, row) => {
-                      acc.integrated += parseAmount(row["Integrated tax (₹)"] ?? null);
-                      acc.central += parseAmount(row["Central tax"] ?? null);
-                      acc.state += parseAmount(row["State Tax"] ?? null);
-                      acc.cess += parseAmount(row["Cess"] ?? null);
-                      acc.total += parseAmount(row["Total"] ?? null);
-                      acc.balanceIntegrated += parseAmount(row["Balance Integrated tax (₹)"] ?? null);
-                      acc.balanceCentral += parseAmount(row["Balance Central tax"] ?? null);
-                      acc.balanceState += parseAmount(row["Balance State Tax"] ?? null);
-                      acc.balanceCess += parseAmount(row["Balance Cess"] ?? null);
-                      acc.balanceTotal += parseAmount(row["Balance Total"] ?? null);
-                      return acc;
-                    },
-                    {
-                      integrated: 0,
-                      central: 0,
-                      state: 0,
-                      cess: 0,
-                      total: 0,
-                      balanceIntegrated: 0,
-                      balanceCentral: 0,
-                      balanceState: 0,
-                      balanceCess: 0,
-                      balanceTotal: 0,
-                    },
-                  );
+                  const reportTotals = buildLiabilityLedgerTotals(reportRowsSorted);
 
                   return (
                     <div key={report.run.id || `liability-saved-report-${originalIndex}`} className="border border-slate-200 rounded-lg overflow-hidden">
@@ -8819,6 +9112,7 @@ export function GstLedgersPage() {
                           return (
                             <>
                         <button
+                          type="button"
                           onClick={() => void handleLiabilityFileAction(reportKey, "view_pdf", reportPdfPath)}
                           disabled={!reportPdfPath}
                           className={getLiabilityActionButtonClass(reportKey, "view_pdf")}
@@ -8826,6 +9120,7 @@ export function GstLedgersPage() {
                           View PDF
                         </button>
                         <button
+                          type="button"
                           onClick={() => void handleLiabilityFileAction(reportKey, "download_pdf", reportPdfPath)}
                           disabled={!reportPdfPath}
                           className={getLiabilityActionButtonClass(reportKey, "download_pdf")}
@@ -8833,6 +9128,7 @@ export function GstLedgersPage() {
                           Download PDF
                         </button>
                         <button
+                          type="button"
                           onClick={() => void handleLiabilityFileAction(reportKey, "view_excel", reportExcelPath)}
                           disabled={!reportExcelPath}
                           className={getLiabilityActionButtonClass(reportKey, "view_excel")}
@@ -8840,6 +9136,7 @@ export function GstLedgersPage() {
                           View Excel
                         </button>
                         <button
+                          type="button"
                           onClick={() => void handleLiabilityFileAction(reportKey, "download_excel", reportExcelPath)}
                           disabled={!reportExcelPath}
                           className={getLiabilityActionButtonClass(reportKey, "download_excel")}
@@ -8850,30 +9147,81 @@ export function GstLedgersPage() {
                           );
                         })()}
                       </div>
+                      {reportPdfUnavailable && !reportFilesUnavailable ? (
+                        <p className="px-3 py-2 text-xs text-amber-700 border-b border-slate-200 bg-amber-50">
+                          Original portal PDF is unavailable for this report. Click GO to regenerate it from GST Portal.
+                        </p>
+                      ) : null}
+                      {reportFilesUnavailable ? (
+                        <p className="px-3 py-2 text-xs text-amber-700 border-b border-slate-200 bg-amber-50">
+                          Saved file links are unavailable for this report in the current workspace. Click GO to regenerate PDF/Excel files.
+                        </p>
+                      ) : null}
                       {!reportRowsSorted.length ? (
                         <p className="px-3 py-3 text-sm text-slate-500">No rows available for this saved report.</p>
                       ) : (
                         <div className="overflow-auto max-h-[560px]">
                           <table className="min-w-full text-xs whitespace-nowrap">
                             <thead className="bg-slate-50 text-slate-600">
-                              <tr>
-                                {LIABILITY_COLUMNS.map((column) => (
-                                  <th
-                                    key={column}
-                                    onClick={() => handleSort(column)}
-                                    className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
-                                    title="Click to sort"
-                                  >
-                                    {column}
-                                    {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
-                                  </th>
-                                ))}
-                              </tr>
+                              {reportGroupedLiabilityHeader ? (
+                                <>
+                                  <tr>
+                                    {LIABILITY_LEDGER_BASE_COLUMN_KEYS.map((column) => (
+                                      <th
+                                        key={column}
+                                        rowSpan={2}
+                                        onClick={() => handleSort(column)}
+                                        className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                        title="Click to sort"
+                                      >
+                                        {reportLabels[column] || column}
+                                        {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                      </th>
+                                    ))}
+                                    {LIABILITY_LEDGER_COLUMN_GROUPS.flatMap((group) => [
+                                      <th key={`${group.amountLabel}-saved-${originalIndex}`} colSpan={group.amountColumnKeys.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                        {group.amountLabel}
+                                      </th>,
+                                      <th key={`${group.balanceLabel}-saved-${originalIndex}`} colSpan={group.balanceColumnKeys.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                                        {group.balanceLabel}
+                                      </th>,
+                                    ])}
+                                  </tr>
+                                  <tr>
+                                    {LIABILITY_LEDGER_GROUPED_COLUMN_KEYS.map((column) => (
+                                      <th
+                                        key={column}
+                                        onClick={() => handleSort(column)}
+                                        className="sticky z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                        style={{ top: "33px" }}
+                                        title="Click to sort"
+                                      >
+                                        {reportLabels[column] || column}
+                                        {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                      </th>
+                                    ))}
+                                  </tr>
+                                </>
+                              ) : (
+                                <tr>
+                                  {reportColumns.map((column) => (
+                                    <th
+                                      key={column}
+                                      onClick={() => handleSort(column)}
+                                      className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                                      title="Click to sort"
+                                    >
+                                      {reportLabels[column] || column}
+                                      {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                                    </th>
+                                  ))}
+                                </tr>
+                              )}
                             </thead>
                             <tbody>
                               {reportRowsSorted.map((row, rowIndex) => (
                                 <tr key={`${report.run.id || originalIndex}-liability-row-${rowIndex}`} className="border-t border-slate-100">
-                                  {LIABILITY_COLUMNS.map((column) => {
+                                  {reportColumns.map((column) => {
                                     const text = formatCell(row[column] ?? null);
                                     return (
                                       <td key={column} className="px-3 py-2 text-slate-700 align-top">
@@ -8885,21 +9233,18 @@ export function GstLedgersPage() {
                                   })}
                                 </tr>
                               ))}
-                              <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
-                                <td className="px-3 py-2" colSpan={6}>
-                                  Total
-                                </td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.integrated)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.central)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.state)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.cess)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.total)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceIntegrated)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceCentral)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceState)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceCess)}</td>
-                                <td className="px-3 py-2">{formatMetricNumber(reportTotals.balanceTotal)}</td>
-                              </tr>
+                              {reportGroupedLiabilityHeader ? (
+                                <tr className="border-t-2 border-slate-300 bg-slate-50 font-semibold text-slate-800">
+                                  <td className="px-3 py-2" colSpan={LIABILITY_LEDGER_BASE_COLUMN_KEYS.length}>
+                                    Total
+                                  </td>
+                                  {LIABILITY_LEDGER_GROUPED_COLUMN_KEYS.map((column) => (
+                                    <td key={column} className="px-3 py-2">
+                                      {formatMetricNumber(reportTotals[column] ?? 0)}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ) : null}
                             </tbody>
                           </table>
                         </div>
@@ -8911,7 +9256,100 @@ export function GstLedgersPage() {
             )}
           </div>
         ) : !savedReports.length ? (
-          <p className="text-sm text-slate-500">No saved ledger data available. Click Refresh to load saved reports or click GO.</p>
+          !tableColumns.length || !sortedRows.length ? (
+            <p className="text-sm text-slate-500">No saved ledger data available. Click Refresh to load saved reports or click GO.</p>
+          ) : (
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 bg-slate-50 border-b border-slate-200">
+                <p className="text-xs font-semibold text-slate-700">Current Loaded Data</p>
+                <p className="text-xs text-slate-600">Financial Year: {financialYearByTab[activeTab]}</p>
+              </div>
+              <div className="overflow-auto max-h-[560px]">
+                <table className="min-w-full text-xs whitespace-nowrap">
+                  <thead className="bg-slate-50 text-slate-600">
+                    {groupedCashHeader ? (
+                      <>
+                        <tr>
+                          {CASH_LEDGER_BASE_COLUMN_KEYS.map((column) => (
+                            <th
+                              key={column}
+                              rowSpan={2}
+                              onClick={() => handleSort(column)}
+                              className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                              title="Click to sort"
+                            >
+                              {tableLabels[column] || column}
+                              {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                            </th>
+                          ))}
+                          <th colSpan={CASH_LEDGER_AMOUNT_COLUMN_KEYS.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                            Amount debited / credited (₹)
+                          </th>
+                          <th colSpan={CASH_LEDGER_BALANCE_COLUMN_KEYS.length} className="sticky top-0 z-20 bg-slate-50 text-left px-3 py-2 font-semibold">
+                            Balance (₹)
+                          </th>
+                        </tr>
+                        <tr>
+                          {[...CASH_LEDGER_AMOUNT_COLUMN_KEYS, ...CASH_LEDGER_BALANCE_COLUMN_KEYS].map((column) => (
+                            <th
+                              key={column}
+                              onClick={() => handleSort(column)}
+                              className="sticky z-20 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                              style={{ top: "33px" }}
+                              title="Click to sort"
+                            >
+                              {tableLabels[column] || column}
+                              {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                            </th>
+                          ))}
+                        </tr>
+                      </>
+                    ) : (
+                      <tr>
+                        {tableColumns.map((column) => (
+                          <th
+                            key={column}
+                            onClick={() => handleSort(column)}
+                            className="sticky top-0 z-10 bg-slate-50 text-left px-3 py-2 font-semibold cursor-pointer select-none"
+                            title="Click to sort"
+                          >
+                            {tableLabels[column] || column}
+                            {sortKey === column ? (sortDirection === "asc" ? " ^" : " v") : ""}
+                          </th>
+                        ))}
+                      </tr>
+                    )}
+                  </thead>
+                  <tbody>
+                    {visibleRows.map((row, rowIndex) => (
+                      <tr key={`live-${activeTab}-${rowIndex}-${tableColumns[0] || "row"}`} className="border-t border-slate-100">
+                        {tableColumns.map((column) => {
+                          const text = formatCell(row[column] ?? null);
+                          return (
+                            <td key={column} className="px-3 py-2 text-slate-700 align-top">
+                              <span className="inline-block" title={text}>
+                                {text.length > 200 ? `${text.slice(0, 200)}...` : text}
+                              </span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <TablePagination
+                page={safePage}
+                pageSize={pageSize}
+                totalRows={sortedRows.length}
+                onPageChange={(nextPage) => setPageByTab((prev) => ({ ...prev, [activeTab]: nextPage }))}
+                onPageSizeChange={(nextPageSize) => {
+                  setPageSizeByTab((prev) => ({ ...prev, [activeTab]: nextPageSize }));
+                  setPageByTab((prev) => ({ ...prev, [activeTab]: 1 }));
+                }}
+              />
+            </div>
+          )
         ) : reportSearchNotFound ? (
           <p className="text-sm text-slate-500">
             Report {reportSearchNumber} not found. Type a valid report number like <span className="font-medium">report1</span>.

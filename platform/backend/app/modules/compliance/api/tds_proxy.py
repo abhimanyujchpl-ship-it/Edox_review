@@ -4,6 +4,7 @@ from typing import Dict, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -138,7 +139,8 @@ async def _forward_request(
     user: LocalAuthUser,
 ) -> Response:
     settings = get_settings()
-    company, workspace = _resolve_scope(db, request, user)
+    # Resolve DB-backed scope in worker thread to avoid blocking ASGI event loop.
+    company, workspace = await run_in_threadpool(_resolve_scope, db, request, user)
     headers = _build_forward_headers(request, user, company, workspace)
     params = _filter_query_params(request)
     body = await request.body()

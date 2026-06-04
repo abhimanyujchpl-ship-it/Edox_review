@@ -85,6 +85,11 @@ def resolve_user_workspace(
         if workspace.id == requested_workspace_id:
             return workspace
 
+    # Handle stale client-side selected license ids gracefully when the user
+    # effectively has a single accessible workspace.
+    if len(workspaces) == 1:
+        return workspaces[0]
+
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="You do not have access to the selected license.",

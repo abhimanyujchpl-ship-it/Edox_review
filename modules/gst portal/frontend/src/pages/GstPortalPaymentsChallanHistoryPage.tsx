@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
@@ -107,6 +107,7 @@ type GstCaptchaSessionResponse = {
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const DEPOSIT_STATUS_FILTERS = ["All", "PAID", "FAILED", "AWAITING BANK CONFIRMATION", "EXPIRED"] as const;
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
 type SortField = "createdOn" | "cpin" | "amount" | "depositDate";
 type SortDirection = "asc" | "desc";
 
@@ -221,12 +222,33 @@ function normalizeChallanDetail(raw: unknown): ChallanDetail | null {
   };
 }
 
+function hasMeaningfulChallanDetail(detail: ChallanDetail | null): boolean {
+  if (!detail) return false;
+  if (asText(detail.challanGenerationDate, "").trim()) return true;
+  if (asText(detail.challanExpiryDate, "").trim()) return true;
+  if (asText(detail.modeOfPayment, "").trim()) return true;
+  if (asText(detail.reason, "").trim()) return true;
+  if (asText(detail.totalChallanAmount, "").trim()) return true;
+  if (asText(detail.totalChallanAmountInWords, "").trim()) return true;
+  if (asText(detail.taxpayer.name, "").trim()) return true;
+  if (asText(detail.taxpayer.email, "").trim()) return true;
+  if (asText(detail.taxpayer.mobile, "").trim()) return true;
+  if (asText(detail.taxpayer.address, "").trim()) return true;
+  return (detail.depositDetails || []).some((row) =>
+    [row.head, row.tax, row.interest, row.penalty, row.fees, row.other, row.total].some((value) => asText(value, "").trim()),
+  );
+}
+
 function normalizeChallanRow(raw: unknown): ChallanHistoryRow {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const normalizedDetails = normalizeChallanDetail(row.details);
+  const filePath = asText(row.filePath, "").trim();
   const statusText = asText(row.downloadStatus, "Pending").trim().toLowerCase();
-  const downloadStatus: ChallanHistoryRow["downloadStatus"] =
+  let downloadStatus: ChallanHistoryRow["downloadStatus"] =
     statusText === "downloaded" ? "Downloaded" : statusText === "failed" ? "Failed" : "Pending";
+  if (filePath) {
+    downloadStatus = "Downloaded";
+  }
   const isDateOnly = (value: string) => /^\d{2}\/\d{2}\/\d{4}$/.test(value.trim());
   const isDepositDate = (value: string) => {
     const token = value.trim();
@@ -263,7 +285,7 @@ function normalizeChallanRow(raw: unknown): ChallanHistoryRow {
     depositDate,
     depositStatus,
     downloadStatus,
-    filePath: asText(row.filePath, ""),
+    filePath,
     downloadDateTime: asText(row.downloadDateTime, ""),
     errorMessage: asText(row.errorMessage, ""),
     details: normalizedDetails,
@@ -275,6 +297,72 @@ function normalizeChallanRows(rawRows: unknown): ChallanHistoryRow[] {
   return rawRows
     .map((item) => normalizeChallanRow(item))
     .filter((row) => Boolean(row.cpin));
+}
+
+function normalizeCpin(value: unknown): string {
+  const raw = asText(value, "").trim();
+  if (!raw) return "";
+  const digits = raw.replace(/\D+/g, "");
+  if (digits.length >= 10) return digits;
+  return raw.replace(/\s+/g, "");
+}
+
+function mergeChallanRowsByCpin(currentRows: ChallanHistoryRow[], incomingRows: ChallanHistoryRow[]) {
+  const merged = new Map<string, ChallanHistoryRow>();
+  for (const row of currentRows) {
+    const key = normalizeCpin(row.cpin);
+    if (!key) continue;
+    if (!merged.has(key)) merged.set(key, row);
+  }
+  let addedCount = 0;
+  let updatedCount = 0;
+  for (const row of incomingRows) {
+    const cpin = normalizeCpin(row.cpin);
+    if (!cpin) continue;
+    const existing = merged.get(cpin);
+    if (!existing) {
+      merged.set(cpin, row);
+      addedCount += 1;
+      continue;
+    }
+    const nextRow: ChallanHistoryRow = {
+      ...existing,
+      ...row,
+      details: row.details ?? existing.details,
+    };
+    const changed =
+      existing.downloadStatus !== nextRow.downloadStatus ||
+      existing.filePath !== nextRow.filePath ||
+      existing.errorMessage !== nextRow.errorMessage ||
+      existing.downloadDateTime !== nextRow.downloadDateTime ||
+      existing.depositStatus !== nextRow.depositStatus ||
+      existing.depositDate !== nextRow.depositDate ||
+      existing.amount !== nextRow.amount ||
+      existing.mode !== nextRow.mode ||
+      existing.createdOn !== nextRow.createdOn ||
+      existing.challanReason !== nextRow.challanReason ||
+      existing.expiryDate !== nextRow.expiryDate ||
+      existing.gstin !== nextRow.gstin ||
+      existing.businessName !== nextRow.businessName ||
+      JSON.stringify(existing.details || null) !== JSON.stringify(nextRow.details || null);
+    merged.set(cpin, nextRow);
+    if (changed) updatedCount += 1;
+  }
+  const incomingOnly = new Set(incomingRows.map((row) => normalizeCpin(row.cpin)).filter(Boolean));
+  const preservedCurrent = currentRows.filter((row) => !incomingOnly.has(normalizeCpin(row.cpin)));
+  const refreshedRows = incomingRows
+    .map((row) => merged.get(normalizeCpin(row.cpin)))
+    .filter((row): row is ChallanHistoryRow => Boolean(row));
+  const additionalRows = Array.from(merged.values()).filter(
+    (row) => !preservedCurrent.some((existing) => normalizeCpin(existing.cpin) === normalizeCpin(row.cpin)) && !incomingOnly.has(normalizeCpin(row.cpin)),
+  );
+  const mergedRows = [...preservedCurrent, ...refreshedRows, ...additionalRows];
+  return {
+    mergedRows,
+    addedCount,
+    updatedCount,
+    changedCount: addedCount + updatedCount,
+  };
 }
 
 function resolveErrorMessage(error: unknown, fallback: string): string {
@@ -328,8 +416,11 @@ export default function GstPortalPaymentsChallanHistoryPage() {
   const toast = useToast();
   const [companyId, setCompanyId] = useState<number | null>(() => getSelectedCompanyId());
   const [rows, setRows] = useState<ChallanHistoryRow[]>([]);
+  const rowsRef = useRef<ChallanHistoryRow[]>([]);
+  const addedDuringFetchRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
+  const [fetchStatus, setFetchStatus] = useState("");
   const [status, setStatus] = useState("idle");
   const [sessionId, setSessionId] = useState("");
   const [automationMode, setAutomationMode] = useState<AutomationMode>("portal_window");
@@ -351,10 +442,13 @@ export default function GstPortalPaymentsChallanHistoryPage() {
   const [depositStatusFilter, setDepositStatusFilter] = useState<(typeof DEPOSIT_STATUS_FILTERS)[number]>("All");
   const [sortField, setSortField] = useState<SortField>("createdOn");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
+  const [pageSize, setPageSize] = useState<number>(10);
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   const [activeTab] = useState("challan-history");
   const [selectedRow, setSelectedRow] = useState<ChallanHistoryRow | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
   const [downloadingCpin, setDownloadingCpin] = useState("");
   const [downloadingAll, setDownloadingAll] = useState(false);
 
@@ -388,10 +482,75 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     return output;
   }, [rows, search, depositStatusFilter, sortField, sortDirection]);
 
-  const visibleRows = filteredRows;
-  const startRow = visibleRows.length ? 1 : 0;
-  const endRow = visibleRows.length;
+  const totalRows = filteredRows.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const visibleRows = useMemo(() => {
+    if (!totalRows) return [];
+    const startIndex = (currentPage - 1) * pageSize;
+    return filteredRows.slice(startIndex, startIndex + pageSize);
+  }, [filteredRows, currentPage, pageSize, totalRows]);
+  const pageButtons = useMemo(() => {
+    if (totalPages <= 5) return Array.from({ length: totalPages }, (_, index) => index + 1);
+    const windowSize = 5;
+    let start = Math.max(1, currentPage - 2);
+    let end = Math.min(totalPages, start + windowSize - 1);
+    if (end - start + 1 < windowSize) {
+      start = Math.max(1, end - windowSize + 1);
+    }
+    return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+  }, [currentPage, totalPages]);
+  const startRow = totalRows ? (currentPage - 1) * pageSize + 1 : 0;
+  const endRow = totalRows ? Math.min(currentPage * pageSize, totalRows) : 0;
   const hasProgressBox = fetching || status !== "idle" || messages.length > 0;
+
+  useEffect(() => {
+    setCurrentPage((previous) => Math.min(Math.max(previous, 1), totalPages));
+  }, [totalPages]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, depositStatusFilter, companyId]);
+
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+
+  useEffect(() => {
+    if (!selectedRow) return;
+    const selectedKey = normalizeCpin(selectedRow.cpin);
+    if (!selectedKey) return;
+    const latest = rows.find((row) => normalizeCpin(row.cpin) === selectedKey);
+    if (!latest) return;
+    if (JSON.stringify(latest) !== JSON.stringify(selectedRow)) {
+      setSelectedRow(latest);
+    }
+  }, [rows, selectedRow]);
+
+  function appendFetchedRows(rawRows: unknown, options?: { trackFetch?: boolean }): number {
+    const incomingRows = normalizeChallanRows(rawRows);
+    if (!incomingRows.length) return 0;
+
+    const { mergedRows, addedCount, changedCount } = mergeChallanRowsByCpin(rowsRef.current, incomingRows);
+    if (!changedCount) return 0;
+
+    rowsRef.current = mergedRows;
+    setRows(mergedRows);
+
+    if (options?.trackFetch) {
+      addedDuringFetchRef.current += addedCount;
+      const totalAdded = addedDuringFetchRef.current;
+      setFetchStatus(totalAdded === 1 ? "New challan found and added" : `${totalAdded} new challan(s) added`);
+    }
+
+    return changedCount;
+  }
+
+  function upsertSingleRow(nextRow: ChallanHistoryRow) {
+    const { mergedRows, changedCount } = mergeChallanRowsByCpin(rowsRef.current, [nextRow]);
+    if (!changedCount) return;
+    rowsRef.current = mergedRows;
+    setRows(mergedRows);
+  }
 
   function appendCaptchaLogs(lines: unknown) {
     const normalized = Array.isArray(lines)
@@ -492,16 +651,20 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     }
   }
 
-  async function loadSavedRows(selectedCompanyId = companyId) {
+  async function loadSavedRows(
+    selectedCompanyId = companyId,
+    options?: { trackFetchUpdates?: boolean },
+  ) {
     if (!selectedCompanyId) {
       setRows([]);
+      rowsRef.current = [];
       return;
     }
     setLoading(true);
     setError("");
     try {
       const response = await api.get<ChallanListResponse>(`/gst-portal/payments/challan-history/${selectedCompanyId}`);
-      setRows(normalizeChallanRows(response.data?.rows));
+      appendFetchedRows(response.data?.rows, options?.trackFetchUpdates ? { trackFetch: true } : undefined);
     } catch (loadError) {
       setError(resolveErrorMessage(loadError, "Failed to load saved challan history."));
     } finally {
@@ -517,8 +680,11 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     const handleCompanyChange = () => {
       const selected = getSelectedCompanyId();
       setCompanyId(selected);
+      setRows([]);
+      rowsRef.current = [];
       setSessionId("");
       setStatus("idle");
+      setFetchStatus("");
       setFetching(false);
       setMessages([]);
       setCaptchaSessionId("");
@@ -532,6 +698,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       setPasswordStatus("Unknown");
       setWarning("");
       setError("");
+      setDetailError("");
       setSelectedRow(null);
       void loadSavedRows(selected);
     };
@@ -558,27 +725,36 @@ export default function GstPortalPaymentsChallanHistoryPage() {
         const nextWarning = asText(response.data?.warning, "");
         setStatus(nextStatus);
         setMessages((current) => mergeMessages(current, response.data?.messages));
-        if (nextRows.length) setRows(nextRows);
+        appendFetchedRows(nextRows, { trackFetch: true });
         if (nextWarning) setWarning(nextWarning);
         if (nextStatus === "completed") {
           setFetching(false);
+          setFetchStatus(
+            addedDuringFetchRef.current === 0
+              ? "No new challans found"
+              : addedDuringFetchRef.current === 1
+                ? "New challan found and added"
+                : `${addedDuringFetchRef.current} new challan(s) added`,
+          );
           toast.success(nextWarning ? `Completed with warning: ${nextWarning}` : "Challan history fetched successfully.");
-          void loadSavedRows();
+          void loadSavedRows(companyId, { trackFetchUpdates: true });
         } else if (nextStatus === "failed") {
           setFetching(false);
           const message = nextError || "Challan history fetch failed.";
           setError(message);
+          setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
           toast.error(message);
         }
       } catch (pollError) {
         setFetching(false);
         const message = resolveErrorMessage(pollError, "Unable to check challan fetch status.");
         setError(message);
+        setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
         toast.error(message);
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [fetching, sessionId, toast]);
+  }, [companyId, fetching, sessionId, toast]);
 
   async function startFetch() {
     if (!companyId) {
@@ -599,6 +775,8 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       }
       setFetching(true);
       setShowLogs(false);
+      addedDuringFetchRef.current = 0;
+      setFetchStatus("Checking GST portal for new challans...");
       setStatus("captcha_submitted");
       setError("");
       setWarning("");
@@ -621,6 +799,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
           const nextImage = asText(response.data?.captchaImage, "");
           if (nextImage) setCaptchaImage(nextImage);
           setCaptchaError(message);
+          setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
           toast.error(message);
           return;
         }
@@ -636,6 +815,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
         setFetching(false);
         const message = resolveErrorMessage(fetchError, "Failed to submit captcha.");
         setCaptchaError(message);
+        setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
         toast.error(message);
       } finally {
         setCaptchaBusy(false);
@@ -645,6 +825,8 @@ export default function GstPortalPaymentsChallanHistoryPage() {
 
     setFetching(true);
     setShowLogs(false);
+    addedDuringFetchRef.current = 0;
+    setFetchStatus("Checking GST portal for new challans...");
     setStatus("starting");
     setError("");
     setWarning("");
@@ -666,24 +848,33 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       setSessionId(nextSessionId);
       setStatus(nextStatus);
       setMessages((current) => mergeMessages(current, response.data?.messages));
-      if (nextRows.length) setRows(nextRows);
+      appendFetchedRows(nextRows, { trackFetch: true });
       if (nextWarning) setWarning(nextWarning);
       if (nextError) setError(nextError);
       toast.info("Original GST portal opened. Enter captcha in GST portal and login there.");
       if (nextStatus === "completed") {
         setFetching(false);
+        setFetchStatus(
+          addedDuringFetchRef.current === 0
+            ? "No new challans found"
+            : addedDuringFetchRef.current === 1
+              ? "New challan found and added"
+              : `${addedDuringFetchRef.current} new challan(s) added`,
+        );
         toast.success("Challan history fetched successfully.");
-        void loadSavedRows();
+        void loadSavedRows(companyId, { trackFetchUpdates: true });
       } else if (nextStatus === "failed") {
         setFetching(false);
         const message = nextError || "Challan history fetch failed.";
         setError(message);
+        setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
         toast.error(message);
       }
     } catch (fetchError) {
       setFetching(false);
       const message = resolveErrorMessage(fetchError, "Failed to start challan history fetch.");
       setError(message);
+      setFetchStatus("Failed to fetch challans. Existing rows are preserved.");
       toast.error(message);
     }
   }
@@ -693,20 +884,50 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       toast.error("Select a company first.");
       return;
     }
-    if (row.details) {
-      setSelectedRow(row);
+    const requestedCpin = normalizeCpin(row.cpin);
+    setDetailError("");
+    setSelectedRow(row);
+    const hasSavedDetail = hasMeaningfulChallanDetail(row.details);
+    if (hasSavedDetail) return;
+    if (!sessionId) {
+      setDetailError("No active GST session. Click Fetch first, then retry CPIN.");
       return;
     }
+    console.info("[Challan] CPIN click", {
+      companyId,
+      cpin: requestedCpin,
+      sessionId: sessionId || "",
+      hasSavedDetail,
+      downloadStatus: row.downloadStatus,
+    });
     setDetailLoading(true);
     try {
+      console.info("[Challan] CPIN detail request started", { companyId, cpin: requestedCpin, sessionId: sessionId || "" });
       const response = await api.get<ChallanDetailResponse>(
         `/gst-portal/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}`,
+        {
+          params: sessionId ? { sessionId } : undefined,
+        },
       );
       const fetchedRow = normalizeChallanRow(response.data?.row);
-      setSelectedRow(fetchedRow.cpin ? fetchedRow : row);
-    } catch (detailError) {
-      toast.error(resolveErrorMessage(detailError, "Failed to load challan detail."));
+      const receivedCpin = normalizeCpin(fetchedRow.cpin);
+      if (requestedCpin && receivedCpin && requestedCpin !== receivedCpin) {
+        throw new Error(`CPIN mismatch. Requested ${requestedCpin}, received ${receivedCpin}.`);
+      }
+      const nextRow = fetchedRow.cpin ? fetchedRow : row;
+      upsertSingleRow(nextRow);
+      setSelectedRow(nextRow);
+      console.info("[Challan] CPIN detail request completed", {
+        companyId,
+        cpin: requestedCpin,
+        resolvedDownloadStatus: nextRow.downloadStatus,
+      });
+    } catch (error) {
+      const message = resolveErrorMessage(error, "Failed to load challan detail.");
+      setDetailError(message);
+      toast.error(message);
       setSelectedRow(row);
+      console.error("[Challan] CPIN detail request failed", { companyId, cpin: requestedCpin, message });
     } finally {
       setDetailLoading(false);
     }
@@ -717,17 +938,57 @@ export default function GstPortalPaymentsChallanHistoryPage() {
       if (!quiet) toast.error("Select a company first.");
       return false;
     }
+    const hasSavedDetail = hasMeaningfulChallanDetail(row.details);
+    const hasSavedFile = Boolean((row.filePath || "").trim()) || row.downloadStatus === "Downloaded";
+    if (!hasSavedFile && !hasSavedDetail && !sessionId) {
+      if (!quiet) toast.error("No active GST session. Click Fetch first, then retry CPIN download.");
+      return false;
+    }
     setDownloadingCpin(row.cpin);
     try {
+      console.info("[Challan] CPIN download request started", { companyId, cpin: normalizeCpin(row.cpin), sessionId: sessionId || "" });
       const response = await api.get(`/gst-portal/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}/download`, {
         responseType: "blob",
+        params: sessionId ? { sessionId } : undefined,
       });
       const fromHeader = parseDownloadFileNameFromHeader(response.headers?.["content-disposition"]);
       const defaultName = `${row.gstin || "GSTIN"}_${row.cpin}_challan.pdf`;
       downloadBlob(response.data as Blob, fromHeader || defaultName);
+      try {
+        const refreshed = await api.get<ChallanDetailResponse>(
+          `/gst-portal/payments/challan-history/${companyId}/${encodeURIComponent(row.cpin)}`,
+          {
+            params: sessionId ? { sessionId } : undefined,
+          },
+        );
+        const refreshedRow = normalizeChallanRow(refreshed.data?.row);
+        if (normalizeCpin(refreshedRow.cpin)) {
+          upsertSingleRow(refreshedRow);
+        } else {
+          upsertSingleRow({
+            ...row,
+            downloadStatus: "Downloaded",
+            downloadDateTime: new Date().toISOString(),
+            errorMessage: "",
+          });
+        }
+      } catch {
+        upsertSingleRow({
+          ...row,
+          downloadStatus: "Downloaded",
+          downloadDateTime: new Date().toISOString(),
+          errorMessage: "",
+        });
+      }
+      console.info("[Challan] CPIN download request completed", { companyId, cpin: normalizeCpin(row.cpin) });
       if (!quiet) toast.success(`Downloaded challan ${row.cpin}.`);
       return true;
     } catch (downloadError) {
+      console.error("[Challan] CPIN download request failed", {
+        companyId,
+        cpin: normalizeCpin(row.cpin),
+        message: resolveErrorMessage(downloadError, `Failed to download challan ${row.cpin}.`),
+      });
       if (!quiet) toast.error(resolveErrorMessage(downloadError, `Failed to download challan ${row.cpin}.`));
       return false;
     } finally {
@@ -762,6 +1023,23 @@ export default function GstPortalPaymentsChallanHistoryPage() {
     setSortDirection((current) => (current === "desc" ? "asc" : "desc"));
   }
 
+  function goToPage(nextPage: number) {
+    setCurrentPage(Math.min(Math.max(nextPage, 1), totalPages));
+  }
+
+  function goToPreviousPage() {
+    setCurrentPage((current) => Math.max(current - 1, 1));
+  }
+
+  function goToNextPage() {
+    setCurrentPage((current) => Math.min(current + 1, totalPages));
+  }
+
+  function updatePageSize(nextSize: number) {
+    setPageSize(nextSize);
+    setCurrentPage(1);
+  }
+
   function renderSortIcon(field: SortField) {
     const active = sortField === field;
     if (!active) return <span className="ml-1 text-[10px] text-slate-400">??</span>;
@@ -770,6 +1048,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
 
   if (activeTab === "challan-history" && selectedRow) {
     const detail = selectedRow.details;
+    const detailAvailable = hasMeaningfulChallanDetail(detail);
     return (
       <div className="space-y-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -781,7 +1060,10 @@ export default function GstPortalPaymentsChallanHistoryPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedRow(null)}
+                onClick={() => {
+                  setDetailError("");
+                  setSelectedRow(null);
+                }}
                 className="rounded-md border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 Back
@@ -789,23 +1071,32 @@ export default function GstPortalPaymentsChallanHistoryPage() {
               <button
                 type="button"
                 onClick={() => void downloadChallan(selectedRow)}
-                disabled={selectedRow.downloadStatus !== "Downloaded"}
+                disabled={downloadingCpin === selectedRow.cpin}
                 className={`rounded-md px-3 py-2 text-xs font-semibold text-white ${
-                  selectedRow.downloadStatus === "Downloaded"
-                    ? "bg-primary-600 hover:bg-primary-700"
-                    : "cursor-not-allowed bg-slate-400"
+                  downloadingCpin === selectedRow.cpin
+                    ? "cursor-not-allowed bg-slate-400"
+                    : "bg-primary-600 hover:bg-primary-700"
                 }`}
               >
-                {selectedRow.downloadStatus === "Downloaded" ? "DOWNLOAD" : "DOWNLOAD UNAVAILABLE"}
+                {downloadingCpin === selectedRow.cpin ? "DOWNLOADING..." : "DOWNLOAD"}
               </button>
             </div>
           </div>
         </div>
 
+        {detailError ? (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{detailError}</div>
+        ) : null}
+
         {detailLoading ? (
           <div className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading challan detail...</div>
         ) : (
           <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            {!detailAvailable ? (
+              <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Detailed challan report is not available in saved data yet. Click Refresh Saved Data or retry CPIN to fetch from GST portal.
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               <table className="min-w-full text-sm">
                 <tbody>
@@ -1060,6 +1351,7 @@ export default function GstPortalPaymentsChallanHistoryPage() {
 
         {warning ? <p className="mt-3 text-xs text-amber-700">{warning}</p> : null}
         {error ? <p className="mt-3 text-xs text-rose-700">{error}</p> : null}
+        {fetchStatus ? <p className="mt-2 text-xs text-slate-600">{fetchStatus}</p> : null}
 
         {hasProgressBox ? (
           <div className="relative mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
@@ -1155,16 +1447,10 @@ export default function GstPortalPaymentsChallanHistoryPage() {
               </tr>
             </thead>
             <tbody>
-              {loading ? (
+              {visibleRows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="border border-slate-200 px-3 py-8 text-center text-xs text-slate-500">
-                    Loading saved challan history...
-                  </td>
-                </tr>
-              ) : visibleRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="border border-slate-200 px-3 py-8 text-center text-xs text-slate-500">
-                    No challan history records found.
+                    {loading ? "Loading saved challan history..." : "No challan history records found."}
                   </td>
                 </tr>
               ) : (
@@ -1196,6 +1482,52 @@ export default function GstPortalPaymentsChallanHistoryPage() {
           <p className="text-xs text-slate-500">
             Showing {startRow}-{endRow} of {filteredRows.length} challans
           </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={goToPreviousPage}
+              disabled={currentPage <= 1}
+              className="h-9 min-w-9 border border-slate-300 bg-slate-100 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {"<<"}
+            </button>
+            {pageButtons.map((page) => (
+              <button
+                key={page}
+                type="button"
+                onClick={() => goToPage(page)}
+                className={`h-9 min-w-9 border px-3 text-xs font-semibold ${
+                  currentPage === page
+                    ? "border-blue-700 bg-blue-700 text-white"
+                    : "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {page}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={goToNextPage}
+              disabled={currentPage >= totalPages}
+              className="h-9 min-w-9 border border-slate-300 bg-slate-100 px-3 text-xs font-semibold text-slate-600 hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {">>"}
+            </button>
+            {PAGE_SIZE_OPTIONS.map((size) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => updatePageSize(size)}
+                className={`h-9 min-w-12 border px-3 text-xs font-semibold ${
+                  pageSize === size
+                    ? "border-blue-700 bg-blue-700 text-white"
+                    : "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {size}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>

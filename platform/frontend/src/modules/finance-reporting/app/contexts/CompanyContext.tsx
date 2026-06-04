@@ -99,10 +99,8 @@ function toReportingEntity(company: Company): ReportingEntity {
 export function CompanyProvider({ children }: { children: ReactNode }) {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [reportingEntities, setReportingEntities] = useState<ReportingEntity[]>([]);
-  const [selectedCompanyIdState, setSelectedCompanyIdState] = useState<number | null>(getStoredId(SELECTED_COMPANY_KEY));
-  const [selectedReportingEntityIdState, setSelectedReportingEntityIdState] = useState<number | null>(
-    getStoredId(SELECTED_REPORTING_ENTITY_KEY)
-  );
+  const [selectedCompanyIdState, setSelectedCompanyIdState] = useState<number | null>(null);
+  const [selectedReportingEntityIdState, setSelectedReportingEntityIdState] = useState<number | null>(null);
   const [selectedBranchCompanyIdState, setSelectedBranchCompanyIdState] = useState<number | null>(
     getStoredId(SELECTED_BRANCH_COMPANY_KEY)
   );

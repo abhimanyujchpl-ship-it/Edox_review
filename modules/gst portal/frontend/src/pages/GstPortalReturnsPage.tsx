@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { FileText, X } from "lucide-react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
@@ -8,9 +8,20 @@ type WorkspaceFinancialYear = {
   id: number;
   name: string;
   fy_year: string;
+  year_start?: string;
+  year_end?: string;
   start_date: string;
   end_date: string;
   is_active: boolean;
+};
+
+type GstPlatformContextResponse = {
+  data?: {
+    workspaceId?: number | null;
+    clientId?: number | null;
+    activeFinancialYearId?: number | null;
+    financialYears?: WorkspaceFinancialYear[];
+  };
 };
 
 type BaseReturnType = "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B";
@@ -31,6 +42,7 @@ type MonthName =
   | "February"
   | "March";
 type QuarterKey = "Q1" | "Q2" | "Q3" | "Q4";
+type QuarterSelection = QuarterKey | "ALL" | "";
 
 type QuarterOption = {
   key: QuarterKey;
@@ -176,15 +188,26 @@ type GstFetchPayload = {
   active_return_tab: ReturnTypeTab;
   action?: ReturnFetchAction;
   process_mode: "single_period" | "all_periods";
+  quarter?: QuarterSelection;
+  month?: MonthName | "";
   months: MonthName[];
   selectedMonths: MonthName[];
   selected_months: MonthName[];
   selected_periods: MonthName[];
 };
 
+type GstPersistedFilterSelection = {
+  financialYearId: string;
+  filterMode: string;
+  returnPeriod: string;
+  startDate: string;
+  endDate: string;
+};
+
 const GST_PORTAL_CREDENTIALS_KEY = "gst_portal_login_credentials";
 const GST_PORTAL_HISTORY_CACHE_KEY = "gst_portal_returns_download_history";
 const GST_PORTAL_HISTORY_CACHE_LIMIT = 150;
+const GST_FILTERS_STORAGE_KEY = "edox:gst:filters:v1";
 const SELECTED_COMPANY_EVENT = "selected-company-id-change";
 const SELECTED_COMPANY_KEY = "selected_company_id";
 const FETCH_RETURN_TYPES: BaseReturnType[] = ["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"];
@@ -209,6 +232,20 @@ const MONTH_ORDER: MonthName[] = [
   "February",
   "March",
 ];
+const CALENDAR_MONTH_BY_NUMBER: Record<string, MonthName> = {
+  "01": "January",
+  "02": "February",
+  "03": "March",
+  "04": "April",
+  "05": "May",
+  "06": "June",
+  "07": "July",
+  "08": "August",
+  "09": "September",
+  "10": "October",
+  "11": "November",
+  "12": "December",
+};
 const QUARTER_OPTIONS: QuarterOption[] = [
   { key: "Q1", label: "Quarter 1 (Apr-Jun)", months: ["April", "May", "June"] },
   { key: "Q2", label: "Quarter 2 (Jul-Sep)", months: ["July", "August", "September"] },
@@ -254,13 +291,6 @@ function buildMonthSelection(value: boolean): Record<MonthName, boolean> {
     accumulator[month] = value;
     return accumulator;
   }, {} as Record<MonthName, boolean>);
-}
-
-function buildQuarterSelection(value: boolean): Record<QuarterKey, boolean> {
-  return QUARTER_OPTIONS.reduce((accumulator, quarter) => {
-    accumulator[quarter.key] = value;
-    return accumulator;
-  }, {} as Record<QuarterKey, boolean>);
 }
 
 function asText(value: unknown, fallback = ""): string {
@@ -476,6 +506,80 @@ function normalizeMonthName(value: string): MonthName | null {
   const key = String(value || "").trim().toLowerCase();
   if (!key) return null;
   return MONTH_LOOKUP[key] || null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function persistedFilterSelectionFromRecord(value: unknown): GstPersistedFilterSelection | null {
+  if (!isRecord(value)) return null;
+  return {
+    financialYearId: asText(value.financialYearId, ""),
+    filterMode: asText(value.filterMode, "period"),
+    returnPeriod: asText(value.returnPeriod, ""),
+    startDate: asText(value.startDate, ""),
+    endDate: asText(value.endDate, ""),
+  };
+}
+
+function normalizePersistedFilterSelection(selection: GstPersistedFilterSelection | null): GstPersistedFilterSelection | null {
+  if (!selection) return null;
+  const filterMode = selection.filterMode === "range" ? "range" : "period";
+  return {
+    financialYearId: selection.financialYearId,
+    filterMode,
+    returnPeriod: filterMode === "period" ? selection.returnPeriod : "",
+    startDate: filterMode === "range" ? selection.startDate : "",
+    endDate: filterMode === "range" ? selection.endDate : "",
+  };
+}
+
+function platformContextScope(data: GstPlatformContextResponse["data"]): string | null {
+  const workspaceId = Number(data?.workspaceId || 0);
+  const clientId = Number(data?.clientId || 0);
+  if (!Number.isInteger(workspaceId) || workspaceId <= 0 || !Number.isInteger(clientId) || clientId <= 0) {
+    return null;
+  }
+  return `${workspaceId}:${clientId}`;
+}
+
+function readPersistedGstFilterSelection(data: GstPlatformContextResponse["data"]): GstPersistedFilterSelection | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(GST_FILTERS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    const scope = platformContextScope(data);
+    const byScope = isRecord(parsed.byScope) ? parsed.byScope : {};
+    const scoped = scope ? persistedFilterSelectionFromRecord(byScope[scope]) : null;
+    const last = persistedFilterSelectionFromRecord(parsed.last);
+    return normalizePersistedFilterSelection(scoped || last);
+  } catch {
+    return null;
+  }
+}
+
+function monthFromReturnPeriod(value: string): MonthName | null {
+  const text = String(value || "").trim();
+  if (!text) return null;
+
+  const directMonth = normalizeMonthName(text);
+  if (directMonth) return directMonth;
+
+  const digits = text.replace(/\D/g, "");
+  if (digits.length < 6) return null;
+  const firstTwo = digits.slice(0, 2);
+  const lastTwo = digits.slice(-2);
+  return CALENDAR_MONTH_BY_NUMBER[firstTwo] || CALENDAR_MONTH_BY_NUMBER[lastTwo] || null;
+}
+
+function monthSelectionFor(month: MonthName): Record<MonthName, boolean> {
+  return {
+    ...buildMonthSelection(false),
+    [month]: true,
+  };
 }
 
 function readCheckedMonthsFromDom(): MonthName[] {
@@ -827,9 +931,7 @@ export default function GstPortalReturnsPage() {
   const [selectedMonths, setSelectedMonths] = useState<Record<MonthName, boolean>>(
     () => buildMonthSelection(false),
   );
-  const [selectedQuarters, setSelectedQuarters] = useState<Record<QuarterKey, boolean>>(
-    () => buildQuarterSelection(false),
-  );
+  const [selectedQuarter, setSelectedQuarter] = useState<QuarterSelection>("");
   const [loading, setLoading] = useState(true);
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState("");
@@ -860,36 +962,53 @@ export default function GstPortalReturnsPage() {
     }
   }
 
+  const loadFinancialYears = useCallback(async (isCancelled?: () => boolean) => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await api.get<GstPlatformContextResponse>("/gst-portal/platform/context");
+      if (isCancelled?.()) return;
+
+      const contextData = response.data?.data;
+      const rows = Array.isArray(contextData?.financialYears) ? contextData.financialYears : [];
+      const persistedSelection = readPersistedGstFilterSelection(contextData);
+      const persistedYear = persistedSelection?.financialYearId
+        ? rows.find((year) => String(year.id) === persistedSelection.financialYearId)
+        : null;
+      setFinancialYears(rows);
+      const activeId = Number(contextData?.activeFinancialYearId || 0);
+      const activeYear =
+        persistedYear ||
+        rows.find((year) => year.id === activeId) ||
+        rows.find((year) => year.is_active) ||
+        rows[0] ||
+        null;
+      setSelectedFinancialYearId(activeYear ? String(activeYear.id) : "");
+      const persistedMonth =
+        persistedYear || !persistedSelection?.financialYearId
+          ? monthFromReturnPeriod(persistedSelection?.returnPeriod || "")
+          : null;
+      setSelectedMonths(persistedMonth ? monthSelectionFor(persistedMonth) : buildMonthSelection(false));
+    } catch (err: any) {
+      if (isCancelled?.()) return;
+      setFinancialYears([]);
+      setSelectedFinancialYearId("");
+      setSelectedMonths(buildMonthSelection(false));
+      setError(err?.response?.data?.detail || "Failed to load Workspace financial years.");
+    } finally {
+      if (!isCancelled?.()) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
 
-    async function loadFinancialYears() {
-      setLoading(true);
-      setError("");
-      try {
-        const response = await api.get<WorkspaceFinancialYear[]>("/admin/financial-years");
-        if (cancelled) return;
-
-        const rows = response.data || [];
-        setFinancialYears(rows);
-        const activeYear = rows.find((year) => year.is_active) || rows[0] || null;
-        setSelectedFinancialYearId(activeYear ? String(activeYear.id) : "");
-      } catch (err: any) {
-        if (cancelled) return;
-        setFinancialYears([]);
-        setSelectedFinancialYearId("");
-        setError(err?.response?.data?.detail || "Failed to load Workspace financial years.");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    void loadFinancialYears();
+    void loadFinancialYears(() => cancelled);
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadFinancialYears]);
 
   useEffect(() => {
     void loadHistory();
@@ -911,13 +1030,14 @@ export default function GstPortalReturnsPage() {
       setUsernameStatus("Unknown");
       setPasswordStatus("Unknown");
       writeCachedHistoryRuns([]);
+      void loadFinancialYears();
       void loadHistory();
     };
     window.addEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
     return () => {
       window.removeEventListener(SELECTED_COMPANY_EVENT, handleCompanyChange);
     };
-  }, []);
+  }, [loadFinancialYears]);
 
   useEffect(() => {
     if (automationMode === "in_app_captcha") return;
@@ -1032,22 +1152,38 @@ export default function GstPortalReturnsPage() {
     () => MONTH_ORDER.filter((month) => Boolean(selectedMonths[month])),
     [selectedMonths],
   );
-  const selectedQuarterList = useMemo<QuarterKey[]>(
-    () => QUARTER_OPTIONS.filter((quarter) => Boolean(selectedQuarters[quarter.key])).map((quarter) => quarter.key),
-    [selectedQuarters],
+  const selectedQuarterOption = useMemo<QuarterOption | null>(
+    () => QUARTER_OPTIONS.find((quarter) => quarter.key === selectedQuarter) || null,
+    [selectedQuarter],
   );
-  const allMonthsSelected = selectedMonthList.length === MONTH_ORDER.length;
-  const allQuartersSelected = selectedQuarterList.length === QUARTER_OPTIONS.length;
   const returnType: ReturnType =
     selectedReturnTypeList.length === FETCH_RETURN_TYPES.length ? "ALL" : selectedReturnTypeList[0] || "ALL";
   const activeReturnTypeTabLabel = RETURN_TYPE_TABS.find((tab) => tab.key === activeReturnTypeTab)?.label || "E-Invoice";
-  const activeTabShowsMonths = activeReturnTypeTab === "EINVOICE" || activeReturnTypeTab === "GSTR3B";
-  const activeTabShowsQuarters = !activeTabShowsMonths;
+  const activeTabShowsMonths = true;
+  const activeTabShowsQuarters =
+    activeReturnTypeTab === "GSTR1" || activeReturnTypeTab === "GSTR2A" || activeReturnTypeTab === "GSTR2B";
   const activeTabNeedsAction = activeReturnTypeTab === "GSTR1" || activeReturnTypeTab === "GSTR2A";
   const selectedFetchAction = activeTabNeedsAction ? selectedReturnActions[activeReturnTypeTab] : "";
-  const activePeriodHelpText = activeTabShowsMonths
-    ? "Select months for this return type."
-    : "Select quarters for this return type.";
+  const availableMonthsForSelection = useMemo<MonthName[]>(
+    () => {
+      if (!activeTabShowsQuarters) return MONTH_ORDER;
+      if (selectedQuarter === "ALL") return MONTH_ORDER;
+      return selectedQuarterOption?.months || [];
+    },
+    [activeTabShowsQuarters, selectedQuarter, selectedQuarterOption],
+  );
+  const selectedVisibleMonthList = useMemo<MonthName[]>(
+    () => availableMonthsForSelection.filter((month) => Boolean(selectedMonths[month])),
+    [availableMonthsForSelection, selectedMonths],
+  );
+  const allVisibleMonthsSelected = availableMonthsForSelection.length > 0
+    && availableMonthsForSelection.every((month) => Boolean(selectedMonths[month]));
+  const hasPeriodSelection = activeTabShowsQuarters
+    ? Boolean(selectedQuarter) && selectedVisibleMonthList.length > 0
+    : selectedMonthList.length > 0;
+  const activePeriodHelpText = activeTabShowsQuarters
+    ? "Select a quarter, then select one or more months from that quarter."
+    : "Select months for this return type.";
 
   function selectReturnTypeTab(tabKey: ReturnTypeTab) {
     const target = RETURN_TYPE_TABS.find((tab) => tab.key === tabKey);
@@ -1075,28 +1211,33 @@ export default function GstPortalReturnsPage() {
   }
 
   function toggleAllMonths(checked: boolean) {
-    setSelectedMonths(buildMonthSelection(checked));
-  }
-
-  function toggleQuarterSelection(quarterKey: QuarterKey, checked: boolean) {
-    const quarter = QUARTER_OPTIONS.find((item) => item.key === quarterKey);
-    if (!quarter) return;
-    setSelectedQuarters((current) => ({
-      ...current,
-      [quarterKey]: checked,
-    }));
     setSelectedMonths((current) => {
       const next = { ...current };
-      quarter.months.forEach((month) => {
+      for (const month of availableMonthsForSelection) {
         next[month] = checked;
-      });
+      }
       return next;
     });
   }
 
-  function toggleAllQuarters(checked: boolean) {
-    setSelectedQuarters(buildQuarterSelection(checked));
-    setSelectedMonths(buildMonthSelection(checked));
+  function selectQuarter(quarterKey: QuarterSelection) {
+    setSelectedQuarter(quarterKey);
+    setSelectedMonths((current) => {
+      const next = buildMonthSelection(false);
+      if (!quarterKey) return next;
+      if (quarterKey === "ALL") {
+        for (const month of MONTH_ORDER) {
+          next[month] = Boolean(current[month]);
+        }
+        return next;
+      }
+      const selectedOption = QUARTER_OPTIONS.find((option) => option.key === quarterKey);
+      if (!selectedOption) return next;
+      for (const month of selectedOption.months) {
+        next[month] = Boolean(current[month]);
+      }
+      return next;
+    });
   }
 
   const combinedRunsForHistory = useMemo<AutomationRun[]>(() => {
@@ -1361,15 +1502,12 @@ export default function GstPortalReturnsPage() {
 
   async function fetchDataFromGstPortal() {
     setError("");
-    const selectedMonthsForFetch = activeTabShowsQuarters
-      ? MONTH_ORDER.filter((month) =>
-          QUARTER_OPTIONS.some((quarter) => Boolean(selectedQuarters[quarter.key]) && quarter.months.includes(month)),
-        )
-      : (() => {
-          const monthsFromCheckedInputs = readCheckedMonthsFromDom();
-          const selectedMonthSet = new Set<MonthName>([...selectedMonthList, ...monthsFromCheckedInputs]);
-          return MONTH_ORDER.filter((month) => selectedMonthSet.has(month));
-        })();
+    const quarterScopedMonths = activeTabShowsQuarters
+      ? (selectedQuarter === "ALL" ? MONTH_ORDER : selectedQuarterOption?.months || [])
+      : MONTH_ORDER;
+    const monthsFromCheckedInputs = readCheckedMonthsFromDom();
+    const selectedMonthSet = new Set<MonthName>([...selectedMonthList, ...monthsFromCheckedInputs]);
+    const selectedMonthsForFetch = quarterScopedMonths.filter((month) => selectedMonthSet.has(month));
 
     const financialYear = selectedPortalFinancialYearLabel || selectedFinancialYearLabel;
     if (!financialYear) {
@@ -1379,15 +1517,15 @@ export default function GstPortalReturnsPage() {
       return;
     }
 
-    if (activeTabShowsQuarters && !selectedQuarterList.length) {
-      const message = "Select at least one Quarter.";
+    if (activeTabShowsQuarters && !selectedQuarter) {
+      const message = "Select Quarter.";
       setError(message);
       toast.error(message);
       return;
     }
 
     if (!selectedMonthsForFetch.length) {
-      const message = activeTabShowsQuarters ? "Select at least one Quarter." : "Select at least one Month.";
+      const message = "Select at least one Month.";
       setError(message);
       toast.error(message);
       return;
@@ -1426,6 +1564,8 @@ export default function GstPortalReturnsPage() {
               : "returns",
       active_return_tab: activeReturnTypeTab,
       process_mode: "all_periods",
+      quarter: activeTabShowsQuarters && selectedQuarter !== "ALL" ? selectedQuarter : "",
+      month: selectedMonthsForFetch[0] || "",
       months: selectedMonthsForFetch,
       selectedMonths: selectedMonthsForFetch,
       selected_months: selectedMonthsForFetch,
@@ -2007,7 +2147,7 @@ export default function GstPortalReturnsPage() {
                   captchaBusy ||
                   !selectedFinancialYearId ||
                   !selectedReturnTypeList.length ||
-                  (activeTabShowsQuarters ? !selectedQuarterList.length : !selectedMonthList.length) ||
+                  !hasPeriodSelection ||
                   (activeTabNeedsAction && !selectedFetchAction)
                 }
                 className="h-9 px-4 rounded-lg bg-primary-600 text-white text-sm font-medium hover:bg-primary-700 transition disabled:opacity-60 disabled:cursor-not-allowed"
@@ -2096,33 +2236,22 @@ export default function GstPortalReturnsPage() {
             <div className="mt-4 space-y-4">
               {activeTabShowsQuarters ? (
                 <div>
-                  <p className="block text-[11px] font-medium text-slate-500 mb-1">Quarters</p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2 rounded-lg border border-slate-200 bg-white p-2">
-                    {QUARTER_OPTIONS.map((quarter) => (
-                      <label
-                        key={quarter.key}
-                        className="inline-flex min-w-[150px] items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedQuarterList.includes(quarter.key)}
-                          onChange={(event) => toggleQuarterSelection(quarter.key, event.target.checked)}
-                          disabled={fetching}
-                          className="h-3.5 w-3.5 flex-none rounded border-slate-300 text-primary-600 focus:ring-primary-500"
-                        />
-                        <span className="whitespace-nowrap">{quarter.label}</span>
-                      </label>
-                    ))}
-                    <label className="inline-flex min-w-[110px] items-center gap-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-800">
-                      <input
-                        type="checkbox"
-                        checked={allQuartersSelected}
-                        onChange={(event) => toggleAllQuarters(event.target.checked)}
-                        disabled={fetching}
-                        className="h-3.5 w-3.5 flex-none rounded border-primary-300 text-primary-600 focus:ring-primary-500"
-                      />
-                      <span className="whitespace-nowrap">ALL</span>
-                    </label>
+                  <p className="block text-[11px] font-medium text-slate-500 mb-1">Quarter</p>
+                  <div className="max-w-xs">
+                    <select
+                      value={selectedQuarter}
+                      onChange={(event) => selectQuarter((event.target.value as QuarterSelection) || "")}
+                      disabled={fetching}
+                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-60"
+                    >
+                      <option value="">Select Quarter</option>
+                      <option value="ALL">ALL</option>
+                      {QUARTER_OPTIONS.map((quarter) => (
+                        <option key={quarter.key} value={quarter.key}>
+                          {quarter.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
               ) : null}
@@ -2157,36 +2286,44 @@ export default function GstPortalReturnsPage() {
               {activeTabShowsMonths ? (
                 <div>
                   <p className="block text-[11px] font-medium text-slate-500 mb-1">Months</p>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2 rounded-lg border border-slate-200 bg-white p-2">
-                    {MONTH_ORDER.map((month) => (
-                      <label
-                        key={month}
-                        className="inline-flex min-w-[96px] items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
-                      >
-                        <input
-                          type="checkbox"
-                          data-gst-month-checkbox="true"
-                          data-gst-month={month}
-                          value={month}
-                          checked={Boolean(selectedMonths[month])}
-                          onChange={(event) => toggleMonthSelection(month, event.target.checked)}
-                          disabled={fetching}
-                          className="h-3.5 w-3.5 flex-none rounded border-slate-300 text-primary-600 focus:ring-primary-500"
-                        />
-                        <span className="whitespace-nowrap">{month}</span>
-                      </label>
-                    ))}
-                    <label className="inline-flex min-w-[96px] items-center gap-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-800">
-                      <input
-                        type="checkbox"
-                        checked={allMonthsSelected}
-                        onChange={(event) => toggleAllMonths(event.target.checked)}
-                        disabled={fetching}
-                        className="h-3.5 w-3.5 flex-none rounded border-primary-300 text-primary-600 focus:ring-primary-500"
-                      />
-                      <span className="whitespace-nowrap">ALL</span>
-                    </label>
-                  </div>
+                  {activeTabShowsQuarters && !selectedQuarter ? (
+                    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500">
+                      Select a quarter to view months.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                      {availableMonthsForSelection.map((month) => (
+                        <label
+                          key={month}
+                          className="inline-flex min-w-[96px] items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                        >
+                          <input
+                            type="checkbox"
+                            data-gst-month-checkbox="true"
+                            data-gst-month={month}
+                            value={month}
+                            checked={Boolean(selectedMonths[month])}
+                            onChange={(event) => toggleMonthSelection(month, event.target.checked)}
+                            disabled={fetching}
+                            className="h-3.5 w-3.5 flex-none rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          <span className="whitespace-nowrap">{month}</span>
+                        </label>
+                      ))}
+                      {availableMonthsForSelection.length ? (
+                        <label className="inline-flex min-w-[96px] items-center gap-2 rounded-md border border-primary-200 bg-primary-50 px-3 py-2 text-xs font-semibold text-primary-800">
+                          <input
+                            type="checkbox"
+                            checked={allVisibleMonthsSelected}
+                            onChange={(event) => toggleAllMonths(event.target.checked)}
+                            disabled={fetching}
+                            className="h-3.5 w-3.5 flex-none rounded border-primary-300 text-primary-600 focus:ring-primary-500"
+                          />
+                          <span className="whitespace-nowrap">ALL</span>
+                        </label>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ) : null}
             </div>
@@ -2636,37 +2773,15 @@ export default function GstPortalReturnsPage() {
                   </p>
                   {isManagedHistoryMonthModal ? (
                     <div className="mt-3 space-y-3">
-                      {activeReturnModal.returnType === "GSTR2A" ? (
-                        <>
-                          {renderManagedFileHistorySection(
-                            "Latest Imported Files",
-                            "latest",
-                            activeManagedMonthHistory?.latestImportedFiles || [],
-                          )}
-                          {renderManagedFileHistorySection(
-                            "Old Imported Files",
-                            "old",
-                            activeManagedMonthHistory?.oldImportedFiles || [],
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {renderManagedFileHistorySection(
-                            "Past Downloaded Files",
-                            "past",
-                            activeManagedMonthHistory?.pastDownloadedFiles || [],
-                          )}
-                          {renderManagedFileHistorySection(
-                            "Newly Downloaded Files",
-                            "new",
-                            activeManagedMonthHistory?.newlyDownloadedFiles || [],
-                          )}
-                          {renderManagedFileHistorySection(
-                            "Recent Downloaded Files",
-                            "recent",
-                            activeManagedMonthHistory?.recentDownloadedFiles || [],
-                          )}
-                        </>
+                      {renderManagedFileHistorySection(
+                        "Latest Imported Files",
+                        "latest",
+                        activeManagedMonthHistory?.latestImportedFiles || [],
+                      )}
+                      {renderManagedFileHistorySection(
+                        "Old Imported Files",
+                        "old",
+                        activeManagedMonthHistory?.oldImportedFiles || [],
                       )}
                     </div>
                   ) : null}

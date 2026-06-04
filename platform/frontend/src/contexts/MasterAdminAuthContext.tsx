@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import axios from "axios";
 
 import masterAdminApi from "../lib/masterAdminApi";
 import { MASTER_ADMIN_AUTH_TOKEN_KEY, MASTER_ADMIN_AUTH_USER_KEY } from "../lib/masterAdminAuthStorage";
@@ -40,6 +41,13 @@ function extractErrorMessage(error: unknown, fallback: string): string {
   return err?.response?.data?.detail || err?.message || fallback;
 }
 
+function shouldClearSessionFromBootstrapError(error: unknown): boolean {
+  if (error instanceof Error && /master admin access/i.test(error.message || "")) return true;
+  if (!axios.isAxiosError(error)) return false;
+  const status = Number(error.response?.status || 0);
+  return status === 401 || status === 403;
+}
+
 export function MasterAdminAuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<MasterAdminUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -57,7 +65,7 @@ export function MasterAdminAuthProvider({ children }: { children: ReactNode }) {
 
     async function bootstrap() {
       try {
-        const response = await masterAdminApi.get<MasterAdminUser>("/auth/me");
+        const response = await masterAdminApi.get<MasterAdminUser>("/auth/me", { timeout: 20_000 });
         const me = response.data;
         if (cancelled) return;
         if ((me.role || "").toUpperCase() !== "MASTER_ADMIN") {
@@ -65,11 +73,13 @@ export function MasterAdminAuthProvider({ children }: { children: ReactNode }) {
         }
         localStorage.setItem(MASTER_ADMIN_AUTH_USER_KEY, JSON.stringify(me));
         setUser(me);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-        localStorage.removeItem(MASTER_ADMIN_AUTH_TOKEN_KEY);
-        localStorage.removeItem(MASTER_ADMIN_AUTH_USER_KEY);
-        setUser(null);
+        if (shouldClearSessionFromBootstrapError(error)) {
+          localStorage.removeItem(MASTER_ADMIN_AUTH_TOKEN_KEY);
+          localStorage.removeItem(MASTER_ADMIN_AUTH_USER_KEY);
+          setUser(null);
+        }
       } finally {
         if (!cancelled && !hasStoredUser) {
           setLoading(false);

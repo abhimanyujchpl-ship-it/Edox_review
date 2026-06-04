@@ -34,9 +34,9 @@ def validation_dashboard(
     summary = result.get("summary", {})
 
     return {
-        "total_exceptions": summary.get("total", 0),
+        "total_exceptions": summary.get("total_issues", summary.get("total", 0)),
         "critical": summary.get("critical", 0),
-        "warnings": summary.get("warning", 0),
+        "warnings": summary.get("warnings", summary.get("warning", 0)),
         "info": summary.get("info", 0),
         "categories": {
             cat: {

@@ -261,6 +261,10 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 
   if (axios.isAxiosError(error)) {
     if (!error.response) {
+      const code = String(error.code || "").toUpperCase();
+      if (code === "ECONNABORTED" || /timeout/i.test(String(error.message || ""))) {
+        return "Backend request timed out. Platform backend is running, but database/network connectivity is unavailable.";
+      }
       return "Network Error: Unable to connect to EDOX backend on port 8016.";
     }
 
@@ -283,6 +287,12 @@ function extractErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function shouldClearSessionFromBootstrapError(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  const status = Number(error.response?.status || 0);
+  return status === 401 || status === 403;
+}
+
 function persistSession(nextUser: AuthUser, nextToken: string) {
   localStorage.setItem(AUTH_USER_KEY, JSON.stringify(nextUser));
   localStorage.setItem(AUTH_TOKEN_KEY, nextToken);
@@ -301,6 +311,12 @@ function clearSession() {
   localStorage.removeItem(AUTH_USER_KEY);
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(SELECTED_LICENSE_KEY);
+  localStorage.removeItem("auth_token");
+  localStorage.removeItem("access_token");
+  localStorage.removeItem("token");
+  sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  sessionStorage.removeItem("auth_token");
+  sessionStorage.removeItem("access_token");
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -332,7 +348,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const response = await api.get<AuthUser>("/auth/me");
+        const response = await api.get<AuthUser>("/auth/me", { timeout: 20_000 });
         if (cancelled) return;
         const me = response.data;
         persistSession(me, storedToken);
@@ -340,13 +356,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const nextLicenseId = resolveSelectedLicenseId(me, parseLicenseId(localStorage.getItem(SELECTED_LICENSE_KEY)));
         setSelectedLicenseIdState(nextLicenseId);
         persistSelectedLicense(nextLicenseId);
-      } catch {
+      } catch (error) {
         if (cancelled) return;
-        clearSession();
-        setUser(null);
-        setToken(null);
-        setSelectedLicenseIdState(null);
-        persistSelectedLicense(null);
+        if (shouldClearSessionFromBootstrapError(error)) {
+          clearSession();
+          setUser(null);
+          setToken(null);
+          setSelectedLicenseIdState(null);
+          persistSelectedLicense(null);
+        }
       } finally {
         if (!cancelled && !hasStoredUser) {
           setLoading(false);

@@ -1245,9 +1245,39 @@ def create_entity_gstin(
     if company.pan and company.pan != pan_from_gstin:
         raise HTTPException(status_code=400, detail="GSTIN PAN does not match entity PAN")
 
-    duplicate = db.query(EntityGstin.id).filter(sqlfunc.lower(EntityGstin.gstin) == gstin.lower()).first()
+    duplicate = (
+        db.query(EntityGstin.id, EntityGstin.entity_id, Company.display_name)
+        .join(Company, Company.id == EntityGstin.entity_id)
+        .filter(Company.workspace_id == workspace.id)
+        .filter(sqlfunc.lower(EntityGstin.gstin) == gstin.lower())
+        .first()
+    )
     if duplicate:
-        raise HTTPException(status_code=400, detail="GSTIN already exists")
+        duplicate_entity_id = int(duplicate.entity_id or 0)
+        if duplicate_entity_id == company_id:
+            existing_row = (
+                db.query(EntityGstin)
+                .filter(EntityGstin.id == int(duplicate.id), EntityGstin.entity_id == company_id)
+                .first()
+            )
+            if not existing_row:
+                raise HTTPException(status_code=400, detail="GSTIN already exists for this entity")
+            existing_row.state_name = _clean_optional_text(req.state_name)
+            existing_row.registration_type = _clean_optional_text(req.registration_type)
+            existing_row.gstn_username = _clean_optional_text(req.gstn_username)
+            if req.gstn_password:
+                existing_row.gstn_password_encrypted = encrypt_gstn_password(req.gstn_password)
+            existing_row.is_active = bool(req.is_active)
+            if company.pan is None:
+                company.pan = pan_from_gstin
+            db.commit()
+            db.refresh(existing_row)
+            return GstinOut.model_validate(existing_row)
+        duplicate_entity_name = str(duplicate.display_name or f"Entity {duplicate_entity_id}").strip()
+        raise HTTPException(
+            status_code=400,
+            detail=f"GSTIN already exists under entity '{duplicate_entity_name}' in this workspace",
+        )
 
     row = EntityGstin(
         entity_id=company_id,

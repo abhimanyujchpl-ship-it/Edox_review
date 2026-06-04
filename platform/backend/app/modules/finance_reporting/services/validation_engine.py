@@ -66,7 +66,7 @@ def _check_unmapped_ledgers(db: Session, company_id: int) -> list[dict]:
         if ob == 0 and cb == 0:
             continue
 
-        mapping = _resolve_mapping(ledger, group_parents)
+        mapping = _resolve_mapping(ledger, group_parents, TALLY_GROUP_MAP, PRIMARY_GROUP_FALLBACK)
         if not mapping:
             unmapped.append({
                 "ledger_id": ledger.id,

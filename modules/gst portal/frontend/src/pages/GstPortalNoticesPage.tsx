@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import api from "../../../../../platform/frontend/src/lib/api";
+import { useAuth } from "../../../../../platform/frontend/src/contexts/AuthContext";
 import { useToast } from "../../../../../platform/frontend/src/contexts/ToastContext";
 
 type NoticeRow = {
@@ -52,6 +53,7 @@ type NoticesStatusResponse = {
 type NoticeViewResponse = {
   success?: boolean;
   status?: string;
+  message?: string;
   documentType?: string;
   htmlContent?: string;
   documentUrl?: string;
@@ -60,6 +62,7 @@ type NoticeViewResponse = {
 type NoticeDownloadResponse = {
   success?: boolean;
   status?: string;
+  message?: string;
   fileName?: string;
   downloadUrl?: string;
 };
@@ -104,6 +107,20 @@ function getSelectedCompanyId(): number | null {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function normalizeWorkspaceRole(value: unknown): "owner" | "admin" | "editor" | "reviewer" | "viewer" {
+  const role = asText(value, "viewer").trim().toLowerCase();
+  if (role === "owner" || role === "business_owner") return "owner";
+  if (role === "admin") return "admin";
+  if (role === "editor") return "editor";
+  if (role === "reviewer") return "reviewer";
+  return "viewer";
+}
+
+function workspaceRoleCanRunWorkflow(value: unknown): boolean {
+  const role = normalizeWorkspaceRole(value);
+  return role === "owner" || role === "admin" || role === "editor" || role === "reviewer";
 }
 
 function normalizeNoticeRow(raw: unknown): NoticeRow {
@@ -184,6 +201,7 @@ function openBlobInNewTab(blob: Blob) {
 }
 
 export default function GstPortalNoticesPage() {
+  const { user } = useAuth();
   const toast = useToast();
   const captchaHintShownRef = useRef(false);
   const [companyId, setCompanyId] = useState<number | null>(() => getSelectedCompanyId());
@@ -238,6 +256,18 @@ export default function GstPortalNoticesPage() {
   const startRow = filteredRows.length ? (page - 1) * pageSize + 1 : 0;
   const endRow = Math.min(page * pageSize, filteredRows.length);
   const hasProgressBox = fetching || status !== "idle" || messages.length > 0;
+  const permissionSet = useMemo(
+    () => new Set((user?.permissions || []).map((value) => asText(value).trim().toLowerCase()).filter(Boolean)),
+    [user?.permissions],
+  );
+  const isMasterAdmin = asText(user?.role).trim().toUpperCase() === "MASTER_ADMIN";
+  const canRunWorkflow = useMemo(
+    () =>
+      isMasterAdmin ||
+      workspaceRoleCanRunWorkflow(user?.workspace_role) ||
+      permissionSet.has("gst_portal.run_workflow"),
+    [isMasterAdmin, permissionSet, user?.workspace_role],
+  );
 
   useEffect(() => {
     setPage(1);
@@ -462,6 +492,10 @@ export default function GstPortalNoticesPage() {
       toast.error("Select a company first.");
       return;
     }
+    if (!canRunWorkflow) {
+      toast.error("Your role does not allow GST notices fetch actions.");
+      return;
+    }
     if (automationMode === "in_app_captcha") {
       if (!captchaSessionId) {
         await startInAppCaptchaSession();
@@ -581,6 +615,11 @@ export default function GstPortalNoticesPage() {
         sessionId: sessionId || undefined,
         noticeOrderId: row.noticeOrderId,
       });
+      const responseMessage = asText(response.data?.message, "");
+      if (response.data?.success === false) {
+        toast.info(responseMessage || "Click Fetch first to open the live GST portal session.");
+        return;
+      }
       const htmlContent = asText(response.data?.htmlContent, "");
       const documentUrl = asText(response.data?.documentUrl, "");
       if (htmlContent) {
@@ -596,7 +635,7 @@ export default function GstPortalNoticesPage() {
         const fileResponse = await api.get(filePath, { responseType: "blob" });
         openBlobInNewTab(fileResponse.data as Blob);
       } else {
-        toast.info("Notice opened in GST portal browser session.");
+        toast.info(responseMessage || "Notice opened in GST portal browser session.");
       }
     } catch (viewError) {
       toast.error(resolveErrorMessage(viewError, "Failed to open notice."));
@@ -617,10 +656,15 @@ export default function GstPortalNoticesPage() {
         sessionId: sessionId || undefined,
         noticeOrderId: row.noticeOrderId,
       });
+      const responseMessage = asText(response.data?.message, "");
+      if (response.data?.success === false) {
+        toast.error(responseMessage || "Click Fetch first to download the original GST portal report.");
+        return;
+      }
       const downloadUrl = normalizeApiPath(asText(response.data?.downloadUrl, ""));
       const fileName = asText(response.data?.fileName, `${row.noticeOrderId}.pdf`);
       if (!downloadUrl) {
-        throw new Error("Download URL not returned by server.");
+        throw new Error(responseMessage || "Download URL not returned by server.");
       }
       const fileResponse = await api.get(downloadUrl, { responseType: "blob" });
       const blob = fileResponse.data as Blob;
@@ -660,14 +704,15 @@ export default function GstPortalNoticesPage() {
           <button
             type="button"
             onClick={() => void startFetch()}
-            disabled={fetching || captchaBusy || !companyId}
+            disabled={fetching || captchaBusy || !companyId || !canRunWorkflow}
             className={`inline-flex items-center rounded-md px-4 py-2 text-sm font-semibold text-white ${
-              fetching || captchaBusy || !companyId ? "cursor-not-allowed bg-slate-400" : "bg-primary-600 hover:bg-primary-700"
+              fetching || captchaBusy || !companyId || !canRunWorkflow ? "cursor-not-allowed bg-slate-400" : "bg-primary-600 hover:bg-primary-700"
             }`}
           >
             {fetching ? "Fetching..." : captchaBusy ? "Processing..." : automationMode === "in_app_captcha" && !captchaSessionId ? "Load Captcha" : "Fetch"}
           </button>
         </div>
+        {!canRunWorkflow ? <p className="mt-2 text-xs text-amber-700">Your role is read-only for workflow actions in GST Notices.</p> : null}
 
         {automationMode === "in_app_captcha" ? (
           <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -696,7 +741,7 @@ export default function GstPortalNoticesPage() {
                   <button
                     type="button"
                     onClick={() => void startFetch()}
-                    disabled={fetching || captchaBusy || !captchaSessionId || !captchaInput.trim()}
+                    disabled={fetching || captchaBusy || !captchaSessionId || !captchaInput.trim() || !canRunWorkflow}
                     className="h-8 rounded-md bg-primary-600 px-3 text-xs font-medium text-white hover:bg-primary-700 disabled:opacity-60"
                   >
                     Submit
