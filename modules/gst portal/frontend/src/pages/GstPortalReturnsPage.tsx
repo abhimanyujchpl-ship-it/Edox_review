@@ -94,6 +94,8 @@ type MonthCardFile = {
   filePath: string;
   fileName: string;
   importedAt: string;
+  status?: string;
+  message?: string;
 };
 
 type MonthCardSummary = {
@@ -102,6 +104,8 @@ type MonthCardSummary = {
   lastImportedAt: string;
   latestFilePath: string;
   latestFileName: string;
+  latestStatus: string;
+  latestMessage: string;
   files: MonthCardFile[];
 };
 
@@ -666,6 +670,35 @@ function isSuccessfulRecordStatus(value: string): boolean {
   return ["downloaded", "success", "completed", "skipped"].some((token) => status.includes(token));
 }
 
+function isGeneratedRecordStatus(value: string): boolean {
+  const status = String(value || "").trim().toLowerCase();
+  return status === "generated" || status.includes("generation_triggered") || status.includes("file_generated");
+}
+
+function shouldShowGeneratedStatusOnMonthCard(returnType: SupportedReturnType): boolean {
+  return returnType === "GSTR1" || returnType === "GSTR2A" || returnType === "EINVOICE";
+}
+
+function isGeneratedOnlyMonthSummary(summary: MonthCardSummary): boolean {
+  return Boolean(summary.imported && isGeneratedRecordStatus(summary.latestStatus) && !summary.latestFilePath);
+}
+
+function generatedMonthStatusText(summary: MonthCardSummary): string {
+  const status = String(summary.latestStatus || "").trim().toLowerCase();
+  const message = String(summary.latestMessage || "").trim().toLowerCase();
+  const combined = `${status} ${message}`;
+  if (
+    status.includes("generation_triggered")
+    || combined.includes("progress")
+    || combined.includes("trigger")
+    || combined.includes("accepted")
+    || combined.includes("may take")
+  ) {
+    return "Generation In Progress";
+  }
+  return "File Generated";
+}
+
 function normalizeSupportedReturnType(value: string): SupportedReturnType | null {
   const token = String(value || "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "");
   if (token === "EINVOICE" || token === "EINVOICES") return "EINVOICE";
@@ -780,18 +813,20 @@ function collectReturnHistoryFiles(
 
       const month = normalizeMonthName(record.month) || extractMonthFromPath(record.file_path);
       if (!month) continue;
-      if (!record.file_path) continue;
+      const statusOnlyGenerated = shouldShowGeneratedStatusOnMonthCard(targetReturnType) && isGeneratedRecordStatus(record.status);
+      if (!record.file_path && !statusOnlyGenerated) continue;
 
       const fileName = record.file_name || fileNameFromPath(record.file_path);
       const importedAt = record.download_date || item.updated_at || item.created_at;
       collected.push({
-        id: `${item.id}::${record.file_path}::${importedAt}`,
+        id: `${item.id}::${record.file_path || record.status || record.message}::${month}::${importedAt}`,
         month,
         filePath: record.file_path,
         fileName,
         importedAt,
         status: record.status || item.status || "-",
         fileFormat: inferFileFormat(record.format, fileName, record.file_path),
+        message: record.message || "",
         runId: item.id,
         runCreatedAt: item.created_at,
       });
@@ -813,28 +848,41 @@ function buildMonthSummaries(
   }
 
   for (const file of collectedFiles) {
-    if (!isSuccessfulRecordStatus(file.status)) continue;
+    if (!isSuccessfulRecordStatus(file.status) && !isGeneratedRecordStatus(file.status)) continue;
     const existing = monthMap.get(file.month) || [];
     existing.push({
       month: file.month,
       filePath: file.filePath,
       fileName: file.fileName,
       importedAt: file.importedAt,
+      status: file.status,
+      message: file.message,
     });
     monthMap.set(file.month, existing);
   }
 
   return MONTH_ORDER.map((month) => {
-    const files = (monthMap.get(month) || [])
+    const monthRecords = (monthMap.get(month) || [])
       .filter((item, index, array) => array.findIndex((current) => current.filePath === item.filePath) === index)
       .sort((a, b) => toTimestamp(b.importedAt) - toTimestamp(a.importedAt));
-    const latest = files[0];
+    const latest = monthRecords[0];
+    const files = monthRecords.filter((item) => Boolean(item.filePath));
+    const latestFile = files[0];
     return {
       month,
-      imported: Boolean(latest?.filePath),
+      imported: Boolean(
+        latestFile?.filePath
+        || (
+          shouldShowGeneratedStatusOnMonthCard(targetReturnType)
+          && latest
+          && isGeneratedRecordStatus(latest.status || "")
+        ),
+      ),
       lastImportedAt: latest?.importedAt || "",
       latestFilePath: latest?.filePath || "",
       latestFileName: latest?.fileName || "",
+      latestStatus: latest?.status || "",
+      latestMessage: latest?.message || "",
       files,
     };
   });
@@ -866,6 +914,7 @@ function buildManagedReturnMonthHistoryMap(files: ReturnHistoryFile[]): Record<M
   for (const month of MONTH_ORDER) {
     const monthFiles = files
       .filter((item) => item.month === month)
+      .filter((item) => Boolean(item.filePath))
       .filter((item, index, array) => array.findIndex((current) => current.filePath === item.filePath && current.importedAt === item.importedAt) === index)
       .sort((a, b) => toTimestamp(b.importedAt) - toTimestamp(a.importedAt));
     grouped[month].allFiles = monthFiles;
@@ -898,11 +947,22 @@ function formatBytes(size: number | null): string {
 
 function formatAutomationStatus(value: string): string {
   const status = String(value || "").trim().toLowerCase();
-  if (status === "generated") return "Generated";
+  if (status === "generated") return "File Generated";
   if (status === "downloaded") return "Downloaded";
   if (status === "generation_triggered") return "Download not visible, generation triggered";
   if (status === "failed") return "Failed";
   return value || "-";
+}
+
+function monthCardStatusLabel(summary: MonthCardSummary, importedLabel: string, emptyLabel: string): string {
+  if (!summary.imported) return emptyLabel;
+  if (isGeneratedOnlyMonthSummary(summary)) return generatedMonthStatusText(summary);
+  return importedLabel;
+}
+
+function monthCardLastImportedText(summary: MonthCardSummary): string {
+  if (isGeneratedOnlyMonthSummary(summary)) return generatedMonthStatusText(summary);
+  return formatImportDate(summary.lastImportedAt);
 }
 
 export default function GstPortalReturnsPage() {
@@ -2408,19 +2468,37 @@ export default function GstPortalReturnsPage() {
               onClick={(event) => openMonthModal(event, "EINVOICE", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
-                  ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
+                  ? isGeneratedOnlyMonthSummary(summary)
+                    ? "border-sky-200 bg-sky-50/70 hover:border-sky-300"
+                    : "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
                   : "border-rose-200 bg-rose-50/70 hover:border-rose-300"
               }`}
             >
               <p className="text-sm font-semibold text-slate-900">{summary.month}</p>
               <div className="mt-2 flex items-center gap-2">
-                <span className={`h-2 w-2 rounded-full ${summary.imported ? "bg-emerald-500" : "bg-rose-500"}`} />
-                <span className={`text-[11px] font-medium ${summary.imported ? "text-emerald-700" : "text-rose-700"}`}>
-                  {summary.imported ? "File Imported" : "No Data Imported"}
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "bg-sky-500"
+                        : "bg-emerald-500"
+                      : "bg-rose-500"
+                  }`}
+                />
+                <span
+                  className={`text-[11px] font-medium ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "text-sky-700"
+                        : "text-emerald-700"
+                      : "text-rose-700"
+                  }`}
+                >
+                  {monthCardStatusLabel(summary, "File Imported", "No Data Imported")}
                 </span>
               </div>
               <p className="mt-2 text-[11px] text-slate-500">Last Imported:</p>
-              <p className="text-xs font-medium text-slate-700">{formatImportDate(summary.lastImportedAt)}</p>
+              <p className="text-xs font-medium text-slate-700">{monthCardLastImportedText(summary)}</p>
             </button>
           ))}
           <button
@@ -2454,19 +2532,37 @@ export default function GstPortalReturnsPage() {
               onClick={(event) => openMonthModal(event, "GSTR1", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
-                  ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
+                  ? isGeneratedOnlyMonthSummary(summary)
+                    ? "border-sky-200 bg-sky-50/70 hover:border-sky-300"
+                    : "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
                   : "border-rose-200 bg-rose-50/70 hover:border-rose-300"
               }`}
             >
               <p className="text-sm font-semibold text-slate-900">{summary.month}</p>
               <div className="mt-2 flex items-center gap-2">
-                <span className={`h-2 w-2 rounded-full ${summary.imported ? "bg-emerald-500" : "bg-rose-500"}`} />
-                <span className={`text-[11px] font-medium ${summary.imported ? "text-emerald-700" : "text-rose-700"}`}>
-                  {summary.imported ? "File Imported" : "No Data Imported"}
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "bg-sky-500"
+                        : "bg-emerald-500"
+                      : "bg-rose-500"
+                  }`}
+                />
+                <span
+                  className={`text-[11px] font-medium ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "text-sky-700"
+                        : "text-emerald-700"
+                      : "text-rose-700"
+                  }`}
+                >
+                  {monthCardStatusLabel(summary, "File Imported", "No Data Imported")}
                 </span>
               </div>
               <p className="mt-2 text-[11px] text-slate-500">Last Imported:</p>
-              <p className="text-xs font-medium text-slate-700">{formatImportDate(summary.lastImportedAt)}</p>
+              <p className="text-xs font-medium text-slate-700">{monthCardLastImportedText(summary)}</p>
             </button>
           ))}
           <button
@@ -2546,19 +2642,37 @@ export default function GstPortalReturnsPage() {
               onClick={(event) => openMonthModal(event, "GSTR2A", summary)}
               className={`rounded-xl border p-3 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 summary.imported
-                  ? "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
+                  ? isGeneratedOnlyMonthSummary(summary)
+                    ? "border-sky-200 bg-sky-50/70 hover:border-sky-300"
+                    : "border-emerald-200 bg-emerald-50/70 hover:border-emerald-300"
                   : "border-rose-200 bg-rose-50/70 hover:border-rose-300"
               }`}
             >
               <p className="text-sm font-semibold text-slate-900">{summary.month}</p>
               <div className="mt-2 flex items-center gap-2">
-                <span className={`h-2 w-2 rounded-full ${summary.imported ? "bg-emerald-500" : "bg-rose-500"}`} />
-                <span className={`text-[11px] font-medium ${summary.imported ? "text-emerald-700" : "text-rose-700"}`}>
-                  {summary.imported ? "Recent Download Available" : "No Data Imported"}
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "bg-sky-500"
+                        : "bg-emerald-500"
+                      : "bg-rose-500"
+                  }`}
+                />
+                <span
+                  className={`text-[11px] font-medium ${
+                    summary.imported
+                      ? isGeneratedOnlyMonthSummary(summary)
+                        ? "text-sky-700"
+                        : "text-emerald-700"
+                      : "text-rose-700"
+                  }`}
+                >
+                  {monthCardStatusLabel(summary, "Recent Download Available", "No Data Imported")}
                 </span>
               </div>
               <p className="mt-2 text-[11px] text-slate-500">Last Imported:</p>
-              <p className="text-xs font-medium text-slate-700">{formatImportDate(summary.lastImportedAt)}</p>
+              <p className="text-xs font-medium text-slate-700">{monthCardLastImportedText(summary)}</p>
             </button>
           ))}
           <button
@@ -2769,8 +2883,18 @@ export default function GstPortalReturnsPage() {
                   </p>
                   <p className="text-xs text-slate-600">
                     Last Imported :{" "}
-                    <span className="font-semibold text-slate-800">{formatImportDate(activeReturnModal.summary.lastImportedAt)}</span>
+                    <span className="font-semibold text-slate-800">{monthCardLastImportedText(activeReturnModal.summary)}</span>
                   </p>
+                  {activeReturnModal.summary.latestStatus ? (
+                    <p className="text-xs text-slate-600">
+                      Portal Status :{" "}
+                      <span className="font-semibold text-slate-800">
+                        {isGeneratedOnlyMonthSummary(activeReturnModal.summary)
+                          ? generatedMonthStatusText(activeReturnModal.summary)
+                          : formatAutomationStatus(activeReturnModal.summary.latestStatus)}
+                      </span>
+                    </p>
+                  ) : null}
                   {isManagedHistoryMonthModal ? (
                     <div className="mt-3 space-y-3">
                       {renderManagedFileHistorySection(
@@ -2802,24 +2926,32 @@ export default function GstPortalReturnsPage() {
             </div>
             <div className="border-t border-slate-200 px-4 py-3">
               {activeReturnModal.type === "month" && !isHistoryManagedReturnType(activeReturnModal.returnType) ? (
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleModalView()}
-                    disabled={Boolean(modalActionMessage)}
-                    className="h-9 px-4 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    View
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleModalDownload()}
-                    disabled={Boolean(modalActionMessage)}
-                    className="h-9 px-4 rounded-lg bg-primary-600 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    Download
-                  </button>
-                </div>
+                activeReturnModal.summary.latestFilePath ? (
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleModalView()}
+                      disabled={Boolean(modalActionMessage)}
+                      className="h-9 px-4 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleModalDownload()}
+                      disabled={Boolean(modalActionMessage)}
+                      className="h-9 px-4 rounded-lg bg-primary-600 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      Download
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 text-right">
+                    {activeReturnModal.summary.imported && isGeneratedRecordStatus(activeReturnModal.summary.latestStatus)
+                      ? "File generated on GST portal. Download will be available after GST completes generation."
+                      : "No downloaded file available for this month."}
+                  </p>
+                )
               ) : activeReturnModal.type === "all" ? (
                 <div className="flex items-center justify-end">
                   <button

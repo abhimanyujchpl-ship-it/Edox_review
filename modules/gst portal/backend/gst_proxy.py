@@ -76,6 +76,7 @@ GST_PORTAL_URL = "https://services.gst.gov.in/"
 GST_PORTAL_LOGIN_URL = "https://services.gst.gov.in/services/login"
 GST_PORTAL_WELCOME_URL = "https://services.gst.gov.in/services/auth/fowelcome"
 GST_PORTAL_WELCOME_URL_FRAGMENT = "services/auth/fowelcome"
+GST_PORTAL_SERVICES_DASHBOARD_URL = "https://services.gst.gov.in/services/auth/dashboard"
 GST_PORTAL_NOTICES_URL = "https://services.gst.gov.in/services/auth/notices"
 GST_PORTAL_CHALLAN_HISTORY_URL = "https://payment.gst.gov.in/payment/challanhistory"
 GST_PORTAL_CHALLAN_UPDATE_UTR_URL_FRAGMENT = "payment/challan/updateutr"
@@ -84,7 +85,7 @@ GST_PORTAL_LIABILITY_PART1_URL = "https://return.gst.gov.in/returns/auth/ledger/
 GST_PORTAL_VIEW_FILED_RETURNS_URL = "https://return.gst.gov.in/returns/auth/efiledreturns"
 AUTOMATION_HISTORY_MAX_ITEMS = 2000
 GST_AUTOMATION_ENGINE_VERSION = "2026-05-15-credit-ledger-detailed-click-fix-30__gst-returns-fresh-session-retry-fix-33__gst-platform-context-local-fix-34__gst-view-filed-select-fix-35__gst-einvoice-quarterly-automation-36__app-month-exact-select-fix-37__gstr1-view-filed-json-fix-38__gstr1-exact-label-search-fix-39__gstr1-view-download-fix-40__gstr3b-summary-close-fix-41__gstr1-page-download-fix-42__gstr1-view-row-click-fix-43__einvoice-stable-flow-44__einvoice-runtime-flow-45__gstr1-immediate-download-close-fix-46__gstr1-dashboard-json-zip-fix-47__gstr1-generate-poll-download-fix-48__gst-services-menu-click-fix-49__gst-dashboard-ready-wait-fix-50__gst-dashboard-gstr-page-false-positive-fix-51__gst-returns-dashboard-filter-fill-fix-52__gst-gstr1-card-download-fix-53__einvoice-view-filed-restore-fix-54__gstr2-json-excel-sequence-fix-55__gstr2-dashboard-card-flow-fix-56__gstr2-fast-offline-download-fix-57__gstr2a-long-generate-wait-fix-58__gstr2b-card-context-return-fix-59__returns-dashboard-final-filter-verify-fix-60__gstr2a-generate-reclick-fix-61__filesystem-history-fallback-fix-62__gstr2a-excel-after-json-click-fix-63__gstr2a-generate-both-before-poll-fix-64__gstr2a-click-generated-link-fix-65__gstr2a-strict-generate-click-fix-66__gstr2a-json-complete-before-excel-fix-67__gstr2a-generate-once-only-fix-68__gstr2a-gstr1-style-link-first-fix-69__gstr2a-excel-zip-classification-fix-70__gstr2a-ignore-json-zip-during-excel-fix-71__gstr2a-link-first-5sec-poll-fix-72__q4-period-verify-retry-fix-73__post-login-speed-utils-74__gstr2a-download-recheck-after-generate-75__gstr2a-excel-row-context-link-fix-76__gstr2a-generated-status-refresh-fix-77__notices-menu-hover-page-detect-fix-78__notices-navigation-hidden-menu-fix-79__notices-table-sync-fix-80__notices-login-detection-fix-81__notices-login-hard-stop-fix-82__notices-visible-browser-fix-83__notices-frontend-portal-popup-fix-84__notices-controlled-visible-captcha-flow-85__notices-focus-window-fix-86__notices-controlled-browser-only-fix-87__notices-returns-style-browser-fix-88__notices-start-waits-browser-fix-89__notices-read-existing-table-no-date-search-fix-90__notices-view-download-document-fix-91__notices-blank-page-action-fallback-92__notices-row-view-dom-click-fix-93__notices-cache-all-row-reports-fix-94__notices-click-all-view-buttons-fix-95__notices-real-mouse-view-click-fix-96__notices-action-cell-locator-click-fix-97__liability-quicklinks-strict-transition-fix-101__liability-access-denied-recovery-fix-102__liability-click-only-navigation-fix-103__liability-part1-href-force-open-fix-104__liability-part1-direct-open-diagnostics-fix-105__liability-taxdetailedledger-enforce-fix-106__liability-part1-page-handle-recovery-fix-107__liability-part1-taxledger-wait-and-click-fix-108__liability-period-go-click-fix-109__liability-period-text-cleanup-fix-110__liability-balance-columns-fix-111__gst-login-angular-home-handoff-fix-112__einvoice-action-validation-exempt-fix-113"
-GST_AUTOMATION_ENGINE_VERSION = f"{GST_AUTOMATION_ENGINE_VERSION}__no-results-skip-next-month-fix-129__view-filed-force-month-select-fix-130__strict-month-number-match-fix-131__no-record-hard-skip-fix-132__no-record-no-retry-fix-133__efiled-current-month-index-fix-134__view-filed-angular-month-repair-fix-135__selected-months-only-fix-136__portal-close-finalizer-fix-137__gstr2a-sequential-generate-next-month-fix-138__ledger-session-detection-fix-139__notices-original-document-fix-140__ledger-pdf-excel-buttons-fix-141__liability-single-go-table-fix-142__notices-original-report-download-fix-143__liability-registration-month-retry-fix-144__notices-view-no-400-fix-145__notices-lut-rfd11-render-fix-146"
+GST_AUTOMATION_ENGINE_VERSION = f"{GST_AUTOMATION_ENGINE_VERSION}__no-results-skip-next-month-fix-129__view-filed-force-month-select-fix-130__strict-month-number-match-fix-131__no-record-hard-skip-fix-132__no-record-no-retry-fix-133__efiled-current-month-index-fix-134__view-filed-angular-month-repair-fix-135__selected-months-only-fix-136__portal-close-finalizer-fix-137__gstr2a-sequential-generate-next-month-fix-138__ledger-session-detection-fix-139__notices-original-document-fix-140__ledger-pdf-excel-buttons-fix-141__liability-single-go-table-fix-142__notices-original-report-download-fix-143__liability-registration-month-retry-fix-144__notices-view-no-400-fix-145__notices-lut-rfd11-render-fix-146__notices-portal-report-cache-fix-147__notices-view-original-html-fix-148__gstr1-search-system-error-retry-fix-149__einvoice-generation-status-fix-150__generation-progress-no-repeat-fix-151__notices-row-once-close-fix-152__notices-view-download-cache-fix-153"
 ALL_GSTR_RETURN_TYPES: tuple[str, ...] = ("GSTR1", "GSTR2A", "GSTR2B", "GSTR3B")
 DOWNLOAD_FORMATS: dict[str, tuple[str, ...]] = {
     "GSTR1": ("JSON", "Excel", "PDF"),
@@ -6625,6 +6626,21 @@ async def _is_access_denied_page(page) -> bool:
     )
 
 
+async def _is_gst_system_error_page(page, timeout_ms: int = 400) -> bool:
+    lowered_url = (page.url or "").lower()
+    if "services/error/system" in lowered_url or "/error/system" in lowered_url:
+        return True
+    return await _has_visible_text(
+        page,
+        [
+            "inadvertent\\s+problem\\s+while\\s+communicating\\s+with\\s+GST\\s+System",
+            "server\\s+is\\s+unable\\s+to\\s+fetch\\s+data\\s+from\\s+backend\\s+application",
+            "network\\s+connectivity\\s+between\\s+your\\s+computer\\s+system\\s+and\\s+GST\\s+Server",
+        ],
+        timeout=timeout_ms,
+    )
+
+
 def _is_gst_welcome_url(url: str | None) -> bool:
     return GST_PORTAL_WELCOME_URL_FRAGMENT in (url or "").lower()
 
@@ -6766,6 +6782,10 @@ async def _wait_for_returns_cards(run_id: str, page, timeout_ms: int = 25000) ->
     while time.monotonic() < deadline:
         if await _session_expired_on_page(page):
             raise RuntimeError("Session Expired")
+        if await _is_gst_system_error_page(page, timeout_ms=250):
+            debug_path = await _capture_page_debug(run_id, page, "returns_cards_gst_system_error")
+            _update_automation_run(run_id, message=f"GST system error page detected while searching returns. Debug saved: {debug_path}")
+            raise RuntimeError("GST System Error After Search")
         if await _is_offline_download_page(page):
             _update_automation_run(run_id, message="Offline download page detected after Search.")
             return []
@@ -9983,6 +10003,8 @@ async def _wait_for_search_results_ready(page, timeout_ms: int = 15000) -> bool:
     while time.monotonic() < deadline:
         if await _session_expired_on_page(page):
             raise RuntimeError("Session Expired")
+        if await _is_gst_system_error_page(page, timeout_ms=250):
+            return False
         if await _is_offline_download_page(page):
             return True
         detected = await _detect_available_return_types(page)
@@ -10130,6 +10152,14 @@ async def _click_search_and_wait(
     quarter_candidates = _quarter_label_candidates(quarter)
     month_candidates = _month_selection_candidates(month, financial_year, quarter)
     for attempt in range(1, max_retries + 1):
+        if await _is_gst_system_error_page(page, timeout_ms=300):
+            recovered = await _recover_returns_dashboard_after_gst_system_error(
+                run_id,
+                page,
+                context=f"before_search_{quarter}_{month}_attempt_{attempt}",
+            )
+            if not recovered:
+                break
         previous_url = (page.url or "").strip().lower()
         # Close any open dropdown/popper and blur active control so GST form value changes are committed.
         try:
@@ -10196,12 +10226,33 @@ async def _click_search_and_wait(
                 await page.wait_for_load_state("networkidle", timeout=10000)
             except Exception:
                 pass
+            if await _is_gst_system_error_page(page, timeout_ms=600):
+                recovered = await _recover_returns_dashboard_after_gst_system_error(
+                    run_id,
+                    page,
+                    context=f"after_search_{quarter}_{month}_attempt_{attempt}",
+                )
+                if recovered:
+                    continue
+                break
             current_url = (page.url or "").strip().lower()
             if (
                 current_url
                 and current_url != previous_url
                 and ("returns/auth/gstr/" in current_url or "returns/auth/" in current_url)
             ):
+                if await _wait_for_search_results_ready(page, timeout_ms=12000):
+                    _update_automation_run(run_id, message="Search results loaded.")
+                    return True
+                if await _is_gst_system_error_page(page, timeout_ms=600):
+                    recovered = await _recover_returns_dashboard_after_gst_system_error(
+                        run_id,
+                        page,
+                        context=f"after_search_navigation_{quarter}_{month}_attempt_{attempt}",
+                    )
+                    if recovered:
+                        continue
+                    break
                 _update_automation_run(run_id, message="Search navigation detected.")
                 return True
             if await _is_offline_download_page(page):
@@ -11528,6 +11579,58 @@ async def _open_returns_dashboard_from_dashboard_menu(run_id: str, page) -> bool
         _update_automation_run(run_id, message=f"Returns Dashboard not ready. Retry {attempt}/3...")
         await _capture_page_debug(run_id, page, f"returns_dashboard_not_ready_attempt_{attempt}")
 
+    return False
+
+
+async def _recover_returns_dashboard_after_gst_system_error(
+    run_id: str,
+    page,
+    *,
+    context: str,
+) -> bool:
+    debug_suffix = _safe_path_segment(context or "search")[:80] or "search"
+    try:
+        debug_path = await _capture_page_debug(run_id, page, f"gst_system_error_{debug_suffix}")
+        if debug_path:
+            _update_automation_run(run_id, message=f"GST system error debug saved: {debug_path}")
+    except Exception:
+        pass
+
+    for recover_attempt in range(1, 3):
+        _update_automation_run(
+            run_id,
+            message=f"GST system error after SEARCH. Reopening Returns Dashboard... ({recover_attempt}/2)",
+        )
+        try:
+            if await _open_returns_dashboard_from_dashboard_menu(run_id, page):
+                _update_automation_run(run_id, message="Returns Dashboard recovered after GST system error.")
+                return True
+        except Exception as exc:
+            if "session expired" in ((str(exc) or exc.__class__.__name__).lower()):
+                raise RuntimeError("Session Expired") from exc
+
+        _update_automation_run(run_id, message="Opening GST services dashboard for retry...")
+        try:
+            await _goto_with_retry(
+                page,
+                GST_PORTAL_SERVICES_DASHBOARD_URL,
+                wait_until="domcontentloaded",
+                timeout=45000,
+                attempts=1,
+            )
+        except Exception:
+            pass
+        try:
+            await _wait_smart_after_click(page, timeout_ms=6000)
+        except Exception:
+            pass
+        if _is_gst_welcome_url(page.url):
+            await _advance_from_gst_welcome_page(run_id, page, label="GST services dashboard")
+        if await _session_expired_on_page(page):
+            raise RuntimeError("Session Expired")
+        await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
+
+    _update_automation_run(run_id, message="Could not recover Returns Dashboard after GST system error.")
     return False
 
 
@@ -13536,6 +13639,43 @@ async def _gstr2_generation_in_progress_visible(page) -> bool:
         return False
 
 
+async def _gst_file_generation_in_progress_visible(page) -> bool:
+    if await _gstr2_generation_in_progress_visible(page):
+        return True
+    return await _has_visible_text(
+        page,
+        [
+            "file\\s+generation\\s+is\\s+in\\s+progress",
+            "generation\\s+is\\s+in\\s+progress",
+            "may\\s+take\\s+upto\\s+20\\s+minutes",
+            "may\\s+take\\s+up\\s+to\\s+20\\s+minutes",
+            "request\\s+for\\s+file\\s+generation\\s+has\\s+been\\s+accepted",
+        ],
+        timeout=500,
+    )
+
+
+def _record_generation_in_progress(
+    run_id: str,
+    *,
+    quarter: str,
+    month: str,
+    return_type: str,
+    file_format: str,
+    message: str = "File generation is in progress on GST portal",
+) -> None:
+    _append_download_record(
+        run_id,
+        quarter=quarter,
+        month=month,
+        return_type=return_type,
+        file_format=file_format,
+        status="generation_triggered",
+        message=message,
+    )
+    _update_automation_run(run_id, message=f"{month} {return_type} {file_format} {message}. Moving to next selected month.")
+
+
 async def _click_download_return_format(page, return_type: str, file_format: str) -> bool:
     if return_type == "GSTR1":
         return await _click_gstr1_download_control(page, file_format)
@@ -13819,7 +13959,7 @@ async def _download_return_format_file(
     for attempt in range(1, 5):
         try:
             step_started = _speed_start()
-            async with page.expect_download(timeout=20000) as download_info:
+            async with page.expect_download(timeout=6000) as download_info:
                 clicked = await _click_download_return_format(page, return_type, file_format)
                 if not clicked:
                     debug_path = await _capture_page_debug(
@@ -13836,13 +13976,31 @@ async def _download_return_format_file(
         except Exception:
             if not clicked:
                 raise RuntimeError("Download Button Missing")
+            if await _gst_file_generation_in_progress_visible(page):
+                _record_generation_in_progress(
+                    run_id,
+                    quarter=_quarter_for_month(month),
+                    month=month,
+                    return_type=return_type,
+                    file_format=file_format,
+                )
+                return
             _update_automation_run(
                 run_id,
                 message=f"Waiting for {return_type} {file_format} download link... Attempt {attempt}/4",
             )
-            await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
+            break
 
     if not download:
+        if await _gst_file_generation_in_progress_visible(page):
+            _record_generation_in_progress(
+                run_id,
+                quarter=_quarter_for_month(month),
+                month=month,
+                return_type=return_type,
+                file_format=file_format,
+            )
+            return
         raise RuntimeError("File Download Failed")
 
     suggested = (download.suggested_filename or "").strip() or f"{return_type}_{month}_{_format_financial_year(payload.financial_year)}{expected_suffix}"
@@ -14751,20 +14909,15 @@ async def _download_or_generate_gstr2a_format(
             return "downloaded"
         raise RuntimeError(f"Download {display_format} Link Click Failed")
 
-    if await _gstr2_generation_in_progress_visible(page):
-        if await _wait_for_gstr2_generate_file_control_ready(page, format_token, timeout_ms=1000):
-            _update_automation_run(
-                run_id,
-                message=f"{month} GSTR2A {display_format} generate button is visible; continuing without generation wait.",
-            )
-        else:
-            _update_automation_run(
-                run_id,
-                message=f"{month} GSTR2A {display_format} generation is in progress. Checking generated link briefly...",
-            )
-            if await _wait_for_gstr2_download_link_with_refresh(page, format_token, timeout_seconds=5):
-                if await _try_download_from_generated_link(status_step=f"Downloaded {display_format} after generation-in-progress check"):
-                    return "downloaded"
+    if await _gst_file_generation_in_progress_visible(page):
+        _record_generation_in_progress(
+            run_id,
+            quarter=quarter,
+            month=month,
+            return_type="GSTR2A",
+            file_format=display_format,
+        )
+        return "generation_triggered"
 
     _update_automation_run(run_id, message=f"GSTR2A Download {display_format} not visible for {month}. Triggering Generate...")
     _log_speed_step(run_id, module="GSTR2A", period=month, step=f"Download {display_format} link not visible", started_at=step_started, status_text="continuing")
@@ -14774,13 +14927,22 @@ async def _download_or_generate_gstr2a_format(
         raise RuntimeError(f"Download {display_format} Not Visible And Generate Button Not Found")
 
     # GST sometimes reveals the link immediately after GENERATE is clicked.
-    await _wait_smart_after_click(page, timeout_ms=2500)
-    await _wait_for_page_blockers_hidden(page, timeout_ms=1500)
+    await _wait_smart_after_click(page, timeout_ms=1200)
+    await _wait_for_page_blockers_hidden(page, timeout_ms=1000)
+    if await _gst_file_generation_in_progress_visible(page):
+        _record_generation_in_progress(
+            run_id,
+            quarter=quarter,
+            month=month,
+            return_type="GSTR2A",
+            file_format=display_format,
+        )
+        return "generation_triggered"
     _update_automation_run(
         run_id,
         message=f"GENERATE {display_format} clicked. Checking for immediate generated link...",
     )
-    if await _wait_for_gstr2_download_link_visible_short(page, format_token, timeout_seconds=5):
+    if await _wait_for_gstr2_download_link_visible_short(page, format_token, timeout_seconds=2):
         if await _try_download_from_generated_link(status_step=f"Downloaded {display_format} after Generate click"):
             return "downloaded"
 
@@ -15030,30 +15192,38 @@ async def _download_gstr2a_files_for_month(
                 return "failed"
 
             _update_automation_run(run_id, message=f"GST Portal {display_format} generation requested...")
-            immediate_download = await _wait_for_download_event(download_events, start_index, timeout_ms=5000)
+            await _wait_smart_after_click(page, timeout_ms=1000)
+            if await _gst_file_generation_in_progress_visible(page):
+                if display_format not in generated_formats:
+                    generated_formats.append(display_format)
+                _record_generation_in_progress(
+                    run_id,
+                    quarter=_quarter_for_month(month),
+                    month=month,
+                    return_type=return_type,
+                    file_format=display_format,
+                )
+                return "generation_triggered"
+
+            immediate_download = await _wait_for_download_event(download_events, start_index, timeout_ms=2500)
             if immediate_download:
                 await _save_new_downloads(fallback_format=format_token, force_format=True)
                 if format_token in {item.upper() for item in downloaded_formats}:
                     return "downloaded"
 
-            if await _click_generated_link_when_visible(format_token, timeout_ms=5000):
+            if await _click_generated_link_when_visible(format_token, timeout_ms=2500):
                 if format_token in {item.upper() for item in downloaded_formats}:
                     return "downloaded"
 
             if display_format not in generated_formats:
                 generated_formats.append(display_format)
-            _append_download_record(
+            _record_generation_in_progress(
                 run_id,
                 quarter=_quarter_for_month(month),
                 month=month,
                 return_type=return_type,
                 file_format=display_format,
-                status="generation_triggered",
                 message="Download not visible, generation triggered",
-            )
-            _update_automation_run(
-                run_id,
-                message=f"{month} GSTR2A {display_format} generation triggered; moving to next file/month.",
             )
             return "generation_triggered"
 
@@ -15290,6 +15460,64 @@ async def _click_download_einvoice_excel(page) -> bool:
         return False
 
 
+async def _read_einvoice_generation_status(page) -> dict[str, str] | None:
+    try:
+        status_info = await page.evaluate(
+            """() => {
+                const normalize = (value) => (value || '').toString().replace(/\\s+/g, ' ').trim().toLowerCase();
+                const rawText = (document.body && document.body.innerText) || '';
+                const body = normalize(rawText);
+                if (!body) return null;
+                if (
+                    body.includes('file generation is in progress')
+                    || body.includes('generation is in progress')
+                    || body.includes('may take upto 20 minutes')
+                    || body.includes('may take up to 20 minutes')
+                    || body.includes('request for file generation has been accepted')
+                ) {
+                    return {
+                        status: 'generated',
+                        message: 'File generation is in progress on GST portal',
+                    };
+                }
+                if (
+                    body.includes('file generated')
+                    || body.includes('file has been generated')
+                    || body.includes('file is generated')
+                    || body.includes('generated file')
+                ) {
+                    if (body.includes('not generated') || body.includes('is not generated')) return null;
+                    return {
+                        status: 'generated',
+                        message: 'File Generated',
+                    };
+                }
+                return null;
+            }"""
+        )
+        if isinstance(status_info, dict):
+            status_value = str(status_info.get("status") or "").strip()
+            message_value = str(status_info.get("message") or "").strip()
+            if status_value:
+                return {
+                    "status": status_value,
+                    "message": message_value or "File Generated",
+                }
+    except Exception:
+        pass
+    return None
+
+
+async def _wait_for_einvoice_generation_status(page, timeout_ms: int = 15000) -> dict[str, str] | None:
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        status_info = await _read_einvoice_generation_status(page)
+        if status_info:
+            return status_info
+        await asyncio.sleep(RETURNS_SPEED_POLL_SECONDS)
+    return None
+
+
 async def _download_gstr1_einvoice_excel_for_month(
     run_id: str,
     page,
@@ -15338,20 +15566,119 @@ async def _download_gstr1_einvoice_excel_for_month(
         _update_automation_run(run_id, message=f"Skipped duplicate: {latest.name}")
         return "skipped"
 
-    clicked = False
     download = None
+    download_task = asyncio.create_task(page.wait_for_event("download", timeout=12000))
+    status_task = None
     try:
-        async with page.expect_download(timeout=90000) as download_info:
-            clicked = await _click_download_einvoice_excel(page)
-            if not clicked:
-                raise RuntimeError("Download Button Not Found")
-        download = await download_info.value
+        clicked = await _click_download_einvoice_excel(page)
+        if not clicked:
+            if not download_task.done():
+                download_task.cancel()
+            raise RuntimeError("Download Button Not Found")
+
+        immediate_status = await _wait_for_einvoice_generation_status(page, timeout_ms=2500)
+        if immediate_status:
+            if not download_task.done():
+                download_task.cancel()
+            status_value = str(immediate_status.get("status") or "generated").strip().lower() or "generated"
+            message_value = str(immediate_status.get("message") or "File Generated").strip() or "File Generated"
+            _append_download_record(
+                run_id,
+                quarter=quarter,
+                month=month,
+                return_type="EINVOICE",
+                file_format="EXCEL",
+                status=status_value,
+                message=message_value,
+            )
+            _update_automation_run(run_id, message=f"{month} E-Invoice {message_value}. Moving to next selected month.")
+            return "generated"
+
+        status_task = asyncio.create_task(_wait_for_einvoice_generation_status(page, timeout_ms=6000))
+        done, _pending = await asyncio.wait(
+            {download_task, status_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if status_task in done:
+            status_info = status_task.result()
+            if status_info:
+                if not download_task.done():
+                    download_task.cancel()
+                status_value = str(status_info.get("status") or "generated").strip().lower() or "generated"
+                message_value = str(status_info.get("message") or "File Generated").strip() or "File Generated"
+                _append_download_record(
+                    run_id,
+                    quarter=quarter,
+                    month=month,
+                    return_type="EINVOICE",
+                    file_format="EXCEL",
+                    status=status_value,
+                    message=message_value,
+                )
+                _update_automation_run(run_id, message=f"{month} E-Invoice {message_value}.")
+                return "generated"
+        if download_task.done():
+            download = download_task.result()
+        else:
+            try:
+                download = await download_task
+            except Exception as exc:
+                status_info = await _read_einvoice_generation_status(page)
+                if status_info:
+                    status_value = str(status_info.get("status") or "generated").strip().lower() or "generated"
+                    message_value = str(status_info.get("message") or "File Generated").strip() or "File Generated"
+                    _append_download_record(
+                        run_id,
+                        quarter=quarter,
+                        month=month,
+                        return_type="EINVOICE",
+                        file_format="EXCEL",
+                        status=status_value,
+                        message=message_value,
+                    )
+                    _update_automation_run(run_id, message=f"{month} E-Invoice {message_value}.")
+                    return "generated"
+                _record_generation_in_progress(
+                    run_id,
+                    quarter=quarter,
+                    month=month,
+                    return_type="EINVOICE",
+                    file_format="EXCEL",
+                    message="Download did not start, generation may be in progress",
+                )
+                return "generated"
     except RuntimeError:
         raise
-    except Exception:
-        if not clicked:
-            raise RuntimeError("Download Button Not Found")
-        raise RuntimeError("File Download Failed")
+    except Exception as exc:
+        status_info = await _read_einvoice_generation_status(page)
+        if status_info:
+            status_value = str(status_info.get("status") or "generated").strip().lower() or "generated"
+            message_value = str(status_info.get("message") or "File Generated").strip() or "File Generated"
+            _append_download_record(
+                run_id,
+                quarter=quarter,
+                month=month,
+                return_type="EINVOICE",
+                file_format="EXCEL",
+                status=status_value,
+                message=message_value,
+            )
+            _update_automation_run(run_id, message=f"{month} E-Invoice {message_value}.")
+            return "generated"
+        _record_generation_in_progress(
+            run_id,
+            quarter=quarter,
+            month=month,
+            return_type="EINVOICE",
+            file_format="EXCEL",
+            message="Download did not start, generation may be in progress",
+        )
+        return "generated"
+    finally:
+        if status_task is not None and not status_task.done():
+            status_task.cancel()
+        if not download_task.done():
+            download_task.cancel()
 
     if not download:
         raise RuntimeError("File Download Failed")
@@ -15535,7 +15862,7 @@ async def _process_einvoice_quarterly_downloads(run_id: str, page, payload: GstE
     quarter_key, quarter_labels, quarter_months = _resolve_quarter_selection(payload.quarter)
     months = list(quarter_months)
     total_months = max(len(months), 1)
-    max_attempts = 2
+    max_attempts = 1
     processed_months: set[str] = set()
 
     _set_automation_tracker(run_id, current_quarter=quarter_key, current_month="", current_return_type="EINVOICE")
@@ -15577,6 +15904,13 @@ async def _process_einvoice_quarterly_downloads(run_id: str, page, payload: GstE
                     downloaded = True
                     last_status = "skipped"
                     last_message = "Skipped duplicate file."
+                elif result == "generated":
+                    last_status = "generated"
+                    last_message = "File Generated"
+                    if next_month:
+                        _update_automation_run(run_id, message=f"{month_label} E-Invoice File Generated. Moving To Next Month: {next_month}")
+                    else:
+                        _update_automation_run(run_id, message=f"{month_label} E-Invoice File Generated. No next selected month.")
                 elif result == "missing":
                     last_status = "missing"
                     last_message = "No Record found for the provided Inputs"
@@ -15636,7 +15970,7 @@ async def _process_einvoice_quarterly_downloads(run_id: str, page, payload: GstE
 async def _process_view_filed_einvoice_month_downloads(run_id: str, page, payload: GstAutomationFetchRequest) -> None:
     months = _resolve_efiled_months_for_fetch(payload)
     total_months = max(len(months), 1)
-    max_attempts = 2
+    max_attempts = 1
     processed_months: set[str] = set()
 
     _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="EINVOICE")
@@ -15681,6 +16015,13 @@ async def _process_view_filed_einvoice_month_downloads(run_id: str, page, payloa
                     downloaded = True
                     last_status = "skipped"
                     last_message = "Skipped duplicate file."
+                elif result == "generated":
+                    last_status = "generated"
+                    last_message = "File Generated"
+                    if next_month:
+                        _update_automation_run(run_id, message=f"{month_label} E-Invoice File Generated. Moving To Next Month: {next_month}")
+                    else:
+                        _update_automation_run(run_id, message=f"{month_label} E-Invoice File Generated. No next selected month.")
                 elif result == "missing":
                     last_status = "missing"
                     last_message = "No Record found for the provided Inputs"
@@ -16107,8 +16448,17 @@ async def _download_gstr1_json_zip_for_month(
                 page,
                 download_events,
                 month=month,
-                timeout_ms=30000,
+                timeout_ms=6000,
             )
+            if not download and await _gst_file_generation_in_progress_visible(page):
+                _record_generation_in_progress(
+                    run_id,
+                    quarter=quarter,
+                    month=month,
+                    return_type="GSTR1",
+                    file_format="JSON",
+                )
+                return "generation_triggered"
 
         generate_clicked = False
         if not download:
@@ -16120,7 +16470,17 @@ async def _download_gstr1_json_zip_for_month(
                     generate_clicked = True
                     _update_automation_run(run_id, message="GENERATE button found...")
                     _update_automation_run(run_id, message="Generating file...")
-                    download = await _wait_for_download_event(download_events, start_index, timeout_ms=15000)
+                    await _wait_smart_after_click(page, timeout_ms=1000)
+                    if await _gst_file_generation_in_progress_visible(page):
+                        _record_generation_in_progress(
+                            run_id,
+                            quarter=quarter,
+                            month=month,
+                            return_type="GSTR1",
+                            file_format="JSON",
+                        )
+                        return "generation_triggered"
+                    download = await _wait_for_download_event(download_events, start_index, timeout_ms=2500)
                     if download:
                         break
                     try:
@@ -16147,10 +16507,19 @@ async def _download_gstr1_json_zip_for_month(
                             page,
                             download_events,
                             month=month,
-                            timeout_ms=30000,
+                            timeout_ms=6000,
                         )
                         if download:
                             break
+                        if await _gst_file_generation_in_progress_visible(page):
+                            _record_generation_in_progress(
+                                run_id,
+                                quarter=quarter,
+                                month=month,
+                                return_type="GSTR1",
+                                file_format="JSON",
+                            )
+                            return "generation_triggered"
                     _update_automation_run(
                         run_id,
                         message=f"Waiting for DOWNLOAD button... Poll {poll_attempt}/36",
@@ -16168,10 +16537,19 @@ async def _download_gstr1_json_zip_for_month(
                     page,
                     download_events,
                     month=month,
-                    timeout_ms=20000,
+                    timeout_ms=6000,
                 )
                 if download:
                     break
+                if await _gst_file_generation_in_progress_visible(page):
+                    _record_generation_in_progress(
+                        run_id,
+                        quarter=quarter,
+                        month=month,
+                        return_type="GSTR1",
+                        file_format="JSON",
+                    )
+                    return "generation_triggered"
                 await asyncio.sleep(RETURNS_SPEED_RETRY_SECONDS)
 
         if not download:
@@ -16186,10 +16564,19 @@ async def _download_gstr1_json_zip_for_month(
                         page,
                         download_events,
                         month=month,
-                        timeout_ms=30000,
+                        timeout_ms=6000,
                     )
                     if download:
                         break
+                    if await _gst_file_generation_in_progress_visible(page):
+                        _record_generation_in_progress(
+                            run_id,
+                            quarter=quarter,
+                            month=month,
+                            return_type="GSTR1",
+                            file_format="JSON",
+                        )
+                        return "generation_triggered"
                 await asyncio.sleep(RETURNS_SPEED_DOWNLOAD_POLL_SECONDS)
 
         if not download:
@@ -16293,9 +16680,18 @@ async def process_gstr1_download(
                 page,
                 download_events,
                 month=month,
-                timeout_ms=15000,
+                timeout_ms=6000,
             )
             if not download:
+                if await _gst_file_generation_in_progress_visible(page):
+                    _record_generation_in_progress(
+                        run_id,
+                        quarter=quarter,
+                        month=month,
+                        return_type="GSTR1",
+                        file_format="JSON",
+                    )
+                    return "generation_triggered"
                 raise RuntimeError("Download Button Visible But File Download Failed")
 
             suggested = (download.suggested_filename or "").strip()
@@ -16329,16 +16725,14 @@ async def process_gstr1_download(
         if not await _click_gstr1_json_action(page, "generate"):
             raise RuntimeError("Download Not Visible And Generate Button Not Found")
         _log_speed_step(run_id, module="GSTR1", period=month, step="Clicked Generate fallback", started_at=step_started)
-        _append_download_record(
+        _record_generation_in_progress(
             run_id,
             quarter=quarter,
             month=month,
             return_type="GSTR1",
             file_format="JSON",
-            status="generation_triggered",
             message="Download not visible, generation triggered",
         )
-        _update_automation_run(run_id, message=f"{month} GSTR1 Download not visible, generation triggered.")
         return "generation_triggered"
     finally:
         try:
@@ -16421,7 +16815,33 @@ async def _process_one_gstr1_dashboard_month_attempt(
         raise RuntimeError("SEARCH Failed")
 
     _update_automation_run(run_id, message="Waiting for GSTR1 tile...")
-    available_types = await _wait_for_returns_cards(run_id, page, timeout_ms=30000)
+    available_types: list[str] = []
+    for cards_attempt in range(1, 3):
+        try:
+            available_types = await _wait_for_returns_cards(run_id, page, timeout_ms=30000)
+            break
+        except RuntimeError as exc:
+            message = (str(exc) or exc.__class__.__name__).strip()
+            if "gst system error after search" not in message.lower() or cards_attempt >= 2:
+                raise
+            recovered = await _recover_returns_dashboard_after_gst_system_error(
+                run_id,
+                page,
+                context=f"gstr1_tile_wait_{quarter_key}_{month_label}_attempt_{attempt}",
+            )
+            if not recovered:
+                raise
+            _update_automation_run(run_id, status="fetching", progress=progress, message="Retrying SEARCH after GST system error...")
+            searched = await _click_search_and_wait(
+                run_id,
+                page,
+                quarter=quarter_key,
+                month=month_label,
+                financial_year=payload.financial_year,
+                max_retries=2,
+            )
+            if not searched:
+                raise RuntimeError("SEARCH Failed")
     if available_types and "GSTR1" not in available_types:
         _update_automation_run(run_id, message=f"No Record found for the provided Inputs: {month_label}")
         return "missing"
@@ -16591,7 +17011,10 @@ async def _process_gstr1_dashboard_json_downloads(run_id: str, page, payload: Gs
             _update_automation_run(run_id, message=f"{last_message}: {month_label}")
 
         await _activate_dashboard_parent_tab(run_id, page)
-        _update_automation_run(run_id, message="Moving To Next Month...")
+        if index < len(months):
+            _update_automation_run(run_id, message=f"Moving To Next Month: {months[index]}")
+        else:
+            _update_automation_run(run_id, message="Completed all selected months")
 
     _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="")
 
@@ -16872,7 +17295,10 @@ async def _process_gstr2_dashboard_downloads(
             _update_automation_run(run_id, message=f"{last_message}: {month_label}")
 
         await _activate_dashboard_parent_tab(run_id, page)
-        _update_automation_run(run_id, message="Moving To Next Month...")
+        if index < len(months):
+            _update_automation_run(run_id, message=f"Moving To Next Month: {months[index]}")
+        else:
+            _update_automation_run(run_id, message="Completed all selected months")
 
     _set_automation_tracker(run_id, current_quarter="", current_month="", current_return_type="")
 
@@ -18829,6 +19255,120 @@ def _render_notice_lut_rfd11_from_html(
     return target
 
 
+def _notice_path_is_generated_rfd11(path_value: Any) -> bool:
+    raw_path = str(path_value or "").strip()
+    if not raw_path:
+        return False
+    path = Path(raw_path)
+    return path.suffix.lower() == ".pdf" and path.stem.upper().endswith("_RFD11")
+
+
+def _notice_candidate_document_dirs(row: dict[str, Any]) -> list[Path]:
+    candidates: list[Path] = []
+    for key in ("documentPdfPath", "documentFilePath", "documentHtmlPath"):
+        raw_path = str(row.get(key) or "").strip()
+        if not raw_path:
+            continue
+        path = Path(raw_path)
+        candidates.append(path if path.is_dir() else path.parent)
+    gstin = _normalize_gstin(row.get("gstin") or "")
+    if gstin:
+        candidates.append(_notice_document_dir(gstin))
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for candidate in candidates:
+        key = str(candidate).strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
+def _notice_existing_portal_snapshot_pdf(row: dict[str, Any] | None) -> Path | None:
+    if not isinstance(row, dict):
+        return None
+    notice_id = str(row.get("noticeOrderId") or "").strip()
+    if not notice_id:
+        return None
+    safe_id = _safe_path_segment(notice_id)
+    exact_name = f"{safe_id}.pdf"
+    document_dirs = _notice_candidate_document_dirs(row)
+
+    for document_dir in document_dirs:
+        exact_path = document_dir / exact_name
+        if exact_path.exists() and exact_path.is_file() and not _notice_path_is_generated_rfd11(exact_path):
+            return exact_path
+
+    matches: list[Path] = []
+    for document_dir in document_dirs:
+        if not document_dir.exists() or not document_dir.is_dir():
+            continue
+        try:
+            for candidate in document_dir.glob(f"{safe_id}*.pdf"):
+                if candidate.exists() and candidate.is_file() and not _notice_path_is_generated_rfd11(candidate):
+                    matches.append(candidate)
+        except Exception:
+            continue
+
+    unique_matches: dict[str, Path] = {}
+    for candidate in matches:
+        unique_matches[str(candidate).lower()] = candidate
+    if not unique_matches:
+        return None
+
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except Exception:
+            return 0.0
+
+    return sorted(unique_matches.values(), key=_mtime, reverse=True)[0]
+
+
+def _notice_should_recover_portal_snapshot(row: dict[str, Any] | None) -> bool:
+    if not isinstance(row, dict):
+        return False
+    source = str(row.get("documentSource") or "").strip().lower()
+    if source == "portal-rfd11-rendered":
+        return True
+    if any(_notice_path_is_generated_rfd11(row.get(key)) for key in ("documentPdfPath", "documentFilePath")):
+        return True
+    if source:
+        return False
+    return not _notice_row_has_original_document(row)
+
+
+def _notice_recover_portal_snapshot_document_from_row(row: dict[str, Any] | None) -> Path | None:
+    if not isinstance(row, dict):
+        return None
+    target = _notice_existing_portal_snapshot_pdf(row)
+    if not target:
+        return None
+
+    gstin = _normalize_gstin(row.get("gstin") or "")
+    company_id = _parse_positive_int(row.get("company_id"))
+    cached_at = datetime.utcnow().isoformat() + "Z"
+    row.update(
+        {
+            "documentFilePath": str(target),
+            "documentPdfPath": str(target),
+            "documentUrl": _notice_file_url(target),
+            "documentSource": "portal-page-pdf",
+            "documentStatus": "cached",
+            "documentError": "",
+            "documentCachedAt": cached_at,
+        }
+    )
+    if company_id and gstin:
+        try:
+            _sync_notice_rows(company_id, gstin, [row])
+        except Exception:
+            LOGGER.exception("Failed to persist recovered portal notice PDF: notice_id=%s", row.get("noticeOrderId"))
+    return target
+
+
 def _notice_recover_lut_rfd11_document_from_row(row: dict[str, Any] | None) -> Path | None:
     if not isinstance(row, dict):
         return None
@@ -18885,10 +19425,11 @@ def _notice_document_cache_row(company_id: int, gstin: str, notice_order_id: str
 
 
 def _notice_cached_document_response(row: dict[str, Any]) -> dict[str, Any] | None:
+    if _notice_should_recover_portal_snapshot(row):
+        recovered_snapshot = _notice_recover_portal_snapshot_document_from_row(row)
+        if recovered_snapshot:
+            return {"documentType": "file", "documentUrl": _notice_file_url(recovered_snapshot)}
     if not _notice_row_has_original_document(row):
-        recovered_path = _notice_recover_lut_rfd11_document_from_row(row)
-        if recovered_path:
-            return {"documentType": "file", "documentUrl": _notice_file_url(recovered_path)}
         return None
     for key in ("documentPdfPath", "documentFilePath"):
         raw_path = str(row.get(key) or "").strip()
@@ -18910,10 +19451,7 @@ def _notice_cached_document_response(row: dict[str, Any]) -> dict[str, Any] | No
     return None
 
 
-def _notice_cached_view_response(row: dict[str, Any]) -> dict[str, Any] | None:
-    original_response = _notice_cached_document_response(row)
-    if original_response:
-        return original_response
+def _notice_cached_html_response(row: dict[str, Any] | None) -> dict[str, Any] | None:
     html_path = Path(str((row or {}).get("documentHtmlPath") or "")) if (row or {}).get("documentHtmlPath") else None
     if html_path and html_path.exists() and html_path.is_file():
         try:
@@ -18921,10 +19459,20 @@ def _notice_cached_view_response(row: dict[str, Any]) -> dict[str, Any] | None:
                 "documentType": "html",
                 "htmlContent": html_path.read_text(encoding="utf-8", errors="ignore"),
                 "documentUrl": _notice_file_url(html_path),
-                "message": "Showing saved GST portal notice page. Click Fetch to refresh from the live portal.",
+                "message": "Showing saved original GST portal notice page.",
             }
         except Exception:
             return None
+    return None
+
+
+def _notice_cached_view_response(row: dict[str, Any]) -> dict[str, Any] | None:
+    html_response = _notice_cached_html_response(row)
+    if html_response:
+        return html_response
+    original_response = _notice_cached_document_response(row)
+    if original_response:
+        return original_response
     return None
 
 
@@ -18932,14 +19480,14 @@ def _notice_row_has_original_document(row: dict[str, Any] | None) -> bool:
     if not isinstance(row, dict):
         return False
     source = str(row.get("documentSource") or "").strip().lower()
-    if source in {"portal-download", "portal-document-url", "portal-download-response", "portal-detail-download", "portal-rfd11-rendered"}:
+    if source in {"portal-download", "portal-document-url", "portal-download-response", "portal-detail-download", "portal-page-pdf", "portal-page-html"}:
         return True
     status_value = str(row.get("documentStatus") or "").strip().lower()
     if status_value == "failed":
         return False
     html_path = str(row.get("documentHtmlPath") or "").strip()
-    if html_path:
-        return False
+    if html_path and Path(html_path).exists():
+        return True
     for key in ("documentPdfPath", "documentFilePath"):
         raw_path = str(row.get(key) or "").strip()
         if raw_path and Path(raw_path).exists():
@@ -19793,6 +20341,16 @@ def _resolve_notice_session_for_company(company_id: int, session_id: str | None 
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Notice session does not belong to selected company.",
             )
+        if not session.get("page"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No active GST notices browser session found. Click Fetch first.",
+            )
+        if str(session.get("status") or "").strip().lower() in {"failed", "closed"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No active GST notices browser session found. Click Fetch first.",
+            )
         return session_id, session
 
     candidates: list[tuple[str, str, dict[str, Any]]] = []
@@ -19834,6 +20392,48 @@ def _notice_update(session_id: str, **updates: Any) -> None:
             event.set()
         except Exception:
             pass
+
+
+async def _close_notice_portal_resources(session_id: str) -> None:
+    with _notice_sessions_lock:
+        session = _notice_sessions.get(session_id)
+        if not session:
+            return
+        page = session.get("page")
+        context = session.get("context")
+        browser = session.get("browser")
+        playwright = session.get("playwright")
+        session["page"] = None
+        session["context"] = None
+        session["browser"] = None
+        session["playwright"] = None
+        session["portalClosedAt"] = datetime.utcnow().isoformat() + "Z"
+
+    if not any((page, context, browser, playwright)):
+        return
+
+    _notice_update(session_id, message="Closing GST Portal browser after notice downloads")
+    if page:
+        try:
+            await page.close()
+        except Exception:
+            pass
+    if context:
+        try:
+            await context.close()
+        except Exception:
+            pass
+    if browser:
+        try:
+            await browser.close()
+        except Exception:
+            pass
+    if playwright:
+        try:
+            await playwright.stop()
+        except Exception:
+            pass
+    _notice_update(session_id, message="GST Portal browser closed.")
 
 
 def _notice_schedule(session_id: str, coro):
@@ -20973,7 +21573,7 @@ async def _set_notice_table_page_size_100(page) -> None:
         pass
 
 
-async def _open_notices_table_direct_for_action(session_id: str) -> None:
+async def _open_notices_table_direct_for_action(session_id: str, *, reset_table: bool = False) -> None:
     session = _notice_session(session_id)
     page = session["page"]
     await waitForPortalIdle(page)
@@ -20988,6 +21588,16 @@ async def _open_notices_table_direct_for_action(session_id: str) -> None:
         if not await _notices_page_ready(page, timeout_ms=2500):
             return False
         return await waitForNoticeOrdersTable(page, timeout_ms=5000)
+
+    if reset_table:
+        try:
+            await page.goto(GST_PORTAL_NOTICES_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception:
+            try:
+                await page.goto(GST_PORTAL_NOTICES_URL, wait_until="commit", timeout=25000)
+            except Exception:
+                pass
+        await waitForPortalIdle(page)
 
     if not await _notices_table_available():
         try:
@@ -21014,6 +21624,12 @@ async def _open_notices_table_direct_for_action(session_id: str) -> None:
         if not await openWelcomeViewNoticesShortcut(page):
             await openNoticesUrlDirect(page, attempts=1)
         await waitForPortalIdle(page)
+
+    if not await _notices_table_available():
+        try:
+            await _open_notices_page(session_id)
+        except Exception:
+            pass
 
     if await _is_search_hsn_page(page, timeout_ms=800):
         raise RuntimeError("GST opened Search HSN instead of View Notices and Orders.")
@@ -21393,6 +22009,68 @@ async def _save_notice_original_document_from_page(document_page, document_dir: 
     return None
 
 
+async def _save_notice_portal_page_snapshot(document_page, document_dir: Path, notice_id: str) -> dict[str, str] | None:
+    safe_id = _safe_path_segment(notice_id)
+    html_target = document_dir / f"{safe_id}.html"
+    pdf_target = document_dir / f"{safe_id}.pdf"
+    saved_html = False
+    html_content = ""
+
+    try:
+        html_content = await document_page.content()
+    except Exception:
+        try:
+            body_html = await document_page.locator("body").inner_html(timeout=10000)
+            html_content = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" + body_html + "</body></html>"
+        except Exception:
+            try:
+                body_text = await document_page.locator("body").inner_text(timeout=10000)
+            except Exception:
+                body_text = ""
+            try:
+                current_url = str(document_page.url or "")
+            except Exception:
+                current_url = ""
+            if body_text or current_url:
+                escaped_text = html_lib.escape(body_text or "GST portal notice page was opened, but page HTML could not be captured.")
+                escaped_url = html_lib.escape(current_url)
+                html_content = (
+                    "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>"
+                    f"<p><strong>GST Portal URL:</strong> {escaped_url}</p><pre>{escaped_text}</pre>"
+                    "</body></html>"
+                )
+
+    if html_content:
+        try:
+            html_target.write_text(html_content, encoding="utf-8")
+            saved_html = True
+        except Exception:
+            saved_html = False
+
+    try:
+        await document_page.pdf(path=str(pdf_target), format="A4", print_background=True)
+    except Exception:
+        pass
+
+    if pdf_target.exists() and pdf_target.is_file():
+        return {
+            "documentHtmlPath": str(html_target) if saved_html else "",
+            "documentFilePath": str(pdf_target),
+            "documentPdfPath": str(pdf_target),
+            "documentUrl": _notice_file_url(pdf_target),
+            "documentSource": "portal-page-pdf",
+        }
+    if saved_html and html_target.exists() and html_target.is_file():
+        return {
+            "documentHtmlPath": str(html_target),
+            "documentFilePath": str(html_target),
+            "documentPdfPath": "",
+            "documentUrl": _notice_file_url(html_target),
+            "documentSource": "portal-page-html",
+        }
+    return None
+
+
 async def _click_notice_row_view_action_locator(row) -> bool:
     try:
         cells = row.locator("td")
@@ -21495,7 +22173,7 @@ async def cacheNoticeDocumentById(session_id: str, notice_order_id: str) -> dict
     if not notice_id:
         raise RuntimeError("Notice id missing.")
 
-    await _open_notices_table_direct_for_action(session_id)
+    await _open_notices_table_direct_for_action(session_id, reset_table=True)
     row = await findNoticeRowByIdAcrossPages(page, notice_id)
     if row is None:
         raise RuntimeError(f"Notice row not found: {notice_id}")
@@ -21542,33 +22220,13 @@ async def cacheNoticeDocumentById(session_id: str, notice_order_id: str) -> dict
                 }
             )
         else:
-            rendered_target = None
-            try:
-                page_html = await document_page.content()
-                rendered_target = _render_notice_lut_rfd11_from_html(page_html, document_dir, notice_id, cached)
-            except Exception:
-                LOGGER.exception("Failed to render notice RFD-11 fallback from live portal page: notice_id=%s", notice_id)
-            if rendered_target:
+            portal_snapshot = await _save_notice_portal_page_snapshot(document_page, document_dir, notice_id)
+            if portal_snapshot:
+                cached.update(portal_snapshot)
+            else:
                 cached.update(
                     {
                         "documentHtmlPath": "",
-                        "documentFilePath": str(rendered_target),
-                        "documentPdfPath": str(rendered_target),
-                        "documentUrl": _notice_file_url(rendered_target),
-                        "documentSource": "portal-rfd11-rendered",
-                    }
-                )
-            else:
-                html_target = ""
-                try:
-                    html_target_path = document_dir / f"{safe_id}.html"
-                    html_target_path.write_text(await document_page.content(), encoding="utf-8")
-                    html_target = str(html_target_path)
-                except Exception:
-                    html_target = ""
-                cached.update(
-                    {
-                        "documentHtmlPath": html_target,
                         "documentFilePath": "",
                         "documentPdfPath": "",
                         "documentUrl": "",
@@ -21590,20 +22248,26 @@ async def cacheNoticeDocumentById(session_id: str, notice_order_id: str) -> dict
 
 
 async def _cache_notice_document_for_session(session_id: str, notice_order_id: str) -> dict[str, Any]:
-    cached = await cacheNoticeDocumentById(session_id, notice_order_id)
     session = _notice_session(session_id)
     company_id = int(session.get("company_id") or 0)
     gstin = str(session.get("gstin") or "")
+    existing = _notice_document_cache_row(company_id, gstin, notice_order_id)
+    if existing and _notice_cached_view_response(existing):
+        _notice_update(session_id, message=f"Using saved notice report: {notice_order_id}")
+        return existing
+
+    cached = await cacheNoticeDocumentById(session_id, notice_order_id)
     rows = _sync_notice_rows(company_id, gstin, [cached])
     _notice_update(session_id, rows=rows, message=f"Notice original document cached: {notice_order_id}")
     return _notice_document_cache_row(company_id, gstin, notice_order_id) or cached
 
 
 def _notice_file_response_from_row(row: dict[str, Any]) -> dict[str, str] | None:
+    if _notice_should_recover_portal_snapshot(row):
+        recovered_snapshot = _notice_recover_portal_snapshot_document_from_row(row)
+        if recovered_snapshot:
+            return {"fileName": recovered_snapshot.name, "downloadUrl": _notice_file_url(recovered_snapshot)}
     if not _notice_row_has_original_document(row):
-        recovered_path = _notice_recover_lut_rfd11_document_from_row(row)
-        if recovered_path:
-            return {"fileName": recovered_path.name, "downloadUrl": _notice_file_url(recovered_path)}
         return None
     for key in ("documentPdfPath", "documentFilePath", "documentHtmlPath"):
         raw_path = str((row or {}).get(key) or "").strip()
@@ -21614,18 +22278,38 @@ def _notice_file_response_from_row(row: dict[str, Any]) -> dict[str, str] | None
     return None
 
 
+def _notice_saved_report_missing_message(row: dict[str, Any] | None) -> str:
+    if isinstance(row, dict) and str(row.get("noticeOrderId") or "").strip():
+        return "Notice report is not downloaded yet. Click Fetch again; automation will download this row once and close the GST portal."
+    return "Notice report is not downloaded yet. Click Fetch first."
+
+
 async def cacheAllNoticeDocumentsForSession(session_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     cached_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    session = _notice_session(session_id)
+    completed_ids = {
+        str(item or "").strip().upper()
+        for item in (session.get("downloaded_notice_ids") or [])
+        if str(item or "").strip()
+    }
     for index, row in enumerate(rows):
         notice_id = str(row.get("noticeOrderId") or "").strip()
-        if not notice_id or notice_id in seen:
+        normalized_notice_id = notice_id.upper()
+        if not notice_id or normalized_notice_id in seen:
             continue
-        seen.add(notice_id)
+        seen.add(normalized_notice_id)
+        if normalized_notice_id in completed_ids or _notice_cached_view_response(row):
+            cached_rows.append(row)
+            completed_ids.add(normalized_notice_id)
+            _notice_update(session_id, downloaded_notice_ids=sorted(completed_ids), message=f"Skipped saved notice report: {notice_id}")
+            continue
         try:
             _notice_update(session_id, message=f"Clicking View for notice {index + 1}/{len(rows)}: {notice_id}")
             cached = await cacheNoticeDocumentById(session_id, notice_id)
             cached_rows.append({**row, **cached})
+            completed_ids.add(normalized_notice_id)
+            _notice_update(session_id, downloaded_notice_ids=sorted(completed_ids))
         except Exception as exc:
             cached_rows.append(
                 {
@@ -21708,13 +22392,11 @@ async def downloadNoticeById(page, noticeOrderId: str, gstin: str) -> dict[str, 
         if original_target:
             target = original_target
         else:
-            target = None
-            try:
-                target = _render_notice_lut_rfd11_from_html(await document_page.content(), download_dir, noticeOrderId)
-            except Exception:
-                target = None
-            if target is None:
+            portal_snapshot = await _save_notice_portal_page_snapshot(document_page, download_dir, noticeOrderId)
+            target_path = str((portal_snapshot or {}).get("documentPdfPath") or (portal_snapshot or {}).get("documentFilePath") or "")
+            if not target_path:
                 raise RuntimeError("Notice original document could not be downloaded.")
+            target = Path(target_path)
     return {"fileName": target.name, "downloadUrl": _notice_file_url(target)}
 
 
@@ -21825,32 +22507,35 @@ async def _open_notices_page(session_id: str) -> None:
 
 
 async def _fetch_notices_for_session(session_id: str) -> None:
-    session = _notice_session(session_id)
-    await _open_notices_page(session_id)
-    _notice_update(session_id, status="fetching", message="Fetching notices table")
-    rows, pagination_warning = await fetchAllNoticeOrderRows(session["page"], session_id=session_id)
-    _notice_update(session_id, status="syncing", message="Syncing notices")
-    merged = _sync_notice_rows(
-        int(session.get("company_id") or 0),
-        str(session.get("gstin") or ""),
-        rows,
-    )
-    if rows:
-        _notice_update(session_id, status="downloading", message="Clicking all notice View buttons one by one")
-        cached_rows = await cacheAllNoticeDocumentsForSession(session_id, rows)
+    try:
+        session = _notice_session(session_id)
+        await _open_notices_page(session_id)
+        _notice_update(session_id, status="fetching", message="Fetching notices table")
+        rows, pagination_warning = await fetchAllNoticeOrderRows(session["page"], session_id=session_id)
+        _notice_update(session_id, status="syncing", message="Syncing notices")
         merged = _sync_notice_rows(
             int(session.get("company_id") or 0),
             str(session.get("gstin") or ""),
-            cached_rows,
+            rows,
         )
-    completion_message = "Completed"
-    warning_message = ""
-    if not rows:
-        completion_message = "No notices or orders found."
-    if pagination_warning:
-        warning_message = "Some pages could not be fetched."
-        _notice_update(session_id, warning=warning_message, message=warning_message)
-    _notice_update(session_id, status="completed", rows=merged, message=completion_message)
+        if rows:
+            _notice_update(session_id, status="downloading", message="Clicking each notice View button once")
+            cached_rows = await cacheAllNoticeDocumentsForSession(session_id, merged)
+            merged = _sync_notice_rows(
+                int(session.get("company_id") or 0),
+                str(session.get("gstin") or ""),
+                cached_rows,
+            )
+        completion_message = "Completed"
+        warning_message = ""
+        if not rows:
+            completion_message = "No notices or orders found."
+        if pagination_warning:
+            warning_message = "Some pages could not be fetched."
+            _notice_update(session_id, warning=warning_message, message=warning_message)
+        _notice_update(session_id, status="completed", rows=merged, message=completion_message)
+    finally:
+        await _close_notice_portal_resources(session_id)
 
 
 async def _notices_open_login_session(session_id: str, username: str, password: str) -> None:
@@ -24380,7 +25065,7 @@ def _resolve_notice_action_company_id(payload_company_id: int | None, scope_comp
 
 async def _view_notice_for_session(session_id: str, notice_order_id: str) -> dict[str, Any]:
     cached_row = await _cache_notice_document_for_session(session_id, notice_order_id)
-    cached_response = _notice_cached_document_response(cached_row or {})
+    cached_response = _notice_cached_view_response(cached_row or {})
     if cached_response:
         return cached_response
     return {
@@ -25059,6 +25744,11 @@ async def view_gst_notice(
     scope = _resolve_scope(db, request, user)
     query_company_id = _parse_positive_int(request.query_params.get("company_id"))
     company_id = _resolve_notice_action_company_id(payload.company_id or query_company_id, scope.company_id)
+    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
+    cached_response = _notice_cached_view_response(cached_row or {})
+    if cached_response:
+        return {"success": True, "status": "success", **cached_response}
+
     live_error: str | None = None
     try:
         session_id, _session = _resolve_notice_session_for_company(company_id, payload.sessionId)
@@ -25066,19 +25756,29 @@ async def view_gst_notice(
         result = future.result(timeout=75)
         return {"success": True, "status": "success", **result}
     except HTTPException as exc:
-        if payload.sessionId:
+        detail = str(exc.detail or "")
+        if payload.sessionId and "does not belong" in detail.lower():
             raise
-        live_error = str(exc.detail or "")
+        live_error = detail
     except Exception as exc:
-        if payload.sessionId:
+        lowered_error = (str(exc) or "").lower()
+        recoverable_live_error = any(
+            token in lowered_error
+            for token in (
+                "active",
+                "unable to open view notices",
+                "view notices and orders page",
+                "gst returned a blank",
+                "notice row not found",
+            )
+        )
+        if payload.sessionId and not recoverable_live_error:
             message = _notice_user_error_message(str(exc) or "Notice view failed.")
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=message) from exc
         live_error = str(exc) or exc.__class__.__name__
 
-    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
-    cached_response = _notice_cached_view_response(cached_row or {})
-    if cached_response:
-        return {"success": True, "status": "success", **cached_response}
+    if cached_row:
+        return {"success": False, "status": "requires_fetch", "message": _notice_saved_report_missing_message(cached_row)}
     detail = _notice_user_error_message(live_error or "No active GST notices browser session found. Click Fetch first.")
     return {"success": False, "status": "requires_fetch", "message": detail}
 
@@ -25093,6 +25793,11 @@ async def download_gst_notice(
     scope = _resolve_scope(db, request, user)
     query_company_id = _parse_positive_int(request.query_params.get("company_id"))
     company_id = _resolve_notice_action_company_id(payload.company_id or query_company_id, scope.company_id)
+    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
+    cached_file = _notice_file_response_from_row(cached_row or {})
+    if cached_file:
+        return {"success": True, "status": "success", **cached_file}
+
     live_error: str | None = None
     try:
         session_id, _session = _resolve_notice_session_for_company(company_id, payload.sessionId)
@@ -25100,19 +25805,29 @@ async def download_gst_notice(
         result = future.result(timeout=90)
         return {"success": True, "status": "success", **result}
     except HTTPException as exc:
-        if payload.sessionId:
+        detail = str(exc.detail or "")
+        if payload.sessionId and "does not belong" in detail.lower():
             raise
-        live_error = str(exc.detail or "")
+        live_error = detail
     except Exception as exc:
-        if payload.sessionId:
+        lowered_error = (str(exc) or "").lower()
+        recoverable_live_error = any(
+            token in lowered_error
+            for token in (
+                "active",
+                "unable to open view notices",
+                "view notices and orders page",
+                "gst returned a blank",
+                "notice row not found",
+            )
+        )
+        if payload.sessionId and not recoverable_live_error:
             message = _notice_user_error_message(str(exc) or "Notice download failed.")
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=message) from exc
         live_error = str(exc) or exc.__class__.__name__
 
-    cached_row = _notice_document_cache_row(company_id, scope.entity_gstin or scope.company_gstin or "", payload.noticeOrderId)
-    cached_file = _notice_file_response_from_row(cached_row or {})
-    if cached_file:
-        return {"success": True, "status": "success", **cached_file}
+    if cached_row:
+        return {"success": False, "status": "requires_fetch", "message": _notice_saved_report_missing_message(cached_row)}
     detail = _notice_user_error_message(live_error or "No active GST notices browser session found. Click Fetch first.")
     return {"success": False, "status": "requires_fetch", "message": detail}
 
