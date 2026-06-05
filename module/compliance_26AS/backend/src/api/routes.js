@@ -538,6 +538,7 @@ async function persistProfileStoreOrThrow() {
     error.statusCode = 503;
     throw error;
   }
+  return persisted;
 }
 
 function resolveClientYearScope({ clientId = '', clientYearId = '', financialYear = '' }) {
@@ -583,6 +584,45 @@ function matchesScope(row, scope, entityId = '') {
   return false;
 }
 
+function resolveReconHubSavedScope(input = {}) {
+  const entityId = String(input.entity_id || input.entityId || input.client_id || input.clientId || '').trim();
+  const clientYearId = String(input.client_year_id || input.clientYearId || '').trim();
+  const financialYear = normalizeFinancialYear(input.financial_year || input.financialYear || '');
+  return { entityId, clientYearId, financialYear };
+}
+
+function matchesReconHubSavedScope(row, scope) {
+  if (!row || typeof row !== 'object') return false;
+  if (scope.entityId && String(row.entity_id || row.entityId || '') !== scope.entityId) return false;
+  if (scope.clientYearId && String(row.client_year_id || row.clientYearId || '') !== scope.clientYearId) return false;
+  if (scope.financialYear && normalizeFinancialYear(row.financial_year || row.financialYear || '') !== scope.financialYear) return false;
+  return true;
+}
+
+function latestReconHubSavedSnapshot(scope) {
+  const rows = Array.isArray(db.reconHubSavedSnapshots) ? db.reconHubSavedSnapshots : [];
+  return rows
+    .filter((row) => matchesReconHubSavedScope(row, scope))
+    .sort((left, right) => String(right.saved_at || right.updatedAt || '').localeCompare(String(left.saved_at || left.updatedAt || '')))[0] || null;
+}
+
+function sumReconciliationTaxTotals(metric) {
+  const run = metric?.run;
+  if (!run) return { total26AS: 0, totalBooks: 0 };
+  const impact = metric.reconciliationImpact || {};
+  if (Number.isFinite(Number(impact.total26AS)) || Number.isFinite(Number(impact.totalBooks))) {
+    return {
+      total26AS: Number(impact.total26AS || 0),
+      totalBooks: Number(impact.totalBooks || 0)
+    };
+  }
+  const matches = db.matchResults.filter((item) => item.runId === run.id);
+  const mismatches = db.mismatches.filter((item) => item.runId === run.id);
+  const total26AS = [...matches, ...mismatches].reduce((sum, item) => sum + Number(item.row26Tds || item.tdsDelta || 0), 0);
+  const totalBooks = matches.reduce((sum, item) => sum + Number(item.rowBooksTds || 0), 0);
+  return { total26AS, totalBooks };
+}
+
 router.get('/health', (_req, res) => res.json({ module: 'TaxLens 26AS', ok: true }));
 router.use('/tds-receivables', tdsReceivablesRouter);
 
@@ -611,6 +651,86 @@ router.get('/dashboard', (_req, res) => {
     pendingReviewerApprovals: db.clientYears.filter((y) => y.status === 'Under Review').length,
     recentActivity: db.auditLogs.slice(-10).reverse()
   });
+});
+
+router.get('/recon-hub/saved-table', (req, res) => {
+  try {
+    const scope = resolveReconHubSavedScope(req.query || {});
+    if (!scope.entityId) return res.status(400).json({ error: 'entity_id is required' });
+    const record = latestReconHubSavedSnapshot(scope);
+    return res.json({
+      found: Boolean(record),
+      record
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Unable to load ReconHub saved table' });
+  }
+});
+
+router.post('/recon-hub/saved-table', async (req, res) => {
+  try {
+    const scope = resolveReconHubSavedScope(req.body || {});
+    if (!scope.entityId) return res.status(400).json({ error: 'entity_id is required' });
+    if (!Array.isArray(req.body?.table?.rows)) return res.status(400).json({ error: 'table.rows is required' });
+
+    if (!Array.isArray(db.reconHubSavedSnapshots)) db.reconHubSavedSnapshots = [];
+    const actorId = req.headers['x-user-id'] || 'recon-hub';
+    const nowIso = new Date().toISOString();
+    const payload = {
+      entity_id: scope.entityId,
+      entity_name: String(req.body.entity_name || req.body.entityName || ''),
+      entity_pan: String(req.body.entity_pan || req.body.entityPan || ''),
+      client_id: String(req.body.client_id || req.body.clientId || scope.entityId),
+      client_year_id: scope.clientYearId,
+      financial_year: scope.financialYear,
+      assessment_year: String(req.body.assessment_year || req.body.assessmentYear || ''),
+      books_source: String(req.body.books_source || req.body.booksSource || ''),
+      period: req.body.period && typeof req.body.period === 'object' ? req.body.period : {},
+      grouping: req.body.grouping && typeof req.body.grouping === 'object' ? req.body.grouping : {},
+      filters: req.body.filters && typeof req.body.filters === 'object' ? req.body.filters : {},
+      sort: req.body.sort && typeof req.body.sort === 'object' ? req.body.sort : null,
+      visible_columns: Array.isArray(req.body.visible_columns) ? req.body.visible_columns : [],
+      table: req.body.table,
+      dashboard: req.body.dashboard && typeof req.body.dashboard === 'object' ? req.body.dashboard : {},
+      snapshot: req.body.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : {},
+      saved_at: nowIso,
+      saved_by: actorId
+    };
+
+    const existingIndex = db.reconHubSavedSnapshots.findIndex((row) => matchesReconHubSavedScope(row, scope));
+    let record;
+    if (existingIndex >= 0) {
+      const before = db.reconHubSavedSnapshots[existingIndex];
+      record = {
+        ...before,
+        ...payload,
+        id: before.id,
+        createdAt: before.createdAt,
+        updatedAt: nowIso
+      };
+      db.reconHubSavedSnapshots[existingIndex] = record;
+      pushAudit(actorId, 'RECONHUB_TABLE_SAVE', 'ReconHubSavedSnapshot', record.id, before, record, {
+        clientId: scope.entityId,
+        clientYearId: scope.clientYearId
+      });
+    } else {
+      record = createEntity(payload);
+      db.reconHubSavedSnapshots.push(record);
+      pushAudit(actorId, 'RECONHUB_TABLE_SAVE', 'ReconHubSavedSnapshot', record.id, null, record, {
+        clientId: scope.entityId,
+        clientYearId: scope.clientYearId
+      });
+    }
+
+    const persisted = await flushDbToDatabase(true);
+    return res.status(201).json({
+      saved: true,
+      persisted: Boolean(persisted),
+      record
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save ReconHub table' });
+  }
 });
 
 router.get('/clients', (_req, res) => res.json(service.listClients()));
@@ -715,12 +835,18 @@ router.post('/profile/upload-config/commit', async (req, res) => {
     db.profileUploadConfigs = db.profileUploadConfigs
       .filter((row) => String(row.entity_id || '') !== entityId)
       .concat(nextRows);
-    await persistProfileStoreOrThrow();
+    const persisted = await persistProfileStoreOrThrow();
+    const rows = listProfileUploadConfigsForEntity(entityId, false);
+    const savedAt = new Date().toISOString();
+    console.info(`[26AS Profile] Upload config saved entity_id=${entityId} rows=${rows.length} persisted=${persisted}`);
 
     return res.json({
       ...counts,
       entity_id: entityId,
-      rows: listProfileUploadConfigsForEntity(entityId, false)
+      persisted,
+      database_rows: rows.length,
+      saved_at: savedAt,
+      rows
     });
   } catch (error) {
     return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save 26AS profile upload config' });
@@ -922,11 +1048,18 @@ router.post('/profile/customers/commit-summary', async (req, res) => {
       counts.created += 1;
     });
 
-    await persistProfileStoreOrThrow();
+    const persisted = await persistProfileStoreOrThrow();
+    const rows = listCustomerProfilesForEntity(entityId, false);
+    const savedAt = new Date().toISOString();
+    console.info(`[26AS Profile] Customer profile saved entity_id=${entityId} rows=${rows.length} persisted=${persisted}`);
 
     return res.json({
       ...counts,
-      rows: listCustomerProfilesForEntity(entityId, false)
+      entity_id: entityId,
+      persisted,
+      database_rows: rows.length,
+      saved_at: savedAt,
+      rows
     });
   } catch (error) {
     return res.status(error.statusCode || 400).json({ error: error.message || 'Unable to save customer profile summary' });
@@ -2059,6 +2192,7 @@ router.get('/reconciliation/dashboard', (req, res) => {
   }
   const metric = service.getReconciliationMetrics(run.id);
   const impact = metric.reconciliationImpact || {};
+  const tax = sumReconciliationTaxTotals(metric);
   return res.json({
     total26Rows: metric.total26Rows,
     totalBooksRows: metric.totalBooksRows,

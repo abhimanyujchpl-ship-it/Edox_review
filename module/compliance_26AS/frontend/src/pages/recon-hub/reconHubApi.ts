@@ -8,6 +8,8 @@ import type {
   ReconHubReconcilePayload,
   ReconHubReconciliationDashboard,
   ReconHubRun,
+  ReconHubSavedTableLoadResponse,
+  ReconHubSavedTableSaveResponse,
   ReconHubSnapshot,
 } from './reconHubTypes';
 
@@ -111,4 +113,23 @@ export async function startReconHubReconciliation(payload: ReconHubReconcilePayl
     },
     initiatedBy: 'recon-hub',
   });
+}
+
+export async function loadReconHubSavedTable(scope: {
+  entityId?: string;
+  clientId?: string;
+  clientYearId?: string;
+  financialYear?: string;
+}): Promise<ReconHubSavedTableLoadResponse> {
+  const query = buildQuery({
+    entityId: scope.entityId || scope.clientId,
+    clientId: scope.clientId || scope.entityId,
+    clientYearId: scope.clientYearId,
+    financialYear: scope.financialYear,
+  });
+  return apiGet<ReconHubSavedTableLoadResponse>(`/recon-hub/saved-table${query}`);
+}
+
+export async function saveReconHubSavedTable(payload: Record<string, unknown>): Promise<ReconHubSavedTableSaveResponse> {
+  return apiPost<ReconHubSavedTableSaveResponse>('/recon-hub/saved-table', payload);
 }

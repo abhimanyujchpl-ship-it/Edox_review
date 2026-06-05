@@ -1,3 +1,4 @@
+import { Pool } from 'pg';
 import { db, createEntity, flushDbToDatabase, now, pushAudit } from '../store/db.js';
 
 const DEFAULT_UPSTREAM_BASE_URL = 'http://127.0.0.1:8016/api/compliance/tds';
@@ -419,6 +420,14 @@ function receivableLedgerNames(row = {}) {
       'Nature / Ledger Name',
       'NATURE / LEDGER NAME',
       'mapped_nature_of_expense',
+      'nature_of_expense',
+      'expense_ledger_name',
+      'expenseLedgerName',
+      'sales_ledger_name',
+      'income_ledger_name',
+      'against_ledger',
+      'againstLedger',
+      'Against Ledger',
       'expense_tag'
     ])
   ];
@@ -443,7 +452,7 @@ function normalizeSectionValue(value) {
   const raw = normalizeText(value);
   if (!raw || raw === '-') return '';
   const firstToken = raw.split(/\s[-–—]\s/)[0] || raw;
-  return firstToken.trim().toUpperCase().replace(/\s+/g, '');
+  return firstToken.trim().toUpperCase().replace(/\s+/g, '').replace(/[()]/g, '');
 }
 
 function buildReceivableSectionLookup(sectionRows = []) {
@@ -462,6 +471,7 @@ function buildReceivableSectionLookup(sectionRows = []) {
   (Array.isArray(sectionRows) ? sectionRows : []).forEach((row) => {
     const section = normalizeSectionValue(pickRowValue(row, [
       'section',
+      'manual_section',
       'section_no',
       'sectionNo',
       'section number',
@@ -470,6 +480,13 @@ function buildReceivableSectionLookup(sectionRows = []) {
       'Section',
       'Section No',
       'tds_section',
+      'tds_section_code',
+      'tds_tcs_section',
+      'applicable_section',
+      'applicability_rule_section_no',
+      'rule_section_no',
+      'tds_rule_section_no',
+      'applicable_rule_section_no',
       'mapped_section'
     ]));
     if (!section) return;
@@ -503,11 +520,18 @@ function lookupReceivableSection(row = {}, sectionLookup = { byBranchLedger: new
     'sectionMap',
     'Section Map',
     'SECTION MAP',
+    'manual_section',
     'section',
     'section_code',
     'sectionNo',
     'section_no',
+    'section_number',
     'mapped_section',
+    'applicable_section',
+    'applicability_rule_section_no',
+    'rule_section_no',
+    'tds_rule_section_no',
+    'applicable_rule_section_no',
     'tds_section',
     'tds_section_code',
     'tds_tcs_section'
@@ -653,7 +677,27 @@ function makeSectionMapPayload(row, companyId, recordKey) {
     ledger_transaction_source: normalizeText(pickRowValue(row, ['ledger_transaction_source', 'ledgerTransactionSource'])),
     taxable_value: receivableTaxableAmount(row),
     tds_accounted: receivableAccountedAmount(row),
-    section_map: normalizeSectionValue(pickRowValue(row, ['section_map', 'sectionMap', 'Section Map', 'SECTION MAP'])),
+    section_map: normalizeSectionValue(pickRowValue(row, [
+      'section_map',
+      'sectionMap',
+      'Section Map',
+      'SECTION MAP',
+      'manual_section',
+      'section',
+      'section_code',
+      'section_no',
+      'sectionNo',
+      'section_number',
+      'mapped_section',
+      'applicable_section',
+      'applicability_rule_section_no',
+      'rule_section_no',
+      'tds_rule_section_no',
+      'applicable_rule_section_no',
+      'tds_section',
+      'tds_section_code',
+      'tds_tcs_section'
+    ])),
     section_map_status: normalizeSectionStatus(pickRowValue(row, ['section_map_status', 'status']) || 'Manual'),
     remarks: normalizeText(pickRowValue(row, ['remarks', 'Remarks'])),
     financial_year: normalizeText(pickRowValue(row, ['financial_year', 'financialYear', 'Financial Year'])),
@@ -1265,6 +1309,85 @@ async function fetchReceivableRowsCandidate(req, pathname, queryOverrides, sourc
   }
 }
 
+function getTdsRecordsConnectionString() {
+  return process.env.COMPLIANCE_26AS_DATABASE_URL || process.env.DATABASE_URL || '';
+}
+
+function tdsRecordPayload(payload) {
+  if (!payload) return {};
+  if (typeof payload === 'string') {
+    try {
+      const parsed = JSON.parse(payload);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof payload === 'object' ? payload : {};
+}
+
+function materializeTdsRecordSectionMapRow(record = {}) {
+  const payload = tdsRecordPayload(record.payload);
+  const companyId = normalizeText(record.company_id || payload.company_id || payload.entity_id);
+  return {
+    ...payload,
+    company_id: companyId,
+    entity_id: normalizeText(payload.entity_id || companyId),
+    record_type: normalizeText(record.record_type || payload.record_type),
+    record_key: normalizeText(record.record_key || payload.record_key),
+    status: normalizeText(payload.status || record.status),
+    createdAt: record.created_at || payload.createdAt || payload.created_at,
+    updatedAt: record.updated_at || payload.updatedAt || payload.updated_at
+  };
+}
+
+async function fetchPersistedReceivableSectionMapRowsForCompanies(companyIds = []) {
+  const connectionString = getTdsRecordsConnectionString();
+  if (!connectionString) return [];
+
+  const uniqueCompanyIds = [];
+  companyIds.forEach((companyId) => addUniqueText(uniqueCompanyIds, companyId));
+  if (!uniqueCompanyIds.length) return [];
+  const numericCompanyIds = uniqueCompanyIds
+    .map((companyId) => Number(companyId))
+    .filter((companyId) => Number.isFinite(companyId) && companyId > 0);
+  if (!numericCompanyIds.length) return [];
+
+  const pool = new Pool({ connectionString, max: 1 });
+  try {
+    const result = await pool.query(
+      `
+        SELECT company_id::text AS company_id,
+               record_type,
+               record_key,
+               status,
+               payload,
+               created_at,
+               updated_at
+        FROM compliance_tds_records
+        WHERE company_id = ANY($1::integer[])
+          AND record_type IN (
+            'tds_payable_ledger_mapping',
+            'tds_receivable_ledger_mapping',
+            'tds_receivable_section_map',
+            'chart_of_accounts'
+          )
+          AND LOWER(COALESCE(status, 'active')) <> 'deleted'
+        ORDER BY updated_at DESC NULLS LAST,
+                 created_at DESC NULLS LAST,
+                 id DESC
+      `,
+      [numericCompanyIds]
+    );
+    return result.rows.map(materializeTdsRecordSectionMapRow);
+  } catch (error) {
+    console.warn('[26AS TDS Receivables] Unable to read persisted TDS section maps:', error.message);
+    return [];
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
+}
+
 async function fetchReceivableSectionMapRows(req, companyId, { timeoutMs } = {}) {
   if (!companyId) return [];
   const enrichmentTimeoutMs = Math.min(
@@ -1291,6 +1414,98 @@ async function fetchReceivableSectionMapRows(req, companyId, { timeoutMs } = {})
       : (Array.isArray(result.value.payload?.data?.rows) ? result.value.payload.data.rows : []);
     return payloadRows;
   });
+}
+
+function receivableSectionMapRowKey(row = {}, index = 0) {
+  const section = normalizeSectionValue(pickRowValue(row, [
+    'section',
+    'manual_section',
+    'section_no',
+    'sectionNo',
+    'section_number',
+    'section_code',
+    'mapped_section',
+    'applicable_section',
+    'applicability_rule_section_no',
+    'rule_section_no',
+    'tds_rule_section_no',
+    'applicable_rule_section_no',
+    'tds_section',
+    'tds_section_code',
+    'tds_tcs_section'
+  ]));
+  const branch = normalizeLookupKey(pickRowValue(row, ['branch', 'Branch', 'branch_name', 'Branch Name']));
+  const ledger = normalizeLookupKey(pickRowValue(row, [
+    'ledger_name',
+    'ledgerName',
+    'Ledger Name',
+    'books_ledger_name',
+    'Books Ledger Name',
+    'nature_of_transaction_ledger_name',
+    'Nature / Ledger Name'
+  ]));
+  const recordKey = normalizeText(pickRowValue(row, ['record_key', 'recordKey']));
+  return [branch, ledger, section, recordKey || `row-${index}`].join('|');
+}
+
+function dedupeReceivableSectionMapRows(rows = []) {
+  const seen = new Set();
+  const deduped = [];
+  rows.forEach((row, index) => {
+    const key = receivableSectionMapRowKey(row, index);
+    if (seen.has(key)) return;
+    seen.add(key);
+    deduped.push(row);
+  });
+  return deduped;
+}
+
+async function fetchReceivableSectionMapRowsForCompanies(req, companyIds = [], { timeoutMs } = {}) {
+  const uniqueCompanyIds = [];
+  companyIds.forEach((companyId) => addUniqueText(uniqueCompanyIds, companyId));
+  if (!uniqueCompanyIds.length) return [];
+  const [upstreamResults, persistedRows] = await Promise.all([
+    Promise.allSettled(
+      uniqueCompanyIds.map((companyId) => fetchReceivableSectionMapRows(req, companyId, { timeoutMs }))
+    ),
+    fetchPersistedReceivableSectionMapRowsForCompanies(uniqueCompanyIds)
+  ]);
+  return dedupeReceivableSectionMapRows([
+    ...upstreamResults.flatMap((result) => (
+      result.status === 'fulfilled' && Array.isArray(result.value) ? result.value : []
+    )),
+    ...persistedRows
+  ]);
+}
+
+function receivableRowHasDirectSection(row = {}) {
+  return Boolean(normalizeSectionValue(pickRowValue(row, [
+    'section_map',
+    'sectionMap',
+    'Section Map',
+    'SECTION MAP',
+    'manual_section',
+    'section',
+    'section_code',
+    'sectionNo',
+    'section_no',
+    'section_number',
+    'mapped_section',
+    'applicable_section',
+    'applicability_rule_section_no',
+    'rule_section_no',
+    'tds_rule_section_no',
+    'applicable_rule_section_no',
+    'tds_section',
+    'tds_section_code',
+    'tds_tcs_section'
+  ])));
+}
+
+function rowsNeedReceivableSectionLookup(rows = []) {
+  return (Array.isArray(rows) ? rows : []).some((row) => (
+    !receivableRowHasDirectSection(row) && receivableLedgerNames(row).length > 0
+  ));
 }
 
 function getSavedSectionMapRowsForScope(scope = {}) {
@@ -1375,6 +1590,28 @@ function materializeReconBooksRows(
       const refType = normalizeText(pickRowValue(row, ['ref_type', 'refType', 'Reference Type']));
       const refNo = normalizeText(pickRowValue(row, ['ref_no', 'refNo', 'Reference Number']));
       const tdsLedgerName = normalizeText(pickRowValue(row, ['tds_ledger_name', 'tdsLedgerName', 'TDS/TCS Ledger Name']));
+      const transactionSectionLedgerName = normalizeText(pickRowValue(row, [
+        'transaction_section_ledger_name',
+        'transactionSectionLedgerName'
+      ]));
+      const ledgerTransactionLedgerName = normalizeText(pickRowValue(row, [
+        'ledger_transaction_ledger_name',
+        'ledgerTransactionLedgerName'
+      ]));
+      const natureLedgerName = normalizeText(pickRowValue(row, [
+        'nature_of_transaction_ledger_name',
+        'natureOfTransactionLedgerName',
+        'Nature / Ledger Name',
+        'mapped_nature_of_expense',
+        'nature_of_expense',
+        'expense_ledger_name',
+        'expenseLedgerName',
+        'sales_ledger_name',
+        'income_ledger_name',
+        'against_ledger',
+        'againstLedger',
+        'Against Ledger'
+      ])) || transactionSectionLedgerName || ledgerTransactionLedgerName || receivableLedgerNames(row)[0] || '';
 
       return {
         id: row.id || recordKey,
@@ -1425,6 +1662,10 @@ function materializeReconBooksRows(
         ref_type: refType,
         ref_no: refNo,
         tds_ledger_name: tdsLedgerName,
+        nature_of_transaction_ledger_name: natureLedgerName,
+        transaction_section_ledger_name: transactionSectionLedgerName,
+        ledger_transaction_ledger_name: ledgerTransactionLedgerName,
+        against_ledger: normalizeText(pickRowValue(row, ['against_ledger', 'againstLedger', 'Against Ledger'])),
         remarks: normalizeText(pickRowValue(row, ['remarks', 'Remarks']))
       };
     });
@@ -1637,6 +1878,25 @@ export const tdsReceivablesService = {
 
     const requestedFinancialYear = normalizeFinancialYear(financialYear || req?.query?.financial_year || req?.query?.tax_year);
     const candidateCompanyIds = resolveReceivableCompanyIds({ clientId, entityId: companyId, req });
+    const sectionMapRowsByCandidate = new Map();
+    const sectionMapRowsForCandidate = async (candidateCompanyId, rows = []) => {
+      if (!rowsNeedReceivableSectionLookup(rows)) return [];
+      const sectionCompanyIds = [];
+      [
+        candidateCompanyId,
+        companyId,
+        ...resolveReceivableCompanyIds({ clientId, entityId: candidateCompanyId || companyId, req }),
+        ...resolveReceivableCompanyIds({ clientId, entityId: companyId, req })
+      ].forEach((value) => addUniqueText(sectionCompanyIds, value));
+      const cacheKey = sectionCompanyIds.map(normalizeText).filter(Boolean).join('|');
+      if (!sectionMapRowsByCandidate.has(cacheKey)) {
+        sectionMapRowsByCandidate.set(
+          cacheKey,
+          fetchReceivableSectionMapRowsForCompanies(req, sectionCompanyIds, { timeoutMs: 5000 })
+        );
+      }
+      return sectionMapRowsByCandidate.get(cacheKey);
+    };
 
     for (const candidateCompanyId of candidateCompanyIds) {
       const persisted = getPersistedReceivableTransactionRows({
@@ -1677,6 +1937,7 @@ export const tdsReceivablesService = {
             financialYear: requestedFinancialYear || financialYear
           });
         }
+        const sectionMapRows = await sectionMapRowsForCandidate(candidateCompanyId, sourceRows);
         const persistedRows = this.buildReconBooksRowsFromRows(sourceRows, {
           clientId,
           clientYearId,
@@ -1685,7 +1946,8 @@ export const tdsReceivablesService = {
           assessmentYear,
           form26asRows,
           assumeScopedByQuery: true,
-          booksSource: persisted.source.endsWith('_exact') ? booksSource : ''
+          booksSource: persisted.source.endsWith('_exact') ? booksSource : '',
+          sectionMapRows
         });
         if (persistedRows.length) {
           return {
@@ -1713,6 +1975,7 @@ export const tdsReceivablesService = {
         booksSource
       });
       if (cached.rows.length) {
+        const sectionMapRows = await sectionMapRowsForCandidate(candidateCompanyId, cached.rows);
         const cachedRows = this.buildReconBooksRowsFromRows(cached.rows, {
           clientId,
           clientYearId,
@@ -1721,7 +1984,8 @@ export const tdsReceivablesService = {
           assessmentYear,
           form26asRows,
           assumeScopedByQuery: true,
-          booksSource: cached.source.endsWith('_exact') ? booksSource : ''
+          booksSource: cached.source.endsWith('_exact') ? booksSource : '',
+          sectionMapRows
         });
         if (cachedRows.length) {
           return {

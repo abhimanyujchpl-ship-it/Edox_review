@@ -3294,7 +3294,7 @@ function formatCellValue(key: string, value: unknown): string {
   if (key === "data_source") return formatSourceDisplay(value);
   if (key === "uploaded_by") return String(value ?? "").trim() || "-";
   if (key === "last_updated_at") return formatDateTimeDisplay(value);
-  if (key === "accounting_date") return formatDateDisplay(value);
+  if (String(key || "").toLowerCase().includes("date")) return formatDateDisplay(value);
   if (key === "ref_data") return formatDateDisplay(value);
   if (key === "ledger_mapping_category") {
     const raw = String(value ?? "").trim();
@@ -18291,9 +18291,9 @@ export default function DataIngestionPage() {
                           </td>
                           <td className="px-2 py-2 font-medium text-slate-800">{item.voucher_no || "-"}</td>
                           <td className="px-2 py-2 text-slate-700">{item.record_key || "-"}</td>
-                          <td className="px-2 py-2 text-slate-700">{item.accounting_date || "-"}</td>
-                          <td className="px-2 py-2 text-slate-700">{item.invoice_date || "-"}</td>
-                          <td className="px-2 py-2 text-slate-700">{item.tds_deducted_date || "-"}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCellValue("accounting_date", item.accounting_date)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCellValue("invoice_date", item.invoice_date)}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatCellValue("tds_deducted_date", item.tds_deducted_date)}</td>
                           <td className="px-2 py-2 text-slate-700">{item.party_name || "-"}</td>
                           <td className="px-2 py-2 text-slate-700">{item.party_pan || "-"}</td>
                           <td className="px-2 py-2 text-slate-700">{item.section || "-"}</td>

@@ -41,6 +41,7 @@ export default function TaxLens26ASBridgePage() {
     "profile": "Profile",
     "data-dock": "Data Dock Upload",
     "tds-receivables": "TDS Receivables",
+    "credilink": "Credilink",
     "recon-hub": "ReconHub",
     "report": "Report",
   };

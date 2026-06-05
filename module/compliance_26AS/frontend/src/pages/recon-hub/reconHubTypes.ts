@@ -101,6 +101,13 @@ export type ReconHubRun = {
   completedAt?: string;
   clientId?: string;
   clientYearId?: string;
+  total26Rows?: number;
+  totalBooksRows?: number;
+  matchedCount?: number;
+  partialCount?: number;
+  missing26ASCount?: number;
+  missingBooksCount?: number;
+  totalMismatchValue?: number;
 };
 
 export type ReconHubReconciliationDashboard = {
@@ -109,10 +116,18 @@ export type ReconHubReconciliationDashboard = {
   matchedCount?: number;
   partialCount?: number;
   missingIn26Count?: number;
+  missing26ASCount?: number;
   missingInBooksCount?: number;
+  missingBooksCount?: number;
   totalMismatchAmount?: number;
+  totalMismatchValue?: number;
   riskScore?: number;
   riskLevel?: string;
+  total26ASTDS?: number;
+  totalBooksTDS?: number;
+  claimableTDS?: number;
+  blockedTDS?: number;
+  matchPercentage?: number;
   run?: ReconHubRun;
 };
 
@@ -122,4 +137,44 @@ export type ReconHubSnapshot = {
   imports: ReconHubImportHistoryResponse;
   runs: ReconHubRun[];
   reconciliation: ReconHubReconciliationDashboard;
+};
+
+export type ReconHubSavedTableRecord = {
+  id?: string;
+  entity_id?: string;
+  entity_name?: string;
+  entity_pan?: string;
+  client_id?: string;
+  client_year_id?: string;
+  financial_year?: string;
+  assessment_year?: string;
+  books_source?: string;
+  period?: ReconHubPeriodSelection;
+  grouping?: Record<string, boolean>;
+  filters?: Record<string, string[]>;
+  sort?: { col?: string; dir?: "asc" | "desc" } | null;
+  visible_columns?: Array<{ key: string; label: string; align?: "left" | "right" }>;
+  table?: {
+    rows?: Array<Record<string, unknown>>;
+    filtered_rows?: Array<Record<string, unknown>>;
+    row_count?: number;
+    filtered_row_count?: number;
+  };
+  dashboard?: Record<string, unknown>;
+  snapshot?: ReconHubSnapshot;
+  saved_at?: string;
+  saved_by?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type ReconHubSavedTableLoadResponse = {
+  found: boolean;
+  record?: ReconHubSavedTableRecord | null;
+};
+
+export type ReconHubSavedTableSaveResponse = {
+  saved: boolean;
+  persisted?: boolean;
+  record: ReconHubSavedTableRecord;
 };

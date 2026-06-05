@@ -76,6 +76,7 @@ function createDefaultDb() {
     profileUploadConfigs: [],
     tdsReceivablesFinalRows: [],
     tdsReceivablesSectionMaps: [],
+    reconHubSavedSnapshots: [],
     reportArtifacts: []
   };
 }
@@ -186,7 +187,12 @@ async function writeDbSnapshot(force = false) {
 
 export async function flushDbToDatabase(force = false) {
   if (!pool) return false;
-  if (flushInFlight) return flushInFlight;
+  if (flushInFlight) {
+    const currentFlush = flushInFlight;
+    if (!force) return currentFlush;
+    await currentFlush;
+    return flushDbToDatabase(true);
+  }
 
   flushInFlight = (async () => {
     try {

@@ -3,13 +3,14 @@ import { screenRegistry } from './pages/screens';
 import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from './lib/currency';
 
 const modules = [
-  'Tax Hub', 'Profile', 'Data Dock', 'TDS Receivables', 'ReconHub', 'Report'
+  'Tax Hub', 'Profile', 'Data Dock', 'TDS Receivables', 'Credilink', 'ReconHub', 'Report'
 ];
 const primaryNavScreens = [
   'Tax Hub Dashboard',
   'Profile',
   'Data Dock Upload',
   'TDS Receivables',
+  'Credilink',
   'ReconHub',
   'Report'
 ];

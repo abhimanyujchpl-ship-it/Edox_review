@@ -28,6 +28,7 @@ import * as XLSX from "xlsx";
 import { EmptyState, PageCard, StatusPill } from "../../tdsIsolated/components/Ui";
 import { reconciliationApi as tdsApi } from "./reconciliationApi";
 import { getShowAmountDecimals, onAmountDecimalPreferenceChange } from "../../tdsIsolated/lib/currency";
+import { formatDisplayDateTime } from "../../lib/dateFormat";
 
 type Tone = "slate" | "emerald" | "amber" | "rose";
 type WorkflowStatus = "Pending Review" | "In Progress" | "Resolved" | "Approved" | "Closed";
@@ -1522,7 +1523,7 @@ export default function ReconciliationCenterPage() {
       },
       fy: panRecoFy,
       ay: panRecoAy,
-      generatedAt: new Date().toLocaleString("en-IN"),
+      generatedAt: formatDisplayDateTime(new Date()),
     });
     const popup = globalThis.open("", "_blank", "width=1000,height=700");
     if (!popup) {
@@ -1539,7 +1540,7 @@ export default function ReconciliationCenterPage() {
   const emailSummary = () => {
     const subject = encodeURIComponent("26AS vs Books Reconciliation Summary");
     const body = encodeURIComponent(
-      `Summary\n\nTotal: ${totalRecords}\nMatched: ${matchedRecords}\nPartial: ${partialRecords}\nUnmatched: ${unmatchedRecords}\nVariance: ${formatCurrency(varianceAmount)}\nFY/AY: ${panRecoFy || "All"}/${panRecoAy || "All"}\nGenerated: ${new Date().toLocaleString("en-IN")}`,
+      `Summary\n\nTotal: ${totalRecords}\nMatched: ${matchedRecords}\nPartial: ${partialRecords}\nUnmatched: ${unmatchedRecords}\nVariance: ${formatCurrency(varianceAmount)}\nFY/AY: ${panRecoFy || "All"}/${panRecoAy || "All"}\nGenerated: ${formatDisplayDateTime(new Date())}`,
     );
     globalThis.location.href = `mailto:?subject=${subject}&body=${body}`;
   };
@@ -2491,7 +2492,7 @@ export default function ReconciliationCenterPage() {
                   <tbody>
                     {pagedHistory.rows.map((row: any) => (
                       <tr key={`${row.id}-${row.created_at}`} className="border-t border-slate-100 hover:bg-sky-50/60">
-                        <td className="px-2 py-2">{row.created_at ? new Date(row.created_at).toLocaleString("en-IN") : "-"}</td>
+                        <td className="px-2 py-2">{formatDisplayDateTime(row.created_at)}</td>
                         <td className="px-2 py-2 font-medium">{row.event_type}</td>
                         <td className="px-2 py-2">{row.actor || "system"}</td>
                         <td className="px-2 py-2">{row.entity_key || row.entity_type}</td>
@@ -2573,7 +2574,7 @@ export default function ReconciliationCenterPage() {
                           .map((comment, idx) => (
                             <div key={`${comment.id || idx}`} className="rounded border border-slate-200 bg-white p-2 text-xs">
                               <p className="font-semibold text-slate-700">{comment.author || "user"}</p>
-                              <p className="text-slate-500">{comment.timestamp ? new Date(comment.timestamp).toLocaleString("en-IN") : "-"}</p>
+                              <p className="text-slate-500">{formatDisplayDateTime(comment.timestamp)}</p>
                               <p className="mt-1 text-slate-700">{comment.text || "-"}</p>
                             </div>
                           ))
@@ -2593,7 +2594,7 @@ export default function ReconciliationCenterPage() {
                           .map((entry, idx) => (
                             <div key={`${entry.id || idx}`} className="rounded border border-slate-200 bg-white p-2 text-xs">
                               <p className="font-semibold text-slate-700">{entry.action || "action"} by {entry.actor || "system"}</p>
-                              <p className="text-slate-500">{entry.timestamp ? new Date(entry.timestamp).toLocaleString("en-IN") : "-"}</p>
+                              <p className="text-slate-500">{formatDisplayDateTime(entry.timestamp)}</p>
                               <p className="text-slate-600">Status: {entry.from_status || "-"} {"->"} {entry.to_status || "-"}</p>
                               {entry.comment ? <p className="mt-1 text-slate-700">Comment: {entry.comment}</p> : null}
                             </div>
@@ -2856,7 +2857,7 @@ function ActionableErrorCard({ error, onRetry }: { error: UiError; onRetry: () =
       <p className="mt-1">{error.why}</p>
       <p className="mt-2 font-semibold">Suggested fix</p>
       <p className="mt-1">{error.fix}</p>
-      <p className="mt-2">Error code: <span className="font-mono">{error.code}</span> | Timestamp: {new Date(error.timestamp).toLocaleString("en-IN")}</p>
+      <p className="mt-2">Error code: <span className="font-mono">{error.code}</span> | Timestamp: {formatDisplayDateTime(error.timestamp)}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button className="rounded border border-rose-300 bg-white px-2 py-1" onClick={onRetry}>Retry</button>
         <button

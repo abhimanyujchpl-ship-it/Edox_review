@@ -267,7 +267,112 @@ assert.equal(screenshotReceivableBooks[0].section_code, '194J');
 assert.equal(screenshotReceivableBooks[0].booksTaxable, 102344);
 assert.equal(screenshotReceivableBooks[0].booksTdsAmount, 8232);
 
+const aliasSectionReceivableBooks = tdsReceivablesService.buildReconBooksRowsFromRows(
+  [
+    {
+      source: 'Tally-Transaction',
+      accounting_date: '2022-04-15',
+      party_tan: 'AHME03047C',
+      party_name: 'Section Alias Party',
+      applicability_rule_section_no: '194Q',
+      taxable_value: 25000,
+      tds_accounted: 250
+    }
+  ],
+  {
+    clientId: 'E-SECTION-ALIAS',
+    entityId: 'E-SECTION-ALIAS',
+    financialYear: '2022-23',
+    assumeScopedByQuery: true,
+    booksSource: 'tally_transaction'
+  }
+);
+assert.equal(aliasSectionReceivableBooks.length, 1);
+assert.equal(aliasSectionReceivableBooks[0].section_code, '194Q');
+
+const mappedReceivableBooks = tdsReceivablesService.buildReconBooksRowsFromRows(
+  [
+    {
+      source: 'Tally-Ledger',
+      accounting_date: '2022-12-31',
+      party_tan: 'AHME03047C',
+      party_name: 'ERIS HEALTHCARE PRIVATE LIMITED',
+      against_ledger: 'Sales',
+      taxable_value: 103123,
+      tds_accounted: 10312
+    }
+  ],
+  {
+    clientId: 'E-SECTION-MAP',
+    entityId: 'E-SECTION-MAP',
+    financialYear: '2022-23',
+    assumeScopedByQuery: true,
+    booksSource: 'tally_ledger',
+    sectionMapRows: [
+      {
+        ledger_name: 'Sales',
+        section: '194J(b)'
+      }
+    ]
+  }
+);
+assert.equal(mappedReceivableBooks.length, 1);
+assert.equal(mappedReceivableBooks[0].section_code, '194JB');
+assert.equal(mappedReceivableBooks[0].nature_of_transaction_ledger_name, 'Sales');
+
 const originalFetch = globalThis.fetch;
+const isolatedSectionMapCompanyId = '42';
+db.tdsReceivablesFinalRows.push({
+  id: 'SECTION-MAP-ISO-42',
+  company_id: isolatedSectionMapCompanyId,
+  entity_id: isolatedSectionMapCompanyId,
+  financial_year: '2022-23',
+  books_source: 'tally_ledger',
+  books_source_label: 'Tally-Ledger',
+  source_module: '26as_tds_receivables',
+  rows: [
+    {
+      SOURCE: 'Tally-Ledger',
+      company_id: isolatedSectionMapCompanyId,
+      entity_id: isolatedSectionMapCompanyId,
+      branch: 'APPL2I',
+      accounting_date: '2022-12-31',
+      party_tan: 'AHME03047C',
+      party_name: 'ERIS HEALTHCARE PRIVATE LIMITED',
+      against_ledger: 'Sales',
+      taxable_value: 103123,
+      tds_accounted: 10312
+    }
+  ],
+  row_count: 1,
+  cachedAt: Date.now()
+});
+const requestedSectionMapCompanyIds = [];
+globalThis.fetch = async (url) => {
+  const parsedUrl = new URL(String(url));
+  const companyId = parsedUrl.searchParams.get('company_id') || '';
+  if (parsedUrl.pathname.endsWith('/ingestion/chart_of_accounts/tds-ledger-mappings')) {
+    requestedSectionMapCompanyIds.push(companyId);
+  }
+  const rows = companyId === '260000042'
+    ? [{ ledger_name: 'Sales', branch: 'APPL2I', section: '194J(b)', mapping_update: 'manual' }]
+    : [];
+  return new Response(JSON.stringify({ rows }), { status: 200, headers: { 'content-type': 'application/json' } });
+};
+const isolatedSectionMapReceivableResult = await tdsReceivablesService.fetchReconBooksResult(
+  { headers: {}, query: { entity_id: isolatedSectionMapCompanyId } },
+  {
+    clientId: isolatedSectionMapCompanyId,
+    entityId: isolatedSectionMapCompanyId,
+    financialYear: '2022-23',
+    booksSource: 'tally_ledger'
+  }
+);
+globalThis.fetch = originalFetch;
+assert.equal(requestedSectionMapCompanyIds.includes('260000042'), true);
+assert.equal(isolatedSectionMapReceivableResult.rows.length, 1);
+assert.equal(isolatedSectionMapReceivableResult.rows[0].section_code, '194JB');
+
 let fetchAttemptCount = 0;
 globalThis.fetch = async () => {
   fetchAttemptCount += 1;

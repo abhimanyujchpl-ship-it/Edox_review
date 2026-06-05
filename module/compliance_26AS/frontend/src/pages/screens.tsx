@@ -4,8 +4,10 @@ import { Badge, Card, GridTable } from '../components/Ui';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import { get26asApiBase, get26asApiBases, set26asApiBase } from '../lib/apiBase';
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from '../lib/currency';
+import { formatDisplayDate, formatDisplayDateTime, isDateOnlyColumnName, isDateTimeColumnName, parseDisplayDate } from '../lib/dateFormat';
 import DataIngestionPage from '../tdsIsolated/pages/DataIngestionPage';
 import TdsReceivablesPage from '../tdsIsolated/pages/TdsReceivablesPage';
+import CredilinkPage from './credilink/CredilinkPage';
 import ReconHubPage from './recon-hub/ReconHubPage';
 import ReportPage from './report/ReportPage';
 
@@ -342,14 +344,18 @@ const DEFAULT_DATA_DOCK_FILTER_POPUP: DataDockFilterPopupState = {
   maxHeight: 420
 };
 
-function normalizeDockFilterValue(value: unknown) {
+function normalizeDockFilterValue(value: unknown, column = '') {
+  if (column) {
+    const formatted = formatDataDockCellValue({ key: column, label: friendlyColumn(column) }, value);
+    if (!React.isValidElement(formatted)) return String(formatted ?? '').trim();
+  }
   return String(value ?? '').trim();
 }
 
 function buildDockFilterSet(filters: Record<string, string[]>): Record<string, Set<string>> {
   const out: Record<string, Set<string>> = {};
   Object.entries(filters || {}).forEach(([column, values]) => {
-    const normalized = (values || []).map(normalizeDockFilterValue).filter(Boolean);
+    const normalized = (values || []).map((value) => normalizeDockFilterValue(value, column)).filter(Boolean);
     if (normalized.length) out[column] = new Set(normalized);
   });
   return out;
@@ -370,8 +376,8 @@ function buildDockFilterOptions<TRow>(
     return true;
   });
   const values = [
-    ...scopedRows.map((row) => normalizeDockFilterValue(resolveValue(row, column))),
-    ...(filters[column] || []).map(normalizeDockFilterValue)
+    ...scopedRows.map((row) => normalizeDockFilterValue(resolveValue(row, column), column)),
+    ...(filters[column] || []).map((value) => normalizeDockFilterValue(value, column))
   ].filter(Boolean);
   return Array.from(new Set(values)).sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
 }
@@ -384,12 +390,20 @@ function rowMatchesDockFilters<TRow>(
   const filterSet = buildDockFilterSet(filters);
   for (const [column, selected] of Object.entries(filterSet)) {
     if (!selected.size) continue;
-    if (!selected.has(normalizeDockFilterValue(resolveValue(row, column)))) return false;
+    if (!selected.has(normalizeDockFilterValue(resolveValue(row, column), column))) return false;
   }
   return true;
 }
 
-function compareDockColumnValues(left: unknown, right: unknown, direction: SaveSummarySortDir) {
+function compareDockColumnValues(left: unknown, right: unknown, direction: SaveSummarySortDir, column = '') {
+  if (isDateOnlyColumnName(column) || isDateTimeColumnName(column)) {
+    const leftDate = parseDisplayDate(left);
+    const rightDate = parseDisplayDate(right);
+    if (leftDate && rightDate) {
+      const result = leftDate.getTime() - rightDate.getTime();
+      return direction === 'asc' ? result : -result;
+    }
+  }
   const leftNumber = Number(String(left ?? '').replace(/,/g, ''));
   const rightNumber = Number(String(right ?? '').replace(/,/g, ''));
   const bothNumeric = Number.isFinite(leftNumber) && Number.isFinite(rightNumber) && (String(left ?? '').trim() || String(right ?? '').trim());
@@ -414,6 +428,8 @@ function formatDataDockCellValue(column: { key: string; label: string }, value: 
   if (value === null || value === undefined || value === '') return '-';
   if (Array.isArray(value)) return value.join(' | ') || '-';
   const columnText = `${column.key} ${column.label}`.toLowerCase();
+  if (isDateTimeColumnName(columnText)) return formatDisplayDateTime(value);
+  if (isDateOnlyColumnName(columnText)) return formatDisplayDate(value);
   const numeric = Number(String(value).replace(/,/g, ''));
   if (
     Number.isFinite(numeric)
@@ -466,7 +482,7 @@ function DataDockFilterableTable<TRow>({
   const sortedRows = useMemo(() => {
     const next = [...filteredRows];
     if (sort?.column) {
-      next.sort((left, right) => compareDockColumnValues(resolveValue(left, sort.column), resolveValue(right, sort.column), sort.dir));
+      next.sort((left, right) => compareDockColumnValues(resolveValue(left, sort.column), resolveValue(right, sort.column), sort.dir, sort.column));
     }
     return next;
   }, [filteredRows, resolveValue, sort]);
@@ -1546,7 +1562,8 @@ export function Profile() {
       compareDockColumnValues(
         resolveCustomerFilterValue(left, customerColumnSort.column),
         resolveCustomerFilterValue(right, customerColumnSort.column),
-        customerColumnSort.dir
+        customerColumnSort.dir,
+        customerColumnSort.column
       )
     );
   }, [customerColumnFilters, customerColumnSort, customerRows, rowStatusMap]);
@@ -1995,14 +2012,19 @@ export function Profile() {
           }
         };
       });
-      const response = await apiPost<{ rows: any[] }>('/profile/upload-config/commit', {
+      const response = await apiPost<{ entity_id?: string; persisted?: boolean; database_rows?: number; rows: any[] }>('/profile/upload-config/commit', {
         ...getProfileEntityScope(requestEntityId),
         rows
       });
       if (activeUploadConfigEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
       const savedRows = mapUploadConfigMasterRows(response?.rows || []);
       setUploadConfigRows(savedRows.length ? savedRows : [createUploadConfigRow()]);
-      showProfileStatus('Saved', 'Upload config saved entity-wise.', 'ok');
+      await loadUploadConfigRows({ silent: true, entityId: requestEntityId });
+      showProfileStatus(
+        'Saved',
+        `Upload config saved to database for Entity ID ${response?.entity_id || requestEntityId}. Rows: ${response?.database_rows ?? savedRows.length}.`,
+        response?.persisted === false ? 'warn' : 'ok'
+      );
     } catch (error: any) {
       setProfileError(error?.response?.data?.detail || error?.message || 'Unable to save upload config');
     } finally {
@@ -2134,7 +2156,7 @@ export function Profile() {
     };
     setCustomerRows((current) => [row, ...current]);
     setCustomerDraft(emptyCustomerProfileDraft());
-    showProfileStatus('Added', `Customer staged: ${draft.customer_name}. Click Save to review summary.`, 'warn');
+    showProfileStatus('Added', `Customer staged: ${draft.customer_name}. Click Review & Save, then Confirm Save to write to database.`, 'warn');
   }
 
   function startRowEdit(row: CustomerProfileRow) {
@@ -2175,7 +2197,7 @@ export function Profile() {
       )
     );
     cancelRowEdit(row);
-    showProfileStatus('Edited', `Customer edited: ${draft.customer_name || row.customer_name || draft.pan}`, 'warn');
+    showProfileStatus('Edited', `Customer edited in working table: ${draft.customer_name || row.customer_name || draft.pan}. Click Review & Save, then Confirm Save to write to database.`, 'warn');
   }
 
   function toggleDeleteRow(row: CustomerProfileRow) {
@@ -2187,7 +2209,7 @@ export function Profile() {
     showProfileStatus(
       willDelete ? 'Deleted' : 'Restored',
       row.id
-        ? `${row.customer_name || row.pan || 'Customer row'} ${willDelete ? 'marked for deletion.' : 'restored in working table.'}`
+        ? `${row.customer_name || row.pan || 'Customer row'} ${willDelete ? 'marked for deletion in working table. Confirm Save writes it to database.' : 'restored in working table.'}`
         : `${row.customer_name || row.pan || 'New customer row'} removed before save.`,
       willDelete ? 'risk' : 'info'
     );
@@ -2299,7 +2321,7 @@ export function Profile() {
     setCustomerSaving(true);
     setProfileError('');
     try {
-      const response = await apiPost<{ created: number; updated: number; deleted: number; rows: any[] }>('/profile/customers/commit-summary', {
+      const response = await apiPost<{ created: number; updated: number; deleted: number; entity_id?: string; persisted?: boolean; database_rows?: number; rows: any[] }>('/profile/customers/commit-summary', {
         ...getProfileEntityScope(requestEntityId),
         items: items.map((item) => ({
           id: item.row.id,
@@ -2313,8 +2335,13 @@ export function Profile() {
       const rows = (response.rows || []).map((row) => makeCustomerProfileRow(row, 'saved'));
       setCustomerRows(rows.map((row) => ({ ...row })));
       setCustomerSnapshotRows(rows.map((row) => ({ ...row })));
+      await loadCustomerRows({ silent: true, entityId: requestEntityId });
       setShowSummary(false);
-      showProfileStatus('Saved', `Saved. New: ${response.created || 0}, Modified: ${response.updated || 0}, Deleted: ${response.deleted || 0}.`, 'ok');
+      showProfileStatus(
+        'Saved',
+        `Customer profile saved to database for Entity ID ${response?.entity_id || requestEntityId}. Rows: ${response?.database_rows ?? rows.length}. New: ${response.created || 0}, Modified: ${response.updated || 0}, Deleted: ${response.deleted || 0}.`,
+        response?.persisted === false ? 'warn' : 'ok'
+      );
     } catch (error) {
       setProfileError(toErrorMessage(error));
     } finally {
@@ -2720,7 +2747,7 @@ export function Profile() {
                           <div className="quick-row profile-table-actions">
                             {isEditing ? (
                               <>
-                                <button className="btn-primary" onClick={() => commitRowEdit(row)}>Save</button>
+                                <button className="btn-primary" onClick={() => commitRowEdit(row)}>Apply</button>
                                 <button className="btn-secondary" onClick={() => cancelRowEdit(row)}>Cancel</button>
                               </>
                             ) : (
@@ -2899,7 +2926,7 @@ export function TaxHubDashboard() {
   return (
     <div className="panel">
       <div className="grid">{items.map(([k, v]) => <Card key={String(k)} title={String(k)} value={String(v)} tone="mint" />)}</div>
-      <Card title="Recent Activity"><GridTable columns={['Event', 'Entity', 'At']} rows={data.recentActivity.slice(0, 10).map((x) => ({ Event: x.action, Entity: x.entityName, At: new Date(x.createdAt).toLocaleString() }))} /></Card>
+      <Card title="Recent Activity"><GridTable columns={['Event', 'Entity', 'At']} rows={data.recentActivity.slice(0, 10).map((x) => ({ Event: x.action, Entity: x.entityName, At: formatDisplayDateTime(x.createdAt) }))} /></Card>
     </div>
   );
 }
@@ -3278,7 +3305,7 @@ export function PortalSync() {
       </Card>
 
       <Card title="Sync History">
-        <GridTable columns={['Sync Date/Time', 'Status', 'Error Message', 'File Name', 'Record Count']} rows={history.history.slice(-25).reverse().map((x) => ({ 'Sync Date/Time': new Date(x.sync_date_time).toLocaleString(), Status: x.status, 'Error Message': x.error_message || '-', 'File Name': x.file_name || '-', 'Record Count': x.record_count || 0 }))} />
+        <GridTable columns={['Sync Date/Time', 'Status', 'Error Message', 'File Name', 'Record Count']} rows={history.history.slice(-25).reverse().map((x) => ({ 'Sync Date/Time': formatDisplayDateTime(x.sync_date_time), Status: x.status, 'Error Message': x.error_message || '-', 'File Name': x.file_name || '-', 'Record Count': x.record_count || 0 }))} />
       </Card>
     </div>
   );
@@ -4557,10 +4584,10 @@ export function DataDockUpload() {
       ['Row', 'Accounting Date', 'Voucher Type', 'Voucher No', 'Invoice Date', 'Invoice No', 'Party Name', 'PAN', 'TAN', 'Taxable', 'GST', 'Other', 'Invoice Total', 'TDS Payable', 'TDS Receivable', 'Narration', 'Status', 'Errors'],
       rowsToExport.map((row, index) => ([
         row._row_no || index + 1,
-        row.accounting_date || '',
+        formatDisplayDate(row.accounting_date, ''),
         row.voucher_type || '',
         row.voucher_no || '',
-        row.invoice_date || '',
+        formatDisplayDate(row.invoice_date, ''),
         row.invoice_no || '',
         row.party_name || '',
         row.party_pan || '',
@@ -4593,8 +4620,8 @@ export function DataDockUpload() {
         row.name,
         row.tan,
         row.section_code,
-        row.transaction_date,
-        row.booking_date,
+        formatDisplayDate(row.transaction_date, ''),
+        formatDisplayDate(row.booking_date, ''),
         row.booking_status,
         row.amount,
         row.tax_value,
@@ -4617,10 +4644,10 @@ export function DataDockUpload() {
         row.row_no,
         saveCategoryLabel(row.category),
         row.row_status || row.status,
-        row.accounting_date,
+        formatDisplayDate(row.accounting_date, ''),
         row.voucher_type,
         row.voucher_no,
-        row.invoice_date,
+        formatDisplayDate(row.invoice_date, ''),
         row.invoice_no,
         row.party_name,
         row.party_pan,
@@ -4746,7 +4773,7 @@ export function DataDockUpload() {
             <div className="quick-row header-badges" style={{ flexWrap: 'wrap' }}>
               <Badge label={`Assessee: ${header.name_of_assessee || '-'}`} kind="warn" />
               <Badge label={`PAN: ${header.pan || '-'}`} kind="info" />
-              <Badge label={`Created: ${header.file_creation_date || '-'}`} kind="info" />
+              <Badge label={`Created: ${formatDisplayDate(header.file_creation_date)}`} kind="info" />
               <Badge label={`FY: ${compactYearRange(header.financial_year || '-')}`} kind="ok" />
               <Badge label={`AY: ${compactYearRange(header.assessment_year || '-')}`} kind="ok" />
               <Badge label={`Address: ${header.address || '-'}`} kind="info" />
@@ -4973,8 +5000,8 @@ export function DataDockUpload() {
                         <td>{row.name || '-'}</td>
                         <td>{row.tan || '-'}</td>
                         <td>{row.section_code || '-'}</td>
-                        <td>{row.transaction_date || '-'}</td>
-                        <td>{row.booking_date || '-'}</td>
+                        <td>{formatDisplayDate(row.transaction_date)}</td>
+                        <td>{formatDisplayDate(row.booking_date)}</td>
                         <td>{row.booking_status || '-'}</td>
                         <td>{fmt(row.amount)}</td>
                         <td>{fmt(row.tax_value)}</td>
@@ -5153,10 +5180,10 @@ export function DataDockUpload() {
                           {row.row_status || row.status}
                           <div style={{ fontSize: 11, color: '#64748b' }}>{row.status}</div>
                         </td>
-                        <td>{row.accounting_date || '-'}</td>
+                        <td>{formatDisplayDate(row.accounting_date)}</td>
                         <td>{row.voucher_type || '-'}</td>
                         <td>{row.voucher_no || '-'}</td>
-                        <td>{row.invoice_date || '-'}</td>
+                        <td>{formatDisplayDate(row.invoice_date)}</td>
                         <td>{row.invoice_no || '-'}</td>
                         <td>{row.party_name || '-'}</td>
                         <td>{row.party_pan || '-'}</td>
@@ -5268,7 +5295,7 @@ export function ImportHistory() {
         </div>
       </div>
       {stateMsg && <p>{stateMsg}</p>}
-      <GridTable columns={['Batch', 'Status', 'Errors', 'Created']} rows={paged.map((b: any) => ({ Batch: b.id.slice(0, 8), Status: b.status, Errors: b.errorCount, Created: new Date(b.createdAt).toLocaleString() }))} />
+      <GridTable columns={['Batch', 'Status', 'Errors', 'Created']} rows={paged.map((b: any) => ({ Batch: b.id.slice(0, 8), Status: b.status, Errors: b.errorCount, Created: formatDisplayDateTime(b.createdAt) }))} />
     </Card>
   );
 }
@@ -5328,6 +5355,7 @@ export const screenRegistry: Record<string, React.ComponentType> = {
   'Year Detail': ClientVaultList,
   'Data Dock Upload': DataDockUpload,
   'TDS Receivables': TdsReceivables,
+  'Credilink': CredilinkPage,
   'ReconHub': ReconHubPage,
   'Report': ReportPage,
   'Import History': ImportHistory,

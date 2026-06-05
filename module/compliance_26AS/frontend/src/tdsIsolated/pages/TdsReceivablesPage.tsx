@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
 import { TDS_INGESTION_MUTATION_EVENT, tdsApi } from "../lib/api";
+import { formatDisplayDate, parseDisplayDate } from "../../lib/dateFormat";
 import type {
   TdsAccountedDeductedRow,
   TdsAccountedPaidRow,
@@ -112,7 +113,7 @@ type ColumnDef<T> = {
 const DEDUCTED_COLUMNS: Array<ColumnDef<TdsAccountedDeductedRow> & { key: DeductedColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
   { key: "edox_id", label: "EDOX ID", render: (row) => String((row as Record<string, unknown>).edox_id || "-") },
-  { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
+  { key: "accounting_date", label: "Accounting Date", render: (row) => formatDisplayDate(row.accounting_date) },
   { key: "voucher_type", label: "Voucher Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Voucher Number", render: (row) => row.voucher_no || "-" },
   { key: "ref_type", label: "Reference Type", render: (row) => row.ref_type || "-" },
@@ -142,7 +143,7 @@ const DEDUCTED_COLUMNS: Array<ColumnDef<TdsAccountedDeductedRow> & { key: Deduct
 
 const WITHOUT_EXPENSE_COLUMNS: Array<ColumnDef<TdsAccountedWithoutExpenseRow> & { key: DeductedColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
-  { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
+  { key: "accounting_date", label: "Accounting Date", render: (row) => formatDisplayDate(row.accounting_date) },
   { key: "voucher_type", label: "Vch Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Vch No", render: (row) => row.voucher_no || "-" },
   { key: "ref_type", label: "Reference Type", render: (row) => row.ref_type || "-" },
@@ -167,7 +168,7 @@ const WITHOUT_EXPENSE_COLUMNS: Array<ColumnDef<TdsAccountedWithoutExpenseRow> & 
 
 const PAID_COLUMNS: Array<ColumnDef<TdsAccountedPaidRow> & { key: PaidColumnKey }> = [
   { key: "branch", label: "Branch", render: (row) => row.branch || "-" },
-  { key: "accounting_date", label: "Accounting Date", render: (row) => row.accounting_date || "-" },
+  { key: "accounting_date", label: "Accounting Date", render: (row) => formatDisplayDate(row.accounting_date) },
   { key: "voucher_type", label: "Voucher Type", render: (row) => row.voucher_type || "-" },
   { key: "voucher_no", label: "Voucher Number", render: (row) => row.voucher_no || "-" },
   { key: "ref_type", label: "Reference Type", render: (row) => row.ref_type || "-" },
@@ -265,6 +266,8 @@ const SECTION_MAP_OPTIONS = [
   "194IB",
   "194IC",
   "194J",
+  "194JA",
+  "194JB",
   "194K",
   "194LA",
   "194M",
@@ -937,11 +940,20 @@ export default function TdsReceivablesPage() {
     coaSectionMappingRows.forEach((raw) => {
       const section = normalizeReceivableSectionValue(
         raw?.section,
+        raw?.manual_section,
         raw?.section_no,
         raw?.sectionNo,
         raw?.section_number,
         raw?.section_code,
+        raw?.mapped_section,
+        raw?.applicable_section,
+        raw?.applicability_rule_section_no,
+        raw?.rule_section_no,
+        raw?.tds_rule_section_no,
+        raw?.applicable_rule_section_no,
         raw?.tds_section,
+        raw?.tds_section_code,
+        raw?.tds_tcs_section,
       );
       if (!section) return;
       const ledgerNames = uniqueNonEmptyText(
@@ -1219,7 +1231,7 @@ export default function TdsReceivablesPage() {
       const values = new Set<string>();
       for (let rowIndex = 0; rowIndex < scanRowLimit; rowIndex += 1) {
         const row = rowsForCompute[rowIndex];
-        const normalized = normalizeCellValue((row as Record<string, unknown>)[column.key]);
+        const normalized = normalizeCellValue((row as Record<string, unknown>)[column.key], column.key);
         if (!normalized) continue;
         values.add(normalized);
         if (values.size >= MAX_COLUMN_FILTER_OPTIONS) {
@@ -1248,14 +1260,19 @@ export default function TdsReceivablesPage() {
         const selected = activeColumnFilters[col.key] || [];
         if (!selected.length) return true;
         const raw = (row as Record<string, unknown>)[col.key];
-        return selected.includes(normalizeCellValue(raw));
+        return selected.includes(normalizeCellValue(raw, col.key));
       });
     });
     if (sortState && sortState.view === view && sortState.columnKey) {
       const direction = sortState.dir === "asc" ? 1 : -1;
       nextRows = [...nextRows].sort((a, b) => {
-        const aValue = normalizeCellValue((a as Record<string, unknown>)[sortState.columnKey]);
-        const bValue = normalizeCellValue((b as Record<string, unknown>)[sortState.columnKey]);
+        if (String(sortState.columnKey || "").toLowerCase().includes("date")) {
+          const aTime = parseDisplayDate((a as Record<string, unknown>)[sortState.columnKey])?.getTime() || 0;
+          const bTime = parseDisplayDate((b as Record<string, unknown>)[sortState.columnKey])?.getTime() || 0;
+          return (aTime - bTime) * direction;
+        }
+        const aValue = normalizeCellValue((a as Record<string, unknown>)[sortState.columnKey], sortState.columnKey);
+        const bValue = normalizeCellValue((b as Record<string, unknown>)[sortState.columnKey], sortState.columnKey);
         return aValue.localeCompare(bValue, undefined, { numeric: true, sensitivity: "base" }) * direction;
       });
     }
@@ -1288,6 +1305,9 @@ export default function TdsReceivablesPage() {
   const loadingLabel = `Loading ${tableHeading}`;
 
   const receivableSectionChangedCount = receivableSectionChangedRows.length;
+  const receivableStorageCompanyId = getSelectedProfileEntityContext() || getSelectedEntityContext();
+  const receivableSaveRecordCount = receivableFinalCount || receivableSectionChangedCount;
+  const receivableCanSaveRecords = Boolean(receivableStorageCompanyId) && (receivableFinalCount > 0 || receivableSectionChangedCount > 0);
   const withoutExpenseChangedCount = withoutExpenseChangedRows.length;
 
   const popupOptions = useMemo(() => {
@@ -1382,18 +1402,43 @@ export default function TdsReceivablesPage() {
   async function saveReceivableSectionMaps() {
     const companyId = getSelectedEntityContext() || undefined;
     const storageCompanyId = getSelectedProfileEntityContext() || companyId;
-    const finalRowsToSave = receivableFinalRows.map((row, index) => ({
-      ...row,
-      record_key: String(row.receivable_record_key || resolveReceivableRecordKey(row, index)).trim(),
-      company_id: storageCompanyId,
-      entity_id: storageCompanyId,
-      financial_year: String(row.financial_year || taxYear || "").trim(),
-      books_source: String(row.source || row.books_source || booksSource || "").trim(),
-      section_map: String(row.section_map || row.section || row.section_code || row["SECTION MAP"] || "").trim(),
-      section: String(row.section_map || row.section || row.section_code || row["SECTION MAP"] || "").trim(),
-      section_code: String(row.section_map || row.section || row.section_code || row["SECTION MAP"] || "").trim(),
-      section_map_status: String(row.section_map_status || row.status || "Auto").trim(),
-    }));
+    if (!storageCompanyId) {
+      setMessage("Select an entity/company first to save TDS receivable records.");
+      return;
+    }
+    const finalRowsToSave = receivableFinalRows.map((row, index) => {
+      const sectionMap = normalizeReceivableSectionValue(
+        row.section_map,
+        row.manual_section,
+        row.section,
+        row.section_code,
+        row.section_no,
+        row.sectionNo,
+        row.section_number,
+        row.mapped_section,
+        row.applicable_section,
+        row.applicability_rule_section_no,
+        row.rule_section_no,
+        row.tds_rule_section_no,
+        row.applicable_rule_section_no,
+        row.tds_section,
+        row.tds_section_code,
+        row.tds_tcs_section,
+        row["SECTION MAP"],
+      );
+      return {
+        ...row,
+        record_key: String(row.receivable_record_key || resolveReceivableRecordKey(row, index)).trim(),
+        company_id: storageCompanyId,
+        entity_id: storageCompanyId,
+        financial_year: String(row.financial_year || taxYear || "").trim(),
+        books_source: String(row.source || row.books_source || booksSource || "").trim(),
+        section_map: sectionMap,
+        section: sectionMap,
+        section_code: sectionMap,
+        section_map_status: String(row.section_map_status || row.status || "Auto").trim(),
+      };
+    });
 
     if (!receivableSectionChangedRows.length && !finalRowsToSave.length) {
       setMessage("No final receivable rows to save.");
@@ -1895,12 +1940,12 @@ export default function TdsReceivablesPage() {
               ) : null}
               {view === "deducted" && deductedSubview === "final" ? (
                 <button
-                  disabled={receivableSectionSaving || busy || !receivableSectionChangedCount}
+                  disabled={receivableSectionSaving || busy || !receivableCanSaveRecords}
                   onClick={saveReceivableSectionMaps}
                   className="inline-flex h-10 items-center gap-1 rounded-2xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  {receivableSectionSaving ? "Saving..." : `Save Records${receivableSectionChangedCount ? ` (${receivableSectionChangedCount})` : ""}`}
+                  {receivableSectionSaving ? "Saving..." : `Save Records${receivableSaveRecordCount ? ` (${receivableSaveRecordCount})` : ""}`}
                 </button>
               ) : null}
               {view === "deducted" && deductedSubview === "without_expense" ? (
@@ -2509,7 +2554,7 @@ function normalizeReceivableSectionValue(...values: unknown[]): string {
   const raw = pickFirstText(...values);
   if (!raw) return "";
   const firstToken = raw.split(/\s[-–—]\s/)[0] || raw;
-  const compact = firstToken.trim().toUpperCase().replace(/\s+/g, "");
+  const compact = firstToken.trim().toUpperCase().replace(/\s+/g, "").replace(/[()]/g, "");
   if (!compact) return "";
   const exact = SECTION_MAP_OPTIONS.find((option) => option.toUpperCase() === compact);
   if (exact) return exact;
@@ -2568,9 +2613,18 @@ function resolveReceivableDefaultSectionMap(
 ): string {
   const rowSection = normalizeReceivableSectionValue(
     row.section_map,
+    row.manual_section,
     row.section_no,
     row.section,
     row.section_code,
+    row.sectionNo,
+    row.section_number,
+    row.mapped_section,
+    row.applicable_section,
+    row.applicability_rule_section_no,
+    row.rule_section_no,
+    row.tds_rule_section_no,
+    row.applicable_rule_section_no,
     row.tds_section,
     row.tds_section_code,
     row.tds_tcs_section,
@@ -2583,6 +2637,14 @@ function resolveReceivableDefaultSectionMap(
     row.transaction_section_ledger_name,
     row.ledger_transaction_ledger_name,
     row.mapped_nature_of_expense,
+    row.nature_of_expense,
+    row.expense_ledger_name,
+    row.expenseLedgerName,
+    row.sales_ledger_name,
+    row.income_ledger_name,
+    row.against_ledger,
+    row.againstLedger,
+    row["Against Ledger"],
   );
   for (const ledgerName of ledgerNames) {
     const branchKey = buildBranchLedgerKey(row.branch, ledgerName);
@@ -2615,7 +2677,18 @@ function materializeReceivableSectionRow(
     row.transaction_section_ledger_name,
     row.ledger_transaction_ledger_name,
   );
-  const resolvedLedgerName = transactionSectionLedgerName || pickFirstText(row.nature_of_transaction_ledger_name);
+  const resolvedLedgerName = transactionSectionLedgerName || pickFirstText(
+    row.nature_of_transaction_ledger_name,
+    row.mapped_nature_of_expense,
+    row.nature_of_expense,
+    row.expense_ledger_name,
+    row.expenseLedgerName,
+    row.sales_ledger_name,
+    row.income_ledger_name,
+    row.against_ledger,
+    row.againstLedger,
+    row["Against Ledger"],
+  );
   return {
     ...row,
     receivable_record_key: rowKey,
@@ -3385,11 +3458,12 @@ function downloadBlob(blob: Blob, filename: string) {
   window.URL.revokeObjectURL(url);
 }
 
-function normalizeCellValue(value: unknown) {
+function normalizeCellValue(value: unknown, columnKey = "") {
   if (Array.isArray(value)) {
     const joined = value.map((entry) => String(entry ?? "").trim()).filter(Boolean).join(", ");
     return joined || "-";
   }
+  if (String(columnKey || "").toLowerCase().includes("date")) return formatDisplayDate(value);
   const text = String(value ?? "").trim();
   return text || "-";
 }

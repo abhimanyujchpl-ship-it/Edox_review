@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import * as XLSX from 'xlsx';
 import { Badge, Card, GridTable } from '../../components/Ui';
 import { formatInr } from '../../lib/currency';
+import { formatDisplayDate, formatDisplayDateTime, parseDisplayDate } from '../../lib/dateFormat';
 import {
   assessmentYearFromFinancialYear,
   buildReconHubFinancialYears,
   getReconHubEntityContext,
+  loadReconHubSavedTable,
   loadReconHubSnapshot,
+  saveReconHubSavedTable,
   startReconHubReconciliation,
 } from './reconHubApi';
+import { getSectionDetailsReportYear } from '../report/sectionDetailsData';
 import type {
   ReconHubBooksSource,
   ReconHubFrequency,
@@ -17,6 +22,7 @@ import type {
   ReconHubPreviewRow,
   ReconHubQuarter,
   ReconHubRun,
+  ReconHubSavedTableRecord,
   ReconHubSnapshot,
 } from './reconHubTypes';
 import './ReconHubPage.css';
@@ -82,6 +88,8 @@ type ReconHubTableColumn = {
   align?: 'left' | 'right';
 };
 
+type ReconHubRowStatus = 'Matched' | 'Difference' | 'Not in 26AS' | 'Missing in Books';
+
 type ReconHubTableRow = {
   slNo: number;
   partyTan: string;
@@ -94,7 +102,7 @@ type ReconHubTableRow = {
   tds26as: number;
   booksTds: number;
   tdsDifference: number;
-  status: 'Matched' | 'Difference' | 'Not in 26AS' | 'Missing in Books';
+  status: ReconHubRowStatus;
   remarks: string;
 };
 
@@ -317,12 +325,15 @@ const GROUP_BY_OPTIONS: Array<{ key: ReconHubGroupByKey; label: string }> = [
   { key: 'transactionDate', label: 'Transaction Date' },
 ];
 
+const RECON_STATUS_OPTIONS: ReconHubRowStatus[] = ['Matched', 'Difference', 'Not in 26AS', 'Missing in Books'];
+
 const DEFAULT_GROUPING: ReconHubGroupingState = {
   tan: true,
   sectionNo: false,
   transactionDate: false,
 };
 
+const MULTIPLE_SECTIONS_LABEL = 'Multiple';
 const RECON_HUB_LAST_STATE_KEY = 'taxlens_26as_reconhub_last_state_v3';
 
 function visibleReconTableColumns(grouping: ReconHubGroupingState) {
@@ -343,10 +354,11 @@ function fmtAmount(value: unknown) {
 }
 
 function fmtDate(value?: string) {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString();
+  return formatDisplayDateTime(value);
+}
+
+function fmtSavedDate(value?: string) {
+  return value ? formatDisplayDateTime(value) : 'Not saved yet';
 }
 
 function shortId(value?: string) {
@@ -435,6 +447,84 @@ function compareText(a: string, b: string) {
   return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
 }
 
+function escapeHtml(value: unknown) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeFileToken(value: unknown) {
+  return String(value || 'ENTITY').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'ENTITY';
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function exportReconRowsAsExcel(fileName: string, columns: ReconHubTableColumn[], rows: ReconHubTableRow[]) {
+  const exportRows = rows.map((row) => {
+    const next: Record<string, string | number> = {};
+    columns.forEach((column) => {
+      const value = row[column.key];
+      next[column.label] = typeof value === 'number' ? value : formatReconTableCell(row, column);
+    });
+    return next;
+  });
+  const worksheet = XLSX.utils.json_to_sheet(exportRows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'ReconHub');
+  const binary = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  triggerBlobDownload(
+    new Blob([binary], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    fileName,
+  );
+}
+
+function printReconRowsAsPdf(title: string, columns: ReconHubTableColumn[], rows: ReconHubTableRow[]) {
+  if (typeof window === 'undefined') return false;
+  const printWindow = window.open('', '_blank', 'noopener,noreferrer');
+  if (!printWindow) return false;
+  const header = columns.map((column) => `<th>${escapeHtml(column.label)}</th>`).join('');
+  const body = rows.map((row) => (
+    `<tr>${columns.map((column) => `<td>${escapeHtml(formatReconTableCell(row, column))}</td>`).join('')}</tr>`
+  )).join('');
+  printWindow.document.write(`
+    <!doctype html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <title>${escapeHtml(title)}</title>
+        <style>
+          body { color: #0f172a; font-family: Arial, sans-serif; margin: 24px; }
+          h1 { font-size: 18px; margin: 0 0 12px; }
+          table { border-collapse: collapse; font-size: 10px; width: 100%; }
+          th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; }
+          th { background: #f1f5f9; }
+          td { vertical-align: top; }
+        </style>
+      </head>
+      <body>
+        <h1>${escapeHtml(title)}</h1>
+        <table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>
+      </body>
+    </html>
+  `);
+  printWindow.document.close();
+  printWindow.focus();
+  window.setTimeout(() => printWindow.print(), 250);
+  return true;
+}
+
 function normalizeColumnName(value: string) {
   return value.replace(/[^a-z0-9]/gi, '').toLowerCase();
 }
@@ -482,6 +572,50 @@ function resolveReconSectionDisplay(form26asSection: string | undefined, booksSe
   if (hasBookSection) return bookSection;
   if (hasFormSection) return formSection;
   return '-';
+}
+
+function normalizeSectionDescriptionKey(value: unknown) {
+  return normalizeText(value)
+    .toUpperCase()
+    .replace(/\bSECTION\b/g, '')
+    .replace(/\s+/g, '');
+}
+
+function sectionDescriptionRoot(value: unknown) {
+  return normalizeSectionDescriptionKey(value).replace(/\([^)]*\)/g, '');
+}
+
+function buildSectionDescriptionLookup(financialYear: string) {
+  const yearData = getSectionDetailsReportYear(financialYear);
+  const exact = new Map<string, string>();
+  const byRoot = new Map<string, string[]>();
+
+  yearData.rows.forEach((row) => {
+    const description = `${row.sectionNo} - ${row.description}`;
+    const exactKey = normalizeSectionDescriptionKey(row.sectionNo);
+    const rootKey = sectionDescriptionRoot(row.sectionNo);
+    if (exactKey) exact.set(exactKey, description);
+    if (rootKey) {
+      const list = byRoot.get(rootKey) || [];
+      list.push(description);
+      byRoot.set(rootKey, list);
+    }
+  });
+
+  return { financialYear: yearData.financialYear, exact, byRoot };
+}
+
+function resolveSectionDescription(value: string, lookup: ReturnType<typeof buildSectionDescriptionLookup>) {
+  const sectionNo = normalizeSectionDisplay(value);
+  if (!sectionNo || sectionNo === '-' || sectionNo === 'MULTIPLE' || sectionNo === 'ALL SECTIONS') return '';
+
+  const exact = lookup.exact.get(normalizeSectionDescriptionKey(sectionNo));
+  if (exact) return `FY ${lookup.financialYear}: ${exact}`;
+
+  const variants = lookup.byRoot.get(sectionDescriptionRoot(sectionNo)) || [];
+  if (!variants.length) return '';
+  const visible = variants.slice(0, 4).join(' | ');
+  return `FY ${lookup.financialYear}: ${visible}${variants.length > 4 ? ' | More variants in Report' : ''}`;
 }
 
 function normalizePartyNameForKey(value: string) {
@@ -587,7 +721,7 @@ function dateKeyToTime(value: string) {
 
 function normalizeDateDisplay(value: unknown) {
   const parsed = parseDateValue(value);
-  if (parsed) return toDateKey(parsed);
+  if (parsed) return formatDisplayDate(parsed);
   return normalizeText(value) || '-';
 }
 
@@ -623,17 +757,17 @@ function buildReconHubPeriodRange(financialYear: string, selection: ReconHubPeri
     const next = ranges[selection.quarter || 'Q1'];
     from = next.from;
     to = next.to;
-    label = `${selection.quarter || 'Q1'} (${from} to ${to})`;
+    label = `${selection.quarter || 'Q1'} (${formatDisplayDate(from)} to ${formatDisplayDate(to)})`;
   } else if (selection.frequency === 'monthly') {
     const next = monthYearForFinancialYear(financialYear, selection.month || 'April');
     from = dateKeyFromParts(next.year, next.month, 1);
     to = dateKeyFromParts(next.year, next.month, monthEndDay(next.year, next.month));
-    label = `${selection.month || 'April'} (${from} to ${to})`;
+    label = `${selection.month || 'April'} (${formatDisplayDate(from)} to ${formatDisplayDate(to)})`;
   } else if (selection.frequency === 'custom') {
     if (!selection.fromDate || !selection.toDate) return null;
     from = selection.fromDate;
     to = selection.toDate;
-    label = `Custom (${from} to ${to})`;
+    label = `Custom (${formatDisplayDate(from)} to ${formatDisplayDate(to)})`;
   }
 
   const fromTime = dateKeyToTime(from);
@@ -662,6 +796,17 @@ function filterRowsByPeriod(rows: ReconHubPreviewRow[] = [], source: ReconHubPre
 function buildGroupDisplayValue(value: string, selected: boolean, fallback: string) {
   if (!selected) return fallback;
   return value || '-';
+}
+
+function mergeSectionDisplayValue(current: string, next: string, groupingBySection: boolean) {
+  const nextSection = normalizeSectionDisplay(next);
+  const currentSection = normalizeSectionDisplay(current);
+
+  if (!nextSection) return currentSection && currentSection !== 'ALL SECTIONS' ? current : '-';
+  if (groupingBySection) return currentSection && currentSection !== '-' && currentSection !== 'ALL SECTIONS' ? current : nextSection;
+  if (!currentSection || currentSection === '-' || currentSection === 'ALL SECTIONS') return nextSection;
+  if (currentSection === 'MULTIPLE') return MULTIPLE_SECTIONS_LABEL;
+  return currentSection === nextSection ? currentSection : MULTIPLE_SECTIONS_LABEL;
 }
 
 function buildGroupedTanKey(partyTan: string, partyName: string) {
@@ -696,7 +841,7 @@ function collectPreviewRows(rows: ReconHubPreviewRow[] = [], source: ReconHubPre
     const aggregate = map.get(key) || {
       partyTan: buildGroupDisplayValue(partyTan, grouping.tan, 'All TANs'),
       partyName: buildGroupDisplayValue(partyName, grouping.tan, 'All Parties'),
-      sectionNo: buildGroupDisplayValue(sectionNo, grouping.sectionNo, 'All Sections'),
+      sectionNo: mergeSectionDisplayValue('', sectionNo, grouping.sectionNo),
       transactionDate: buildGroupDisplayValue(transactionDate, grouping.transactionDate, 'All Dates'),
       taxable: 0,
       tds: 0,
@@ -705,7 +850,7 @@ function collectPreviewRows(rows: ReconHubPreviewRow[] = [], source: ReconHubPre
 
     if (grouping.tan && aggregate.partyTan === '-' && partyTan) aggregate.partyTan = partyTan;
     if (grouping.tan && aggregate.partyName === '-' && partyName) aggregate.partyName = partyName;
-    if (grouping.sectionNo && aggregate.sectionNo === '-' && sectionNo) aggregate.sectionNo = sectionNo;
+    aggregate.sectionNo = mergeSectionDisplayValue(aggregate.sectionNo, sectionNo, grouping.sectionNo);
     if (grouping.transactionDate && aggregate.transactionDate === '-' && transactionDate) aggregate.transactionDate = transactionDate;
     aggregate.taxable += amountFromKeys(row, taxableKeys);
     aggregate.tds += amountFromKeys(row, tdsKeys);
@@ -736,6 +881,41 @@ function deriveRemarks(status: ReconHubTableRow['status'], taxableDifference: nu
   if (!almostZero(taxableDifference)) notes.push('Taxable variance');
   if (!almostZero(tdsDifference)) notes.push('Tax variance');
   return notes.join(', ') || 'Review';
+}
+
+function normalizeReconStatus(value: unknown): ReconHubRowStatus {
+  const text = normalizeText(value).toLowerCase();
+  if (text === 'matched') return 'Matched';
+  if (text.includes('missing') && text.includes('book')) return 'Missing in Books';
+  if ((text.includes('not') || text.includes('missing')) && (text.includes('26as') || text.includes('26 as'))) return 'Not in 26AS';
+  return 'Difference';
+}
+
+function normalizeSavedReconTableRows(rows: Array<Record<string, unknown>> = []): ReconHubTableRow[] {
+  return rows.map((row, index) => {
+    const taxable26as = Number(row.taxable26as ?? row.taxable_26as ?? 0);
+    const booksTaxable = Number(row.booksTaxable ?? row.books_taxable ?? 0);
+    const tds26as = Number(row.tds26as ?? row.tds_26as ?? 0);
+    const booksTds = Number(row.booksTds ?? row.books_tds ?? 0);
+    const taxableDifference = Number(row.taxableDifference ?? row.taxable_difference ?? taxable26as - booksTaxable);
+    const tdsDifference = Number(row.tdsDifference ?? row.tds_difference ?? tds26as - booksTds);
+    const status = normalizeReconStatus(row.status);
+    return {
+      slNo: Number(row.slNo ?? row.sl_no ?? index + 1) || index + 1,
+      partyTan: normalizeText(row.partyTan ?? row.party_tan) || '-',
+      partyName: normalizeText(row.partyName ?? row.party_name) || '-',
+      sectionNo: normalizeSectionDisplay(row.sectionNo ?? row.section_no) || '-',
+      transactionDate: normalizeText(row.transactionDate ?? row.transaction_date) || '-',
+      taxable26as,
+      booksTaxable,
+      taxableDifference,
+      tds26as,
+      booksTds,
+      tdsDifference,
+      status,
+      remarks: normalizeText(row.remarks) || deriveRemarks(status, taxableDifference, tdsDifference),
+    };
+  });
 }
 
 function buildReconHubTableRows(form26asRows: ReconHubPreviewRow[] = [], booksRows: ReconHubPreviewRow[] = [], grouping: ReconHubGroupingState = DEFAULT_GROUPING) {
@@ -787,7 +967,28 @@ function getReconFilterValue(row: ReconHubTableRow, column: ReconHubTableColumn)
 
 function getReconSortValue(row: ReconHubTableRow, columnKey: ReconHubTableColumnKey) {
   const value = row[columnKey];
+  if (columnKey === 'transactionDate') return parseDisplayDate(value)?.getTime() || 0;
   return typeof value === 'number' ? value : String(value || '').toLowerCase();
+}
+
+function filterReconTableRows(
+  rows: ReconHubTableRow[],
+  columns: ReconHubTableColumn[],
+  filters: ReconHubTableFilters,
+  excludedColumnKey?: ReconHubTableColumnKey,
+) {
+  const activeColumnFilters = columns
+    .filter((column) => column.key !== excludedColumnKey && Object.prototype.hasOwnProperty.call(filters, column.key))
+    .map((column) => ({
+      column,
+      allowed: new Set(filters[column.key] || []),
+    }));
+
+  if (!activeColumnFilters.length) return rows;
+
+  return rows.filter((row) =>
+    activeColumnFilters.every(({ column, allowed }) => allowed.has(getReconFilterValue(row, column))),
+  );
 }
 
 function statusClassName(status: string) {
@@ -841,10 +1042,12 @@ export default function ReconHubPage() {
   const initialEntity = useMemo(() => getReconHubEntityContext(), []);
   const restoredState = useMemo(() => readReconHubPersistedState(initialEntity), [initialEntity]);
   const restoredSnapshotOnMountRef = useRef(Boolean(restoredState?.snapshot));
+  const restoringSavedTableRef = useRef(false);
   const [snapshot, setSnapshot] = useState<ReconHubSnapshot>(restoredState?.snapshot || EMPTY_SNAPSHOT);
   const [busy, setBusy] = useState(!restoredState?.snapshot);
   const [message, setMessage] = useState('');
   const [loadedAt, setLoadedAt] = useState(restoredState?.loadedAt || '');
+  const [lastSavedAt, setLastSavedAt] = useState(restoredState?.savedAt || '');
   const [booksSource, setBooksSource] = useState<ReconHubBooksSource>(restoredState?.booksSource || 'edox_connector');
   const [financialYear, setFinancialYear] = useState(restoredState?.financialYear || initialEntity.financialYear);
   const [frequency, setFrequency] = useState<ReconHubFrequency>(restoredState?.frequency || 'yearly');
@@ -853,6 +1056,9 @@ export default function ReconHubPage() {
   const [fromDate, setFromDate] = useState(restoredState?.fromDate || '');
   const [toDate, setToDate] = useState(restoredState?.toDate || '');
   const [reconciling, setReconciling] = useState(false);
+  const [savingTable, setSavingTable] = useState(false);
+  const [loadingSavedTable, setLoadingSavedTable] = useState(false);
+  const [savedTableRowsOverride, setSavedTableRowsOverride] = useState<ReconHubTableRow[] | null>(null);
   const [reconcileProgress, setReconcileProgress] = useState<ReconHubReconcileProgress | null>(restoredState?.reconcileProgress || null);
   const [grouping, setGrouping] = useState<ReconHubGroupingState>(restoredState?.grouping || DEFAULT_GROUPING);
   const [tableFilters, setTableFilters] = useState<ReconHubTableFilters>({});
@@ -865,6 +1071,7 @@ export default function ReconHubPage() {
 
   const load = useCallback(async () => {
     setBusy(true);
+    setSavedTableRowsOverride(null);
     try {
       const context = getReconHubEntityContext();
       const scopedId = context.id ? String(context.id) : '';
@@ -920,6 +1127,13 @@ export default function ReconHubPage() {
     });
   }, [booksSource, entity.activeClientYearId, entity.id, financialYear, frequency, fromDate, grouping, loadedAt, month, quarter, reconcileProgress, snapshot, toDate]);
 
+  useEffect(() => {
+    if (restoringSavedTableRef.current) {
+      return;
+    }
+    setSavedTableRowsOverride(null);
+  }, [booksSource, financialYear, frequency, fromDate, grouping, month, quarter, toDate]);
+
   const assessmentYear = assessmentYearFromFinancialYear(financialYear);
   const periodSelection: ReconHubPeriodSelection = useMemo(() => {
     if (frequency === 'quarterly') return { frequency, quarter };
@@ -928,6 +1142,7 @@ export default function ReconHubPage() {
     return { frequency };
   }, [frequency, fromDate, month, quarter, toDate]);
   const periodRange = useMemo(() => buildReconHubPeriodRange(financialYear, periodSelection), [financialYear, periodSelection]);
+  const sectionDescriptionLookup = useMemo(() => buildSectionDescriptionLookup(financialYear), [financialYear]);
   const periodForm26asRows = useMemo(
     () => filterRowsByPeriod(snapshot.preview.form26as || [], 'form26as', periodRange, frequency),
     [frequency, periodRange, snapshot.preview.form26as],
@@ -973,7 +1188,7 @@ export default function ReconHubPage() {
   const sourceRows = [
     { Source: '26AS', Rows: fmtCount(form26asRows), Amount: fmtAmount(has26asPreviewRows ? period26asTaxTotal : snapshot.dashboard.total26AS), Status: form26asRows ? 'Available' : 'Pending' },
     { Source: 'Books', Rows: fmtCount(booksRows), Amount: fmtAmount(hasBooksPreviewRows ? periodBooksTaxTotal : snapshot.dashboard.totalBooks), Status: booksRows ? 'Available' : 'Pending' },
-    { Source: 'Mismatch', Rows: fmtCount(reviewRows), Amount: fmtAmount(has26asPreviewRows || hasBooksPreviewRows ? Math.abs(period26asTaxTotal - periodBooksTaxTotal) : snapshot.dashboard.totalMismatch || snapshot.reconciliation.totalMismatchAmount), Status: reviewRows ? 'Review' : 'Clear' },
+    { Source: 'Mismatch', Rows: fmtCount(reviewRows), Amount: fmtAmount(has26asPreviewRows || hasBooksPreviewRows ? Math.abs(period26asTaxTotal - periodBooksTaxTotal) : snapshot.dashboard.totalMismatch || snapshot.reconciliation.totalMismatchAmount || snapshot.reconciliation.totalMismatchValue), Status: reviewRows ? 'Review' : 'Clear' },
   ];
 
   const runRows = snapshot.runs.slice(0, 8).map((item) => ({
@@ -990,10 +1205,13 @@ export default function ReconHubPage() {
     { Check: 'Risk Level', Status: snapshot.reconciliation.riskLevel || 'Low', Count: fmtCount(snapshot.reconciliation.riskScore) },
   ];
 
-  const reconTableRows = useMemo(
+  const computedReconTableRows = useMemo(
     () => buildReconHubTableRows(periodForm26asRows, periodBooksRows, grouping),
     [grouping, periodBooksRows, periodForm26asRows],
   );
+  const reconTableRows = savedTableRowsOverride || computedReconTableRows;
+  const isLoadedSavedTable = Boolean(savedTableRowsOverride);
+  const visibleColumns = useMemo(() => visibleReconTableColumns(grouping), [grouping]);
 
   const isColumnFiltered = useCallback(
     (columnKey: ReconHubTableColumnKey) => Object.prototype.hasOwnProperty.call(tableFilters, columnKey),
@@ -1011,14 +1229,12 @@ export default function ReconHubPage() {
       if (!column) return [];
 
       const values = new Set<string>();
-      reconTableRows.forEach((row) => values.add(getReconFilterValue(row, column)));
-      if (isColumnFiltered(columnKey)) {
-        (tableFilters[columnKey] || []).forEach((value) => values.add(value));
-      }
+      const optionRows = filterReconTableRows(reconTableRows, visibleColumns, tableFilters, columnKey);
+      optionRows.forEach((row) => values.add(getReconFilterValue(row, column)));
 
       return Array.from(values).sort(compareText);
     },
-    [isColumnFiltered, reconTableRows, tableFilters],
+    [reconTableRows, tableFilters, visibleColumns],
   );
 
   const closeFilterPopup = useCallback(() => {
@@ -1030,7 +1246,10 @@ export default function ReconHubPage() {
   const openFilterPopup = useCallback(
     (columnKey: ReconHubTableColumnKey, anchorEl?: HTMLElement | null) => {
       const options = getFilterOptionsForColumn(columnKey);
-      const selected = isColumnFiltered(columnKey) ? tableFilters[columnKey] || [] : options;
+      const optionSet = new Set(options);
+      const selected = isColumnFiltered(columnKey)
+        ? (tableFilters[columnKey] || []).filter((value) => optionSet.has(value))
+        : options;
       const width = 280;
       const maxHeight = typeof window === 'undefined' ? 420 : Math.min(420, window.innerHeight - 24);
       let top = 80;
@@ -1065,23 +1284,33 @@ export default function ReconHubPage() {
 
   const popupSelection = useMemo(() => new Set(filterTempSelection), [filterTempSelection]);
   const visiblePopupOptionsSelected = popupOptions.length > 0 && popupOptions.every((option) => popupSelection.has(option));
-  const visibleColumns = useMemo(() => visibleReconTableColumns(grouping), [grouping]);
-  const activeFilterCount = visibleColumns.filter((column) => isColumnFiltered(column.key)).length;
+  const activeFilterCount = Object.keys(tableFilters).length;
   const selectedGroupingLabels = GROUP_BY_OPTIONS.filter((option) => grouping[option.key]).map((option) => option.label);
   const groupingLabel = selectedGroupingLabels.length ? selectedGroupingLabels.join(' + ') : 'Grand Total';
+  const statusCounts = useMemo(() => {
+    return RECON_STATUS_OPTIONS.reduce((acc, status) => {
+      acc[status] = reconTableRows.filter((row) => row.status === status).length;
+      return acc;
+    }, {} as Record<ReconHubRowStatus, number>);
+  }, [reconTableRows]);
+  const activeStatusFilter = tableFilters.status?.length === 1 ? tableFilters.status[0] : 'All';
 
   const toggleGrouping = useCallback((key: ReconHubGroupByKey) => {
     setGrouping((current) => ({ ...current, [key]: !current[key] }));
   }, []);
 
+  const applyStatusQuickFilter = useCallback((status: ReconHubRowStatus | 'All') => {
+    setTableFilters((previous) => {
+      const next = { ...previous };
+      if (status === 'All') delete next.status;
+      else next.status = [status];
+      return next;
+    });
+    closeFilterPopup();
+  }, [closeFilterPopup]);
+
   const filteredReconTableRows = useMemo(() => {
-    const nextRows = reconTableRows.filter((row) =>
-      visibleColumns.every((column) => {
-        if (!Object.prototype.hasOwnProperty.call(tableFilters, column.key)) return true;
-        const allowed = new Set(tableFilters[column.key] || []);
-        return allowed.has(getReconFilterValue(row, column));
-      }),
-    );
+    const nextRows = filterReconTableRows(reconTableRows, visibleColumns, tableFilters);
 
     if (!tableSort) return nextRows;
 
@@ -1096,6 +1325,40 @@ export default function ReconHubPage() {
     });
   }, [reconTableRows, tableFilters, tableSort, visibleColumns]);
 
+  const tableDashboard = useMemo(() => {
+    const totalRows = reconTableRows.length;
+    const matched = reconTableRows.filter((row) => row.status === 'Matched').length;
+    const difference = reconTableRows.filter((row) => row.status === 'Difference').length;
+    const missing26as = reconTableRows.filter((row) => row.status === 'Not in 26AS').length;
+    const missingBooks = reconTableRows.filter((row) => row.status === 'Missing in Books').length;
+    const taxableVariance = reconTableRows.reduce((sum, row) => sum + Math.abs(Number(row.taxableDifference || 0)), 0);
+    const taxVariance = reconTableRows.reduce((sum, row) => sum + Math.abs(Number(row.tdsDifference || 0)), 0);
+    const matchRate = totalRows ? Math.round((matched / totalRows) * 100) : 0;
+    const claimableTds = Number(snapshot.reconciliation.claimableTDS || 0);
+    const blockedTds = Number(snapshot.reconciliation.blockedTDS || 0);
+    return {
+      totalRows,
+      matched,
+      difference,
+      missing26as,
+      missingBooks,
+      taxableVariance,
+      taxVariance,
+      matchRate,
+      claimableTds,
+      blockedTds,
+    };
+  }, [reconTableRows, snapshot.reconciliation.blockedTDS, snapshot.reconciliation.claimableTDS]);
+
+  const dashboardTiles = [
+    { label: 'Match Rate', value: `${tableDashboard.matchRate}%`, detail: `${fmtCount(tableDashboard.matched)} matched of ${fmtCount(tableDashboard.totalRows)}`, tone: 'good' },
+    { label: 'Tax Difference', value: fmtAmount(tableDashboard.taxVariance), detail: `${fmtCount(tableDashboard.difference)} difference rows`, tone: tableDashboard.taxVariance ? 'warn' : 'good' },
+    { label: 'Missing in Books', value: fmtCount(tableDashboard.missingBooks), detail: '26AS rows without books match', tone: tableDashboard.missingBooks ? 'risk' : 'good' },
+    { label: 'Not in 26AS', value: fmtCount(tableDashboard.missing26as), detail: 'Books rows without 26AS match', tone: tableDashboard.missing26as ? 'risk' : 'good' },
+    { label: 'Claimable TDS', value: fmtAmount(tableDashboard.claimableTds || Math.min(period26asTaxTotal, periodBooksTaxTotal)), detail: 'Aligned or partially aligned tax', tone: 'info' },
+    { label: 'Blocked TDS', value: fmtAmount(tableDashboard.blockedTds || Math.max(0, period26asTaxTotal - periodBooksTaxTotal)), detail: 'Pending review or missing support', tone: tableDashboard.blockedTds ? 'warn' : 'good' },
+  ];
+
   const resetTableView = useCallback(() => {
     setTableFilters({});
     setTableSort(null);
@@ -1103,6 +1366,11 @@ export default function ReconHubPage() {
   }, [closeFilterPopup]);
 
   useEffect(() => {
+    if (restoringSavedTableRef.current) {
+      restoringSavedTableRef.current = false;
+      closeFilterPopup();
+      return;
+    }
     setTableFilters({});
     setTableSort(null);
     closeFilterPopup();
@@ -1165,6 +1433,135 @@ export default function ReconHubPage() {
     });
     closeFilterPopup();
   }, [closeFilterPopup, filterPopup.col]);
+
+  const buildExportName = useCallback((extension: string) => {
+    return `ReconHub_${safeFileToken(entity.name || entity.id)}_${safeFileToken(financialYear)}.${extension}`;
+  }, [entity.id, entity.name, financialYear]);
+
+  const handleExport = useCallback((format: 'excel' | 'pdf') => {
+    if (!filteredReconTableRows.length) {
+      setMessage('No ReconHub rows available to export.');
+      return;
+    }
+
+    if (format === 'excel') {
+      exportReconRowsAsExcel(buildExportName('xlsx'), visibleColumns, filteredReconTableRows);
+      setMessage(`Exported ${fmtCount(filteredReconTableRows.length)} ReconHub row(s) to Excel.`);
+      return;
+    }
+
+    const printed = printReconRowsAsPdf(`ReconHub - ${entity.name || 'Entity'} - FY ${financialYear}`, visibleColumns, filteredReconTableRows);
+    setMessage(printed ? 'PDF export view opened.' : 'Pop-up blocked. Enable pop-ups to export PDF.');
+  }, [buildExportName, entity.name, filteredReconTableRows, financialYear, visibleColumns]);
+
+  const buildSavedTablePayload = useCallback(() => ({
+    entity_id: String(entity.id || ''),
+    entity_name: entity.name || '',
+    entity_pan: entity.pan || '',
+    client_id: String(entity.id || ''),
+    client_year_id: entity.activeClientYearId || '',
+    financial_year: financialYear,
+    assessment_year: assessmentYear,
+    books_source: booksSource,
+    period: periodSelection,
+    grouping,
+    filters: tableFilters,
+    sort: tableSort,
+    visible_columns: visibleColumns,
+    table: {
+      rows: reconTableRows,
+      filtered_rows: filteredReconTableRows,
+      row_count: reconTableRows.length,
+      filtered_row_count: filteredReconTableRows.length,
+    },
+    dashboard: tableDashboard,
+    snapshot,
+  }), [
+    assessmentYear,
+    booksSource,
+    entity.activeClientYearId,
+    entity.id,
+    entity.name,
+    entity.pan,
+    filteredReconTableRows,
+    financialYear,
+    grouping,
+    periodSelection,
+    reconTableRows,
+    snapshot,
+    tableDashboard,
+    tableFilters,
+    tableSort,
+    visibleColumns,
+  ]);
+
+  const handleSaveTable = useCallback(async () => {
+    if (!entity.id) {
+      setMessage('Select an entity before saving ReconHub.');
+      return;
+    }
+    setSavingTable(true);
+    try {
+      const result = await saveReconHubSavedTable(buildSavedTablePayload());
+      const savedAt = String(result.record?.saved_at || result.record?.updatedAt || new Date().toISOString());
+      setLastSavedAt(savedAt);
+      setMessage(result.persisted ? `ReconHub table saved to database at ${fmtSavedDate(savedAt)}.` : `ReconHub table saved for this session at ${fmtSavedDate(savedAt)}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to save ReconHub table.');
+    } finally {
+      setSavingTable(false);
+    }
+  }, [buildSavedTablePayload, entity.id]);
+
+  const applySavedRecord = useCallback((record: ReconHubSavedTableRecord) => {
+    const savedRows = normalizeSavedReconTableRows(record.table?.rows || []);
+    restoringSavedTableRef.current = true;
+    if (record.snapshot) setSnapshot(record.snapshot);
+    if (record.books_source) setBooksSource(record.books_source as ReconHubBooksSource);
+    if (record.financial_year) setFinancialYear(record.financial_year);
+    if (record.period?.frequency) {
+      setFrequency(record.period.frequency);
+      if (record.period.quarter) setQuarter(record.period.quarter);
+      if (record.period.month) setMonth(record.period.month);
+      setFromDate(record.period.fromDate || '');
+      setToDate(record.period.toDate || '');
+    }
+    if (record.grouping) setGrouping({ ...DEFAULT_GROUPING, ...(record.grouping as ReconHubGroupingState) });
+    setTableFilters((record.filters || {}) as ReconHubTableFilters);
+    setTableSort((record.sort || null) as ReconHubTableSort);
+    setSavedTableRowsOverride(savedRows);
+    setLastSavedAt(String(record.saved_at || record.updatedAt || ''));
+    window.setTimeout(() => {
+      restoringSavedTableRef.current = false;
+    }, 100);
+  }, []);
+
+  const handleLoadSavedTable = useCallback(async () => {
+    if (!entity.id) {
+      setMessage('Select an entity before loading saved ReconHub data.');
+      return;
+    }
+    setLoadingSavedTable(true);
+    try {
+      const result = await loadReconHubSavedTable({
+        entityId: String(entity.id),
+        clientId: String(entity.id),
+        clientYearId: entity.activeClientYearId,
+        financialYear,
+      });
+      if (!result.found || !result.record) {
+        setMessage('No saved ReconHub table found for this entity and FY.');
+        return;
+      }
+      applySavedRecord(result.record);
+      const savedAt = String(result.record.saved_at || result.record.updatedAt || '');
+      setMessage(`Loaded last saved ReconHub table from ${fmtSavedDate(savedAt)}.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Unable to load saved ReconHub table.');
+    } finally {
+      setLoadingSavedTable(false);
+    }
+  }, [applySavedRecord, entity.activeClientYearId, entity.id, financialYear]);
 
   useEffect(() => {
     if (!filterPopup.open) return undefined;
@@ -1255,9 +1652,23 @@ export default function ReconHubPage() {
           </div>
         </div>
         <div className="recon-hub-actions">
+          <span className="recon-hub-last-saved">Last saved: {fmtSavedDate(lastSavedAt)}</span>
+          <button type="button" disabled={savingTable || !entity.id} onClick={() => void handleSaveTable()}>
+            {savingTable ? 'Saving' : 'Save'}
+          </button>
+          <button type="button" disabled={loadingSavedTable || !entity.id} onClick={() => void handleLoadSavedTable()}>
+            {loadingSavedTable ? 'Loading' : 'Load'}
+          </button>
           <button type="button" disabled={busy} onClick={() => void load()}>
             Refresh
           </button>
+          <details className="recon-hub-export-menu">
+            <summary>Export</summary>
+            <div>
+              <button type="button" onClick={() => handleExport('excel')}>Excel</button>
+              <button type="button" onClick={() => handleExport('pdf')}>PDF</button>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -1371,6 +1782,16 @@ export default function ReconHubPage() {
         <Card title="Needs Review" value={fmtCount(reviewRows)} tone={reviewRows ? 'amber' : 'sky'} />
       </div>
 
+      <section className="recon-hub-dashboard-panel" aria-label="ReconHub dashboard">
+        {dashboardTiles.map((tile) => (
+          <div key={tile.label} className={`recon-hub-dashboard-tile ${tile.tone}`}>
+            <span>{tile.label}</span>
+            <strong>{tile.value}</strong>
+            <small>{tile.detail}</small>
+          </div>
+        ))}
+      </section>
+
       <Card title="Reconciliation Table">
         <div className="recon-hub-table-toolbar">
           <div className="recon-hub-grouping-controls" aria-label="Reconcile table by selected fields">
@@ -1386,14 +1807,32 @@ export default function ReconHubPage() {
               </label>
             ))}
           </div>
-          <span>
-            Showing {fmtCount(filteredReconTableRows.length)} of {fmtCount(reconTableRows.length)} rows | {groupingLabel}
-          </span>
-          {(activeFilterCount > 0 || tableSort) && (
-            <button type="button" onClick={resetTableView}>
-              Clear filters
+          <div className="recon-hub-status-filter" aria-label="Filter table by status">
+            <span>Status</span>
+            <button
+              type="button"
+              className={activeStatusFilter === 'All' ? 'active' : ''}
+              onClick={() => applyStatusQuickFilter('All')}
+            >
+              All <strong>{fmtCount(reconTableRows.length)}</strong>
             </button>
-          )}
+            {RECON_STATUS_OPTIONS.map((status) => (
+              <button
+                key={status}
+                type="button"
+                className={activeStatusFilter === status ? `active ${statusClassName(status)}` : statusClassName(status)}
+                onClick={() => applyStatusQuickFilter(status)}
+              >
+                {status} <strong>{fmtCount(statusCounts[status])}</strong>
+              </button>
+            ))}
+          </div>
+          <span>
+            Showing {fmtCount(filteredReconTableRows.length)} of {fmtCount(reconTableRows.length)} rows | {groupingLabel}{isLoadedSavedTable ? ' | Loaded saved table' : ''}
+          </span>
+          <button type="button" onClick={resetTableView} disabled={activeFilterCount === 0 && !tableSort}>
+            Clear all filters
+          </button>
         </div>
 
         <div className="recon-hub-table-shell">
@@ -1428,6 +1867,10 @@ export default function ReconHubPage() {
                       <td key={column.key} className={cellClassName(row, column)}>
                         {column.key === 'status' ? (
                           <span className={`recon-hub-status-pill ${statusClassName(row.status)}`}>{row.status}</span>
+                        ) : column.key === 'sectionNo' ? (
+                          <span className="recon-hub-section-value" title={resolveSectionDescription(row.sectionNo, sectionDescriptionLookup)}>
+                            {formatReconTableCell(row, column)}
+                          </span>
                         ) : (
                           formatReconTableCell(row, column)
                         )}

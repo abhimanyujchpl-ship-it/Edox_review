@@ -39,7 +39,14 @@
   gap: 8px;
 }
 
-.recon-hub-actions button {
+.recon-hub-last-saved {
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.recon-hub-actions button,
+.recon-hub-export-menu summary {
   background: #0f172a;
   border: 1px solid #0f172a;
   border-radius: 7px;
@@ -54,6 +61,42 @@
 .recon-hub-actions button:disabled {
   cursor: wait;
   opacity: 0.65;
+}
+
+.recon-hub-export-menu {
+  position: relative;
+}
+
+.recon-hub-export-menu summary {
+  display: inline-flex;
+  list-style: none;
+}
+
+.recon-hub-export-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.recon-hub-export-menu > div {
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-shadow: 0 14px 35px rgba(15, 23, 42, 0.18);
+  display: grid;
+  gap: 6px;
+  min-width: 120px;
+  padding: 8px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+}
+
+.recon-hub-export-menu > div button {
+  background: #fff;
+  border-color: #cbd5e1;
+  color: #0f172a;
+  justify-content: flex-start;
+  width: 100%;
 }
 
 .recon-hub-controls {
@@ -234,6 +277,61 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.recon-hub-dashboard-panel {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(6, minmax(130px, 1fr));
+}
+
+.recon-hub-dashboard-tile {
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  display: grid;
+  gap: 4px;
+  min-height: 92px;
+  padding: 12px;
+}
+
+.recon-hub-dashboard-tile span {
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.recon-hub-dashboard-tile strong {
+  color: #0f172a;
+  font-size: 20px;
+  font-weight: 850;
+  line-height: 1.1;
+}
+
+.recon-hub-dashboard-tile small {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.recon-hub-dashboard-tile.good {
+  background: linear-gradient(145deg, #ecfdf5, #ffffff);
+  border-color: #a7f3d0;
+}
+
+.recon-hub-dashboard-tile.warn {
+  background: linear-gradient(145deg, #fffbeb, #ffffff);
+  border-color: #fde68a;
+}
+
+.recon-hub-dashboard-tile.risk {
+  background: linear-gradient(145deg, #fff1f2, #ffffff);
+  border-color: #fecdd3;
+}
+
+.recon-hub-dashboard-tile.info {
+  background: linear-gradient(145deg, #eff6ff, #ffffff);
+  border-color: #bfdbfe;
+}
+
 .recon-hub-two-column {
   display: grid;
   gap: 12px;
@@ -275,7 +373,15 @@
   gap: 8px;
 }
 
-.recon-hub-grouping-controls > span {
+.recon-hub-status-filter {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recon-hub-grouping-controls > span,
+.recon-hub-status-filter > span {
   color: #334155;
   font-weight: 800;
 }
@@ -296,7 +402,8 @@
   margin: 0;
 }
 
-.recon-hub-table-toolbar button {
+.recon-hub-table-toolbar button,
+.recon-hub-status-filter button {
   background: #fff;
   border: 1px solid #cbd5e1;
   border-radius: 7px;
@@ -306,6 +413,48 @@
   font-weight: 700;
   min-height: 30px;
   padding: 5px 10px;
+}
+
+.recon-hub-table-toolbar button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.recon-hub-status-filter button {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+  padding: 5px 8px;
+}
+
+.recon-hub-status-filter button strong {
+  color: inherit;
+  font-size: 11px;
+}
+
+.recon-hub-status-filter button.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #fff;
+}
+
+.recon-hub-status-filter button.matched:not(.active) {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.recon-hub-status-filter button.difference:not(.active) {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #c2410c;
+}
+
+.recon-hub-status-filter button.not-in-26as:not(.active),
+.recon-hub-status-filter button.missing-in-books:not(.active) {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #be123c;
 }
 
 .recon-hub-table-shell {
@@ -500,6 +649,12 @@
   white-space: normal;
 }
 
+.recon-hub-section-value {
+  border-bottom: 1px dotted #64748b;
+  cursor: help;
+  display: inline-block;
+}
+
 .recon-hub-status-pill {
   border: 1px solid #cbd5e1;
   border-radius: 999px;
@@ -657,7 +812,25 @@
 
   .recon-hub-control-grid,
   .recon-hub-stat-grid,
+  .recon-hub-dashboard-panel,
   .recon-hub-two-column {
     grid-template-columns: 1fr;
+  }
+
+  .recon-hub-actions {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .recon-hub-actions button,
+  .recon-hub-export-menu,
+  .recon-hub-export-menu summary {
+    width: 100%;
+  }
+
+  .recon-hub-export-menu > div {
+    left: 0;
+    right: auto;
+    width: 100%;
   }
 }

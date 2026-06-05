@@ -140,6 +140,25 @@ function safeText(value: unknown, fallback = ''): string {
   return text || fallback;
 }
 
+function realSectionText(value: unknown): string {
+  const text = safeText(value).toUpperCase();
+  if (!text || text === '-' || text === 'ALL SECTIONS') return '';
+  return text;
+}
+
+function resolveResultSection(
+  breakdown: { sectionA?: string; sectionB?: string } | null | undefined,
+  fallback: unknown = '',
+  prefer26AS = false,
+): string {
+  const form26asSection = realSectionText(breakdown?.sectionA);
+  const booksSection = realSectionText(breakdown?.sectionB);
+  const fallbackSection = realSectionText(fallback);
+
+  if (prefer26AS) return form26asSection || booksSection || fallbackSection || '-';
+  return booksSection || fallbackSection || form26asSection || '-';
+}
+
 function normalizeWorkflowStatus(value: unknown): string {
   const text = String(value || '').trim().toLowerCase();
   if (!text) return 'Pending Review';
@@ -185,7 +204,6 @@ function buildGapTxRow(gap: GapRow, index: number): TxRecoRow {
   const gapType = safeText(gap.gapType || gap.type, 'Mismatch');
   const pan = safeText(gap.scoreBreakdown?.panA || gap.scoreBreakdown?.panB, 'UNKNOWN');
   const challan = safeText(gap.scoreBreakdown?.tanA || gap.scoreBreakdown?.tanB, 'UNASSIGNED');
-  const section = safeText(gap.sectionGroup || gap.scoreBreakdown?.sectionA || gap.scoreBreakdown?.sectionB, '-');
   const vendor = safeText(gap.deductorGroup, 'Unknown Deductor');
   const tdsImpact = toNumber(gap.tdsImpact);
   const financialImpact = toNumber(gap.financialImpact);
@@ -193,6 +211,7 @@ function buildGapTxRow(gap: GapRow, index: number): TxRecoRow {
   let tracesTds = 0;
   let booksTds = 0;
   const typeLower = gapType.toLowerCase();
+  const section = resolveResultSection(gap.scoreBreakdown, gap.sectionGroup, typeLower.includes('missing books'));
   if (typeLower.includes('missing books')) {
     tracesTds = tdsImpact;
     booksTds = 0;
@@ -254,7 +273,7 @@ function buildGapTxRow(gap: GapRow, index: number): TxRecoRow {
 function buildMatchTxRow(match: MatchResult): TxRecoRow {
   const pan = safeText(match.scoreBreakdown?.panA || match.scoreBreakdown?.panB, 'UNKNOWN');
   const challan = safeText(match.scoreBreakdown?.tanA || match.scoreBreakdown?.tanB, 'UNASSIGNED');
-  const section = safeText(match.scoreBreakdown?.sectionA || match.scoreBreakdown?.sectionB, '-');
+  const section = resolveResultSection(match.scoreBreakdown);
   const status = normalizeMatchStatus(match.status);
   const tracesTds = Math.max(toNumber(match.tdsDelta), 0);
   const booksTds = Math.max(toNumber(match.tdsDelta), 0);
