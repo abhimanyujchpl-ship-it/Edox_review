@@ -1,4 +1,5 @@
 import { db, createEntity, pushAudit } from '../store/db.js';
+import { tdsReceivablesService } from './tdsReceivablesService.js';
 import {
   blockCandidates,
   buildGapRecord,
@@ -27,6 +28,66 @@ const FORM26AS_STATUSES = [
   'Failed',
   'Retry Required'
 ];
+const FORM26AS_TAN_RE = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
+const FORM26AS_SECTION_RE = /^[0-9]{3}[A-Z]{0,2}$/i;
+const FORM26AS_DATE_RE = /^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$|^\d{4}-\d{2}-\d{2}$/i;
+
+function normalizeReconciliationBooksSource(value) {
+  const text = String(value ?? '').trim().toLowerCase().replace(/[_\s]+/g, '-');
+  if (!text) return '';
+  if (text.includes('connector')) return 'edox_connector';
+  if (text.includes('edox-books') || text === 'edoxbooks' || text === 'edox') return 'edox_books';
+  if (text.includes('tally') && text.includes('ledger')) return 'tally_ledger';
+  if (text.includes('tally') && text.includes('transaction')) return 'tally_transaction';
+  if (text.includes('zoho') && text.includes('ledger')) return 'zoho_ledger';
+  if (text.includes('zoho') && text.includes('transaction')) return 'zoho_transaction';
+  if (text.includes('tally')) return 'tally';
+  if (text.includes('zoho')) return 'zoho';
+  return text.replace(/-/g, '_');
+}
+
+function booksRowMatchesReconciliationSource(row = {}, requestedSource = '') {
+  const source = normalizeReconciliationBooksSource(requestedSource);
+  const rowSource = normalizeReconciliationBooksSource(row.data_source || row.source || row.books_source || '');
+  if (!row.data_source && !row.source && !row.books_source && source === 'edox_books') return true;
+  if (rowSource === source) return true;
+  if (source.startsWith('tally_') && rowSource === 'tally') return true;
+  if (source.startsWith('zoho_') && rowSource === 'zoho') return true;
+  if (source === 'tally' && rowSource.startsWith('tally_')) return true;
+  if (source === 'zoho' && rowSource.startsWith('zoho_')) return true;
+  return rowSource === source;
+}
+
+function isTdsReceivablesReconciliationSource(source) {
+  return normalizeReconciliationBooksSource(source) === 'edox_connector';
+}
+
+const FORM26AS_MONTHS = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12'
+};
 
 function assessmentYearFromFY(financialYear) {
   const start = Number(String(financialYear || '').split('-')[0]);
@@ -82,6 +143,208 @@ function inClientYearScope(scope, row) {
   return false;
 }
 
+function parseDateOnly(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const iso = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  const dmy = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  if (dmy) {
+    const year = Number(dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]);
+    return Date.UTC(year, Number(dmy[2]) - 1, Number(dmy[1]));
+  }
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+}
+
+function padDatePart(value) {
+  return String(value).padStart(2, '0');
+}
+
+function dateKey(year, month, day) {
+  return `${year}-${padDatePart(month)}-${padDatePart(day)}`;
+}
+
+function monthEndDay(year, month) {
+  return new Date(year, month, 0).getDate();
+}
+
+function buildPeriodRangeFromConfig(config = {}) {
+  const period = config.period || {};
+  const frequency = period.frequency || 'yearly';
+  const startYear = Number(String(config.financialYear || '').split('-')[0]);
+  if (!Number.isFinite(startYear)) return null;
+
+  let from = dateKey(startYear, 4, 1);
+  let to = dateKey(startYear + 1, 3, 31);
+
+  if (frequency === 'quarterly') {
+    const ranges = {
+      Q1: [dateKey(startYear, 4, 1), dateKey(startYear, 6, 30)],
+      Q2: [dateKey(startYear, 7, 1), dateKey(startYear, 9, 30)],
+      Q3: [dateKey(startYear, 10, 1), dateKey(startYear, 12, 31)],
+      Q4: [dateKey(startYear + 1, 1, 1), dateKey(startYear + 1, 3, 31)]
+    };
+    [from, to] = ranges[period.quarter || 'Q1'] || ranges.Q1;
+  } else if (frequency === 'monthly') {
+    const months = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
+    const index = Math.max(0, months.indexOf(period.month || 'April'));
+    const fiscalMonth = index + 4;
+    const year = fiscalMonth <= 12 ? startYear : startYear + 1;
+    const month = fiscalMonth <= 12 ? fiscalMonth : fiscalMonth - 12;
+    from = dateKey(year, month, 1);
+    to = dateKey(year, month, monthEndDay(year, month));
+  } else if (frequency === 'custom') {
+    if (!period.fromDate || !period.toDate) return null;
+    from = period.fromDate;
+    to = period.toDate;
+  }
+
+  const fromTime = parseDateOnly(from);
+  const toTime = parseDateOnly(to);
+  if (fromTime === null || toTime === null) return null;
+  return { frequency, fromTime, toTime };
+}
+
+function isInConfiguredPeriod(row, range) {
+  if (!range) return true;
+  const rowTime = parseDateOnly(row.date || row.transaction_date || row.accounting_date || row.invoice_date);
+  if (rowTime === null) return range.frequency === 'yearly';
+  return rowTime >= range.fromTime && rowTime <= range.toTime;
+}
+
+function pickForm26ASValue(row, keys) {
+  for (const key of keys) {
+    const value = row?.[key];
+    if (value !== null && value !== undefined && String(value).trim() !== '') return value;
+  }
+  return '';
+}
+
+function form26ASAmount(value) {
+  const num = Number(String(value ?? '').replace(/[^\d.-]/g, ''));
+  return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
+}
+
+function normalizeForm26ASRowJson(value) {
+  if (value && typeof value === 'object') return value;
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_error) {
+    return {};
+  }
+}
+
+function normalizeForm26ASDate(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw === '-') return '';
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return raw;
+  const match = raw.match(/^(\d{1,2})[-/](\d{1,2}|[A-Za-z]{3,9})[-/](\d{2,4})$/i);
+  if (!match) return raw;
+  const monthToken = String(match[2]).toLowerCase();
+  const month = FORM26AS_MONTHS[monthToken] || (/^\d{1,2}$/.test(monthToken) ? monthToken.padStart(2, '0') : '');
+  if (!month) return '';
+  const year = match[3].length === 2 ? `20${match[3]}` : match[3];
+  return `${year}-${month}-${String(match[1]).padStart(2, '0')}`;
+}
+
+function normalizeForm26ASPartyName(value) {
+  const text = String(value || '').trim();
+  if (!text || text === '-') return '';
+  if (FORM26AS_DATE_RE.test(text)) return '';
+  if (FORM26AS_TAN_RE.test(text.toUpperCase())) return '';
+  if (FORM26AS_SECTION_RE.test(text)) return '';
+  return text;
+}
+
+function normalizeForm26ASTan(value) {
+  const text = String(value || '').trim().toUpperCase();
+  return FORM26AS_TAN_RE.test(text) ? text : '';
+}
+
+function normalizeForm26ASSection(value) {
+  const text = String(value || '').trim().toUpperCase();
+  if (!text || text === '-') return '';
+  return FORM26AS_DATE_RE.test(text) ? '' : text;
+}
+
+function createForm26ASSourceRowReader() {
+  const partNameById = new Map(db.form26ASPart.map((part) => [part.id, part.part_name]));
+  const buckets = new Map();
+  db.form26ASRow.forEach((sourceRow) => {
+    const rowData = normalizeForm26ASRowJson(sourceRow.row_data_json);
+    const rawRow = String(sourceRow.raw_row || rowData.raw_row || '');
+    if (!sourceRow.import_batch_id || !rawRow) return;
+    const partName = partNameById.get(sourceRow.part_id) || '';
+    if (partName !== 'PART-I' && partName !== 'PART-VI') return;
+    const key = `${String(sourceRow.import_batch_id)}|${partName}|${rawRow}`;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(rowData);
+  });
+  const cursors = new Map();
+  return (row, part) => {
+    const key = `${String(row.import_batch_id || '')}|${part}|${String(row.raw_row || '')}`;
+    const bucket = buckets.get(key);
+    if (!bucket?.length) return null;
+    const cursor = cursors.get(key) || 0;
+    cursors.set(key, cursor + 1);
+    return bucket[Math.min(cursor, bucket.length - 1)] || null;
+  };
+}
+
+function enrichModern26ASRow(row, part, readSourceRow) {
+  const sourceRow = readSourceRow(row, part) || {};
+  const isTcs = part === 'PART-VI';
+  const name = normalizeForm26ASPartyName(pickForm26ASValue(sourceRow, isTcs
+    ? ['name_of_collector', 'collector_name', 'collectorName', 'Name Of Collector']
+    : ['name_of_deductor', 'deductor_name', 'deductorName', 'Name Of Deductor']))
+    || normalizeForm26ASPartyName(isTcs ? row.collector_name : row.deductor_name);
+  const tan = normalizeForm26ASTan(pickForm26ASValue(sourceRow, isTcs
+    ? ['tan_of_collector', 'collector_tan', 'collectorTan', 'Tan Of Collector', 'tan']
+    : ['tan_of_deductor', 'deductor_tan', 'deductorTan', 'Tan Of Deductor', 'tan']))
+    || normalizeForm26ASTan(row.tan);
+  const section = normalizeForm26ASSection(pickForm26ASValue(sourceRow, ['section', 'section_code', 'Section', 'Section No']))
+    || normalizeForm26ASSection(row.section_code);
+  const transactionDate = normalizeForm26ASDate(pickForm26ASValue(sourceRow, ['transaction_date', 'transactionDate', 'Transaction Date']) || row.transaction_date);
+  const amount = form26ASAmount(pickForm26ASValue(sourceRow, isTcs
+    ? ['amount_paid_debited_rs', 'amount_paid_debited', 'amount_paid_or_debited', 'Amount Paid Debited Rs']
+    : ['amount_paid_credited_rs', 'amount_paid_credited', 'amount_paid_or_credited', 'Amount Paid Credited Rs']));
+  const tax = form26ASAmount(pickForm26ASValue(sourceRow, isTcs
+    ? ['tax_collected_rs', 'tax_collected', 'Tax Collected Rs']
+    : ['tax_deducted_rs', 'tax_deducted', 'tds_deducted', 'Tax Deducted Rs']));
+  const deposited = form26ASAmount(pickForm26ASValue(sourceRow, isTcs
+    ? ['tcs_deposited_rs', 'tcs_deposited']
+    : ['tds_deposited_rs', 'tds_deposited']));
+
+  if (isTcs) {
+    return {
+      ...row,
+      collector_name: name,
+      tan,
+      section_code: section,
+      transaction_date: transactionDate,
+      amount_paid_or_debited: amount || row.amount_paid_or_debited,
+      tax_collected: tax || row.tax_collected,
+      tcs_deposited: deposited || row.tcs_deposited
+    };
+  }
+
+  return {
+    ...row,
+    deductor_name: name,
+    tan,
+    section_code: section,
+    transaction_date: transactionDate,
+    amount_paid_or_credited: amount || row.amount_paid_or_credited,
+    tds_deducted: tax || row.tds_deducted,
+    tds_deposited: deposited || row.tds_deposited
+  };
+}
+
 function parseForm26ASRawText(rawText) {
   const lines = String(rawText || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   if (!lines.length) return [];
@@ -108,22 +371,56 @@ function parseForm26ASRawText(rawText) {
 
 function getReconciliationSets(clientId, clientYearId, config) {
   const scope = resolveClientYearScope(clientId, clientYearId);
+  const periodRange = buildPeriodRangeFromConfig(config);
+  const readForm26ASSourceRow = createForm26ASSourceRowReader();
+  const hasExplicitBooksSource = Boolean(config.booksSource || config.books_source);
+  const booksSource = normalizeReconciliationBooksSource(config.booksSource || config.books_source || '');
+  const injectedBooksRows = Array.isArray(config.booksRows) ? config.booksRows : [];
+  const excludeDefault26ASRows = config.excludeDefault26ASRows === true;
 
-  const set26Modern = db.form26ASData.filter((x) => {
+  const modern26Rows = [
+    ...db.form26ASData.map((row) => enrichModern26ASRow(row, 'PART-I', readForm26ASSourceRow)),
+    ...db.form26ASTCSData.map((row) => enrichModern26ASRow(row, 'PART-VI', readForm26ASSourceRow)),
+    ...(excludeDefault26ASRows ? [] : db.form26ASDefaultData.map((row) => ({
+      ...row,
+      amount_paid_or_credited: row.short_payment,
+      tds_deducted: row.short_deduction_or_collection
+    })))
+  ];
+
+  const set26Modern = modern26Rows.filter((x) => {
     return inClientYearScope(scope, {
       clientId: x.client_id || x.clientId,
       clientYearId: x.client_year_id || x.clientYearId,
       financialYear: x.financial_year || x.financialYear
     });
-  }).map((row) => normalize26ASForMatch(row, config));
+  }).map((row) => normalize26ASForMatch(row, config)).filter((row) => isInConfiguredPeriod(row, periodRange));
 
-  const setBooksModern = db.booksDataEntries
+  const setBooksInjected = injectedBooksRows
+    .map((row) => normalizeBooksForMatch(row, config))
+    .filter((row) => isInConfiguredPeriod(row, periodRange));
+
+  const receivableBooksRows = hasExplicitBooksSource && !setBooksInjected.length ? tdsReceivablesService.buildReconBooksRows({
+    clientId: scope.scopedClientId || clientId,
+    clientYearId,
+    entityId: clientId,
+    financialYear: config.financialYear || scope.scopedFinancialYear,
+    assessmentYear: config.assessmentYear,
+    form26asRows: set26Modern,
+    booksSource
+  }) : [];
+  const setBooksReceivable = receivableBooksRows
+    .map((row) => normalizeBooksForMatch(row, config))
+    .filter((row) => isInConfiguredPeriod(row, periodRange));
+
+  const setBooksModern = hasExplicitBooksSource ? [] : db.booksDataEntries
     .filter((x) => inClientYearScope(scope, {
       clientId: x.clientId,
       clientYearId: x.clientYearId,
       financialYear: x.financial_year || x.financialYear
     }))
-    .map((row) => normalizeBooksForMatch(row, config));
+    .map((row) => normalizeBooksForMatch(row, config))
+    .filter((row) => isInConfiguredPeriod(row, periodRange));
 
   const set26Legacy = db.form26asRecords
     .filter((x) => inClientYearScope(scope, {
@@ -131,17 +428,19 @@ function getReconciliationSets(clientId, clientYearId, config) {
       clientYearId: x.clientYearId,
       financialYear: x.financialYear || x.financial_year
     }))
-    .map((row) => normalize26ASForMatch(row, config));
-  const setBooksLegacy = db.booksRecords
+    .map((row) => normalize26ASForMatch(row, config))
+    .filter((row) => isInConfiguredPeriod(row, periodRange));
+  const setBooksLegacy = hasExplicitBooksSource ? [] : db.booksRecords
     .filter((x) => inClientYearScope(scope, {
       clientId: x.clientId,
       clientYearId: x.clientYearId,
       financialYear: x.financialYear || x.financial_year
     }))
-    .map((row) => normalizeBooksForMatch(row, config));
+    .map((row) => normalizeBooksForMatch(row, config))
+    .filter((row) => isInConfiguredPeriod(row, periodRange));
 
   const set26 = set26Modern.length ? set26Modern : set26Legacy;
-  const setBooks = setBooksModern.length ? setBooksModern : setBooksLegacy;
+  const setBooks = setBooksInjected.length ? setBooksInjected : (setBooksReceivable.length ? setBooksReceivable : (setBooksModern.length ? setBooksModern : setBooksLegacy));
   return { set26, setBooks };
 }
 
@@ -943,7 +1242,15 @@ export const service = {
     };
   },
   runReconciliation: ({ clientId, clientYearId, initiatedBy, config = {}, preset }) => {
-    const ruleConfig = resolveRuleConfig(clientId, clientYearId, { ...(config || {}), ...(preset ? { preset } : {}) });
+    const transientBooksRows = Array.isArray(config.booksRows) ? config.booksRows : [];
+    const transientBooksRowsMeta = config.booksRowsMeta && typeof config.booksRowsMeta === 'object' ? config.booksRowsMeta : null;
+    const persistedConfig = { ...(config || {}) };
+    delete persistedConfig.booksRows;
+    delete persistedConfig.booksRowsMeta;
+    const ruleConfig = resolveRuleConfig(clientId, clientYearId, { ...persistedConfig, ...(preset ? { preset } : {}) });
+    const reconciliationDataConfig = transientBooksRows.length
+      ? { ...ruleConfig, booksRows: transientBooksRows }
+      : ruleConfig;
     const run = createEntity({
       clientId,
       clientYearId,
@@ -957,12 +1264,13 @@ export const service = {
       needsReviewCount: 0,
       ruleConfig
     });
+    if (transientBooksRowsMeta) run.books_meta = transientBooksRowsMeta;
     db.reconciliationRuns.push(run);
     pushAudit(initiatedBy, 'RECONCILIATION_RUN_CREATED', 'ReconciliationRun', run.id, null, run, {
       reconciliationRunId: run.id, clientId, clientYearId
     });
 
-    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, ruleConfig);
+    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, reconciliationDataConfig);
     run.total26Rows = set26.length;
     run.totalBooksRows = setBooks.length;
     run.stage = 'Blocking';
@@ -1236,10 +1544,16 @@ export const service = {
     run.totalMismatchValue = summary.totalMismatchValue;
     run.matchPercentage = summary.matchPercentage;
 
-    run.stage = 'Tax Impact';
+    run.stage = 'Reconciliation Impact';
     run.progress = 90;
-    const taxImpact = service.computeTaxImpact({ clientId, clientYearId, runId: run.id, initiatedBy });
-    run.taxImpactSummaryId = taxImpact.id;
+    const reconciliationImpact = service.computeReconciliationImpact({
+      clientId,
+      clientYearId,
+      runId: run.id,
+      initiatedBy,
+      config: reconciliationDataConfig
+    });
+    run.reconciliationImpactSummaryId = reconciliationImpact.id;
 
     run.stage = 'Report Ready';
     run.progress = 100;
@@ -1250,15 +1564,15 @@ export const service = {
     });
     return run;
   },
-  computeTaxImpact: ({ clientId, clientYearId, runId, initiatedBy = 'system' }) => {
-    const ruleConfig = resolveRuleConfig(clientId, clientYearId, {});
-    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, ruleConfig);
+  computeReconciliationImpact: ({ clientId, clientYearId, runId, initiatedBy = 'system', config = null }) => {
     const run = runId
       ? db.reconciliationRuns.find((item) => item.id === runId)
       : [...db.reconciliationRuns].reverse().find((item) =>
         String(item.clientId || '') === String(clientId || '')
           && String(item.clientYearId || '') === String(clientYearId || '')
       );
+    const ruleConfig = config || run?.ruleConfig || resolveRuleConfig(clientId, clientYearId, {});
+    const { set26, setBooks } = getReconciliationSets(clientId, clientYearId, ruleConfig);
     const scopedMatches = run ? db.matchResults.filter((item) => item.runId === run.id) : [];
     const scopedGaps = run ? db.mismatches.filter((item) => item.runId === run.id) : [];
     const by26Id = new Map(set26.map((row) => [row.id, row]));
@@ -1375,8 +1689,8 @@ export const service = {
       riskLevel,
       traceRows: rowLevel
     });
-    db.taxImpactSummaries.push(item);
-    pushAudit(initiatedBy, 'TAX_IMPACT_CALCULATED', 'TaxImpactSummary', item.id, null, item, {
+    db.reconciliationImpactSummaries.push(item);
+    pushAudit(initiatedBy, 'RECONCILIATION_IMPACT_CALCULATED', 'ReconciliationImpactSummary', item.id, null, item, {
       reconciliationRunId: run?.id || null, clientId, clientYearId
     });
     return item;
@@ -1419,8 +1733,8 @@ export const service = {
       total26: Number(run.total26Rows || 0),
       totalBooks: Number(run.totalBooksRows || 0)
     });
-    const taxImpact = run.taxImpactSummaryId ? db.taxImpactSummaries.find((item) => item.id === run.taxImpactSummaryId) : null;
-    return { ...summary, run, taxImpact };
+    const reconciliationImpact = run.reconciliationImpactSummaryId ? db.reconciliationImpactSummaries.find((item) => item.id === run.reconciliationImpactSummaryId) : null;
+    return { ...summary, run, reconciliationImpact };
   },
   saveRuleConfig: ({ clientId, clientYearId, config, active = true, actorId = 'system' }) => {
     const normalized = createRuleConfig(config || {});

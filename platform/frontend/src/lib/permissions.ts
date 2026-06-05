@@ -10,7 +10,6 @@ export const MODULE_PERMISSION_MAP: Record<string, string> = {
   "books-closure": "books_closure.open",
   tracker: "tracker.open",
   books: "books.open",
-  "builder-to-portal": "builder_to_portal.open",
 };
 
 export function normalizePermission(value: string): string {

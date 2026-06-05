@@ -24,39 +24,22 @@ Base: `/api/compliance_26as`
 - `GET /data/import-history`
 - `GET /data/preview`
 
-## Match Engine and Gap Finder
+## Reconciliation Center
 - `POST /reconciliation/run`
+- `GET /reconciliation/runs`
+- `GET /reconciliation/metrics/:runId`
+- `GET /reconciliation/dashboard`
 - `GET /reconciliation/results/:runId`
 - `POST /reconciliation/manual-match`
 - `POST /reconciliation/manual-unmatch`
+- `GET /reconciliation/match/:id`
+- `PATCH /reconciliation/match/:id/confirm`
+- `PATCH /reconciliation/match/:id/reject`
 - `GET /gaps`
 - `PATCH /gaps/:id/review`
-- `PATCH /gaps/:id/ignore`
-
-## Tax Impact
-- `POST /tax-impact`
-- `GET /tax-impact`
-
-## Action Desk
-- `POST /actions`
-- `PATCH /actions/:id`
-- `POST /follow-ups`
-
-## Reports
-- `POST /reports`
-- `GET /reports`
-
-## Review Flow
-- `POST /review/submit`
-- `POST /review/approve`
-- `POST /review/reject`
+- `PATCH /gaps/:id/resolve`
+- `PATCH /gaps/:id/assign`
+- `POST /gaps/:id/comment`
 
 ## Client Room
 - `GET /client-room/:clientId`
-
-## Control Panel
-- `GET /control-panel/settings`
-- `POST /control-panel/settings`
-- `GET /control-panel/roles`
-- `GET /control-panel/audit`
-- `POST /control-panel/bulk`

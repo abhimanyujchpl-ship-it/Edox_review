@@ -123,6 +123,23 @@ TRACES_PAN_VERIFICATION_MENU_SELECTOR = (
     "flt-semantics[role='button'][tabindex]:has-text('Bulk PAN Verification'), "
     "flt-semantics[role='button']:has-text('Bulk PAN Verification')"
 )
+TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='button']:has-text('Compliance under Income-tax Act, 1961'), "
+    "flt-semantics[role='link']:has-text('Compliance under Income-tax Act, 1961'), "
+    "[role='button']:has-text('Compliance under Income-tax Act, 1961'), "
+    "a:has-text('Compliance under Income-tax Act, 1961')"
+)
+TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR = (
+    "flt-semantics[role='button'][flt-tappable][tabindex]:has-text('Proceed'), "
+    "flt-semantics[role='button'][flt-tappable]:has-text('Proceed'), "
+    "flt-semantics[role='button'][tabindex]:has-text('Proceed'), "
+    "flt-semantics[role='button']:has-text('Proceed'), "
+    "[role='button']:has-text('Proceed'), "
+    "button:has-text('Proceed')"
+)
 TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS = 4
 TRACES_PAN_UPLOAD_DROPZONE_SELECTOR = (
     "a[flt-tappable][aria-label*='drag and drop file' i], "
@@ -229,7 +246,7 @@ TRACES_USER_FOCUS_Y = 191.0
 TRACES_PASSWORD_FOCUS_X = 193.0
 TRACES_PASSWORD_FOCUS_Y = 393.0
 ACTION_MARKER_DURATION_MS = 2400
-SERVICE_BUILD = "traces-service-2026-05-28v15"
+SERVICE_BUILD = "traces-service-2026-06-05v1"
 
 
 class TracesAutomationService:
@@ -276,8 +293,28 @@ class TracesAutomationService:
         self._user_data_root.mkdir(parents=True, exist_ok=True)
         self._cleanup_lock = asyncio.Lock()
         self._captcha_prefetch_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._playwright_start_lock = asyncio.Lock()
+        self._shared_playwright: Any | None = None
 
-    async def start_session(self, tan: str, password: str, actor: str, show_browser: bool = False) -> dict[str, Any]:
+    async def warmup_browser_driver(self) -> dict[str, Any]:
+        started_at = time.perf_counter()
+        playwright = await self._ensure_playwright_driver(session=None)
+        elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+        return {
+            "success": True,
+            "ready": bool(playwright),
+            "elapsedMs": elapsed_ms,
+            "serviceBuild": SERVICE_BUILD,
+        }
+
+    async def start_session(
+        self,
+        tan: str,
+        password: str,
+        actor: str,
+        show_browser: bool = False,
+        skip_captcha_capture: bool = False,
+    ) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._session_store.get_or_create(actor=actor, tan=tan, user_data_root=self._user_data_root)
         desired_headless = not bool(show_browser)
@@ -286,6 +323,7 @@ class TracesAutomationService:
 
         async with session.lock:
             session.service_build = SERVICE_BUILD
+            session.suppress_captcha_capture = bool(skip_captcha_capture) and not desired_headless
             if session.headless is None:
                 session.headless = desired_headless
             elif session.headless != desired_headless:
@@ -316,50 +354,62 @@ class TracesAutomationService:
                     password=password,
                     session=session,
                     autofill_credentials=False,
+                    skip_captcha_capture=bool(skip_captcha_capture),
                 )
                 session.captcha_image = ""
 
-                self._push_session_event(session, state="capturing_captcha", message="Capturing captcha from TRACES login page.", page=page)
-                captcha_image: str | None = None
-                quick_capture_source = ""
-                quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
-                if quick_clip:
-                    quick_capture_source = "semantics"
-                if not quick_clip:
-                    quick_clip = await self._capture_fixed_captcha_region(page, session=session)
-                    if quick_clip:
-                        quick_capture_source = "fixed"
-                if quick_clip:
-                    captcha_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
-                    quick_capture_message = (
-                        "Captcha preview captured first from Flutter semantics image."
-                        if quick_capture_source == "semantics"
-                        else "Captcha preview captured quickly from fixed region."
-                    )
-                    self._push_session_event(
-                        session,
-                        state="capturing_captcha",
-                        message=quick_capture_message,
-                        page=page,
-                    )
-                if captcha_image:
-                    session.captcha_image = captcha_image
+                if bool(skip_captcha_capture) and not desired_headless:
                     self._push_session_event(
                         session,
                         state="awaiting_captcha",
-                        message="Captcha is ready. Enter captcha and continue authentication.",
+                        message=(
+                            "TRACES login page is ready. Read the captcha in the visible browser, "
+                            "enter it in EDOX, and click Login."
+                        ),
                         page=page,
                     )
                 else:
-                    # Do not block the API response on deep captcha scanning.
-                    # Return quickly and let background prefetch fetch/update image.
-                    self._push_session_event(
-                        session,
-                        state="awaiting_captcha",
-                        message="Captcha is loading on TRACES. You can refresh CAPTCHA and continue.",
-                        page=page,
-                    )
-                    self._schedule_captcha_prefetch(session.session_id)
+                    self._push_session_event(session, state="capturing_captcha", message="Capturing captcha from TRACES login page.", page=page)
+                    captcha_image: str | None = None
+                    quick_capture_source = ""
+                    quick_clip = await self._capture_flutter_semantics_captcha_region(page, session=session)
+                    if quick_clip:
+                        quick_capture_source = "semantics"
+                    if not quick_clip:
+                        quick_clip = await self._capture_fixed_captcha_region(page, session=session)
+                        if quick_clip:
+                            quick_capture_source = "fixed"
+                    if quick_clip:
+                        captcha_image = f"data:image/png;base64,{base64.b64encode(quick_clip).decode('ascii')}"
+                        quick_capture_message = (
+                            "Captcha preview captured first from Flutter semantics image."
+                            if quick_capture_source == "semantics"
+                            else "Captcha preview captured quickly from fixed region."
+                        )
+                        self._push_session_event(
+                            session,
+                            state="capturing_captcha",
+                            message=quick_capture_message,
+                            page=page,
+                        )
+                    if captcha_image:
+                        session.captcha_image = captcha_image
+                        self._push_session_event(
+                            session,
+                            state="awaiting_captcha",
+                            message="Captcha is ready. Enter captcha and continue authentication.",
+                            page=page,
+                        )
+                    else:
+                        # Do not block the API response on deep captcha scanning.
+                        # Return quickly and let background prefetch fetch/update image.
+                        self._push_session_event(
+                            session,
+                            state="awaiting_captcha",
+                            message="Captcha is loading on TRACES. You can refresh CAPTCHA and continue.",
+                            page=page,
+                        )
+                        self._schedule_captcha_prefetch(session.session_id)
                 session.authenticated = False
                 session.touch()
                 await self._session_store.update(session)
@@ -527,6 +577,11 @@ class TracesAutomationService:
                 "events": session.debug_events[-20:],
             }
             if not payload["success"]:
+                skip_failure_captcha_capture = (
+                    str(navigation_target or "").strip().lower().replace("-", "_")
+                    in {"conso", "conso_fetch", "tds_conso", "tds_conso_fetch"}
+                    and session.headless is False
+                )
                 if outcome_state == "captcha_invalid":
                     self._push_session_event(
                         session,
@@ -537,18 +592,28 @@ class TracesAutomationService:
                     refreshed = await self._click_captcha_refresh(page, session=session)
                     if refreshed:
                         await page.wait_for_timeout(1200)
-                        payload["message"] = "Invalid captcha. Refresh CAPTCHA and click Login again."
-                captcha_image = await self._capture_captcha_image(page, allow_missing=True, session=session)
-                if captcha_image:
-                    session.captcha_image = captcha_image
+                        payload["message"] = (
+                            "Invalid captcha. Read the refreshed captcha in the visible browser and click Login again."
+                            if skip_failure_captcha_capture
+                            else "Invalid captcha. Refresh CAPTCHA and click Login again."
+                        )
+                if skip_failure_captcha_capture:
+                    session.captcha_image = ""
                     session.touch()
                     await self._session_store.update(session)
-                    payload["captchaImage"] = captcha_image
+                    payload["captchaImage"] = ""
                 else:
-                    self._schedule_captcha_prefetch(session.session_id)
+                    captcha_image = await self._capture_captcha_image(page, allow_missing=True, session=session)
+                    if captcha_image:
+                        session.captcha_image = captcha_image
+                        session.touch()
+                        await self._session_store.update(session)
+                        payload["captchaImage"] = captcha_image
+                    else:
+                        self._schedule_captcha_prefetch(session.session_id)
             return payload
 
-    async def refresh_captcha(self, session_id: str, actor: str) -> dict[str, Any]:
+    async def refresh_captcha(self, session_id: str, actor: str, skip_captcha_capture: bool = False) -> dict[str, Any]:
         await self.cleanup_expired_sessions()
         session = await self._get_session_for_actor(session_id=session_id, actor=actor)
 
@@ -566,6 +631,29 @@ class TracesAutomationService:
                     page=page,
                 )
             await page.wait_for_timeout(CAPTCHA_REFRESH_CAPTURE_PAUSE_MS)
+
+            if bool(skip_captcha_capture) and session.headless is False:
+                session.captcha_image = ""
+                self._push_session_event(
+                    session,
+                    state="awaiting_captcha",
+                    message="Captcha refresh clicked in TRACES. Read the captcha in the visible browser and continue.",
+                    page=page,
+                )
+                session.touch()
+                await self._session_store.update(session)
+                return {
+                    "success": True,
+                    "sessionId": session.session_id,
+                    "captchaImage": session.captcha_image,
+                    "state": session.state,
+                    "message": session.message,
+                    "currentUrl": session.current_url,
+                    "updatedAt": session.updated_at.isoformat(),
+                    "browserVisible": not bool(session.headless),
+                    "serviceBuild": session.service_build or SERVICE_BUILD,
+                    "events": session.debug_events[-20:],
+                }
 
             captcha_image = await self._capture_captcha_after_refresh(
                 page=page,
@@ -2375,9 +2463,8 @@ class TracesAutomationService:
                 remove_from_store=False,
             )
 
-        async_playwright = self._get_async_playwright()
         try:
-            playwright = await async_playwright().start()
+            playwright = await self._ensure_playwright_driver(session=session)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=self._format_playwright_startup_error(exc)) from exc
 
@@ -2408,16 +2495,8 @@ class TracesAutomationService:
                 session=session,
             )
         except HTTPException:
-            try:
-                await playwright.stop()
-            except Exception:
-                pass
             raise
         except Exception as exc:
-            try:
-                await playwright.stop()
-            except Exception:
-                pass
             raise HTTPException(
                 status_code=500,
                 detail=(
@@ -2657,6 +2736,34 @@ class TracesAutomationService:
             ) from exc
         return async_playwright
 
+    async def _ensure_playwright_driver(self, *, session: TracesBrowserSession | None = None) -> Any:
+        if self._shared_playwright is not None:
+            return self._shared_playwright
+
+        async with self._playwright_start_lock:
+            if self._shared_playwright is not None:
+                return self._shared_playwright
+            if session:
+                self._push_session_event(
+                    session,
+                    state="starting",
+                    message="Starting Playwright driver.",
+                    page=session.page,
+                )
+            started_at = time.perf_counter()
+            async_playwright = self._get_async_playwright()
+            playwright = await async_playwright().start()
+            self._shared_playwright = playwright
+            if session:
+                elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+                self._push_session_event(
+                    session,
+                    state="starting",
+                    message=f"Playwright driver ready in {elapsed_ms}ms.",
+                    page=session.page,
+                )
+            return playwright
+
     async def _open_login_and_fill(
         self,
         *,
@@ -2665,6 +2772,7 @@ class TracesAutomationService:
         password: str,
         session: TracesBrowserSession | None = None,
         autofill_credentials: bool = True,
+        skip_captcha_capture: bool = False,
     ) -> None:
         portal_open_start = time.perf_counter()
         last_error: Exception | None = None
@@ -2695,6 +2803,21 @@ class TracesAutomationService:
         # Fast path for PAN-check modal startup: open portal and move directly to CAPTCHA capture.
         # Avoid extra pre-actions (tab toggles/probing) that delay first render in the UI.
         if not autofill_credentials:
+            if bool(skip_captcha_capture):
+                await self._enforce_browser_zoom_100(page)
+                await self._wait_for_visible_login_captcha_surface(page=page, session=session)
+                resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
+                if resolved_prompt:
+                    await page.wait_for_timeout(120)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="opening_login",
+                        message="Portal loaded in Conso fast mode. Captcha screenshot capture skipped.",
+                        page=page,
+                    )
+                return
+
             await self._enforce_browser_zoom_100(page)
             await self._ensure_flutter_semantics_enabled(page=page, session=session)
             resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
@@ -2882,6 +3005,110 @@ class TracesAutomationService:
                 message=f"Fast login boot wait reached {FAST_LOGIN_BOOT_WAIT_MS}ms timeout.",
                 page=page,
             )
+
+    async def _wait_for_visible_login_captcha_surface(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+        timeout_ms: int = 5500,
+    ) -> bool:
+        started_at = time.perf_counter()
+        deadline = started_at + (max(800, int(timeout_ms)) / 1000.0)
+        last_probe: dict[str, Any] = {}
+
+        while time.perf_counter() < deadline:
+            try:
+                raw = await page.evaluate(
+                    """
+                    () => {
+                      const isVisible = (el) => {
+                        if (!(el instanceof Element)) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                        const rect = el.getBoundingClientRect();
+                        return Boolean(rect && rect.width > 2 && rect.height > 2);
+                      };
+                      const textOf = (node) => [
+                        node.textContent || "",
+                        node.getAttribute?.("aria-label") || "",
+                        node.getAttribute?.("aria-description") || "",
+                        node.getAttribute?.("placeholder") || "",
+                        node.getAttribute?.("title") || "",
+                        node instanceof HTMLInputElement ? (node.value || "") : "",
+                      ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
+
+                      const inputs = Array.from(document.querySelectorAll("input, textarea, [contenteditable='true']"));
+                      const hasUser = inputs.some((node) => isVisible(node) && /user\\s*id|userid|tan/i.test(textOf(node)));
+                      const hasPassword = inputs.some((node) => isVisible(node) && /password|pass\\s*code|passcode/i.test(textOf(node)));
+                      const hasCaptchaInput = inputs.some((node) => isVisible(node) && /verification\\s*code|captcha/i.test(textOf(node)));
+
+                      const buttons = Array.from(document.querySelectorAll("flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button'], button, input[type='submit'], a"));
+                      const hasLogin = buttons.some((node) => isVisible(node) && /^login$/i.test(textOf(node)));
+
+                      const captchaNodes = Array.from(document.querySelectorAll("img, canvas, flt-semantics, [aria-label], [aria-description]"));
+                      const hasCaptchaVisual = captchaNodes.some((node) => {
+                        if (!isVisible(node)) return false;
+                        const txt = textOf(node);
+                        const tag = String(node.tagName || "").toLowerCase();
+                        const src = String(node.getAttribute?.("src") || "").toLowerCase();
+                        if (txt.includes("refresh the captcha") || txt.includes("reset captcha")) return false;
+                        return (
+                          txt.includes("captcha")
+                          || txt.includes("verification")
+                          || src.includes("captcha")
+                          || tag === "canvas"
+                        );
+                      });
+
+                      return {
+                        ready: Boolean((hasCaptchaInput || hasCaptchaVisual) && (hasLogin || hasUser || hasPassword)),
+                        hasUser,
+                        hasPassword,
+                        hasCaptchaInput,
+                        hasCaptchaVisual,
+                        hasLogin,
+                      };
+                    }
+                    """
+                )
+                if isinstance(raw, dict):
+                    last_probe = raw
+                    if bool(raw.get("ready")):
+                        if session:
+                            elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+                            self._push_session_event(
+                                session,
+                                state="opening_login",
+                                message=(
+                                    "TRACES login/captcha surface ready "
+                                    f"in {elapsed_ms}ms "
+                                    f"(captchaInput={bool(raw.get('hasCaptchaInput'))}, "
+                                    f"captchaVisual={bool(raw.get('hasCaptchaVisual'))}, "
+                                    f"login={bool(raw.get('hasLogin'))})."
+                                ),
+                                page=page,
+                            )
+                        return True
+            except Exception:
+                pass
+            await page.wait_for_timeout(180)
+
+        if session:
+            elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+            self._push_session_event(
+                session,
+                state="opening_login",
+                message=(
+                    "TRACES login/captcha surface was not fully detected before fast-mode timeout "
+                    f"({elapsed_ms}ms). Continuing without screenshot capture "
+                    f"(captchaInput={bool(last_probe.get('hasCaptchaInput'))}, "
+                    f"captchaVisual={bool(last_probe.get('hasCaptchaVisual'))}, "
+                    f"login={bool(last_probe.get('hasLogin'))})."
+                ),
+                page=page,
+            )
+        return False
 
     async def _ensure_flutter_semantics_enabled(
         self,
@@ -3529,6 +3756,8 @@ class TracesAutomationService:
             if not session:
                 return
             async with session.lock:
+                if bool(getattr(session, "suppress_captcha_capture", False)):
+                    return
                 if session.authenticated or not session.page:
                     return
                 if session.captcha_image:
@@ -4023,14 +4252,16 @@ class TracesAutomationService:
                     return Boolean(rect && rect.width > 2 && rect.height > 2);
                   };
 
-                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], [role='button'], button, a"));
+                  const nodes = Array.from(document.querySelectorAll("flt-semantics[role='button'], [role='button'], button, input[type='submit'], input[type='button'], a"));
                   const candidates = [];
                   for (const node of nodes) {
                     if (!isVisible(node)) continue;
                     const text = [
                       node.getAttribute("aria-label") || "",
+                      node.getAttribute("aria-description") || "",
                       node.textContent || "",
                       node.getAttribute("title") || "",
+                      (node instanceof HTMLInputElement ? (node.value || "") : ""),
                     ].join(" ").replace(/\\s+/g, " ").trim().toLowerCase();
                     if (!/(\\blogin\\b|sign\\s*in)/i.test(text)) continue;
 
@@ -4382,17 +4613,19 @@ class TracesAutomationService:
         captcha_value: str,
         *,
         session: TracesBrowserSession | None = None,
+        fast_mode: bool = False,
     ) -> None:
         desired = str(captcha_value or "").strip()
         if not desired:
             raise HTTPException(status_code=400, detail="Captcha is required")
 
+        exact_timeout_ms = 650 if fast_mode else 1800
         fast_filled = await self._fill_by_exact_selector(
             page=page,
             selector=TRACES_CAPTCHA_INPUT_SELECTOR,
             value=desired,
             field_name="Verification Code",
-            timeout_ms=1800,
+            timeout_ms=exact_timeout_ms,
             session=session,
         )
         if fast_filled:
@@ -4402,9 +4635,11 @@ class TracesAutomationService:
                     state="captcha_autofill_attempt",
                     message="Verification code filled directly in TRACES captcha input.",
                     page=page,
-                )
+            )
             return
 
+        if fast_mode:
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
         contexts = self._contexts_for_page(page)
         flutter_filled = await self._try_flutter_field_fill(
             page=page,
@@ -4438,9 +4673,12 @@ class TracesAutomationService:
         tan: str,
         password: str,
         session: TracesBrowserSession | None = None,
+        fast_mode: bool = False,
     ) -> None:
-        await self._ensure_flutter_semantics_enabled(page=page, session=session)
-        contexts = self._contexts_for_page(page)
+        if not fast_mode:
+            await self._ensure_flutter_semantics_enabled(page=page, session=session)
+        contexts: list[Any] = self._contexts_for_page(page) if not fast_mode else []
+        exact_timeout_ms = 650 if fast_mode else 1800
         tan_value = str(tan or "").strip().upper()
         if tan_value:
             tan_filled = await self._fill_by_exact_selector(
@@ -4448,10 +4686,13 @@ class TracesAutomationService:
                 selector=TRACES_USER_ID_INPUT_SELECTOR,
                 value=tan_value,
                 field_name="TAN/User ID",
-                timeout_ms=1800,
+                timeout_ms=exact_timeout_ms,
                 session=session,
             )
             if not tan_filled:
+                if fast_mode and not contexts:
+                    await self._ensure_flutter_semantics_enabled(page=page, session=session)
+                    contexts = self._contexts_for_page(page)
                 tan_filled = await self._try_flutter_field_fill(
                     page=page,
                     contexts=contexts,
@@ -4489,10 +4730,13 @@ class TracesAutomationService:
                 selector=TRACES_PASSWORD_INPUT_SELECTOR,
                 value=password_value,
                 field_name="Password",
-                timeout_ms=1800,
+                timeout_ms=exact_timeout_ms,
                 session=session,
             )
             if not password_filled:
+                if fast_mode and not contexts:
+                    await self._ensure_flutter_semantics_enabled(page=page, session=session)
+                    contexts = self._contexts_for_page(page)
                 password_filled = await self._try_flutter_field_fill(
                     page=page,
                     contexts=contexts,
@@ -4534,6 +4778,10 @@ class TracesAutomationService:
         post_login_target: str = "",
     ) -> dict[str, Any]:
         max_attempts = max(1, int(self._login_submit_max_attempts))
+        normalized_post_login_target = str(post_login_target or "").strip().lower().replace("-", "_")
+        is_conso_fetch_target = normalized_post_login_target in {"conso", "conso_fetch", "tds_conso", "tds_conso_fetch"}
+        if is_conso_fetch_target:
+            max_attempts = 1
         last_outcome: dict[str, Any] = {
             "success": False,
             "state": "still_on_login",
@@ -4541,8 +4789,7 @@ class TracesAutomationService:
         }
 
         async def _finalize_success(outcome_payload: dict[str, Any]) -> dict[str, Any]:
-            normalized_target = str(post_login_target or "").strip().lower().replace("-", "_")
-            if normalized_target in {"pan_verification", "bulk_pan_verification"}:
+            if normalized_post_login_target in {"pan_verification", "bulk_pan_verification"}:
                 nav_ready = await self._navigate_to_bulk_pan_verification(page=page, session=session)
                 if nav_ready:
                     return {
@@ -4556,6 +4803,24 @@ class TracesAutomationService:
                     "state": "post_login_navigation_failed",
                     "message": (
                         "Login succeeded, but Services > PAN Verification could not be opened automatically. "
+                        "Keep the visible browser open and navigate manually if needed."
+                    ),
+                    "navigationReady": False,
+                }
+            if is_conso_fetch_target:
+                nav_ready = await self._navigate_to_income_tax_compliance_1961(page=page, session=session)
+                if nav_ready:
+                    return {
+                        "success": True,
+                        "state": "authenticated_session_ready",
+                        "message": "Logged in successfully. Compliance under Income-tax Act, 1961 is open.",
+                        "navigationReady": True,
+                    }
+                return {
+                    "success": True,
+                    "state": "post_login_navigation_failed",
+                    "message": (
+                        "Login succeeded, but Compliance under Income-tax Act, 1961 could not be opened automatically. "
                         "Keep the visible browser open and navigate manually if needed."
                     ),
                     "navigationReady": False,
@@ -4578,15 +4843,34 @@ class TracesAutomationService:
                 await page.wait_for_timeout(240)
 
             # Always refill on every attempt to avoid stale or partially-updated input state.
-            await self._fill_login_credentials_for_manual_submit(
-                page=page,
-                tan=tan,
-                password=password,
-                session=session,
-            )
+            password_fill_failed = False
+            try:
+                await self._fill_login_credentials_for_manual_submit(
+                    page=page,
+                    tan=tan,
+                    password=password,
+                    session=session,
+                    fast_mode=is_conso_fetch_target,
+                )
+            except HTTPException as exc:
+                detail = self._extract_error_detail(exc)
+                if self._is_password_autofill_failure_detail(detail):
+                    password_fill_failed = True
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="manual_submit_password_fill",
+                            message=(
+                                "Password autofill could not focus the password field; "
+                                "continuing to CAPTCHA fill and Login click in case the field was completed manually."
+                            ),
+                            page=page,
+                        )
+                else:
+                    raise
             captcha_fill_failed = False
             try:
-                await self._fill_captcha(page, captcha_value, session=session)
+                await self._fill_captcha(page, captcha_value, session=session, fast_mode=is_conso_fetch_target)
             except HTTPException as exc:
                 detail = self._extract_error_detail(exc)
                 if self._is_captcha_autofill_failure_detail(detail):
@@ -4608,23 +4892,32 @@ class TracesAutomationService:
                     session,
                     state="selector_probe",
                     message=(
-                        "Waiting for portal to enable Login button after autofill."
-                        if not captcha_fill_failed
-                        else "Waiting for portal to enable Login after captcha autofill fallback."
+                        "Clicking exact TRACES Login semantics button in Conso fast mode."
+                        if is_conso_fetch_target
+                        else (
+                            "Waiting for portal to enable Login button after autofill."
+                            if not captcha_fill_failed and not password_fill_failed
+                            else "Waiting for portal to enable Login after autofill fallback."
+                        )
                     ),
                     page=page,
                 )
-            await self._wait_for_login_control_ready(
-                page=page,
-                session=session,
-                require_captcha=not captcha_fill_failed,
-                timeout_ms=min(3200, TRACES_LOGIN_ENABLE_TIMEOUT_MS + ((attempt - 1) * 420)),
-            )
-            await self._click_login(page, session=session, login_ready_checked=True)
+            if is_conso_fetch_target:
+                clicked_fast = await self._click_login_fast_semantics_node(page=page, session=session)
+                if not clicked_fast:
+                    await self._click_login(page, session=session, login_ready_checked=True, fast_mode=True)
+            else:
+                await self._wait_for_login_control_ready(
+                    page=page,
+                    session=session,
+                    require_captcha=not captcha_fill_failed,
+                    timeout_ms=min(3200, TRACES_LOGIN_ENABLE_TIMEOUT_MS + ((attempt - 1) * 420)),
+                )
+                await self._click_login(page, session=session, login_ready_checked=True)
 
             # Give portal time to process click and begin auth flow.
-            await page.wait_for_timeout(900 if attempt == 1 else 780)
-            outcome = await self._evaluate_login_outcome(page)
+            await page.wait_for_timeout((620 if attempt == 1 else 520) if is_conso_fetch_target else (900 if attempt == 1 else 780))
+            outcome = await self._evaluate_login_outcome(page, fast_mode=is_conso_fetch_target)
             last_outcome = outcome
 
             outcome_state = str(outcome.get("state") or "").strip().lower()
@@ -4646,7 +4939,7 @@ class TracesAutomationService:
                 resolved_prompt = await self._resolve_existing_session_continue_prompt(page=page, session=session)
                 if resolved_prompt:
                     await page.wait_for_timeout(720)
-                    outcome = await self._evaluate_login_outcome(page)
+                    outcome = await self._evaluate_login_outcome(page, fast_mode=is_conso_fetch_target)
                     last_outcome = outcome
                     outcome_state = str(outcome.get("state") or "").strip().lower()
                     if session:
@@ -4859,6 +5152,7 @@ class TracesAutomationService:
                   }
                   const textBits = [
                     el.getAttribute?.("aria-label") || "",
+                    el.getAttribute?.("aria-description") || "",
                     el.getAttribute?.("title") || "",
                     el.textContent || "",
                     (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ? (el.value || "") : "",
@@ -5066,58 +5360,179 @@ class TracesAutomationService:
             )
         return False
 
+    async def _click_login_fast_semantics_node(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        try:
+            result = await page.evaluate(
+                """
+                () => {
+                  const isVisible = (el) => {
+                    if (!(el instanceof Element)) return false;
+                    const style = window.getComputedStyle(el);
+                    if (!style || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+                    const rect = el.getBoundingClientRect();
+                    return Boolean(rect && rect.width > 2 && rect.height > 2);
+                  };
+                  const nodes = Array.from(document.querySelectorAll(
+                    "flt-semantics[role='button'][flt-tappable][tabindex], flt-semantics[role='button'][flt-tappable], flt-semantics[role='button']"
+                  ));
+                  const candidates = [];
+                  for (const node of nodes) {
+                    if (!isVisible(node)) continue;
+                    const text = [
+                      node.textContent || "",
+                      node.getAttribute("aria-label") || "",
+                      node.getAttribute("aria-description") || "",
+                      node.getAttribute("title") || "",
+                    ].join(" ").replace(/\\s+/g, " ").trim();
+                    if (!/^login$/i.test(text) && !/\\blogin\\b/i.test(text)) continue;
+                    const ariaDisabled = String(node.getAttribute("aria-disabled") || "").trim().toLowerCase();
+                    if (ariaDisabled === "true" || node.hasAttribute("disabled") || node.getAttribute("tabindex") === "-1") continue;
+                    const rect = node.getBoundingClientRect();
+                    const width = Number(rect.width || 0);
+                    const height = Number(rect.height || 0);
+                    let score = 0;
+                    if (/^login$/i.test(text)) score += 100;
+                    if (node.hasAttribute("flt-tappable")) score += 40;
+                    if (node.hasAttribute("tabindex")) score += 25;
+                    if (Math.abs(width - 191.5) <= 70) score += 20;
+                    if (Math.abs(height - 36) <= 20) score += 20;
+                    candidates.push({
+                      node,
+                      id: String(node.getAttribute("id") || ""),
+                      text: text.slice(0, 80),
+                      score,
+                      x: Number(rect.x || 0),
+                      y: Number(rect.y || 0),
+                      w: width,
+                      h: height,
+                    });
+                  }
+                  if (!candidates.length) return { clicked: false, checked: nodes.length };
+                  candidates.sort((a, b) => b.score - a.score);
+                  const target = candidates[0];
+                  const el = target.node;
+                  const opts = { bubbles: true, cancelable: true, composed: true, view: window };
+                  try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); } catch (_) {}
+                  try { el.focus?.(); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerenter", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerdown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mousedown", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new PointerEvent("pointerup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("mouseup", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new MouseEvent("click", opts)); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); } catch (_) {}
+                  try { el.click?.(); } catch (_) {}
+                  return {
+                    clicked: true,
+                    checked: nodes.length,
+                    id: target.id,
+                    text: target.text,
+                    score: Number(target.score || 0),
+                    x: Number(target.x || 0) + Number(target.w || 0) / 2,
+                    y: Number(target.y || 0) + Number(target.h || 0) / 2,
+                  };
+                }
+                """
+            )
+        except Exception:
+            return False
+
+        if not isinstance(result, dict) or not bool(result.get("clicked")):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=f"Fast Login node click failed (checked={int(result.get('checked') or 0) if isinstance(result, dict) else 0}).",
+                    page=page,
+                )
+            return False
+
+        try:
+            x = float(result.get("x") or 0.0)
+            y = float(result.get("y") or 0.0)
+            if x > 0 and y > 0:
+                await self._show_action_marker(page=page, label="login-fast", kind="click", point=(x, y))
+                await page.mouse.move(x, y)
+                await page.mouse.click(x, y, delay=8)
+        except Exception:
+            pass
+
+        if session:
+            self._push_session_event(
+                session,
+                state="selector_probe",
+                message=(
+                    "Fast clicked exact Flutter Login button "
+                    f"(id={str(result.get('id') or 'unknown')}, text='{str(result.get('text') or '')}', "
+                    f"score={int(result.get('score') or 0)}, checked={int(result.get('checked') or 0)})."
+                ),
+                page=page,
+            )
+        try:
+            await page.wait_for_timeout(90)
+        except Exception:
+            pass
+        return True
+
     async def _click_login(
         self,
         page: Any,
         *,
         session: TracesBrowserSession | None = None,
         login_ready_checked: bool = False,
+        fast_mode: bool = False,
     ) -> None:
         if not login_ready_checked:
             await self._wait_for_login_control_ready(
                 page=page,
                 session=session,
                 require_captcha=False,
-                timeout_ms=max(900, int(TRACES_LOGIN_ENABLE_TIMEOUT_MS // 2)),
+                timeout_ms=450 if fast_mode else max(900, int(TRACES_LOGIN_ENABLE_TIMEOUT_MS // 2)),
             )
 
         # Login can stay aria-disabled for a brief moment until fields/captcha are accepted.
-        for _ in range(6):
+        for _ in range(1 if fast_mode else 6):
             exact_node_clicked = await self._click_login_via_exact_flt_semantics_node(
                 page,
                 session=session,
                 allow_aria_disabled=False,
             )
             if exact_node_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             strict_clicked = await self._click_by_exact_selector(
                 page=page,
                 selector=TRACES_LOGIN_BUTTON_STRICT_SELECTOR,
-                timeout_ms=900,
+                timeout_ms=260 if fast_mode else 900,
                 session=session,
                 action_name="Portal login button",
                 allow_aria_disabled=False,
             )
             if strict_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             direct_clicked = await self._click_by_exact_selector(
                 page=page,
                 selector=TRACES_LOGIN_BUTTON_SELECTOR,
-                timeout_ms=900,
+                timeout_ms=260 if fast_mode else 900,
                 session=session,
                 action_name="Login button",
                 allow_aria_disabled=False,
             )
             if direct_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
             dom_clicked = await self._click_login_via_semantics_dom(page)
             if dom_clicked:
-                await page.wait_for_timeout(220)
+                await page.wait_for_timeout(90 if fast_mode else 220)
                 return
-            await page.wait_for_timeout(260)
+            await page.wait_for_timeout(80 if fast_mode else 260)
 
         if await self._click_login_via_semantics_dom(page):
             await page.wait_for_timeout(220)
@@ -5223,6 +5638,190 @@ class TracesAutomationService:
                 page=page,
             )
         return False
+
+    async def _navigate_to_income_tax_compliance_1961(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        max_attempts = max(1, int(TRACES_POST_LOGIN_NAVIGATION_MAX_ATTEMPTS))
+        if session:
+            self._push_session_event(
+                session,
+                state="navigating_compliance",
+                message="Login succeeded. Opening Compliance under Income-tax Act, 1961.",
+                page=page,
+            )
+
+        try:
+            await page.locator("flt-semantics[role='button'], flt-semantics[flt-tappable], [role='button']").first.wait_for(
+                state="attached",
+                timeout=1200,
+            )
+        except Exception:
+            pass
+        for attempt in range(1, max_attempts + 1):
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Compliance navigation attempt {attempt}/{max_attempts}: "
+                        "clicking Compliance under Income-tax Act, 1961."
+                    ),
+                    page=page,
+                )
+
+            menu_clicked = await self._click_income_tax_compliance_1961_menu(page=page, session=session)
+            if not menu_clicked:
+                await page.wait_for_timeout(300)
+                continue
+
+            for proceed_attempt in range(1, 4):
+                await page.wait_for_timeout(320 if proceed_attempt == 1 else 520)
+                if session:
+                    self._push_session_event(
+                        session,
+                        state="selector_probe",
+                        message=(
+                            f"Compliance navigation attempt {attempt}/{max_attempts}: "
+                            f"clicking Proceed confirmation ({proceed_attempt}/3)."
+                        ),
+                        page=page,
+                    )
+                proceed_clicked = await self._click_income_tax_compliance_proceed_button(page=page, session=session)
+                if proceed_clicked:
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+                    await page.wait_for_timeout(900)
+                    if session:
+                        self._push_session_event(
+                            session,
+                            state="income_tax_compliance_ready",
+                            message="Compliance under Income-tax Act, 1961 opened and Proceed clicked.",
+                            page=page,
+                        )
+                    return True
+
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        f"Compliance navigation attempt {attempt}/{max_attempts} did not find Proceed. "
+                        "Retrying menu click."
+                    ),
+                    page=page,
+                )
+            await page.wait_for_timeout(450)
+
+        if session:
+            self._push_session_event(
+                session,
+                state="post_login_navigation_failed",
+                message="Could not open Compliance under Income-tax Act, 1961 automatically after login.",
+                page=page,
+            )
+        return False
+
+    async def _click_income_tax_compliance_1961_menu(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR,
+            timeout_ms=1000,
+            session=session,
+            action_name="Compliance under Income-tax Act, 1961 menu item",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(160)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("compliance", "income", "tax", "1961"),
+            exclude_tokens=("2025",),
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [Compliance under Income-tax Act, 1961 menu item]: "
+                        f"semantics DOM dispatch (text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_COMPLIANCE_INCOME_TAX_1961_MENU_SELECTOR),
+                page.get_by_role("button", name=re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+                page.get_by_role("link", name=re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+                page.get_by_text(re.compile(r"compliance\s+under\s+income[-\s]*tax\s+act,\s*1961", re.IGNORECASE)),
+            ],
+            action_name="Compliance under Income-tax Act, 1961 menu item",
+            required=False,
+        )
+        return bool(clicked)
+
+    async def _click_income_tax_compliance_proceed_button(
+        self,
+        *,
+        page: Any,
+        session: TracesBrowserSession | None = None,
+    ) -> bool:
+        selector_clicked = await self._click_by_exact_selector(
+            page=page,
+            selector=TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR,
+            timeout_ms=900,
+            session=session,
+            action_name="Compliance confirmation Proceed button",
+            allow_aria_disabled=False,
+        )
+        if selector_clicked:
+            await page.wait_for_timeout(160)
+            return True
+
+        semantics_result = await self._click_semantics_control_by_tokens(
+            page=page,
+            include_tokens=("proceed",),
+        )
+        if semantics_result:
+            if session:
+                self._push_session_event(
+                    session,
+                    state="selector_probe",
+                    message=(
+                        "Selector matched [Compliance confirmation Proceed button]: semantics DOM dispatch "
+                        f"(text='{semantics_result['text']}', checked={semantics_result['checked']})."
+                    ),
+                    page=page,
+                )
+            return True
+
+        clicked = await self._click_first(
+            page,
+            [
+                page.locator(TRACES_COMPLIANCE_PROCEED_BUTTON_SELECTOR),
+                page.get_by_role("button", name=re.compile(r"^\s*proceed\s*$", re.IGNORECASE)),
+                page.get_by_text(re.compile(r"^\s*proceed\s*$", re.IGNORECASE)),
+            ],
+            action_name="Compliance confirmation Proceed button",
+            required=False,
+        )
+        return bool(clicked)
 
     async def _click_services_menu(
         self,
@@ -6565,13 +7164,15 @@ class TracesAutomationService:
             pass
         return True
 
-    async def _evaluate_login_outcome(self, page: Any) -> dict[str, Any]:
+    async def _evaluate_login_outcome(self, page: Any, *, fast_mode: bool = False) -> dict[str, Any]:
+        domcontentloaded_timeout_ms = 2200 if fast_mode else 10000
+        networkidle_timeout_ms = 500 if fast_mode else 6000
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=10000)
+            await page.wait_for_load_state("domcontentloaded", timeout=domcontentloaded_timeout_ms)
         except Exception:
             pass
         try:
-            await page.wait_for_load_state("networkidle", timeout=6000)
+            await page.wait_for_load_state("networkidle", timeout=networkidle_timeout_ms)
         except Exception:
             pass
 
@@ -8484,7 +9085,7 @@ class TracesAutomationService:
         except Exception:
             pass
         try:
-            if session.playwright:
+            if session.playwright and session.playwright is not self._shared_playwright:
                 await session.playwright.stop()
         except Exception:
             pass
@@ -8530,6 +9131,16 @@ class TracesAutomationService:
             "unable to focus and type verification code" in text
             or "unable to locate verification code" in text
             or "verification code field" in text
+        )
+
+    def _is_password_autofill_failure_detail(self, detail: str) -> bool:
+        text = str(detail or "").strip().lower()
+        if not text:
+            return False
+        return (
+            "unable to fill password in traces portal during manual submit flow" in text
+            or "unable to focus and type password" in text
+            or "password field" in text
         )
 
     def _extract_error_detail(self, exc: HTTPException) -> str:

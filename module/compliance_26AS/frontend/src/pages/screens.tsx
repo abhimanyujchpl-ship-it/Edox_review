@@ -1,9 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Badge, Card, GridTable } from '../components/Ui';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api';
 import { get26asApiBase, get26asApiBases, set26asApiBase } from '../lib/apiBase';
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from '../lib/currency';
 import DataIngestionPage from '../tdsIsolated/pages/DataIngestionPage';
+import TdsReceivablesPage from '../tdsIsolated/pages/TdsReceivablesPage';
+import ReconHubPage from './recon-hub/ReconHubPage';
+import ReportPage from './report/ReportPage';
 
 type Dashboard = {
   totalClients: number;
@@ -44,6 +48,16 @@ type SaveSummarySortDir = 'asc' | 'desc';
 type Save26asSummarySortBy = 'part' | 'name' | 'tan' | 'section' | 'transaction_date' | 'amount' | 'tax' | 'deposited';
 type BooksSaveSummaryCategory = 'new' | 'modified' | 'deleted' | 'duplicate' | 'invalid';
 type SaveBooksSummarySortBy = 'row' | 'category' | 'status' | 'accounting_date' | 'voucher_type' | 'invoice_no' | 'party_name' | 'pan' | 'invoice_total' | 'tds_payable' | 'tds_receivable';
+type DataDockColumnSort = { column: string; dir: SaveSummarySortDir };
+type DataDockFilterPopupState = {
+  open: boolean;
+  column: string;
+  label: string;
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+};
 
 type Save26asSummaryRow = {
   row_no: number;
@@ -100,6 +114,9 @@ const SELECTED_COMPANY_EVENT = 'selected-company-id-change';
 const DEFAULT_PLACEHOLDER_PAN = 'ABCDE1234F';
 const ACTIVE_CLIENT_YEAR_KEY = 'taxlens_26as_active_client_year_id';
 const ACTIVE_FINANCIAL_YEAR_KEY = 'taxlens_26as_active_financial_year';
+const ENTITY_ID_STORAGE_KEYS = [SELECTED_COMPANY_KEY, 'selected_entity_id', 'selectedCompanyId', 'selectedEntityId'];
+const ENTITY_NAME_STORAGE_KEYS = [SELECTED_COMPANY_NAME_KEY, 'selected_entity_name', 'selectedCompanyName', 'selectedEntityName'];
+const ENTITY_PAN_STORAGE_KEYS = [SELECTED_COMPANY_PAN_KEY, 'selected_entity_pan', 'selectedCompanyPan', 'selectedEntityPan'];
 
 function rememberActiveClientYear(year: ClientYear | null) {
   if (!year) return;
@@ -139,16 +156,37 @@ function moduleApiUrl(path: string) {
   return `${get26asApiBase()}${path}`;
 }
 
+function parsePositiveEntityId(value: unknown) {
+  const parsed = Number(value ?? '');
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function readFirstStoredValue(keys: string[]) {
+  for (const key of keys) {
+    const value = localStorage.getItem(key);
+    if (String(value || '').trim()) return value;
+  }
+  return '';
+}
+
+function readStoredEntityId() {
+  for (const key of ENTITY_ID_STORAGE_KEYS) {
+    const parsed = parsePositiveEntityId(localStorage.getItem(key));
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 function getEntityContext() {
   const fromGlobal = (globalThis as any).__TAXLENS_26AS_ENTITY__;
-  const rawId = localStorage.getItem(SELECTED_COMPANY_KEY);
-  const cachedName = localStorage.getItem(SELECTED_COMPANY_NAME_KEY);
-  const cachedPan = localStorage.getItem(SELECTED_COMPANY_PAN_KEY);
-  const parsedId = rawId ? Number(rawId) : null;
-  const localId = parsedId && Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
-  const id = localId ?? fromGlobal?.id ?? null;
-  const name = (fromGlobal?.id === id ? fromGlobal?.name : null) || cachedName || null;
-  const pan = resolvePreferredPan((fromGlobal?.id === id ? fromGlobal?.pan : null), cachedPan) || null;
+  const localId = readStoredEntityId();
+  const globalId = parsePositiveEntityId(fromGlobal?.id);
+  const id = localId ?? globalId ?? null;
+  const globalMatches = Boolean(id && globalId === id);
+  const cachedName = readFirstStoredValue(ENTITY_NAME_STORAGE_KEYS);
+  const cachedPan = readFirstStoredValue(ENTITY_PAN_STORAGE_KEYS);
+  const name = (globalMatches ? fromGlobal?.name : null) || cachedName || null;
+  const pan = resolvePreferredPan((globalMatches ? fromGlobal?.pan : null), cachedPan) || null;
   return { id, name, pan };
 }
 
@@ -294,6 +332,384 @@ function exportRowsAsExcelCsv(fileName: string, headers: string[], rows: Array<A
   triggerDownload(fileName, new Blob([csv], { type: 'text/csv;charset=utf-8' }));
 }
 
+const DEFAULT_DATA_DOCK_FILTER_POPUP: DataDockFilterPopupState = {
+  open: false,
+  column: '',
+  label: '',
+  top: 0,
+  left: 0,
+  width: 360,
+  maxHeight: 420
+};
+
+function normalizeDockFilterValue(value: unknown) {
+  return String(value ?? '').trim();
+}
+
+function buildDockFilterSet(filters: Record<string, string[]>): Record<string, Set<string>> {
+  const out: Record<string, Set<string>> = {};
+  Object.entries(filters || {}).forEach(([column, values]) => {
+    const normalized = (values || []).map(normalizeDockFilterValue).filter(Boolean);
+    if (normalized.length) out[column] = new Set(normalized);
+  });
+  return out;
+}
+
+function buildDockFilterOptions<TRow>(
+  rows: TRow[],
+  column: string,
+  filters: Record<string, string[]>,
+  resolveValue: (row: TRow, column: string) => unknown
+) {
+  const filterSet = buildDockFilterSet(filters);
+  const scopedRows = rows.filter((row) => {
+    for (const [filterColumn, selected] of Object.entries(filterSet)) {
+      if (filterColumn === column || !selected.size) continue;
+      if (!selected.has(normalizeDockFilterValue(resolveValue(row, filterColumn)))) return false;
+    }
+    return true;
+  });
+  const values = [
+    ...scopedRows.map((row) => normalizeDockFilterValue(resolveValue(row, column))),
+    ...(filters[column] || []).map(normalizeDockFilterValue)
+  ].filter(Boolean);
+  return Array.from(new Set(values)).sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+}
+
+function rowMatchesDockFilters<TRow>(
+  row: TRow,
+  filters: Record<string, string[]>,
+  resolveValue: (row: TRow, column: string) => unknown
+) {
+  const filterSet = buildDockFilterSet(filters);
+  for (const [column, selected] of Object.entries(filterSet)) {
+    if (!selected.size) continue;
+    if (!selected.has(normalizeDockFilterValue(resolveValue(row, column)))) return false;
+  }
+  return true;
+}
+
+function compareDockColumnValues(left: unknown, right: unknown, direction: SaveSummarySortDir) {
+  const leftNumber = Number(String(left ?? '').replace(/,/g, ''));
+  const rightNumber = Number(String(right ?? '').replace(/,/g, ''));
+  const bothNumeric = Number.isFinite(leftNumber) && Number.isFinite(rightNumber) && (String(left ?? '').trim() || String(right ?? '').trim());
+  const result = bothNumeric
+    ? leftNumber - rightNumber
+    : normalizeDockFilterValue(left).localeCompare(normalizeDockFilterValue(right), undefined, { numeric: true });
+  return direction === 'asc' ? result : -result;
+}
+
+function FilterHeaderIcon({ active, sortDir }: { active: boolean; sortDir: SaveSummarySortDir | null }) {
+  return (
+    <span className={`dd-filter-icon ${active || sortDir ? 'active' : ''}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 5h18l-7 8v6l-4-2v-4L3 5z" />
+      </svg>
+      {sortDir ? <span className="dd-sort-caret">{sortDir === 'asc' ? '^' : 'v'}</span> : null}
+    </span>
+  );
+}
+
+function formatDataDockCellValue(column: { key: string; label: string }, value: unknown): React.ReactNode {
+  if (value === null || value === undefined || value === '') return '-';
+  if (Array.isArray(value)) return value.join(' | ') || '-';
+  const columnText = `${column.key} ${column.label}`.toLowerCase();
+  const numeric = Number(String(value).replace(/,/g, ''));
+  if (
+    Number.isFinite(numeric)
+    && /(amount|tds|tcs|tax|deposited|credited|debited|total|value|short)/.test(columnText)
+  ) {
+    return fmt(numeric);
+  }
+  return String(value);
+}
+
+function DataDockFilterableTable<TRow>({
+  columns,
+  rows,
+  filters,
+  onFiltersChange,
+  sort,
+  onSortChange,
+  page,
+  pageSize,
+  onPageChange,
+  resolveValue,
+  renderCell,
+  getRowKey,
+  emptyText = 'No rows match current filters.'
+}: {
+  columns: Array<{ key: string; label: string }>;
+  rows: TRow[];
+  filters: Record<string, string[]>;
+  onFiltersChange: (next: Record<string, string[]>) => void;
+  sort: DataDockColumnSort | null;
+  onSortChange: (next: DataDockColumnSort | null) => void;
+  page: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  resolveValue: (row: TRow, column: string) => unknown;
+  renderCell?: (row: TRow, column: { key: string; label: string }) => React.ReactNode;
+  getRowKey?: (row: TRow, index: number) => string;
+  emptyText?: string;
+}) {
+  const [popup, setPopup] = useState<DataDockFilterPopupState>(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  const [popupSearch, setPopupSearch] = useState('');
+  const [popupSelection, setPopupSelection] = useState<string[]>([]);
+  const [detailRow, setDetailRow] = useState<{ row: TRow; index: number } | null>(null);
+  const popupSearchRef = useRef<HTMLInputElement | null>(null);
+
+  const filteredRows = useMemo(
+    () => rows.filter((row) => rowMatchesDockFilters(row, filters, resolveValue)),
+    [rows, filters, resolveValue]
+  );
+  const sortedRows = useMemo(() => {
+    const next = [...filteredRows];
+    if (sort?.column) {
+      next.sort((left, right) => compareDockColumnValues(resolveValue(left, sort.column), resolveValue(right, sort.column), sort.dir));
+    }
+    return next;
+  }, [filteredRows, resolveValue, sort]);
+  const showAllRows = pageSize <= 0;
+  const effectivePageSize = showAllRows ? Math.max(sortedRows.length, 1) : pageSize;
+  const totalPages = showAllRows ? 1 : Math.max(1, Math.ceil(sortedRows.length / effectivePageSize));
+  const safePage = showAllRows ? 1 : Math.min(Math.max(1, page), totalPages);
+  const pageRows = showAllRows ? sortedRows : sortedRows.slice((safePage - 1) * effectivePageSize, safePage * effectivePageSize);
+  const visibleStart = pageRows.length ? (showAllRows ? 1 : (safePage - 1) * effectivePageSize + 1) : 0;
+  const visibleEnd = showAllRows ? sortedRows.length : Math.min(safePage * effectivePageSize, sortedRows.length);
+
+  const popupOptions = useMemo(() => {
+    if (!popup.open || !popup.column) return [];
+    const options = buildDockFilterOptions(rows, popup.column, filters, resolveValue);
+    const query = popupSearch.trim().toLowerCase();
+    return query ? options.filter((value) => value.toLowerCase().includes(query)) : options;
+  }, [filters, popup.column, popup.open, popupSearch, resolveValue, rows]);
+
+  useEffect(() => {
+    if (page !== safePage) onPageChange(safePage);
+  }, [onPageChange, page, safePage]);
+
+  useEffect(() => {
+    if (!popup.open) return;
+    popupSearchRef.current?.focus();
+  }, [popup.open]);
+
+  useEffect(() => {
+    if (!popup.open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+        return;
+      }
+      if (event.key === 'Enter') {
+        onFiltersChange({ ...filters, [popup.column]: popupSelection });
+        onPageChange(1);
+        setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filters, onFiltersChange, onPageChange, popup, popupSelection]);
+
+  function openPopup(column: { key: string; label: string }, anchor: HTMLElement) {
+    const options = buildDockFilterOptions(rows, column.key, filters, resolveValue);
+    const rect = anchor.getBoundingClientRect();
+    const viewportPadding = 12;
+    const popupGap = 8;
+    const popupWidth = Math.min(360, Math.max(260, window.innerWidth - viewportPadding * 2));
+    const spaceBelow = window.innerHeight - rect.bottom - popupGap - viewportPadding;
+    const spaceAbove = rect.top - popupGap - viewportPadding;
+    const opensBelow = spaceBelow >= 220 || spaceBelow >= spaceAbove;
+    const maxHeight = Math.max(180, Math.min(460, opensBelow ? spaceBelow : spaceAbove));
+    const top = opensBelow
+      ? Math.min(window.innerHeight - viewportPadding - 180, rect.bottom + popupGap)
+      : Math.max(viewportPadding, rect.top - popupGap - maxHeight);
+    const left = Math.min(Math.max(viewportPadding, rect.left), window.innerWidth - popupWidth - viewportPadding);
+    setPopup({ open: true, column: column.key, label: column.label, top, left, width: popupWidth, maxHeight });
+    setPopupSearch('');
+    setPopupSelection(filters[column.key]?.length ? [...filters[column.key]] : [...options]);
+  }
+
+  function applyFilterSelection() {
+    if (!popup.column) return;
+    onFiltersChange({ ...filters, [popup.column]: popupSelection });
+    onPageChange(1);
+    setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  }
+
+  function clearFilterSelection() {
+    if (!popup.column) return;
+    const next = { ...filters };
+    delete next[popup.column];
+    onFiltersChange(next);
+    onPageChange(1);
+    setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  }
+
+  return (
+    <div className={`dd-filterable-table-block ${showAllRows ? 'show-all' : ''}`}>
+      <div className="dd-filter-table-meta">
+        <span>Showing {visibleStart}-{visibleEnd} of {sortedRows.length} rows</span>
+        {Object.values(filters).some((values) => values?.length) ? <span>Column filters active</span> : null}
+      </div>
+      <div className="dd-filter-table-wrap">
+        <table className="dd-filter-table">
+          <thead>
+            <tr>
+              <th className="dd-row-action-cell">Row</th>
+              {columns.map((column) => {
+                const filtered = Boolean(filters[column.key]?.length);
+                const sortDir = sort?.column === column.key ? sort.dir : null;
+                return (
+                  <th key={column.key}>
+                    <button
+                      type="button"
+                      className={`dd-filter-header ${filtered || sortDir ? 'active' : ''}`}
+                      onClick={(event) => openPopup(column, event.currentTarget)}
+                    >
+                      <span>{column.label}</span>
+                      <FilterHeaderIcon active={filtered} sortDir={sortDir} />
+                    </button>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {pageRows.map((row, index) => (
+              <tr key={getRowKey ? getRowKey(row, index) : `dd-filter-row-${safePage}-${index}`}>
+                <td className="dd-row-action-cell">
+                  <button
+                    type="button"
+                    className="dd-row-view-btn"
+                    onClick={() => setDetailRow({ row, index: showAllRows ? index : (safePage - 1) * effectivePageSize + index })}
+                  >
+                    View Row
+                  </button>
+                </td>
+                {columns.map((column) => (
+                  <td key={column.key}>
+                    {renderCell ? renderCell(row, column) : formatDataDockCellValue(column, resolveValue(row, column.key))}
+                  </td>
+                ))}
+              </tr>
+            ))}
+            {!pageRows.length ? (
+              <tr>
+                <td colSpan={columns.length + 1} className="dd-summary-empty">{emptyText}</td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+      {detailRow ? (
+        <div className="dd-row-detail-backdrop" onClick={() => setDetailRow(null)}>
+          <div className="dd-row-detail-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="dd-row-detail-header">
+              <div>
+                <h4>Full Row</h4>
+                <p>Row {detailRow.index + 1} of {sortedRows.length}</p>
+              </div>
+              <button type="button" onClick={() => setDetailRow(null)}>Close</button>
+            </div>
+            <div className="dd-row-detail-grid">
+              {columns.map((column) => (
+                <div key={`detail-${column.key}`} className="dd-row-detail-item">
+                  <div className="dd-row-detail-label">{column.label}</div>
+                  <div className="dd-row-detail-value">
+                    {formatDataDockCellValue(column, resolveValue(detailRow.row, column.key))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {popup.open ? (
+        <div className="dd-filter-popup-backdrop" onClick={() => setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP)}>
+          <div
+            className="dd-filter-popup"
+            style={{ top: popup.top, left: popup.left, width: popup.width, maxHeight: popup.maxHeight }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="dd-filter-popup-head">
+              <strong>{popup.label}</strong>
+              <button type="button" onClick={() => setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP)}>Close</button>
+            </div>
+            <div className="dd-filter-sort-row">
+              <button type="button" onClick={() => { onSortChange({ column: popup.column, dir: 'asc' }); onPageChange(1); }}>Sort A to Z</button>
+              <button type="button" onClick={() => { onSortChange({ column: popup.column, dir: 'desc' }); onPageChange(1); }}>Sort Z to A</button>
+            </div>
+            <input
+              ref={popupSearchRef}
+              className="dd-filter-popup-search"
+              value={popupSearch}
+              onChange={(event) => setPopupSearch(event.target.value)}
+              placeholder="Search values"
+            />
+            <div className="dd-filter-option-list">
+              <label className="dd-filter-option">
+                <input
+                  type="checkbox"
+                  checked={popupOptions.length > 0 && popupOptions.every((value) => popupSelection.includes(value))}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      setPopupSelection(Array.from(new Set([...popupSelection, ...popupOptions])));
+                    } else {
+                      setPopupSelection((current) => current.filter((value) => !popupOptions.includes(value)));
+                    }
+                  }}
+                />
+                <span>(Select All)</span>
+              </label>
+              {popupOptions.length === 0 ? <p className="dd-filter-empty">No values found.</p> : null}
+              {popupOptions.map((value) => (
+                <label key={value} className="dd-filter-option">
+                  <input
+                    type="checkbox"
+                    checked={popupSelection.includes(value)}
+                    onChange={(event) => {
+                      setPopupSelection((current) => (
+                        event.target.checked
+                          ? Array.from(new Set([...current, value]))
+                          : current.filter((item) => item !== value)
+                      ));
+                    }}
+                  />
+                  <span title={value}>{value}</span>
+                </label>
+              ))}
+            </div>
+            <div className="dd-filter-status">
+              {filters[popup.column]?.length ? `Active filter values: ${filters[popup.column].length}` : 'No active filter on this column.'}
+            </div>
+            <div className="dd-filter-actions">
+              <button type="button" className="dd-filter-clear" onClick={clearFilterSelection}>Clear Filter</button>
+              <div>
+                <button type="button" onClick={() => setPopup(DEFAULT_DATA_DOCK_FILTER_POPUP)}>Cancel</button>
+                <button type="button" className="dd-filter-apply" onClick={applyFilterSelection}>Apply</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function build26asPreviewTableKey(partName: unknown, tableName: unknown, tableIndex: number) {
+  return `${String(partName || 'PART')}::${String(tableName || `TABLE-${tableIndex}`)}::${tableIndex}`;
+}
+
+function rowMatches26asQuickFilters(row: Record<string, unknown>, partName: string, search: string, partFilter: string, tanFilter: string, sectionFilter: string) {
+  const rowText = JSON.stringify(row || {}).toLowerCase();
+  if (search && !rowText.includes(search.toLowerCase())) return false;
+  if (partFilter && String((row as any).part || partName || '') !== partFilter) return false;
+  if (tanFilter && !rowText.includes(tanFilter.toLowerCase())) return false;
+  if (sectionFilter && !rowText.includes(sectionFilter.toLowerCase())) return false;
+  return true;
+}
+
 const BOOKS_PREVIEW_COLUMNS: Array<{ key: string; label: string }> = [
   { key: '_row_no', label: 'Row' },
   { key: 'accounting_date', label: 'Accounting Date' },
@@ -399,27 +815,65 @@ function booksSummaryFieldLabel(field: string) {
   return BOOKS_SUMMARY_FIELD_LABELS[field] || friendlyColumn(field);
 }
 
-function IsolatedTdsWorkspace({ companyId, companyName }: { companyId: number; companyName: string }) {
+function IsolatedTdsWorkspace({
+  companyId,
+  companyName,
+  profileEntityId,
+  profileEntityName,
+  children
+}: {
+  companyId: number;
+  companyName: string;
+  profileEntityId?: number | null;
+  profileEntityName?: string | null;
+  children?: React.ReactNode;
+}) {
   const [ready, setReady] = useState(false);
 
   useLayoutEffect(() => {
     const scopeKey = '__TAXLENS_26AS_TDS_SCOPE__';
+    const profileContext = (globalThis as any).__TAXLENS_26AS_ENTITY__;
     (globalThis as any)[scopeKey] = {
       companyId,
       companyName,
+      profileEntityId: profileEntityId ?? profileContext?.id ?? null,
+      profileEntityName: profileEntityName || profileContext?.name || null,
       source: 'taxlens-26as'
     };
     setReady(true);
     return () => {
       if ((globalThis as any)[scopeKey]) delete (globalThis as any)[scopeKey];
     };
-  }, [companyId, companyName]);
+  }, [companyId, companyName, profileEntityId, profileEntityName]);
 
   if (!ready) {
     return <div style={{ padding: 8, color: '#475569', fontSize: 12 }}>Preparing isolated workspace...</div>;
   }
 
-  return <DataIngestionPage key={`isolated-tds-${companyId}`} />;
+  return children || <DataIngestionPage key={`isolated-tds-${companyId}`} />;
+}
+
+export function TdsReceivables() {
+  const { clients } = useClientsYears();
+  const entity = getEntityContext();
+  const selectedClient = clients[0] || null;
+  const selectedEntityName = entity.name || selectedClient?.name || 'Selected Entity';
+  const isolatedTdsCompanyId = useMemo(
+    () => buildIsolatedTdsCompanyId(entity.id, selectedClient?.id || ''),
+    [entity.id, selectedClient?.id],
+  );
+  const isolatedTdsCompanyName = `${selectedEntityName} (26AS Isolated)`;
+
+  return (
+    <IsolatedTdsWorkspace
+      companyId={isolatedTdsCompanyId}
+      companyName={isolatedTdsCompanyName}
+      profileEntityId={entity.id}
+      profileEntityName={selectedEntityName}
+    >
+      <TdsReceivablesPage key={`tds-receivables-${isolatedTdsCompanyId}`} />
+    </IsolatedTdsWorkspace>
+  );
 }
 
 function useClientsYears() {
@@ -561,6 +1015,1866 @@ function useClientsYears() {
     };
   }, []);
   return { clients, years, reload: load };
+}
+
+type CustomerProfileRow = {
+  id?: string;
+  local_id: string;
+  entity_id?: string;
+  customer_name: string;
+  pan: string;
+  tan: string;
+  ledgers: string;
+  record_key: string;
+  status?: string;
+  source?: 'saved' | 'manual' | 'uploaded';
+  marked_deleted?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+type CustomerProfileStatus = 'Saved' | 'New' | 'Modified' | 'Deleted' | 'Duplicate' | 'Invalid';
+type CustomerProfileSummaryCategory = 'new' | 'modified' | 'deleted' | 'duplicate' | 'invalid';
+
+type CustomerProfileSummaryItem = {
+  local_id: string;
+  category: CustomerProfileSummaryCategory;
+  rowStatus: CustomerProfileStatus;
+  row: CustomerProfileRow;
+  saveable: boolean;
+  validationErrors: string[];
+  duplicateReason: string;
+  modifiedFields: Array<{ field: string; oldValue: string; newValue: string }>;
+};
+
+type ProfileActivity = {
+  id: string;
+  label: string;
+  detail: string;
+  at: string;
+  kind: 'ok' | 'warn' | 'risk' | 'info';
+};
+
+const CUSTOMER_PROFILE_FIELDS: Array<{ key: keyof Pick<CustomerProfileRow, 'customer_name' | 'pan' | 'tan' | 'ledgers'>; label: string }> = [
+  { key: 'customer_name', label: 'Customer Name' },
+  { key: 'pan', label: 'PAN' },
+  { key: 'tan', label: 'TAN' },
+  { key: 'ledgers', label: 'Ledgers' }
+];
+
+const CUSTOMER_SUMMARY_META: Record<CustomerProfileSummaryCategory, { label: string; kind: 'ok' | 'warn' | 'risk' | 'info' }> = {
+  new: { label: 'New', kind: 'ok' },
+  modified: { label: 'Modified', kind: 'warn' },
+  deleted: { label: 'Deleted', kind: 'risk' },
+  duplicate: { label: 'Duplicate', kind: 'warn' },
+  invalid: { label: 'Invalid', kind: 'risk' }
+};
+
+const CUSTOMER_PROFILE_FILTER_COLUMNS = [
+  { key: 'customer_name', label: 'Customer Name' },
+  { key: 'pan', label: 'PAN' },
+  { key: 'tan', label: 'TAN' },
+  { key: 'ledgers', label: 'Ledgers' },
+  { key: 'status', label: 'Status' }
+];
+
+type UploadConfigSource = 'edox_connector' | 'edox_books' | 'tally' | 'zoho';
+type UploadConfigMode = 'books_template' | 'ledger_upload';
+type UploadConfigMultiBranch = 'Yes' | 'No';
+type UploadConfigBranchMode = 'single_tally_multiple_branches' | 'multiple_tally_per_branch';
+type UploadConfigEditableRow = {
+  local_id: string;
+  record_key: string;
+  upload_mode: UploadConfigMode;
+  source: UploadConfigSource;
+  has_multiple_branches: UploadConfigMultiBranch;
+  tally_branch_mode: UploadConfigBranchMode | '';
+  branch_name: string;
+  tally_name: string;
+  status: 'active' | 'inactive' | 'deleted';
+  is_new: boolean;
+  is_editing: boolean;
+  edit_snapshot?: {
+    upload_mode: UploadConfigMode;
+    source: UploadConfigSource;
+    has_multiple_branches: UploadConfigMultiBranch;
+    tally_branch_mode: UploadConfigBranchMode | '';
+    branch_name: string;
+    tally_name: string;
+    status: 'active' | 'inactive' | 'deleted';
+  };
+  pre_delete_status?: 'active' | 'inactive';
+};
+
+const uploadConfigSourceOptions: Array<{ key: UploadConfigSource; label: string }> = [
+  { key: 'edox_connector', label: 'Edox Connector' },
+  { key: 'edox_books', label: 'Edox Books' },
+  { key: 'tally', label: 'Tally' },
+  { key: 'zoho', label: 'Zoho' }
+];
+const uploadConfigBranchModeOptions: Array<{ key: UploadConfigBranchMode; label: string }> = [
+  { key: 'single_tally_multiple_branches', label: 'Multiple branches in single tally' },
+  { key: 'multiple_tally_per_branch', label: 'Multiple tally for each branch' }
+];
+
+function pickUploadConfigPayload(payload: Record<string, any> | undefined, keys: string[], fallback = ''): string {
+  for (const key of keys) {
+    const value = payload?.[key];
+    if (value !== undefined && value !== null && String(value).trim() !== '') return String(value);
+  }
+  return fallback;
+}
+
+function slugifyUploadConfigKey(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+}
+
+function normalizeUploadConfigSource(value: unknown): UploadConfigSource {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'edox_connector' || raw === 'edox connector') return 'edox_connector';
+  if (raw === 'edox_books' || raw === 'edox books') return 'edox_books';
+  if (raw === 'zoho') return 'zoho';
+  return 'tally';
+}
+
+function normalizeUploadConfigMultiBranch(value: unknown): UploadConfigMultiBranch {
+  const raw = String(value || '').trim().toLowerCase();
+  if (['yes', 'y', 'true', '1'].includes(raw)) return 'Yes';
+  return 'No';
+}
+
+function normalizeUploadConfigMode(value: unknown): UploadConfigMode {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'ledger_upload' || raw === 'ledger upload' || raw === 'ledger') return 'ledger_upload';
+  return 'books_template';
+}
+
+function normalizeUploadConfigBranchMode(value: unknown): UploadConfigBranchMode | '' {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'single_tally_multiple_branches') return 'single_tally_multiple_branches';
+  if (raw === 'multiple_tally_per_branch') return 'multiple_tally_per_branch';
+  return '';
+}
+
+function normalizeUploadConfigStatus(value: unknown): 'active' | 'inactive' | 'deleted' {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'deleted') return 'deleted';
+  if (raw === 'inactive') return 'inactive';
+  return 'active';
+}
+
+function applyUploadConfigDependencies(row: UploadConfigEditableRow): UploadConfigEditableRow {
+  const next: UploadConfigEditableRow = { ...row };
+  if (next.source !== 'tally') {
+    next.has_multiple_branches = 'No';
+    next.tally_branch_mode = '';
+    next.branch_name = '';
+    next.tally_name = '';
+    return next;
+  }
+  if (next.has_multiple_branches !== 'Yes') {
+    next.has_multiple_branches = 'No';
+    next.tally_branch_mode = '';
+    next.branch_name = '';
+    return next;
+  }
+  if (next.tally_branch_mode !== 'multiple_tally_per_branch') {
+    next.branch_name = '';
+  }
+  if (!next.tally_branch_mode) {
+    next.branch_name = '';
+  }
+  return next;
+}
+
+function createUploadConfigRow(): UploadConfigEditableRow {
+  return {
+    local_id: `uc-default-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+    record_key: '',
+    upload_mode: 'books_template',
+    source: 'tally',
+    has_multiple_branches: 'No',
+    tally_branch_mode: '',
+    branch_name: '',
+    tally_name: '',
+    status: 'active',
+    is_new: true,
+    is_editing: true
+  };
+}
+
+function mapUploadConfigMasterRows(rows: any[]): UploadConfigEditableRow[] {
+  return (rows || []).map((row, idx) => {
+    const payload = row?.payload || {};
+    const uploadMode = normalizeUploadConfigMode(
+      pickUploadConfigPayload(payload, ['upload_mode', 'upload_type', 'books_template_or_ledger_upload'], 'books_template')
+    );
+    const source = normalizeUploadConfigSource(pickUploadConfigPayload(payload, ['source', 'data_source'], 'tally'));
+    const hasMultipleBranches = normalizeUploadConfigMultiBranch(
+      payload?.has_multiple_branches ?? payload?.multiple_branches ?? payload?.is_multiple_branch ?? false
+    );
+    const branchMode = normalizeUploadConfigBranchMode(
+      pickUploadConfigPayload(payload, ['tally_branch_mode', 'branch_mode', 'tally_mode'], '')
+    );
+    return applyUploadConfigDependencies({
+      local_id: `uc-${row?.id || row?.record_key || idx}`,
+      record_key: String(row?.record_key || ''),
+      upload_mode: uploadMode,
+      source,
+      has_multiple_branches: hasMultipleBranches,
+      tally_branch_mode: branchMode,
+      branch_name: pickUploadConfigPayload(payload, ['branch_name', 'branch'], ''),
+      tally_name: pickUploadConfigPayload(payload, ['tally_name', 'tally'], ''),
+      status: normalizeUploadConfigStatus(row?.status),
+      is_new: false,
+      is_editing: false
+    });
+  });
+}
+
+function emptyCustomerProfileDraft() {
+  return { customer_name: '', pan: '', tan: '', ledgers: '' };
+}
+
+function customerProfileLocalId(prefix = 'customer') {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeCustomerProfilePan(value: unknown) {
+  return normalizePanValue(value);
+}
+
+function normalizeCustomerProfileTan(value: unknown) {
+  return String(value ?? '').trim().toUpperCase();
+}
+
+function normalizeCustomerProfileText(value: unknown) {
+  return String(value ?? '').trim();
+}
+
+function normalizeCustomerProfileDraft(input: Partial<CustomerProfileRow> | Record<string, unknown>) {
+  return {
+    customer_name: normalizeCustomerProfileText((input as any).customer_name ?? (input as any).customerName ?? (input as any)['Customer Name'] ?? (input as any).name),
+    pan: normalizeCustomerProfilePan((input as any).pan ?? (input as any).PAN ?? (input as any)['Customer PAN']),
+    tan: normalizeCustomerProfileTan((input as any).tan ?? (input as any).TAN ?? (input as any)['Customer TAN'] ?? (input as any)['Party TAN']),
+    ledgers: normalizeCustomerProfileText((input as any).ledgers ?? (input as any).ledger ?? (input as any).Ledger ?? (input as any)['Ledger Name'])
+  };
+}
+
+function buildCustomerProfileRecordKey(input: Pick<CustomerProfileRow, 'customer_name' | 'pan' | 'tan'> | { customer_name?: string; pan?: string; tan?: string }) {
+  const pan = normalizeCustomerProfilePan(input.pan);
+  if (pan) return `PAN:${pan}`;
+  const tan = normalizeCustomerProfileTan(input.tan);
+  if (tan) return `TAN:${tan}`;
+  return `NAME:${normalizeCustomerProfileText(input.customer_name).toLowerCase()}`;
+}
+
+function makeCustomerProfileRow(input: any, source: CustomerProfileRow['source'] = 'saved'): CustomerProfileRow {
+  const draft = normalizeCustomerProfileDraft(input || {});
+  return {
+    ...draft,
+    id: input?.id ? String(input.id) : undefined,
+    local_id: input?.local_id || input?.id || customerProfileLocalId(source || 'customer'),
+    entity_id: input?.entity_id ? String(input.entity_id) : undefined,
+    record_key: String(input?.record_key || buildCustomerProfileRecordKey(draft)),
+    status: input?.status || 'active',
+    source,
+    marked_deleted: String(input?.status || '').toLowerCase() === 'deleted',
+    createdAt: input?.createdAt,
+    updatedAt: input?.updatedAt
+  };
+}
+
+function validateCustomerProfileRow(input: Pick<CustomerProfileRow, 'customer_name' | 'pan' | 'tan'>) {
+  const errors: string[] = [];
+  if (!normalizeCustomerProfileText(input.customer_name)) errors.push('Customer Name is required');
+  if (!normalizeCustomerProfilePan(input.pan)) errors.push('PAN is required');
+  else if (!PAN_RE.test(normalizeCustomerProfilePan(input.pan))) errors.push('PAN must be in valid format');
+  if (!normalizeCustomerProfileTan(input.tan)) errors.push('TAN is required');
+  else if (!TAN_RE.test(normalizeCustomerProfileTan(input.tan))) errors.push('TAN must be in valid format');
+  return errors;
+}
+
+function customerProfileChangedFields(row: CustomerProfileRow, baseline?: CustomerProfileRow) {
+  if (!baseline) return [];
+  return CUSTOMER_PROFILE_FIELDS
+    .filter((field) => normalizeCustomerProfileText(row[field.key]) !== normalizeCustomerProfileText(baseline[field.key]))
+    .map((field) => ({
+      field: field.label,
+      oldValue: normalizeCustomerProfileText(baseline[field.key]) || '-',
+      newValue: normalizeCustomerProfileText(row[field.key]) || '-'
+    }));
+}
+
+function getPlatformAuthToken() {
+  return (
+    localStorage.getItem('platform_auth_token')
+    || localStorage.getItem('auth_token')
+    || localStorage.getItem('access_token')
+    || sessionStorage.getItem('platform_auth_token')
+    || sessionStorage.getItem('auth_token')
+    || sessionStorage.getItem('access_token')
+    || ''
+  );
+}
+
+async function updatePlatformEntityProfile(entityId: number, payload: { name: string; pan: string }) {
+  const params = new URLSearchParams();
+  const workspaceId = localStorage.getItem('selected_workspace_id');
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  const url = `/api/companies/${encodeURIComponent(String(entityId))}${params.toString() ? `?${params.toString()}` : ''}`;
+  const token = getPlatformAuthToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(url, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      display_name: payload.name,
+      tally_company_name: payload.name,
+      pan: payload.pan || null
+    })
+  });
+  if (!response.ok) {
+    let message = 'Platform entity update failed';
+    try {
+      const parsed = await response.json();
+      message = parsed?.detail || parsed?.error || message;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new Error(message);
+  }
+  return response.json().catch(() => null);
+}
+
+function publishProfileEntityContext(entityId: number | null, name: string, pan: string) {
+  if (entityId) ENTITY_ID_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, String(entityId)));
+  else ENTITY_ID_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+  if (name) ENTITY_NAME_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, name));
+  else ENTITY_NAME_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+  if (pan) ENTITY_PAN_STORAGE_KEYS.forEach((key) => localStorage.setItem(key, pan));
+  else ENTITY_PAN_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+  (globalThis as any).__TAXLENS_26AS_ENTITY__ = { id: entityId, name: name || null, pan: pan || null };
+  window.dispatchEvent(new Event('entities-updated'));
+  window.dispatchEvent(new CustomEvent(SELECTED_COMPANY_EVENT, { detail: { companyId: entityId, companyName: name || null, entityName: name || null } }));
+  window.dispatchEvent(new CustomEvent('taxlens-entity-changed', { detail: { id: entityId, name: name || null, pan: pan || null } }));
+}
+
+export function Profile() {
+  const { clients, years, reload } = useClientsYears();
+  const entity = getEntityContext();
+  const selectedClient = entity.id ? clients[0] || null : null;
+  const selectedYears = selectedClient ? years.filter((year) => year.clientId === selectedClient.id) : [];
+  const activeYear = resolvePreferredClientYear(selectedYears);
+  const resolvedPan = resolvePreferredPan(entity.pan, selectedClient?.pan);
+  const [entityDraft, setEntityDraft] = useState({ name: entity.name || '', pan: resolvedPan || '' });
+  const [entityEditing, setEntityEditing] = useState(false);
+  const [entitySaving, setEntitySaving] = useState(false);
+  const [profileMessage, setProfileMessage] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [profileActivities, setProfileActivities] = useState<ProfileActivity[]>([]);
+  const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigEditableRow[]>(() => [createUploadConfigRow()]);
+  const [uploadConfigLoading, setUploadConfigLoading] = useState(false);
+  const [uploadConfigSaving, setUploadConfigSaving] = useState(false);
+
+  const [customerRows, setCustomerRows] = useState<CustomerProfileRow[]>([]);
+  const [customerSnapshotRows, setCustomerSnapshotRows] = useState<CustomerProfileRow[]>([]);
+  const [customerDraft, setCustomerDraft] = useState(emptyCustomerProfileDraft());
+  const [customerColumnFilters, setCustomerColumnFilters] = useState<Record<string, string[]>>({});
+  const [customerColumnSort, setCustomerColumnSort] = useState<DataDockColumnSort | null>(null);
+  const [customerFilterPopup, setCustomerFilterPopup] = useState<DataDockFilterPopupState>(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  const [customerFilterSearch, setCustomerFilterSearch] = useState('');
+  const [customerFilterSelection, setCustomerFilterSelection] = useState<string[]>([]);
+  const [customerLoading, setCustomerLoading] = useState(false);
+  const [customerSaving, setCustomerSaving] = useState(false);
+  const [rowEditing, setRowEditing] = useState<Record<string, boolean>>({});
+  const [rowDrafts, setRowDrafts] = useState<Record<string, ReturnType<typeof emptyCustomerProfileDraft>>>({});
+  const [showSummary, setShowSummary] = useState(false);
+  const [summarySelection, setSummarySelection] = useState<Record<string, boolean>>({});
+  const [summaryFilter, setSummaryFilter] = useState<'all' | CustomerProfileSummaryCategory>('all');
+  const [uploadPreview, setUploadPreview] = useState<any>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const customerFilterSearchRef = useRef<HTMLInputElement | null>(null);
+  const customerFilterPopupRef = useRef<HTMLDivElement | null>(null);
+  const activeUploadConfigEntityRef = useRef('');
+  const activeCustomerEntityRef = useRef('');
+
+  function getProfileEntityScope(scopedEntityId: number | string | null = entity.id) {
+    const context = getEntityContext();
+    return {
+      entity_id: scopedEntityId ? String(scopedEntityId) : '',
+      entity_name: normalizeCustomerProfileText(context.name || entityDraft.name || entity.name || ''),
+      entity_pan: normalizeCustomerProfilePan(context.pan || entityDraft.pan || entity.pan || '')
+    };
+  }
+
+  function buildProfileEntityQuery(scopedEntityId: number | string | null = entity.id) {
+    const scope = getProfileEntityScope(scopedEntityId);
+    const params = new URLSearchParams();
+    if (scope.entity_id) params.set('entity_id', scope.entity_id);
+    if (scope.entity_name) params.set('entity_name', scope.entity_name);
+    if (scope.entity_pan) params.set('entity_pan', scope.entity_pan);
+    return params.toString();
+  }
+
+  function showProfileStatus(label: string, detail: string, kind: ProfileActivity['kind'] = 'info') {
+    setProfileMessage(detail);
+    setProfileActivities((current) => [
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label,
+        detail,
+        at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        kind
+      },
+      ...current
+    ].slice(0, 6));
+  }
+
+  function showProfileIssue(label: string, detail: string) {
+    setProfileError(detail);
+    showProfileStatus(label, detail, 'risk');
+  }
+
+  function findCustomerProfileDuplicate(input: Pick<CustomerProfileRow, 'pan' | 'tan'>, skipLocalId = '') {
+    const pan = normalizeCustomerProfilePan(input.pan);
+    const tan = normalizeCustomerProfileTan(input.tan);
+    const duplicatePan = pan && customerRows.find((row) =>
+      !row.marked_deleted
+        && row.local_id !== skipLocalId
+        && normalizeCustomerProfilePan(row.pan) === pan
+    );
+    if (duplicatePan) return `PAN ${pan} already exists for ${duplicatePan.customer_name || 'another customer'}.`;
+    const duplicateTan = tan && customerRows.find((row) =>
+      !row.marked_deleted
+        && row.local_id !== skipLocalId
+        && normalizeCustomerProfileTan(row.tan) === tan
+    );
+    if (duplicateTan) return `TAN ${tan} already exists for ${duplicateTan.customer_name || 'another customer'}.`;
+    return '';
+  }
+
+  useEffect(() => {
+    setEntityDraft({ name: entity.name || selectedClient?.name || '', pan: resolvedPan || '' });
+  }, [entity.id, entity.name, resolvedPan, selectedClient?.name]);
+
+  const snapshotById = useMemo(() => {
+    const map = new Map<string, CustomerProfileRow>();
+    customerSnapshotRows.forEach((row) => {
+      if (row.id) map.set(row.id, row);
+    });
+    return map;
+  }, [customerSnapshotRows]);
+
+  const snapshotByRecordKey = useMemo(() => {
+    const map = new Map<string, CustomerProfileRow>();
+    customerSnapshotRows.forEach((row) => {
+      if (row.record_key) map.set(row.record_key, row);
+    });
+    return map;
+  }, [customerSnapshotRows]);
+
+  const duplicatePanMap = useMemo(() => {
+    const counts: Record<string, number> = {};
+    customerRows.forEach((row) => {
+      if (row.marked_deleted) return;
+      const pan = normalizeCustomerProfilePan(row.pan);
+      if (!pan) return;
+      counts[pan] = (counts[pan] || 0) + 1;
+    });
+    return counts;
+  }, [customerRows]);
+
+  const duplicateTanMap = useMemo(() => {
+    const counts: Record<string, number> = {};
+    customerRows.forEach((row) => {
+      if (row.marked_deleted) return;
+      const tan = normalizeCustomerProfileTan(row.tan);
+      if (!tan) return;
+      counts[tan] = (counts[tan] || 0) + 1;
+    });
+    return counts;
+  }, [customerRows]);
+
+  const rowStatusMap = useMemo<Record<string, CustomerProfileStatus>>(() => {
+    const map: Record<string, CustomerProfileStatus> = {};
+    customerRows.forEach((row) => {
+      if (row.marked_deleted) {
+        map[row.local_id] = 'Deleted';
+        return;
+      }
+      const validationErrors = validateCustomerProfileRow(row);
+      if (validationErrors.length) {
+        map[row.local_id] = 'Invalid';
+        return;
+      }
+      const pan = normalizeCustomerProfilePan(row.pan);
+      if (pan && (duplicatePanMap[pan] || 0) > 1) {
+        map[row.local_id] = 'Duplicate';
+        return;
+      }
+      const tan = normalizeCustomerProfileTan(row.tan);
+      if (tan && (duplicateTanMap[tan] || 0) > 1) {
+        map[row.local_id] = 'Duplicate';
+        return;
+      }
+      const baseline = row.id ? snapshotById.get(row.id) : snapshotByRecordKey.get(row.record_key);
+      if (!baseline) {
+        map[row.local_id] = 'New';
+        return;
+      }
+      map[row.local_id] = customerProfileChangedFields(row, baseline).length ? 'Modified' : 'Saved';
+    });
+    return map;
+  }, [customerRows, duplicatePanMap, duplicateTanMap, snapshotById, snapshotByRecordKey]);
+
+  function resolveCustomerFilterValue(row: CustomerProfileRow, column: string) {
+    if (column === 'status') return rowStatusMap[row.local_id] || 'Saved';
+    return (row as any)?.[column] ?? '';
+  }
+
+  const filteredCustomerRows = useMemo(() => {
+    const rows = customerRows.filter((row) => rowMatchesDockFilters(row, customerColumnFilters, resolveCustomerFilterValue));
+    if (!customerColumnSort?.column) return rows;
+    return [...rows].sort((left, right) =>
+      compareDockColumnValues(
+        resolveCustomerFilterValue(left, customerColumnSort.column),
+        resolveCustomerFilterValue(right, customerColumnSort.column),
+        customerColumnSort.dir
+      )
+    );
+  }, [customerColumnFilters, customerColumnSort, customerRows, rowStatusMap]);
+
+  const customerFilterPopupOptions = useMemo(() => {
+    if (!customerFilterPopup.open || !customerFilterPopup.column) return [];
+    const options = buildDockFilterOptions(customerRows, customerFilterPopup.column, customerColumnFilters, resolveCustomerFilterValue);
+    const query = customerFilterSearch.trim().toLowerCase();
+    return query ? options.filter((value) => value.toLowerCase().includes(query)) : options;
+  }, [customerColumnFilters, customerFilterPopup.column, customerFilterPopup.open, customerFilterSearch, customerRows, rowStatusMap]);
+
+  useEffect(() => {
+    if (!customerFilterPopup.open) return;
+    customerFilterSearchRef.current?.focus();
+  }, [customerFilterPopup.open]);
+
+  useEffect(() => {
+    if (!customerFilterPopup.open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && customerFilterPopupRef.current?.contains(target)) return;
+      setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [customerFilterPopup.open]);
+
+  useEffect(() => {
+    if (!customerFilterPopup.open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+        return;
+      }
+      if (event.key === 'Enter') {
+        setCustomerColumnFilters({ ...customerColumnFilters, [customerFilterPopup.column]: customerFilterSelection });
+        setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [customerColumnFilters, customerFilterPopup, customerFilterSelection]);
+
+  function openCustomerFilterPopup(column: { key: string; label: string }, anchor: HTMLElement) {
+    const options = buildDockFilterOptions(customerRows, column.key, customerColumnFilters, resolveCustomerFilterValue);
+    const rect = anchor.getBoundingClientRect();
+    const viewportPadding = 12;
+    const popupGap = 8;
+    const popupWidth = Math.min(360, Math.max(260, window.innerWidth - viewportPadding * 2));
+    const spaceBelow = window.innerHeight - rect.bottom - popupGap - viewportPadding;
+    const spaceAbove = rect.top - popupGap - viewportPadding;
+    const opensBelow = spaceBelow >= 220 || spaceBelow >= spaceAbove;
+    const maxHeight = Math.max(180, Math.min(460, opensBelow ? spaceBelow : spaceAbove));
+    const top = opensBelow
+      ? Math.min(window.innerHeight - viewportPadding - 180, rect.bottom + popupGap)
+      : Math.max(viewportPadding, rect.top - popupGap - maxHeight);
+    const left = Math.min(Math.max(viewportPadding, rect.left), window.innerWidth - popupWidth - viewportPadding);
+    setCustomerFilterPopup({ open: true, column: column.key, label: column.label, top, left, width: popupWidth, maxHeight });
+    setCustomerFilterSearch('');
+    setCustomerFilterSelection(customerColumnFilters[column.key]?.length ? [...customerColumnFilters[column.key]] : [...options]);
+  }
+
+  function applyCustomerFilterSelection() {
+    if (!customerFilterPopup.column) return;
+    setCustomerColumnFilters({ ...customerColumnFilters, [customerFilterPopup.column]: customerFilterSelection });
+    setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  }
+
+  function clearCustomerFilterSelection() {
+    if (!customerFilterPopup.column) return;
+    const next = { ...customerColumnFilters };
+    delete next[customerFilterPopup.column];
+    setCustomerColumnFilters(next);
+    setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  }
+
+  function clearAllCustomerColumnFilters() {
+    setCustomerColumnFilters({});
+    setCustomerColumnSort(null);
+    setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+  }
+
+  const summaryItems = useMemo<CustomerProfileSummaryItem[]>(() => {
+    return customerRows
+      .map((row) => {
+        const rowStatus = rowStatusMap[row.local_id] || 'Saved';
+        if (rowStatus === 'Saved') return null;
+        const category: CustomerProfileSummaryCategory =
+          rowStatus === 'New' ? 'new'
+            : rowStatus === 'Modified' ? 'modified'
+              : rowStatus === 'Deleted' ? 'deleted'
+                : rowStatus === 'Duplicate' ? 'duplicate'
+                  : 'invalid';
+        const baseline = row.id ? snapshotById.get(row.id) : snapshotByRecordKey.get(row.record_key);
+        const duplicateReasons = [
+          normalizeCustomerProfilePan(row.pan) && (duplicatePanMap[normalizeCustomerProfilePan(row.pan)] || 0) > 1 ? 'PAN duplicated in working table.' : '',
+          normalizeCustomerProfileTan(row.tan) && (duplicateTanMap[normalizeCustomerProfileTan(row.tan)] || 0) > 1 ? 'TAN duplicated in working table.' : ''
+        ].filter(Boolean);
+        return {
+          local_id: row.local_id,
+          category,
+          rowStatus,
+          row,
+          saveable: rowStatus === 'New' || rowStatus === 'Modified' || rowStatus === 'Deleted',
+          validationErrors: validateCustomerProfileRow(row),
+          duplicateReason: rowStatus === 'Duplicate' ? duplicateReasons.join(' ') : '',
+          modifiedFields: rowStatus === 'Modified' ? customerProfileChangedFields(row, baseline) : []
+        } as CustomerProfileSummaryItem;
+      })
+      .filter(Boolean) as CustomerProfileSummaryItem[];
+  }, [customerRows, duplicatePanMap, duplicateTanMap, rowStatusMap, snapshotById, snapshotByRecordKey]);
+
+  const summaryCounts = useMemo<Record<CustomerProfileSummaryCategory, number>>(() => {
+    return summaryItems.reduce(
+      (acc, item) => {
+        acc[item.category] += 1;
+        return acc;
+      },
+      { new: 0, modified: 0, deleted: 0, duplicate: 0, invalid: 0 }
+    );
+  }, [summaryItems]);
+
+  const customerStatusCounts = useMemo<Record<CustomerProfileStatus, number>>(() => {
+    return customerRows.reduce(
+      (acc, row) => {
+        const status = rowStatusMap[row.local_id] || 'Saved';
+        acc[status] += 1;
+        return acc;
+      },
+      { Saved: 0, New: 0, Modified: 0, Deleted: 0, Duplicate: 0, Invalid: 0 }
+    );
+  }, [customerRows, rowStatusMap]);
+
+  const visibleSummaryItems = summaryItems.filter((item) => summaryFilter === 'all' || item.category === summaryFilter);
+  const selectedSummaryCount = summaryItems.filter((item) => summarySelection[item.local_id] && item.saveable).length;
+
+  const primaryUploadConfigRow = useMemo(
+    () => uploadConfigRows.find((row) => row.status !== 'deleted') || uploadConfigRows[0] || null,
+    [uploadConfigRows]
+  );
+  const isUploadConfigPerBranchMode = useMemo(
+    () => Boolean(
+      primaryUploadConfigRow
+      && primaryUploadConfigRow.source === 'tally'
+      && primaryUploadConfigRow.has_multiple_branches === 'Yes'
+      && primaryUploadConfigRow.tally_branch_mode === 'multiple_tally_per_branch'
+    ),
+    [primaryUploadConfigRow]
+  );
+  const isUploadConfigTallyMode = useMemo(
+    () => Boolean(primaryUploadConfigRow && primaryUploadConfigRow.source === 'tally'),
+    [primaryUploadConfigRow]
+  );
+  const canAddUploadConfigRow = isUploadConfigPerBranchMode;
+
+  async function loadUploadConfigRows(options?: { silent?: boolean; entityId?: number | string | null; reset?: boolean }) {
+    const scopedEntityId = options?.entityId ?? entity.id;
+    const requestEntityId = scopedEntityId ? String(scopedEntityId) : '';
+    activeUploadConfigEntityRef.current = requestEntityId;
+    if (options?.reset) setUploadConfigRows([createUploadConfigRow()]);
+    if (!requestEntityId) {
+      setUploadConfigRows([createUploadConfigRow()]);
+      return;
+    }
+    setUploadConfigLoading(true);
+    setProfileError('');
+    try {
+      const response = await apiGet<{ rows: any[] }>(`/profile/upload-config?${buildProfileEntityQuery(requestEntityId)}`);
+      if (activeUploadConfigEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      const rows = mapUploadConfigMasterRows(response?.rows || []);
+      setUploadConfigRows(rows.length ? rows : [createUploadConfigRow()]);
+      if (!options?.silent) showProfileStatus('Loaded', `Upload config rows loaded: ${rows.length}`, 'info');
+    } catch (error: any) {
+      if (activeUploadConfigEntityRef.current === requestEntityId) {
+        setUploadConfigRows([createUploadConfigRow()]);
+        setProfileError(error?.response?.data?.detail || error?.message || toErrorMessage(error));
+      }
+    } finally {
+      if (activeUploadConfigEntityRef.current === requestEntityId) setUploadConfigLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadUploadConfigRows({ silent: true, entityId: entity.id, reset: true });
+  }, [entity.id]);
+
+  function updatePrimaryUploadConfig(patch: Partial<UploadConfigEditableRow>) {
+    setProfileError('');
+    setUploadConfigRows((prev) => {
+      if (!prev.length) return prev;
+      const primaryIdx = prev.findIndex((row) => row.status !== 'deleted');
+      const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+
+      return prev.map((row, idx) => {
+        const globalPatch: Partial<UploadConfigEditableRow> = {};
+        if (patch.upload_mode !== undefined) globalPatch.upload_mode = patch.upload_mode;
+        if (patch.source !== undefined) globalPatch.source = patch.source;
+        if (patch.has_multiple_branches !== undefined) globalPatch.has_multiple_branches = patch.has_multiple_branches;
+        if (patch.tally_branch_mode !== undefined) globalPatch.tally_branch_mode = patch.tally_branch_mode;
+
+        if (idx !== targetIdx) {
+          if (!Object.keys(globalPatch).length) return row;
+          return applyUploadConfigDependencies({ ...row, ...globalPatch });
+        }
+        const next = applyUploadConfigDependencies({ ...row, ...patch });
+        if (patch.status && patch.status !== 'deleted') next.pre_delete_status = undefined;
+        return next;
+      });
+    });
+  }
+
+  function updatePrimaryUploadConfigTallyName(value: string) {
+    setUploadConfigRows((prev) => {
+      if (!prev.length) return prev;
+      const primaryIdx = prev.findIndex((row) => row.status !== 'deleted');
+      const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+      return prev.map((row, idx) => (idx === targetIdx ? { ...row, tally_name: value } : row));
+    });
+  }
+
+  function addUploadConfigRow() {
+    setProfileError('');
+    setUploadConfigRows((prev) => {
+      const base = prev.find((row) => row.status !== 'deleted') || prev[0];
+      const uploadMode = base?.upload_mode || 'books_template';
+      const source = base?.source || 'tally';
+      const hasMultiple = base?.has_multiple_branches || 'No';
+      const branchMode = base?.tally_branch_mode || '';
+      return [
+        {
+          local_id: `uc-new-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+          record_key: '',
+          upload_mode: uploadMode,
+          source,
+          has_multiple_branches: hasMultiple,
+          tally_branch_mode: branchMode,
+          branch_name: '',
+          tally_name: '',
+          status: 'active',
+          is_new: true,
+          is_editing: true
+        },
+        ...prev
+      ];
+    });
+  }
+
+  function updateUploadConfigRow(localId: string, patch: Partial<UploadConfigEditableRow>) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        const next = applyUploadConfigDependencies({ ...row, ...patch });
+        if (patch.status && patch.status !== 'deleted') next.pre_delete_status = undefined;
+        return next;
+      })
+    );
+  }
+
+  function startUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId || row.status === 'deleted' || row.is_editing) return row;
+        return {
+          ...row,
+          is_editing: true,
+          edit_snapshot: {
+            upload_mode: row.upload_mode,
+            source: row.source,
+            has_multiple_branches: row.has_multiple_branches,
+            tally_branch_mode: row.tally_branch_mode,
+            branch_name: row.branch_name,
+            tally_name: row.tally_name,
+            status: row.status
+          }
+        };
+      })
+    );
+  }
+
+  function cancelUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        if (!row.edit_snapshot) return { ...row, is_editing: false };
+        return applyUploadConfigDependencies({
+          ...row,
+          upload_mode: row.edit_snapshot.upload_mode,
+          source: row.edit_snapshot.source,
+          has_multiple_branches: row.edit_snapshot.has_multiple_branches,
+          tally_branch_mode: row.edit_snapshot.tally_branch_mode,
+          branch_name: row.edit_snapshot.branch_name,
+          tally_name: row.edit_snapshot.tally_name,
+          status: row.edit_snapshot.status,
+          is_editing: false,
+          edit_snapshot: undefined
+        });
+      })
+    );
+  }
+
+  function commitUploadConfigRowEdit(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) =>
+        row.local_id === localId
+          ? applyUploadConfigDependencies({
+            ...row,
+            branch_name: row.branch_name.trim(),
+            tally_name: row.tally_name.trim(),
+            is_editing: false,
+            edit_snapshot: undefined
+          })
+          : row
+      )
+    );
+  }
+
+  function toggleUploadConfigRowDelete(localId: string) {
+    setUploadConfigRows((prev) =>
+      prev.map((row) => {
+        if (row.local_id !== localId) return row;
+        if (row.status === 'deleted') {
+          return {
+            ...row,
+            status: row.pre_delete_status || 'active',
+            pre_delete_status: undefined,
+            is_editing: false,
+            edit_snapshot: undefined
+          };
+        }
+        return {
+          ...row,
+          status: 'deleted',
+          pre_delete_status: row.status === 'inactive' ? 'inactive' : 'active',
+          is_editing: false,
+          edit_snapshot: undefined
+        };
+      })
+    );
+  }
+
+  async function saveUploadConfig() {
+    setProfileError('');
+    setProfileMessage('');
+    if (!entity.id) {
+      showProfileIssue('Required', 'Select an entity first.');
+      return;
+    }
+    if (!uploadConfigRows.length) {
+      showProfileIssue('Required', 'No upload config rows available. Add at least one row.');
+      return;
+    }
+    const primary = uploadConfigRows.find((row) => row.status !== 'deleted') || uploadConfigRows[0];
+    if (!primary) {
+      showProfileIssue('Required', 'No upload config row available.');
+      return;
+    }
+    const normalizedPrimary = applyUploadConfigDependencies(primary);
+    const perBranchMode =
+      normalizedPrimary.source === 'tally'
+      && normalizedPrimary.has_multiple_branches === 'Yes'
+      && normalizedPrimary.tally_branch_mode === 'multiple_tally_per_branch';
+    const queue = perBranchMode
+      ? uploadConfigRows.filter((row) => !(row.status === 'deleted' && !row.record_key.trim()))
+      : [normalizedPrimary];
+
+    if (!queue.length) {
+      showProfileStatus('Ready', 'No database rows to save.', 'ok');
+      return;
+    }
+
+    if (!normalizedPrimary.source) {
+      showProfileIssue('Required', 'Source is required.');
+      return;
+    }
+    if (normalizedPrimary.source === 'tally') {
+      if (!normalizedPrimary.tally_name.trim() && !perBranchMode) {
+        showProfileIssue('Required', 'Tally name is required.');
+        return;
+      }
+      if (normalizedPrimary.has_multiple_branches === 'Yes' && !normalizedPrimary.tally_branch_mode) {
+        showProfileIssue('Required', 'Select branch setup mode.');
+        return;
+      }
+    }
+
+    if (perBranchMode) {
+      for (let index = 0; index < queue.length; index += 1) {
+        const row = applyUploadConfigDependencies(queue[index]);
+        if (row.status === 'deleted') continue;
+        if (!row.branch_name.trim()) {
+          showProfileIssue('Required', `Branch name is required for row ${index + 1}.`);
+          return;
+        }
+        if (!row.tally_name.trim()) {
+          showProfileIssue('Required', `Tally name is required for row ${index + 1}.`);
+          return;
+        }
+      }
+    }
+
+    setUploadConfigSaving(true);
+    try {
+      const requestEntityId = String(entity.id);
+      activeUploadConfigEntityRef.current = requestEntityId;
+      const usedKeys = new Set<string>();
+      const rows = queue.map((queueRow, idx) => {
+        const row = applyUploadConfigDependencies(queueRow);
+        const slugSeed = [row.upload_mode, row.source, row.branch_name, row.tally_name, row.has_multiple_branches, row.tally_branch_mode].join('-');
+        const fallback = slugifyUploadConfigKey(slugSeed) || `row_${idx + 1}`;
+        const baseKey = row.record_key.trim() || `upload-config-${fallback}`;
+        let key = baseKey;
+        let suffix = 1;
+        while (usedKeys.has(key)) {
+          suffix += 1;
+          key = `${baseKey}-${suffix}`;
+        }
+        usedKeys.add(key);
+
+        return {
+          record_key: key,
+          status: row.status,
+          payload: {
+            upload_mode: normalizedPrimary.upload_mode,
+            upload_type: normalizedPrimary.upload_mode,
+            source: normalizedPrimary.source,
+            data_source: normalizedPrimary.source,
+            has_multiple_branches: normalizedPrimary.has_multiple_branches === 'Yes',
+            tally_branch_mode:
+              normalizedPrimary.source === 'tally' && normalizedPrimary.has_multiple_branches === 'Yes'
+                ? normalizedPrimary.tally_branch_mode
+                : '',
+            branch_name:
+              normalizedPrimary.source === 'tally'
+              && normalizedPrimary.has_multiple_branches === 'Yes'
+              && normalizedPrimary.tally_branch_mode === 'multiple_tally_per_branch'
+                ? row.branch_name.trim()
+                : '',
+            tally_name:
+              normalizedPrimary.source === 'tally'
+                ? (
+                  normalizedPrimary.tally_branch_mode === 'multiple_tally_per_branch'
+                    ? row.tally_name.trim()
+                    : normalizedPrimary.tally_name.trim()
+                )
+                : ''
+          }
+        };
+      });
+      const response = await apiPost<{ rows: any[] }>('/profile/upload-config/commit', {
+        ...getProfileEntityScope(requestEntityId),
+        rows
+      });
+      if (activeUploadConfigEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      const savedRows = mapUploadConfigMasterRows(response?.rows || []);
+      setUploadConfigRows(savedRows.length ? savedRows : [createUploadConfigRow()]);
+      showProfileStatus('Saved', 'Upload config saved entity-wise.', 'ok');
+    } catch (error: any) {
+      setProfileError(error?.response?.data?.detail || error?.message || 'Unable to save upload config');
+    } finally {
+      setUploadConfigSaving(false);
+    }
+  }
+
+  async function loadCustomerRows(options?: { silent?: boolean; entityId?: number | string | null; reset?: boolean }) {
+    const scopedEntityId = options?.entityId ?? entity.id;
+    const requestEntityId = scopedEntityId ? String(scopedEntityId) : '';
+    activeCustomerEntityRef.current = requestEntityId;
+    if (options?.reset) {
+      setProfileMessage('');
+      setProfileError('');
+      setProfileActivities([]);
+      setCustomerRows([]);
+      setCustomerSnapshotRows([]);
+      setRowEditing({});
+      setRowDrafts({});
+      setSummarySelection({});
+      setShowSummary(false);
+      setUploadPreview(null);
+      setCustomerColumnFilters({});
+      setCustomerColumnSort(null);
+      setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP);
+      setCustomerFilterSearch('');
+      setCustomerFilterSelection([]);
+    }
+    if (!requestEntityId) {
+      setCustomerRows([]);
+      setCustomerSnapshotRows([]);
+      setRowEditing({});
+      setRowDrafts({});
+      setSummarySelection({});
+      setShowSummary(false);
+      return;
+    }
+    setCustomerLoading(true);
+    setProfileError('');
+    try {
+      const response = await apiGet<{ rows: any[] }>(`/profile/customers?${buildProfileEntityQuery(requestEntityId)}`);
+      if (activeCustomerEntityRef.current !== requestEntityId || String(getEntityContext().id || '') !== requestEntityId) return;
+      const rows = (response.rows || []).map((row) => makeCustomerProfileRow(row, 'saved'));
+      setCustomerRows(rows.map((row) => ({ ...row })));
+      setCustomerSnapshotRows(rows.map((row) => ({ ...row })));
+      setRowEditing({});
+      setRowDrafts({});
+      if (!options?.silent) showProfileStatus('Loaded', `Customer rows loaded: ${rows.length}`, 'info');
+    } catch (error) {
+      if (activeCustomerEntityRef.current === requestEntityId) setProfileError(toErrorMessage(error));
+    } finally {
+      if (activeCustomerEntityRef.current === requestEntityId) setCustomerLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadCustomerRows({ silent: true, entityId: entity.id, reset: true });
+  }, [entity.id]);
+
+  async function saveEntityProfile() {
+    const name = normalizeCustomerProfileText(entityDraft.name);
+    const pan = normalizeCustomerProfilePan(entityDraft.pan);
+    if (!name) {
+      showProfileIssue('Required', 'Entity name is required.');
+      return;
+    }
+    if (pan && !PAN_RE.test(pan)) {
+      showProfileIssue('Invalid', 'PAN must be in valid format.');
+      return;
+    }
+    setEntitySaving(true);
+    setProfileError('');
+    setProfileMessage('');
+    let platformSaved = false;
+    try {
+      if (entity.id) {
+        try {
+          await updatePlatformEntityProfile(Number(entity.id), { name, pan });
+          platformSaved = true;
+        } catch (platformError) {
+          platformSaved = false;
+        }
+      }
+      if (selectedClient?.id) {
+        await apiPatch<Client>(`/clients/${selectedClient.id}`, {
+          name,
+          pan,
+          externalEntityId: entity.id || undefined
+        });
+      } else {
+        await apiPost<Client>('/clients', {
+          name,
+          pan,
+          entityType: 'Company',
+          status: 'Active',
+          archived: false,
+          externalEntityId: entity.id || undefined
+        });
+      }
+      publishProfileEntityContext(entity.id, name, pan);
+      await reload();
+      setEntityEditing(false);
+      showProfileStatus('Saved', platformSaved ? 'Entity Profile saved and dropdown updated.' : 'Entity Profile saved in 26AS. Platform dropdown update was not available in this runtime.', 'ok');
+    } catch (error) {
+      setProfileError(toErrorMessage(error));
+    } finally {
+      setEntitySaving(false);
+    }
+  }
+
+  function addCustomerRow() {
+    const draft = normalizeCustomerProfileDraft(customerDraft);
+    const errors = validateCustomerProfileRow(draft);
+    if (errors.length) {
+      showProfileIssue('Required', errors[0]);
+      return;
+    }
+    const duplicateMessage = findCustomerProfileDuplicate(draft);
+    if (duplicateMessage) {
+      showProfileIssue('Duplicate', duplicateMessage);
+      return;
+    }
+    const row: CustomerProfileRow = {
+      ...draft,
+      local_id: customerProfileLocalId('new'),
+      record_key: buildCustomerProfileRecordKey(draft),
+      source: 'manual',
+      status: 'active'
+    };
+    setCustomerRows((current) => [row, ...current]);
+    setCustomerDraft(emptyCustomerProfileDraft());
+    showProfileStatus('Added', `Customer staged: ${draft.customer_name}. Click Save to review summary.`, 'warn');
+  }
+
+  function startRowEdit(row: CustomerProfileRow) {
+    setRowEditing((current) => ({ ...current, [row.local_id]: true }));
+    setRowDrafts((current) => ({ ...current, [row.local_id]: normalizeCustomerProfileDraft(row) }));
+    showProfileStatus('Editing', `Editing customer: ${row.customer_name || row.pan || 'Selected row'}`, 'info');
+  }
+
+  function cancelRowEdit(row: CustomerProfileRow) {
+    setRowEditing((current) => {
+      const next = { ...current };
+      delete next[row.local_id];
+      return next;
+    });
+    setRowDrafts((current) => {
+      const next = { ...current };
+      delete next[row.local_id];
+      return next;
+    });
+  }
+
+  function commitRowEdit(row: CustomerProfileRow) {
+    const draft = normalizeCustomerProfileDraft(rowDrafts[row.local_id] || row);
+    const errors = validateCustomerProfileRow(draft);
+    if (errors.length) {
+      showProfileIssue('Required', errors[0]);
+      return;
+    }
+    const duplicateMessage = findCustomerProfileDuplicate(draft, row.local_id);
+    if (duplicateMessage) {
+      showProfileIssue('Duplicate', duplicateMessage);
+      return;
+    }
+    setCustomerRows((current) =>
+      current.map((item) => item.local_id === row.local_id
+        ? { ...item, ...draft, record_key: buildCustomerProfileRecordKey(draft) }
+        : item
+      )
+    );
+    cancelRowEdit(row);
+    showProfileStatus('Edited', `Customer edited: ${draft.customer_name || row.customer_name || draft.pan}`, 'warn');
+  }
+
+  function toggleDeleteRow(row: CustomerProfileRow) {
+    const willDelete = !row.marked_deleted;
+    setCustomerRows((current) => {
+      if (!row.id) return current.filter((item) => item.local_id !== row.local_id);
+      return current.map((item) => item.local_id === row.local_id ? { ...item, marked_deleted: !item.marked_deleted } : item);
+    });
+    showProfileStatus(
+      willDelete ? 'Deleted' : 'Restored',
+      row.id
+        ? `${row.customer_name || row.pan || 'Customer row'} ${willDelete ? 'marked for deletion.' : 'restored in working table.'}`
+        : `${row.customer_name || row.pan || 'New customer row'} removed before save.`,
+      willDelete ? 'risk' : 'info'
+    );
+  }
+
+  async function downloadCustomerTemplate() {
+    try {
+      const response = await fetch(moduleApiUrl('/profile/customers/template'));
+      if (!response.ok) throw new Error('Template download failed');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = '26as_customer_profile_template.xlsx';
+      anchor.click();
+      URL.revokeObjectURL(url);
+      showProfileStatus('Downloaded', 'Customer template downloaded.', 'info');
+    } catch (error) {
+      setProfileError(toErrorMessage(error));
+    }
+  }
+
+  async function uploadCustomerTemplate(file: File | null) {
+    if (!file) return;
+    setCustomerLoading(true);
+    setProfileError('');
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const scope = getProfileEntityScope(entity.id);
+      if (scope.entity_id) form.append('entity_id', scope.entity_id);
+      if (scope.entity_name) form.append('entity_name', scope.entity_name);
+      if (scope.entity_pan) form.append('entity_pan', scope.entity_pan);
+      const response = await fetch(moduleApiUrl('/profile/customers/upload-preview'), { method: 'POST', body: form });
+      if (!response.ok) {
+        let message = 'Unable to preview upload file.';
+        try {
+          const parsed = await response.json();
+          message = parsed?.error || message;
+        } catch {
+          // Keep generic message.
+        }
+        throw new Error(message);
+      }
+      const preview = await response.json();
+      setUploadPreview(preview);
+      const validRows = (preview.preview_rows || [])
+        .filter((row: any) => row.status === 'valid')
+        .map((row: any) => makeCustomerProfileRow({ ...(row.payload || {}), record_key: row.record_key }, 'uploaded'));
+      let skippedDuplicateRows = 0;
+      const nextRows = [...customerRows];
+      validRows.forEach((incoming) => {
+        const existingByPanIndex = nextRows.findIndex((row) => !row.marked_deleted && row.record_key === incoming.record_key);
+        const duplicateTanIndex = nextRows.findIndex((row) =>
+          !row.marked_deleted
+            && row.record_key !== incoming.record_key
+            && normalizeCustomerProfileTan(row.tan) === normalizeCustomerProfileTan(incoming.tan)
+        );
+        if (duplicateTanIndex >= 0) {
+          skippedDuplicateRows += 1;
+          return;
+        }
+        if (existingByPanIndex >= 0) {
+          nextRows[existingByPanIndex] = { ...nextRows[existingByPanIndex], ...incoming, id: nextRows[existingByPanIndex].id, local_id: nextRows[existingByPanIndex].local_id };
+        } else {
+          nextRows.unshift(incoming);
+        }
+      });
+      setCustomerRows(nextRows);
+      showProfileStatus(
+        'Uploaded',
+        `Upload preview complete. Staged ${validRows.length - skippedDuplicateRows} valid row(s). Invalid: ${preview.invalid_rows || 0}. Duplicate skipped: ${skippedDuplicateRows}.`,
+        validRows.length && !skippedDuplicateRows ? 'warn' : skippedDuplicateRows ? 'risk' : 'info'
+      );
+    } catch (error) {
+      setProfileError(toErrorMessage(error));
+    } finally {
+      setCustomerLoading(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
+    }
+  }
+
+  function openSaveSummary() {
+    if (!summaryItems.length) {
+      showProfileStatus('Ready', 'No customer changes to save.', 'ok');
+      return;
+    }
+    const nextSelection: Record<string, boolean> = {};
+    summaryItems.forEach((item) => {
+      nextSelection[item.local_id] = item.saveable;
+    });
+    setSummarySelection(nextSelection);
+    setSummaryFilter('all');
+    setShowSummary(true);
+    showProfileStatus('Review', `Save summary opened: ${summaryItems.length} changed row(s).`, 'warn');
+  }
+
+  async function confirmSaveSummary() {
+    if (!entity.id) {
+      showProfileIssue('Required', 'Select an entity first.');
+      return;
+    }
+    const requestEntityId = String(entity.id);
+    const items = summaryItems.filter((item) => summarySelection[item.local_id] && item.saveable);
+    if (!items.length) {
+      showProfileIssue('Required', 'Select at least one valid summary item.');
+      return;
+    }
+    setCustomerSaving(true);
+    setProfileError('');
+    try {
+      const response = await apiPost<{ created: number; updated: number; deleted: number; rows: any[] }>('/profile/customers/commit-summary', {
+        ...getProfileEntityScope(requestEntityId),
+        items: items.map((item) => ({
+          id: item.row.id,
+          category: item.category,
+          saveable: item.saveable,
+          row: item.row,
+          marked_deleted: item.row.marked_deleted
+        }))
+      });
+      if (String(getEntityContext().id || '') !== requestEntityId) return;
+      const rows = (response.rows || []).map((row) => makeCustomerProfileRow(row, 'saved'));
+      setCustomerRows(rows.map((row) => ({ ...row })));
+      setCustomerSnapshotRows(rows.map((row) => ({ ...row })));
+      setShowSummary(false);
+      showProfileStatus('Saved', `Saved. New: ${response.created || 0}, Modified: ${response.updated || 0}, Deleted: ${response.deleted || 0}.`, 'ok');
+    } catch (error) {
+      setProfileError(toErrorMessage(error));
+    } finally {
+      setCustomerSaving(false);
+    }
+  }
+
+  const entityFieldsDisabled = !entityEditing || entitySaving;
+  const profileBusy = entitySaving || customerLoading || customerSaving || uploadConfigLoading || uploadConfigSaving;
+  const currentProfileStatus = profileError || profileMessage || 'Ready to load, edit, save, or upload customer profile details.';
+  const profileStatusCards: Array<{ label: string; value: number; detail: string; kind: ProfileActivity['kind'] }> = [
+    { label: 'Loaded', value: customerSnapshotRows.length, detail: 'rows from database', kind: 'info' },
+    { label: 'Saved', value: customerStatusCounts.Saved, detail: 'unchanged rows', kind: 'ok' },
+    { label: 'New', value: customerStatusCounts.New, detail: 'ready to save', kind: 'warn' },
+    { label: 'Edited', value: customerStatusCounts.Modified, detail: 'modified rows', kind: 'warn' },
+    { label: 'Deleted', value: customerStatusCounts.Deleted, detail: 'marked rows', kind: 'risk' },
+    { label: 'Issues', value: customerStatusCounts.Duplicate + customerStatusCounts.Invalid, detail: 'duplicate/invalid', kind: customerStatusCounts.Duplicate + customerStatusCounts.Invalid ? 'risk' : 'ok' }
+  ];
+  const activeCustomerCount = customerRows.filter((row) => !row.marked_deleted).length;
+  const pendingSaveCount = summaryItems.filter((item) => item.saveable).length;
+  const profileIssueCount = customerStatusCounts.Duplicate + customerStatusCounts.Invalid;
+  const activeUploadConfigCount = uploadConfigRows.filter((row) => row.status === 'active').length;
+  const uploadModeLabel = primaryUploadConfigRow?.upload_mode === 'ledger_upload' ? 'Ledger Upload' : 'Books Template';
+  const sourceLabel = uploadConfigSourceOptions.find((source) => source.key === primaryUploadConfigRow?.source)?.label || 'Tally';
+  const branchModeLabel = isUploadConfigPerBranchMode
+    ? 'Branch-wise'
+    : primaryUploadConfigRow?.has_multiple_branches === 'Yes'
+      ? 'Single Tally / Multi Branch'
+      : 'Single Branch';
+  const readinessSteps: Array<{ label: string; detail: string; kind: ProfileActivity['kind'] }> = [
+    { label: 'Entity', detail: entityDraft.name ? entityDraft.name : 'Not selected', kind: entityDraft.name ? 'ok' : 'warn' },
+    { label: 'Upload Config', detail: activeUploadConfigCount ? `${activeUploadConfigCount} active` : 'Draft', kind: activeUploadConfigCount ? 'ok' : 'warn' },
+    { label: 'Customers', detail: `${activeCustomerCount} mapped`, kind: activeCustomerCount ? 'ok' : 'info' },
+    { label: 'Review', detail: pendingSaveCount ? `${pendingSaveCount} pending` : 'Clear', kind: pendingSaveCount ? 'warn' : profileIssueCount ? 'risk' : 'ok' }
+  ];
+
+  return (
+    <div className="panel portal-sync-screen profile-screen">
+      <div className="profile-hero">
+        <div className="profile-hero-copy">
+          <div className="profile-eyebrow">26AS Profile Workspace</div>
+          <h3>Profile Control Desk</h3>
+          <div className="profile-hero-subline">
+            <span>{entityDraft.name || 'No entity selected'}</span>
+            <span>PAN {entityDraft.pan || '-'}</span>
+            <span>FY {activeYear?.financialYear || currentFinancialYear()}</span>
+          </div>
+        </div>
+        <div className="profile-hero-command">
+          <span>Workspace</span>
+          <strong>{profileBusy ? 'Working' : pendingSaveCount ? 'Review' : 'Ready'}</strong>
+          <small>{profileIssueCount ? `${profileIssueCount} issue(s)` : 'Healthy'}</small>
+        </div>
+        <div className="profile-readiness-rail">
+          {readinessSteps.map((step) => (
+            <div key={step.label} className={`profile-readiness-step is-${step.kind}`}>
+              <span>{step.label}</span>
+              <strong>{step.detail}</strong>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="profile-alert-stack">
+        {profileError ? <Card title="Error" tone="rose"><p>{profileError}</p></Card> : null}
+      </div>
+
+      <div className="profile-card-shell profile-status-card">
+        <Card title="Status Details">
+          <div className="profile-status-panel">
+            <div className="profile-status-header">
+              <div>
+                <span className="profile-status-kicker">Current Status</span>
+                <strong>{currentProfileStatus}</strong>
+              </div>
+              <Badge label={profileBusy ? 'Processing' : 'Ready'} kind={profileBusy ? 'warn' : 'ok'} />
+            </div>
+            <div className="profile-status-grid">
+              {profileStatusCards.map((item) => (
+                <div key={item.label} className={`profile-status-tile is-${item.kind}`}>
+                  <span>{item.label}</span>
+                  <strong>{item.value}</strong>
+                  <small>{item.detail}</small>
+                </div>
+              ))}
+            </div>
+            <div className="profile-activity-list">
+              {profileActivities.length ? profileActivities.map((activity) => (
+                <div key={activity.id} className={`profile-activity-item is-${activity.kind}`}>
+                  <Badge label={activity.label} kind={activity.kind} />
+                  <span>{activity.detail}</span>
+                  <time>{activity.at}</time>
+                </div>
+              )) : (
+                <div className="profile-activity-empty">Waiting for the first profile event.</div>
+              )}
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      <div className="profile-card-shell profile-upload-config-card">
+        <Card title="Upload Config">
+          <div className="upload-config-panel">
+            <div className="upload-config-header">
+              <p className="upload-config-heading">Upload Configuration (Entity-wise)</p>
+              <span className="upload-config-chip">Entity ID: {entity.id || '-'}</span>
+              <div className="upload-config-actions">
+                <button
+                  type="button"
+                  onClick={saveUploadConfig}
+                  disabled={uploadConfigSaving || uploadConfigLoading}
+                  className="upload-config-save-btn"
+                >
+                  {uploadConfigSaving ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </div>
+
+            <div className="upload-config-meta-strip">
+              <span>Mode <strong>{uploadModeLabel}</strong></span>
+              <span>Source <strong>{sourceLabel}</strong></span>
+              <span>Branch <strong>{branchModeLabel}</strong></span>
+              <span>Active <strong>{activeUploadConfigCount}</strong></span>
+            </div>
+
+            <div className="upload-config-field-grid">
+              <div>
+                <p className="upload-config-label">Source</p>
+                <select
+                  value={primaryUploadConfigRow?.source || 'tally'}
+                  onChange={(event) => updatePrimaryUploadConfig({ source: event.target.value as UploadConfigSource })}
+                >
+                  {uploadConfigSourceOptions.map((source) => (
+                    <option key={source.key} value={source.key}>
+                      {source.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <p className="upload-config-label">Multiple Branch?</p>
+                <select
+                  value={primaryUploadConfigRow?.has_multiple_branches || 'No'}
+                  onChange={(event) => updatePrimaryUploadConfig({ has_multiple_branches: event.target.value as UploadConfigMultiBranch })}
+                  disabled={!isUploadConfigTallyMode}
+                >
+                  <option value="No">No</option>
+                  <option value="Yes">Yes</option>
+                </select>
+              </div>
+              <div>
+                <p className="upload-config-label">Branch Setup</p>
+                <select
+                  value={primaryUploadConfigRow?.tally_branch_mode || ''}
+                  onChange={(event) => updatePrimaryUploadConfig({ tally_branch_mode: event.target.value as UploadConfigBranchMode })}
+                  disabled={!isUploadConfigTallyMode || (primaryUploadConfigRow?.has_multiple_branches || 'No') !== 'Yes'}
+                >
+                  <option value="">Select mode</option>
+                  {uploadConfigBranchModeOptions.map((mode) => (
+                    <option key={mode.key} value={mode.key}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {isUploadConfigTallyMode && !isUploadConfigPerBranchMode ? (
+              <div className="upload-config-tally-name">
+                <p className="upload-config-label">Tally Name</p>
+                <input
+                  value={primaryUploadConfigRow?.tally_name || ''}
+                  onChange={(event) => updatePrimaryUploadConfigTallyName(event.target.value)}
+                  placeholder="Tally Name"
+                />
+              </div>
+            ) : null}
+
+            {canAddUploadConfigRow ? (
+              <div className="upload-config-row-actions">
+                <button type="button" onClick={addUploadConfigRow} className="upload-config-add-btn">
+                  Add Row
+                </button>
+              </div>
+            ) : null}
+
+            {isUploadConfigPerBranchMode ? (
+              <div className="upload-config-table-wrap">
+                <table className="upload-config-table">
+                  <thead>
+                    <tr>
+                      <th>Branch Name</th>
+                      <th>Tally Name</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {uploadConfigRows.map((row) => {
+                      const rowDisabled = row.status === 'deleted' || !row.is_editing;
+                      return (
+                        <tr key={row.local_id} className={row.status === 'deleted' ? 'is-deleted' : ''}>
+                          <td>
+                            <input
+                              value={row.branch_name}
+                              onChange={(event) => updateUploadConfigRow(row.local_id, { branch_name: event.target.value })}
+                              placeholder="Branch Name"
+                              disabled={rowDisabled}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              value={row.tally_name}
+                              onChange={(event) => updateUploadConfigRow(row.local_id, { tally_name: event.target.value })}
+                              placeholder="Tally Name"
+                              disabled={rowDisabled}
+                            />
+                          </td>
+                          <td>
+                            <select
+                              value={row.status === 'deleted' ? 'inactive' : row.status}
+                              onChange={(event) => updateUploadConfigRow(row.local_id, { status: event.target.value as 'active' | 'inactive' })}
+                              disabled={rowDisabled}
+                            >
+                              <option value="active">active</option>
+                              <option value="inactive">inactive</option>
+                            </select>
+                          </td>
+                          <td>
+                            <div className="upload-config-table-actions">
+                              {row.status === 'deleted' ? (
+                                <>
+                                  <span>Deleted</span>
+                                  <button type="button" onClick={() => toggleUploadConfigRowDelete(row.local_id)} className="upload-config-undo-btn">
+                                    Undo Delete
+                                  </button>
+                                </>
+                              ) : row.is_editing ? (
+                                <>
+                                  <button type="button" onClick={() => commitUploadConfigRowEdit(row.local_id)} className="upload-config-done-btn">
+                                    Done
+                                  </button>
+                                  <button type="button" onClick={() => cancelUploadConfigRowEdit(row.local_id)} className="upload-config-cancel-btn">
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button type="button" onClick={() => startUploadConfigRowEdit(row.local_id)} className="upload-config-edit-btn">
+                                    Edit
+                                  </button>
+                                  <button type="button" onClick={() => toggleUploadConfigRowDelete(row.local_id)} className="upload-config-delete-btn">
+                                    Delete
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!uploadConfigRows.length ? (
+                      <tr>
+                        <td colSpan={4} className="upload-config-empty-cell">
+                          No rows found. Click Add Row to create branch-wise tally mapping.
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        </Card>
+      </div>
+
+      <div className="profile-section-grid">
+        <div className="profile-card-shell profile-entity-card">
+          <Card title="Entity Profile">
+            <div className="profile-form-row profile-entity-row">
+              <label className="portal-field">
+                <span>Entity Name</span>
+                <input value={entityDraft.name} disabled={entityFieldsDisabled} onChange={(event) => setEntityDraft((current) => ({ ...current, name: event.target.value }))} />
+              </label>
+              <label className="portal-field">
+                <span>PAN</span>
+                <input value={entityDraft.pan} disabled={entityFieldsDisabled} onChange={(event) => setEntityDraft((current) => ({ ...current, pan: event.target.value.toUpperCase() }))} />
+              </label>
+              <div className="portal-badge-row profile-chip-row">
+                <Badge label={selectedClient ? 'Mapped' : 'Needs Mapping'} kind={selectedClient ? 'ok' : 'warn'} />
+                <Badge label={`FY: ${activeYear?.financialYear || currentFinancialYear()}`} kind="info" />
+              </div>
+              <div className="profile-action-row">
+                <button className="btn-secondary" onClick={() => setEntityEditing(true)} disabled={entitySaving}>Edit</button>
+                <button className="btn-primary" onClick={saveEntityProfile} disabled={entitySaving}>{entitySaving ? 'Saving...' : 'Save'}</button>
+                <button className="btn-secondary" onClick={reload} disabled={entitySaving}>Load</button>
+              </div>
+            </div>
+          </Card>
+        </div>
+
+        <div className="profile-card-shell profile-customer-card">
+          <Card title="Customer Profile">
+            <div className="profile-form-row profile-customer-form">
+              <label className="portal-field">
+                <span>Customer Name *</span>
+                <input required value={customerDraft.customer_name} onChange={(event) => setCustomerDraft((current) => ({ ...current, customer_name: event.target.value }))} />
+              </label>
+              <label className="portal-field">
+                <span>PAN *</span>
+                <input required value={customerDraft.pan} onChange={(event) => setCustomerDraft((current) => ({ ...current, pan: event.target.value.toUpperCase() }))} />
+              </label>
+              <label className="portal-field">
+                <span>TAN *</span>
+                <input required value={customerDraft.tan} onChange={(event) => setCustomerDraft((current) => ({ ...current, tan: event.target.value.toUpperCase() }))} />
+              </label>
+              <label className="portal-field">
+                <span>Ledgers</span>
+                <input value={customerDraft.ledgers} onChange={(event) => setCustomerDraft((current) => ({ ...current, ledgers: event.target.value }))} />
+              </label>
+              <div className="profile-action-row profile-customer-actions">
+                <button className="btn-secondary" onClick={addCustomerRow}>Add Customer</button>
+                <button className="btn-secondary" onClick={() => void loadCustomerRows()} disabled={customerLoading}>{customerLoading ? 'Loading...' : 'Load'}</button>
+                <button className="btn-primary" onClick={openSaveSummary} disabled={customerSaving}>Review & Save</button>
+                <button className="btn-secondary" onClick={downloadCustomerTemplate}>Download Template</button>
+                <input ref={uploadInputRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: 'none' }} onChange={(event) => void uploadCustomerTemplate(event.target.files?.[0] || null)} />
+                <button className="btn-secondary" onClick={() => uploadInputRef.current?.click()}>Upload Excel</button>
+              </div>
+            </div>
+
+            <div className="portal-badge-row profile-chip-row">
+              <Badge label={`Rows: ${customerRows.filter((row) => !row.marked_deleted).length}`} kind="info" />
+              <Badge label={`Unsaved: ${summaryItems.filter((item) => item.saveable).length}`} kind="warn" />
+              {uploadPreview ? <Badge label={`Upload valid: ${uploadPreview.valid_rows || 0}/${uploadPreview.total_rows || 0}`} kind="ok" /> : null}
+            </div>
+
+            <div className="profile-customer-filter-meta">
+              <span>Showing {filteredCustomerRows.length} of {customerRows.length} rows</span>
+              {Object.values(customerColumnFilters).some((values) => values?.length) ? <span>Column filters active</span> : null}
+              {customerColumnSort ? <span>Sorted by {CUSTOMER_PROFILE_FILTER_COLUMNS.find((column) => column.key === customerColumnSort.column)?.label || customerColumnSort.column}</span> : null}
+              <button
+                type="button"
+                onClick={clearAllCustomerColumnFilters}
+                disabled={!Object.values(customerColumnFilters).some((values) => values?.length) && !customerColumnSort}
+              >
+                Clear Filters
+              </button>
+            </div>
+
+            <div className="table-wrap table-scroll profile-table-wrap">
+              <table className="profile-table">
+                <thead>
+                  <tr>
+                    {CUSTOMER_PROFILE_FILTER_COLUMNS.map((column) => {
+                      const filtered = Boolean(customerColumnFilters[column.key]?.length);
+                      const sortDir = customerColumnSort?.column === column.key ? customerColumnSort.dir : null;
+                      return (
+                        <th key={column.key}>
+                          <button
+                            type="button"
+                            className={`dd-filter-header profile-filter-header ${filtered || sortDir ? 'active' : ''}`}
+                            onClick={(event) => openCustomerFilterPopup(column, event.currentTarget)}
+                          >
+                            <span>{column.label}</span>
+                            <FilterHeaderIcon active={filtered} sortDir={sortDir} />
+                          </button>
+                        </th>
+                      );
+                    })}
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredCustomerRows.map((row) => {
+                    const isEditing = Boolean(rowEditing[row.local_id]) && !row.marked_deleted;
+                    const draft = rowDrafts[row.local_id] || normalizeCustomerProfileDraft(row);
+                    const status = rowStatusMap[row.local_id] || 'Saved';
+                    return (
+                      <tr key={row.local_id} className={status === 'Invalid' || status === 'Duplicate' ? 'row-error' : ''}>
+                        <td>
+                          {isEditing
+                            ? <input value={draft.customer_name} onChange={(event) => setRowDrafts((current) => ({ ...current, [row.local_id]: { ...draft, customer_name: event.target.value } }))} />
+                            : row.customer_name}
+                        </td>
+                        <td>
+                          {isEditing
+                            ? <input value={draft.pan} onChange={(event) => setRowDrafts((current) => ({ ...current, [row.local_id]: { ...draft, pan: event.target.value.toUpperCase() } }))} />
+                            : row.pan}
+                        </td>
+                        <td>
+                          {isEditing
+                            ? <input value={draft.tan} onChange={(event) => setRowDrafts((current) => ({ ...current, [row.local_id]: { ...draft, tan: event.target.value.toUpperCase() } }))} />
+                            : row.tan || '-'}
+                        </td>
+                        <td>
+                          {isEditing
+                            ? <input value={draft.ledgers} onChange={(event) => setRowDrafts((current) => ({ ...current, [row.local_id]: { ...draft, ledgers: event.target.value } }))} />
+                            : row.ledgers || '-'}
+                        </td>
+                        <td><Badge label={status} kind={status === 'Saved' ? 'ok' : status === 'Invalid' || status === 'Deleted' ? 'risk' : 'warn'} /></td>
+                        <td>
+                          <div className="quick-row profile-table-actions">
+                            {isEditing ? (
+                              <>
+                                <button className="btn-primary" onClick={() => commitRowEdit(row)}>Save</button>
+                                <button className="btn-secondary" onClick={() => cancelRowEdit(row)}>Cancel</button>
+                              </>
+                            ) : (
+                              <>
+                                <button className="btn-secondary" onClick={() => startRowEdit(row)} disabled={row.marked_deleted}>Edit</button>
+                                <button className="btn-warning" onClick={() => toggleDeleteRow(row)}>{row.marked_deleted ? 'Undo' : 'Delete'}</button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!filteredCustomerRows.length ? (
+                    <tr><td colSpan={6} className="profile-empty-cell">No customer rows match current filters.</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            {customerFilterPopup.open && typeof document !== 'undefined' ? createPortal((
+              <div
+                ref={customerFilterPopupRef}
+                className="dd-filter-popup profile-filter-popup"
+                style={{ top: customerFilterPopup.top, left: customerFilterPopup.left, width: customerFilterPopup.width, maxHeight: customerFilterPopup.maxHeight }}
+                onClick={(event) => event.stopPropagation()}
+              >
+                  <div className="dd-filter-popup-head">
+                    <strong>{customerFilterPopup.label}</strong>
+                    <button type="button" onClick={() => setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP)}>Close</button>
+                  </div>
+                  <div className="dd-filter-sort-row">
+                    <button type="button" onClick={() => setCustomerColumnSort({ column: customerFilterPopup.column, dir: 'asc' })}>Sort A to Z</button>
+                    <button type="button" onClick={() => setCustomerColumnSort({ column: customerFilterPopup.column, dir: 'desc' })}>Sort Z to A</button>
+                  </div>
+                  <input
+                    ref={customerFilterSearchRef}
+                    className="dd-filter-popup-search"
+                    value={customerFilterSearch}
+                    onChange={(event) => setCustomerFilterSearch(event.target.value)}
+                    placeholder="Search values"
+                  />
+                  <div className="dd-filter-option-list">
+                    <label className="dd-filter-option">
+                      <input
+                        type="checkbox"
+                        checked={customerFilterPopupOptions.length > 0 && customerFilterPopupOptions.every((value) => customerFilterSelection.includes(value))}
+                        onChange={(event) => {
+                          if (event.target.checked) {
+                            setCustomerFilterSelection(Array.from(new Set([...customerFilterSelection, ...customerFilterPopupOptions])));
+                          } else {
+                            setCustomerFilterSelection((current) => current.filter((value) => !customerFilterPopupOptions.includes(value)));
+                          }
+                        }}
+                      />
+                      <span>(Select All)</span>
+                    </label>
+                    {customerFilterPopupOptions.length === 0 ? <p className="dd-filter-empty">No values found.</p> : null}
+                    {customerFilterPopupOptions.map((value) => (
+                      <label key={value} className="dd-filter-option">
+                        <input
+                          type="checkbox"
+                          checked={customerFilterSelection.includes(value)}
+                          onChange={(event) => {
+                            setCustomerFilterSelection((current) => (
+                              event.target.checked
+                                ? Array.from(new Set([...current, value]))
+                                : current.filter((item) => item !== value)
+                            ));
+                          }}
+                        />
+                        <span title={value}>{value}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="dd-filter-status">
+                    {customerColumnFilters[customerFilterPopup.column]?.length
+                      ? `Active filter values: ${customerColumnFilters[customerFilterPopup.column].length}`
+                      : 'No active filter on this column.'}
+                  </div>
+                  <div className="dd-filter-actions">
+                    <button type="button" className="dd-filter-clear" onClick={clearCustomerFilterSelection}>Clear Filter</button>
+                    <div>
+                      <button type="button" onClick={() => setCustomerFilterPopup(DEFAULT_DATA_DOCK_FILTER_POPUP)}>Cancel</button>
+                      <button type="button" className="dd-filter-apply" onClick={applyCustomerFilterSelection}>Apply</button>
+                    </div>
+                  </div>
+              </div>
+            ), document.body) : null}
+          </Card>
+        </div>
+      </div>
+
+      {showSummary ? (
+        <div className="profile-card-shell profile-summary-card">
+          <Card title="Save Summary">
+            <div className="portal-badge-row profile-chip-row">
+              {(Object.keys(CUSTOMER_SUMMARY_META) as CustomerProfileSummaryCategory[]).map((category) => (
+                <Badge key={category} label={`${CUSTOMER_SUMMARY_META[category].label}: ${summaryCounts[category]}`} kind={CUSTOMER_SUMMARY_META[category].kind} />
+              ))}
+            </div>
+            <div className="profile-summary-toolbar">
+              <select value={summaryFilter} onChange={(event) => setSummaryFilter(event.target.value as any)}>
+                <option value="all">All Summary Rows</option>
+                {(Object.keys(CUSTOMER_SUMMARY_META) as CustomerProfileSummaryCategory[]).map((category) => (
+                  <option key={category} value={category}>{CUSTOMER_SUMMARY_META[category].label}</option>
+                ))}
+              </select>
+              <div className="quick-row profile-action-row">
+                <Badge label={`Selected: ${selectedSummaryCount}`} kind="info" />
+                <button className="btn-secondary" onClick={() => setShowSummary(false)}>Cancel</button>
+                <button className="btn-primary" disabled={customerSaving || selectedSummaryCount < 1} onClick={confirmSaveSummary}>
+                  {customerSaving ? 'Saving...' : 'Confirm Save'}
+                </button>
+              </div>
+            </div>
+            <div className="table-wrap table-scroll profile-table-wrap">
+              <table className="profile-table">
+                <thead>
+                  <tr>
+                    <th>Select</th>
+                    <th>Category</th>
+                    <th>Customer Name</th>
+                    <th>PAN</th>
+                    <th>TAN</th>
+                    <th>Ledgers</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSummaryItems.map((item) => (
+                    <tr key={item.local_id} className={!item.saveable ? 'row-error' : ''}>
+                      <td><input type="checkbox" checked={Boolean(summarySelection[item.local_id])} disabled={!item.saveable} onChange={(event) => setSummarySelection((current) => ({ ...current, [item.local_id]: event.target.checked }))} /></td>
+                      <td><Badge label={CUSTOMER_SUMMARY_META[item.category].label} kind={CUSTOMER_SUMMARY_META[item.category].kind} /></td>
+                      <td>{item.row.customer_name || '-'}</td>
+                      <td>{item.row.pan || '-'}</td>
+                      <td>{item.row.tan || '-'}</td>
+                      <td>{item.row.ledgers || '-'}</td>
+                      <td>
+                        {item.modifiedFields.length ? item.modifiedFields.map((field) => `${field.field}: ${field.oldValue} -> ${field.newValue}`).join(' | ')
+                          : item.duplicateReason || item.validationErrors.join(', ') || item.rowStatus}
+                      </td>
+                    </tr>
+                  ))}
+                  {!visibleSummaryItems.length ? (
+                    <tr><td colSpan={7} className="profile-empty-cell">No save summary rows for selected filter.</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function TaxHubDashboard() {
@@ -1034,13 +3348,15 @@ export function DataDockUpload() {
   const [sortBy, setSortBy] = useState('part');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
+  const [form26asPreviewPageSize, setForm26asPreviewPageSize] = useState(12);
   const [booksPage, setBooksPage] = useState(1);
   const [booksSearch, setBooksSearch] = useState('');
   const [booksSortBy, setBooksSortBy] = useState('invoice_no');
   const [booksSortDir, setBooksSortDir] = useState<'asc' | 'desc'>('asc');
+  const [form26asPreviewTableFilters, setForm26asPreviewTableFilters] = useState<Record<string, Record<string, string[]>>>({});
+  const [form26asPreviewTableSorts, setForm26asPreviewTableSorts] = useState<Record<string, DataDockColumnSort | null>>({});
   const [show26asPreview, setShow26asPreview] = useState(true);
   const [showBooksWorkspace, setShowBooksWorkspace] = useState(true);
-  const [booksWorkspaceMode, setBooksWorkspaceMode] = useState<'tds_full' | 'compact'>('tds_full');
   const [activeDockSection, setActiveDockSection] = useState<'overview' | '26as' | 'books'>('overview');
   const [save26asPopupOpen, setSave26asPopupOpen] = useState(false);
   const [saveBooksPopupOpen, setSaveBooksPopupOpen] = useState(false);
@@ -1057,7 +3373,6 @@ export function DataDockUpload() {
   const [saveBooksSummarySortDir, setSaveBooksSummarySortDir] = useState<SaveSummarySortDir>('asc');
   const [saveBooksSummaryPage, setSaveBooksSummaryPage] = useState(1);
   const [saveBooksSummaryPageSize, setSaveBooksSummaryPageSize] = useState(10);
-  const pageSize = 12;
 
   useEffect(() => {
     if (!clients.length) {
@@ -1220,6 +3535,8 @@ export function DataDockUpload() {
     setHeader({});
     setHeaderReady(false);
     setUploadedReady(false);
+    setForm26asPreviewTableFilters({});
+    setForm26asPreviewTableSorts({});
   }
 
   function applyBooksPreviewRows(nextRows: any[]) {
@@ -1949,7 +4266,8 @@ export function DataDockUpload() {
     const bv = String(b[sortBy] || '');
     return sortDir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
   });
-  const paged = sorted.slice((page - 1) * pageSize, page * pageSize);
+  const form26asEffectivePageSize = form26asPreviewPageSize <= 0 ? Math.max(sorted.length, 1) : form26asPreviewPageSize;
+  const paged = form26asPreviewPageSize <= 0 ? sorted : sorted.slice((page - 1) * form26asEffectivePageSize, page * form26asEffectivePageSize);
   const totals = {
     amount: filtered.reduce((sum, row) => sum + Number(row.amount || 0), 0),
     tax: filtered.reduce((sum, row) => sum + Number(row.tax_value || 0), 0),
@@ -2322,7 +4640,6 @@ export function DataDockUpload() {
     && (table.columns || []).some((column: string) => String(column).includes('transaction_') || String(column).includes('section') || String(column).includes('status_of_booking'))
   );
   const scopedEntityPan = resolvePreferredPan(currentEntityContext.pan, selectedClient?.pan);
-  const displayedEntityPan = resolvePreferredPan(currentEntityContext.pan, selectedClient?.pan, header?.pan) || '-';
   const matchChecks = {
     pan: header.pan && scopedEntityPan ? String(header.pan).toUpperCase() === scopedEntityPan : null,
     fy: header.financial_year && financialYear ? String(header.financial_year) === String(financialYear) : null,
@@ -2337,38 +4654,10 @@ export function DataDockUpload() {
 
   return (
     <div className="panel portal-sync-screen data-dock-screen">
-      <div className="portal-sync-hero"><div className="portal-sync-hero-orb" /><h3>Data Dock Upload</h3></div>
-
-      <Card title="Entity Scope">
-        <div className="portal-sync-grid">
-          <div className="portal-field">
-            <label>Entity</label>
-            <select value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
-              {!clients.length && currentEntityContext.id ? (
-                <option value="">
-                  {currentEntityContext.name || `Entity #${currentEntityContext.id}`}
-                </option>
-              ) : null}
-            </select>
-          </div>
-          <div className="portal-field">
-            <label>FY / Tax Year</label>
-            <select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
-              {fyOptions.map((fy) => <option key={fy} value={fy}>{`FY ${fy}`}</option>)}
-            </select>
-          </div>
-          <div className="portal-field">
-            <label>Entity PAN</label>
-            <input value={displayedEntityPan} readOnly />
-          </div>
-        </div>
-        <div className="portal-badge-row">
-          <Badge label={`Entity: ${selectedEntityName}`} kind="info" />
-          <Badge label={`FY: ${financialYear}`} kind="ok" />
-          <Badge label={`Scope ID: ${clientYearId || 'Will create on save'}`} kind={clientYearId ? 'ok' : 'warn'} />
-        </div>
-      </Card>
+      <div className="data-dock-header">
+        <h1>Data Dock</h1>
+        <p>{selectedEntityName}</p>
+      </div>
 
       <Card title="Data Dock Modules">
         <div className="dd-module-grid">
@@ -2395,16 +4684,17 @@ export function DataDockUpload() {
             </div>
           </button>
         </div>
-        <div className="quick-row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-          <button className="btn-secondary dd-btn" onClick={() => { setActiveDockSection('26as'); void loadLatest26asPreview({ manual: true }); }} disabled={loading26asPreview}>
-            {loading26asPreview ? 'Loading 26AS...' : 'Load 26AS From Database'}
-          </button>
-          <button className="btn-secondary dd-btn" onClick={() => { setActiveDockSection('books'); void loadLatestBooksPreview({ manual: true }); }} disabled={loadingBooksPreview}>
-            {loadingBooksPreview ? 'Loading Books...' : 'Load Books From Database'}
-          </button>
-        </div>
-        {activeDockSection !== 'overview' ? (
-          <div className="quick-row" style={{ marginTop: 8 }}>
+        {activeDockSection === '26as' ? (
+          <div className="quick-row dd-module-action-row">
+            <div className="portal-field dd-module-fy-field">
+              <label>FY / Tax Year</label>
+              <select value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}>
+                {fyOptions.map((fy) => <option key={fy} value={fy}>{`FY ${fy}`}</option>)}
+              </select>
+            </div>
+            <button className="btn-secondary dd-btn" onClick={() => { setActiveDockSection('26as'); void loadLatest26asPreview({ manual: true }); }} disabled={loading26asPreview}>
+              {loading26asPreview ? 'Loading 26AS...' : 'Load 26AS From Database'}
+            </button>
             <button className="btn-secondary dd-btn" onClick={() => setActiveDockSection('overview')}>Back To Module Cards</button>
           </div>
         ) : null}
@@ -2487,6 +4777,22 @@ export function DataDockUpload() {
                 <input placeholder="Filter section" value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} />
                 <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}><option value="part">Part</option><option value="tan">TAN</option><option value="section_code">Section</option><option value="transaction_date">Transaction Date</option></select>
                 <select value={sortDir} onChange={(e) => setSortDir(e.target.value as 'asc' | 'desc')}><option value="asc">Asc</option><option value="desc">Desc</option></select>
+                <label className="dd-page-size-control">
+                  <span>Rows</span>
+                  <select
+                    value={String(form26asPreviewPageSize)}
+                    onChange={(e) => {
+                      setForm26asPreviewPageSize(Number(e.target.value));
+                      setPage(1);
+                    }}
+                  >
+                    <option value="12">12</option>
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                    <option value="0">All</option>
+                  </select>
+                </label>
               </div>
 
               <div className="quick-row part-tabs" style={{ flexWrap: 'nowrap', marginBottom: 6 }}>
@@ -2501,20 +4807,32 @@ export function DataDockUpload() {
                   </p>
                   {activePart.status === 'NO_TRANSACTIONS' ? <p style={{ margin: 0 }}>No Transactions Present</p> : null}
                   {activePart.tables.map((table: any, tableIndex: number) => {
-                    const tableRows = table.rows || [];
-                    const filteredTableRows = tableRows.filter((row: any) => !search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase()));
-                    const startIndex = (page - 1) * pageSize;
-                    const pagedTableRows = filteredTableRows.slice(startIndex, startIndex + pageSize);
+                    const tableRows = (table.rows || []) as Array<Record<string, unknown>>;
+                    const tableColumns = (table.columns || []).map((column: string) => ({ key: column, label: friendlyColumn(column) }));
+                    const tableKey = build26asPreviewTableKey(activePart.part_name, table.table_name, tableIndex);
+                    const filteredTableRows = tableRows.filter((row) => rowMatches26asQuickFilters(
+                      row,
+                      String(activePart.part_name || ''),
+                      search,
+                      partFilter,
+                      tanFilter,
+                      sectionFilter
+                    ));
                     return (
                       <div key={`${activePart.part_name}-${table.table_name}-${tableIndex}`} style={{ marginTop: 8 }}>
                         <p style={{ margin: '4px 0', fontWeight: 600 }}>{table.table_name} (Rows: {filteredTableRows.length})</p>
-                        <GridTable
-                          columns={table.columns.map((column: string) => friendlyColumn(column))}
-                          rows={pagedTableRows.map((row: any) => {
-                            const mapped: Record<string, any> = {};
-                            table.columns.forEach((column: string) => { mapped[friendlyColumn(column)] = row[column] ?? ''; });
-                            return mapped;
-                          })}
+                        <DataDockFilterableTable
+                          columns={tableColumns}
+                          rows={filteredTableRows}
+                          filters={form26asPreviewTableFilters[tableKey] || {}}
+                          onFiltersChange={(next) => setForm26asPreviewTableFilters((current) => ({ ...current, [tableKey]: next }))}
+                          sort={form26asPreviewTableSorts[tableKey] || null}
+                          onSortChange={(next) => setForm26asPreviewTableSorts((current) => ({ ...current, [tableKey]: next }))}
+                          page={page}
+                          pageSize={form26asPreviewPageSize}
+                          onPageChange={setPage}
+                          resolveValue={(row, column) => row[column] ?? ''}
+                          getRowKey={(row, index) => `${tableKey}-${String((row as any).row_no || (row as any)._row_no || index)}`}
                         />
                       </div>
                     );
@@ -2526,8 +4844,9 @@ export function DataDockUpload() {
                 <Badge label={`Total Amount: ${fmt(totals.amount)}`} kind="ok" />
                 <Badge label={`Total TDS/TCS: ${fmt(totals.tax)}`} kind="warn" />
                 <Badge label={`Total Deposited: ${fmt(totals.deposited)}`} kind="ok" />
-                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button>
-                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => p + 1)}>Next</button>
+                {form26asPreviewPageSize <= 0 ? <Badge label="Showing all rows" kind="info" /> : null}
+                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={form26asPreviewPageSize <= 0 || page <= 1}>Prev</button>
+                <button className="btn-secondary dd-btn" onClick={() => setPage((p) => p + 1)} disabled={form26asPreviewPageSize <= 0}>Next</button>
                 <button className="btn-secondary dd-btn" onClick={downloadExcel} disabled={!importBatchId}>Download Excel</button>
                 <button className="btn-primary dd-btn" onClick={open26asSaveSummary} disabled={busy || !importBatchId}>{busy ? 'Saving...' : 'Save 26AS Data'}</button>
               </div>
@@ -2543,11 +4862,8 @@ export function DataDockUpload() {
         <section className="preview-section">
           <div className="quick-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
             <div className="portal-badge-row">
-              <Badge label={`Books files: ${booksFiles.length}`} kind="info" />
-              <Badge label={`Drafts: ${booksDraftIds.length}`} kind={booksDraftIds.length ? 'ok' : 'warn'} />
-              <Badge label={`Session: ${booksPreviewSessionId ? booksPreviewSessionId.slice(-12) : '-'}`} kind="info" />
-              <Badge label={`Valid: ${booksValidCount}`} kind="ok" />
-              <Badge label={`Invalid: ${booksInvalidCount}`} kind={booksInvalidCount ? 'risk' : 'ok'} />
+              <Badge label="Full Workspace" kind="info" />
+              <Badge label="Includes Transaction / Ledger / COA Upload" kind="ok" />
             </div>
             <button className={`preview-toggle ${showBooksWorkspace ? 'expanded' : 'collapsed'}`} onClick={() => setShowBooksWorkspace((value) => !value)}>
               <span className="preview-toggle-label">{showBooksWorkspace ? 'Hide Books Workspace' : 'Show Books Workspace'}</span>
@@ -2556,291 +4872,21 @@ export function DataDockUpload() {
           </div>
 
           {showBooksWorkspace ? (
-            <>
-              <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-                <button
-                  className={booksWorkspaceMode === 'tds_full' ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'}
-                  onClick={() => setBooksWorkspaceMode('tds_full')}
-                >
-                  Full Workspace
-                </button>
-                <button
-                  className={booksWorkspaceMode === 'compact' ? 'btn-primary dd-btn' : 'btn-secondary dd-btn'}
-                  onClick={() => setBooksWorkspaceMode('compact')}
-                >
-                  Compact 26AS Workspace
-                </button>
-                <Badge label={booksWorkspaceMode === 'tds_full' ? 'Includes Transaction / Ledger / COA Upload' : 'Compact Books Upload'} kind="info" />
+            <div style={{ border: '1px solid #dbeafe', borderRadius: 12, padding: 10, background: '#f8fbff' }}>
+              <div className="portal-badge-row" style={{ marginBottom: 8 }}>
+                <Badge label={`26AS Isolated Company ID: ${isolatedTdsCompanyId}`} kind="info" />
+                <Badge label={`Scope: ${isolatedTdsCompanyName}`} kind="ok" />
               </div>
-
-              {booksWorkspaceMode === 'tds_full' ? (
-                <div style={{ border: '1px solid #dbeafe', borderRadius: 12, padding: 10, background: '#f8fbff' }}>
-                  <div className="portal-badge-row" style={{ marginBottom: 8 }}>
-                    <Badge label={`26AS Isolated Company ID: ${isolatedTdsCompanyId}`} kind="info" />
-                    <Badge label={`Scope: ${isolatedTdsCompanyName}`} kind="ok" />
-                  </div>
-                  <IsolatedTdsWorkspace companyId={isolatedTdsCompanyId} companyName={isolatedTdsCompanyName} />
-                </div>
-              ) : (
-                <>
-                  <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-                    <input type="file" multiple onChange={(e) => setBooksFiles(Array.from(e.target.files || []))} />
-                    <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('csv')}>Download Template CSV</button>
-                    <button className="btn-secondary dd-btn" onClick={() => downloadBooksTemplate('xlsx')}>Download Template Excel</button>
-                    <button className="btn-warning dd-btn" onClick={uploadBooksAndSync} disabled={booksBusy}>{booksBusy ? 'Validating...' : 'Upload & Validate Books'}</button>
-                    <button className="btn-secondary dd-btn" onClick={() => loadLatestBooksPreview({ manual: true })} disabled={loadingBooksPreview || booksBusy}>{loadingBooksPreview ? 'Loading Preview...' : 'Load From Database'}</button>
-                    <button className="btn-primary dd-btn" onClick={() => void openBooksSaveSummary()} disabled={booksBusy || booksSummaryLoading || !booksPreviewRows.length}>{booksSummaryLoading ? 'Preparing...' : booksBusy ? 'Saving...' : 'Save Books Data'}</button>
-                  </div>
-
-                  <h4 className="dd-subtitle">Books Preview</h4>
-                  <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-                    <input placeholder="Search any field" value={booksSearch} onChange={(e) => { setBooksSearch(e.target.value); setBooksPage(1); }} />
-                    <select value={booksSortBy} onChange={(e) => setBooksSortBy(e.target.value)}>
-                      <option value="invoice_no">Invoice No</option>
-                      <option value="party_name">Party Name</option>
-                      <option value="voucher_type">Voucher Type</option>
-                      <option value="accounting_date">Accounting Date</option>
-                    </select>
-                    <select value={booksSortDir} onChange={(e) => setBooksSortDir(e.target.value as 'asc' | 'desc')}>
-                      <option value="asc">Asc</option>
-                      <option value="desc">Desc</option>
-                    </select>
-                    <select value={String(booksPreviewPageSize)} onChange={(e) => { setBooksPreviewPageSize(Number(e.target.value)); setBooksPage(1); }}>
-                      <option value="10">10 / page</option>
-                      <option value="20">20 / page</option>
-                      <option value="50">50 / page</option>
-                    </select>
-                    <label className="portal-check" style={{ marginLeft: 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={booksShowDecimals}
-                        onChange={(e) => {
-                          setShowAmountDecimals(e.target.checked);
-                          setBooksShowDecimals(e.target.checked);
-                        }}
-                      />
-                      Show decimals
-                    </label>
-                  </div>
-
-              <div style={{ maxHeight: 320, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 10 }}>
-                <table className="dd-summary-table">
-                  <thead>
-                    <tr>
-                      {BOOKS_PREVIEW_COLUMNS.map((column) => (
-                        <th key={`preview-col-${column.key}`}>
-                          <button
-                            type="button"
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'transparent', cursor: 'pointer', color: '#0f172a' }}
-                            onClick={(event) => openBooksFilterPopup(column.key, event.currentTarget)}
-                          >
-                            <span>{column.label}</span>
-                            {booksPreviewFilters[column.key]?.length ? <span className="dd-summary-chip">{booksPreviewFilters[column.key].length}</span> : null}
-                          </button>
-                        </th>
-                      ))}
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pagedBooks.map((row, index) => {
-                      const rowId = String(row._local_id || `books-preview-${index + 1}`);
-                      const isEditing = Boolean(booksRowEditing[rowId]) && !row._row_deleted;
-                      const draft = booksRowDrafts[rowId] || {};
-                      return (
-                        <tr key={rowId} className={`${row._errors?.length ? 'dd-summary-row-invalid' : ''} ${row._row_deleted ? 'row-error' : ''}`}>
-                          {BOOKS_PREVIEW_COLUMNS.map((column) => {
-                            const rawValue = column.key === '_errors'
-                              ? (Array.isArray(row._errors) ? row._errors.join(' | ') : '')
-                              : (isEditing ? (draft[column.key] ?? row[column.key]) : row[column.key]);
-                            if (column.key === '_row_no') return <td key={`${rowId}-${column.key}`}>{row._row_no || '-'}</td>;
-                            if (column.key === '_errors') return <td key={`${rowId}-${column.key}`}>{rawValue || 'OK'}</td>;
-                            if (isEditing && BOOKS_EDITABLE_FIELDS.includes(column.key)) {
-                              return (
-                                <td key={`${rowId}-${column.key}`}>
-                                  <input
-                                    value={String(rawValue ?? '')}
-                                    onChange={(e) => updateBooksDraftValue(rowId, column.key, e.target.value)}
-                                    style={{ width: '100%' }}
-                                  />
-                                </td>
-                              );
-                            }
-                            if (BOOKS_NUMERIC_FIELDS.has(column.key)) return <td key={`${rowId}-${column.key}`}>{fmt(Number(rawValue || 0))}</td>;
-                            return <td key={`${rowId}-${column.key}`}>{String(rawValue || '-')}</td>;
-                          })}
-                          <td>
-                            <div className="quick-row" style={{ gap: 6, flexWrap: 'nowrap' }}>
-                              {!row._row_deleted ? (
-                                isEditing ? (
-                                  <button className="btn-secondary dd-btn" onClick={() => commitBooksRowEdit(rowId)}>Done</button>
-                                ) : booksRowUndoSnapshots[rowId] ? (
-                                  <button className="btn-secondary dd-btn" onClick={() => undoBooksCommittedRowEdit(rowId)}>Undo</button>
-                                ) : (
-                                  <button className="btn-secondary dd-btn" onClick={() => startBooksRowEdit(rowId)}>Edit</button>
-                                )
-                              ) : (
-                                <span style={{ color: '#64748b' }}>Deleted</span>
-                              )}
-                              {isEditing ? <button className="btn-secondary dd-btn" onClick={() => cancelBooksRowEdit(rowId)}>Cancel</button> : null}
-                              <button className="btn-warning dd-btn" onClick={() => toggleBooksRowDelete(rowId)}>{row._row_deleted ? 'Undo Delete' : 'Delete'}</button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {!pagedBooks.length ? (
-                      <tr>
-                        <td colSpan={BOOKS_PREVIEW_COLUMNS.length + 1} className="dd-summary-empty">No preview rows match current filters.</td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-                <Badge label={`Records: ${filteredBooks.length}`} kind="info" />
-                <Badge label={`Total Amount: ${fmt(booksTotals.amount)}`} kind="ok" />
-                <Badge label={`Total TDS/TCS: ${fmt(booksTotals.tax)}`} kind="warn" />
-                <Badge label={`Total Deposited: ${fmt(booksTotals.deposited)}`} kind="ok" />
-                <Badge label={`Deleted: ${booksDeletedCount}`} kind={booksDeletedCount ? 'warn' : 'info'} />
-                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.max(1, p - 1))} disabled={booksPreviewSafePage <= 1}>Prev</button>
-                <button className="btn-secondary dd-btn" onClick={() => setBooksPage((p) => Math.min(booksPreviewTotalPages, p + 1))} disabled={booksPreviewSafePage >= booksPreviewTotalPages}>Next</button>
-                <Badge label={`Page ${booksPreviewSafePage}/${booksPreviewTotalPages}`} kind="info" />
-                <button className="btn-secondary dd-btn" onClick={exportBooksPreviewExcel}>Export Excel</button>
-              </div>
-
-              <h4 className="dd-subtitle">Saved Books Data</h4>
-              <div className="quick-row filters" style={{ flexWrap: 'wrap' }}>
-                <input type="date" value={booksFilterFromDate} onChange={(e) => setBooksFilterFromDate(e.target.value)} />
-                <input type="date" value={booksFilterToDate} onChange={(e) => setBooksFilterToDate(e.target.value)} />
-                <input placeholder="Party name" value={booksFilterPartyName} onChange={(e) => setBooksFilterPartyName(e.target.value)} />
-                <input placeholder="PAN" value={booksFilterPan} onChange={(e) => setBooksFilterPan(e.target.value)} />
-                <input placeholder="Invoice no" value={booksFilterInvoiceNo} onChange={(e) => setBooksFilterInvoiceNo(e.target.value)} />
-                <input placeholder="Voucher type" value={booksFilterVoucherType} onChange={(e) => setBooksFilterVoucherType(e.target.value)} />
-                <button className="btn-secondary dd-btn" onClick={() => loadSavedBooksData()}>Apply Filters</button>
-                <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('csv')}>Export CSV</button>
-                <button className="btn-secondary dd-btn" onClick={() => exportSavedBooks('xlsx')}>Export Excel</button>
-                <label className="portal-check" style={{ marginLeft: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={booksShowDecimals}
-                    onChange={(e) => {
-                      setShowAmountDecimals(e.target.checked);
-                      setBooksShowDecimals(e.target.checked);
-                    }}
-                  />
-                  Show decimals
-                </label>
-              </div>
-
-              <div className="portal-badge-row">
-                <Badge label={`Taxable: ${fmt(Number(booksSavedTotals.taxable_value || 0))}`} kind="ok" />
-                <Badge label={`GST: ${fmt(Number(booksSavedTotals.gst_amount || 0))}`} kind="ok" />
-                <Badge label={`Invoice Amount: ${fmt(Number(booksSavedTotals.total_invoice_amount || 0))}`} kind="info" />
-                <Badge label={`TDS Payable: ${fmt(Number(booksSavedTotals.tds_payable_amount || 0))}`} kind="warn" />
-                <Badge label={`TDS Receivable: ${fmt(Number(booksSavedTotals.tds_receivable_amount || 0))}`} kind="warn" />
-              </div>
-
-              <GridTable
-                columns={['ID', 'Date', 'Voucher', 'Invoice', 'Party', 'PAN', 'Taxable', 'GST', 'Total', 'Payable', 'Receivable']}
-                rows={booksSavedRows.slice(0, 200).map((row) => ({
-                  ID: row.id,
-                  Date: row.accounting_date,
-                  Voucher: `${row.voucher_type} / ${row.voucher_no}`,
-                  Invoice: row.invoice_no,
-                  Party: row.party_name,
-                  PAN: row.party_pan,
-                  Taxable: fmt(Number(row.taxable_value || 0)),
-                  GST: fmt(Number(row.gst_amount || 0)),
-                  Total: fmt(Number(row.total_invoice_amount || 0)),
-                  Payable: fmt(Number(row.tds_payable_amount || 0)),
-                  Receivable: fmt(Number(row.tds_receivable_amount || 0))
-                }))}
+              <IsolatedTdsWorkspace
+                companyId={isolatedTdsCompanyId}
+                companyName={isolatedTdsCompanyName}
+                profileEntityId={currentEntityContext.id}
+                profileEntityName={selectedEntityName}
               />
-
-              <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-                <select value={booksEditId} onChange={(e) => setBooksEditId(e.target.value)}>
-                  <option value="">Select row ID</option>
-                  {booksSavedRows.slice(0, 200).map((row) => <option key={row.id} value={row.id}>{row.id.slice(0, 8)} | {row.invoice_no}</option>)}
-                </select>
-                <select value={booksEditField} onChange={(e) => setBooksEditField(e.target.value)}>
-                  <option value="narration">Narration</option>
-                  <option value="party_name">Party Name</option>
-                  <option value="party_pan">Party PAN</option>
-                  <option value="voucher_type">Voucher Type</option>
-                  <option value="taxable_value">Taxable Value</option>
-                  <option value="gst_amount">GST Amount</option>
-                  <option value="other">Other</option>
-                  <option value="total_invoice_amount">Total Invoice Amount</option>
-                  <option value="tds_payable_amount">TDS Payable Amount</option>
-                  <option value="tds_receivable_amount">TDS Receivable Amount</option>
-                </select>
-                <input placeholder="New value" value={booksEditValue} onChange={(e) => setBooksEditValue(e.target.value)} />
-                <button className="btn-secondary dd-btn" onClick={() => updateSavedBooksRow()}>Edit Row</button>
-                <button className="btn-warning dd-btn" onClick={() => booksEditId && deleteSavedBooksRow(booksEditId)}>Delete Row</button>
-              </div>
-                </>
-              )}
-            </>
+            </div>
           ) : null}
         </section>
       </Card>
-      ) : null}
-
-      {booksWorkspaceMode === 'compact' && booksFilterPopup.open ? (
-        <div className="dd-modal-backdrop" onClick={closeBooksFilterPopup}>
-          <div
-            className="dd-modal-card"
-            style={{ width: 360, maxHeight: 'calc(100vh - 40px)', position: 'absolute', top: booksFilterPopup.top, left: booksFilterPopup.left }}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="dd-modal-header">
-              <h4>{BOOKS_PREVIEW_COLUMNS.find((column) => column.key === booksFilterPopup.column)?.label || 'Filter'}</h4>
-              <p>Select values to keep in preview grid.</p>
-            </div>
-            <div className="dd-modal-body">
-              <input
-                value={booksFilterPopupSearch}
-                onChange={(e) => setBooksFilterPopupSearch(e.target.value)}
-                placeholder="Search values"
-              />
-              <div style={{ maxHeight: 240, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 8, marginTop: 8 }}>
-                <label className="portal-check">
-                  <input
-                    type="checkbox"
-                    checked={booksFilterPopupOptions.length > 0 && booksFilterPopupOptions.every((value) => booksFilterPopupSelection.includes(value))}
-                    onChange={(e) => {
-                      if (e.target.checked) setBooksFilterPopupSelection(Array.from(new Set([...(booksFilterPopupSelection || []), ...booksFilterPopupOptions])));
-                      else setBooksFilterPopupSelection((prev) => prev.filter((value) => !booksFilterPopupOptions.includes(value)));
-                    }}
-                  />
-                  Select all
-                </label>
-                {booksFilterPopupOptions.map((value) => (
-                  <label key={`books-filter-${booksFilterPopup.column}-${value}`} className="portal-check" style={{ display: 'flex' }}>
-                    <input
-                      type="checkbox"
-                      checked={booksFilterPopupSelection.includes(value)}
-                      onChange={(e) => setBooksFilterPopupSelection((prev) => (
-                        e.target.checked
-                          ? Array.from(new Set([...prev, value]))
-                          : prev.filter((entry) => entry !== value)
-                      ))}
-                    />
-                    {value || '(Blank)'}
-                  </label>
-                ))}
-                {!booksFilterPopupOptions.length ? <p className="dd-summary-empty" style={{ padding: 6 }}>No values found.</p> : null}
-              </div>
-            </div>
-            <div className="dd-modal-actions">
-              <button className="btn-secondary" onClick={() => clearBooksFilterSelection(booksFilterPopup.column)}>Clear</button>
-              <button className="btn-secondary" onClick={closeBooksFilterPopup}>Cancel</button>
-              <button className="btn-primary" onClick={applyBooksFilterSelection}>Apply</button>
-            </div>
-          </div>
-        </div>
       ) : null}
 
       {save26asPopupOpen ? (
@@ -3273,1340 +5319,18 @@ export function DataPreview() {
   );
 }
 
-export function MatchEngine() {
-  const { years } = useClientsYears();
-  const [clientYearId, setClientYearId] = useState('');
-  const [runs, setRuns] = useState<any[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState('');
-  const [metrics, setMetrics] = useState<any>(null);
-  const [results, setResults] = useState<{ run: any; matches: any[]; mismatches: any[] } | null>(null);
-  const [stateMsg, setStateMsg] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [preset, setPreset] = useState<'Strict' | 'Balanced' | 'Flexible'>('Balanced');
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [selectedMatchId, setSelectedMatchId] = useState('');
-  const [demoBusy, setDemoBusy] = useState(false);
-  const [demoProfile, setDemoProfile] = useState<'showcase' | 'high_match' | 'high_variance'>('showcase');
-  const yearOptions = useMemo(() => {
-    const byScope = new Map<string, ClientYear>();
-    years.forEach((year) => {
-      const key = `${year.clientId}::${normalizeFinancialYear(year.financialYear)}`;
-      const existing = byScope.get(key);
-      if (!existing) {
-        byScope.set(key, year);
-        return;
-      }
-      const existingTs = String(existing.updatedAt || existing.createdAt || '');
-      const yearTs = String(year.updatedAt || year.createdAt || '');
-      if (yearTs > existingTs) byScope.set(key, year);
-    });
-    return Array.from(byScope.values())
-      .sort((a, b) => Number(String(b.financialYear || '0').slice(0, 4)) - Number(String(a.financialYear || '0').slice(0, 4)));
-  }, [years]);
-
-  useEffect(() => {
-    if (!yearOptions.length) {
-      if (clientYearId) setClientYearId('');
-      return;
-    }
-    if (!yearOptions.some((year) => year.id === clientYearId)) {
-      const preferred = resolvePreferredClientYear(yearOptions);
-      setClientYearId(preferred?.id || yearOptions[0].id);
-    }
-  }, [yearOptions, clientYearId]);
-
-  const selectedYear = useMemo(() => years.find((row) => row.id === clientYearId) || null, [years, clientYearId]);
-
-  useEffect(() => {
-    if (selectedYear) rememberActiveClientYear(selectedYear);
-  }, [selectedYear?.id]);
-
-  async function loadRuns() {
-    if (!clientYearId) return;
-    const y = years.find((row) => row.id === clientYearId);
-    if (!y) return;
-    const payload = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
-    setRuns(payload);
-    if (!selectedRunId && payload[0]) setSelectedRunId(payload[0].id);
-  }
-
-  async function loadRunData(runId: string) {
-    if (!runId) return;
-    setLoading(true);
-    try {
-      const [m, r] = await Promise.all([
-        apiGet<any>(`/reconciliation/metrics/${runId}`),
-        apiGet<{ run: any; matches: any[]; mismatches: any[] }>(`/reconciliation/results/${runId}`)
-      ]);
-      setMetrics(m);
-      setResults(r);
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => { loadRuns().catch(() => undefined); }, [clientYearId, years.length]);
-  useEffect(() => { if (selectedRunId) loadRunData(selectedRunId).catch(() => undefined); }, [selectedRunId]);
-
-  async function run() {
-    const y = selectedYear || years.find((row) => row.id === clientYearId);
-    if (!y) {
-      setStateMsg('No client year available.');
-      return;
-    }
-    rememberActiveClientYear(y);
-    setBusy(true);
-    try {
-      const r = await apiPost<any>('/reconciliation/run', {
-        clientId: y.clientId,
-        clientYearId: y.id,
-        preset,
-        initiatedBy: 'system'
-      });
-      setStateMsg(`Reconciliation completed: run ${r.id.slice(0, 8)}.`);
-      await loadRuns();
-      setSelectedRunId(r.id);
-      await loadRunData(r.id);
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function generateDemoDataset() {
-    const y = selectedYear || years.find((row) => row.id === clientYearId);
-    const entity = getEntityContext();
-    if (!y) {
-      setStateMsg('Select a financial year before generating demo data.');
-      return;
-    }
-    rememberActiveClientYear(y);
-    setDemoBusy(true);
-    try {
-      const payload = await apiPost<any>('/demo/books/generate', {
-        clientId: y.clientId,
-        clientYearId: y.id,
-        financial_year: y.financialYear,
-        assessment_year: y.assessmentYear,
-        entity_id: entity.id ? String(entity.id) : undefined,
-        entity_name: entity.name || undefined,
-        preset,
-        demo_profile: demoProfile,
-        overwrite: true,
-        auto_run_reconciliation: true
-      });
-      await loadRuns();
-      if (payload?.reconciliationRun?.id) {
-        setSelectedRunId(payload.reconciliationRun.id);
-        await loadRunData(payload.reconciliationRun.id);
-      }
-      const scenarioText = Object.entries(payload?.scenarioCounts || {})
-        .map(([name, count]) => `${name}: ${count}`)
-        .join(', ');
-      setStateMsg(
-        `Demo books dataset generated (${payload?.demoProfile || demoProfile}) for FY ${y.financialYear}. Created ${payload?.createdBooksRows || 0} rows from ${payload?.source26Rows || 0} 26AS rows.` +
-        (scenarioText ? ` Scenario coverage -> ${scenarioText}.` : '')
-      );
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    } finally {
-      setDemoBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    function onQuickRun() {
-      void run();
-    }
-    function onGenerateDemo() {
-      void generateDemoDataset();
-    }
-    function onQuickExport() {
-      setStateMsg('Open Report Studio to export reports for this run.');
-    }
-    window.addEventListener('taxlens-quick-run', onQuickRun);
-    window.addEventListener('taxlens-generate-demo', onGenerateDemo);
-    window.addEventListener('taxlens-quick-export', onQuickExport);
-    return () => {
-      window.removeEventListener('taxlens-quick-run', onQuickRun);
-      window.removeEventListener('taxlens-generate-demo', onGenerateDemo);
-      window.removeEventListener('taxlens-quick-export', onQuickExport);
-    };
-  }, [clientYearId, selectedYear?.id, preset, demoProfile, years.length]);
-
-  async function confirmMatch(id: string) {
-    await apiPatch(`/reconciliation/match/${id}/confirm`, {});
-    if (selectedRunId) await loadRunData(selectedRunId);
-  }
-  async function rejectMatch(id: string) {
-    await apiPatch(`/reconciliation/match/${id}/reject`, { reason: 'Rejected in Match Engine review' });
-    if (selectedRunId) await loadRunData(selectedRunId);
-  }
-
-  const matches = (results?.matches || []).filter((row) => {
-    const statusOkay = !statusFilter || row.status === statusFilter;
-    const searchOkay = !search || JSON.stringify(row).toLowerCase().includes(search.toLowerCase());
-    return statusOkay && searchOkay;
-  });
-  const selectedMatch = matches.find((row) => row.id === selectedMatchId) || null;
-  const steps = ['Normalizing', 'Blocking', 'Scoring', 'Group Matching', 'Gap Classification', 'Tax Impact', 'Report Ready'];
-  const currentStage = results?.run?.stage || metrics?.run?.stage || 'Normalizing';
-  const stageIndex = Math.max(0, steps.indexOf(currentStage));
-  const progress = Number(results?.run?.progress || metrics?.run?.progress || 0);
-
-  return (
-    <div className="panel">
-      <Card title="Match Engine Controls">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <select value={clientYearId} onChange={(e) => {
-            setClientYearId(e.target.value);
-            const chosen = yearOptions.find((year) => year.id === e.target.value) || null;
-            if (chosen) rememberActiveClientYear(chosen);
-          }}>
-            {yearOptions.map((y) => <option key={y.id} value={y.id}>{`${y.financialYear} / ${y.assessmentYear}`}</option>)}
-          </select>
-          <select value={preset} onChange={(e) => setPreset(e.target.value as any)}>
-            <option value="Strict">Strict</option>
-            <option value="Balanced">Balanced</option>
-            <option value="Flexible">Flexible</option>
-          </select>
-          <select value={demoProfile} onChange={(e) => setDemoProfile(e.target.value as any)}>
-            <option value="showcase">Demo Profile: Showcase</option>
-            <option value="high_match">Demo Profile: High Match</option>
-            <option value="high_variance">Demo Profile: High Variance</option>
-          </select>
-          <button onClick={() => void run()} disabled={busy}>{busy ? 'Running...' : 'Run Reconciliation'}</button>
-          <button onClick={() => void generateDemoDataset()} disabled={demoBusy}>{demoBusy ? 'Generating...' : 'Generate Demo Dataset + Run'}</button>
-          <select value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)}>
-            <option value="">Select Run</option>
-            {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status} | ${new Date(run.createdAt).toLocaleString()}`}</option>)}
-          </select>
-          <button onClick={() => void loadRuns()}>Refresh Runs</button>
-        </div>
-        {stateMsg ? <p>{stateMsg}</p> : null}
-      </Card>
-
-      <Card title="Reconciliation Progress">
-        <div className="progress-track"><div className="progress-fill" style={{ width: `${progress}%` }} /></div>
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          {steps.map((step, idx) => <Badge key={step} label={step} kind={idx <= stageIndex ? 'ok' : 'info'} />)}
-        </div>
-      </Card>
-
-      <div className="grid">
-        <Card title="Total 26AS Rows" value={String(metrics?.total26Rows || 0)} tone="sky" />
-        <Card title="Total Books Rows" value={String(metrics?.totalBooksRows || 0)} tone="sky" />
-        <Card title="Matched" value={String(metrics?.matchedCount || 0)} tone="mint" />
-        <Card title="Partial" value={String(metrics?.partialCount || 0)} tone="amber" />
-        <Card title="Needs Review" value={String(metrics?.needsReviewCount || 0)} tone="rose" />
-        <Card title="Missing Books" value={String(metrics?.missingBooksCount || 0)} tone="rose" />
-        <Card title="Missing 26AS" value={String(metrics?.missing26ASCount || 0)} tone="rose" />
-        <Card title="Match %" value={`${Number(metrics?.matchPercentage || 0).toFixed(2)}%`} tone="mint" />
-      </div>
-
-      <Card title="Match Results">
-        <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-          <input placeholder="Search match rows" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="">All Status</option>
-            {Array.from(new Set((results?.matches || []).map((row) => row.status))).map((status) => <option key={status}>{status}</option>)}
-          </select>
-          <Badge label={`Rows: ${matches.length}`} kind="info" />
-          <Badge label={`Grouped: ${metrics?.groupedMatchCount || 0}`} kind="warn" />
-        </div>
-        {loading ? <p>Loading run data...</p> :
-          <GridTable
-            columns={['Match', 'Type', 'Status', 'Confidence', 'Amount Delta', 'TDS Delta', 'Date Delta', 'Actions']}
-            rows={matches.slice(0, 300).map((row) => ({
-              Match: row.id.slice(0, 8),
-              Type: row.matchType || row.matchingType || '-',
-              Status: row.status,
-              Confidence: `${Number(row.confidence || 0).toFixed(2)}%`,
-              'Amount Delta': fmt(Number(row.amountDelta || 0)),
-              'TDS Delta': fmt(Number(row.tdsDelta || 0)),
-              'Date Delta': row.dateDeltaDays ?? '-',
-              Actions: (
-                <div className="quick-row">
-                  <button onClick={() => setSelectedMatchId(row.id)}>View</button>
-                  <button onClick={() => void confirmMatch(row.id)}>Confirm</button>
-                  <button onClick={() => void rejectMatch(row.id)}>Reject</button>
-                </div>
-              )
-            }))}
-          />}
-      </Card>
-
-      {selectedMatch ? (
-        <Card title={`Match Detail ${selectedMatch.id.slice(0, 8)}`}>
-          <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-            <Badge label={`Status: ${selectedMatch.status}`} kind="info" />
-            <Badge label={`Confidence: ${Number(selectedMatch.confidence || 0).toFixed(2)}%`} kind="ok" />
-            <Badge label={`Reason Codes: ${(selectedMatch.matchReasonCodes || []).join(', ') || '-'}`} kind="warn" />
-          </div>
-          <p>{selectedMatch.explanation || '-'}</p>
-          <GridTable
-            columns={['Metric', 'Value']}
-            rows={Object.entries(selectedMatch.scoreBreakdown || {}).map(([k, v]) => ({ Metric: k, Value: String(v) }))}
-          />
-        </Card>
-      ) : null}
-    </div>
-  );
-}
-
-export function GapFinderList() {
-  const { years } = useClientsYears();
-  const [runs, setRuns] = useState<any[]>([]);
-  const [runId, setRunId] = useState('');
-  const [rows, setRows] = useState<any[]>([]);
-  const [risk, setRisk] = useState('');
-  const [type, setType] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [owner, setOwner] = useState('');
-  const [priority, setPriority] = useState('');
-  const [groupBy, setGroupBy] = useState<'none' | 'deductor' | 'section' | 'root'>('none');
-  const [page, setPage] = useState(1);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectedGapId, setSelectedGapId] = useState('');
-  const [assignTo, setAssignTo] = useState('reviewer-1');
-  const [commentText, setCommentText] = useState('');
-  const [stateMsg, setStateMsg] = useState('');
-  const pageSize = 12;
-
-  async function loadRuns() {
-    const y = resolvePreferredClientYear(years);
-    if (!y) return;
-    rememberActiveClientYear(y);
-    const payload = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
-    setRuns(payload);
-    if (!runId && payload[0]) setRunId(payload[0].id);
-  }
-
-  async function load() {
-    const params = new URLSearchParams();
-    if (runId) params.set('runId', runId);
-    if (risk) params.set('risk', risk);
-    if (type) params.set('type', type);
-    if (statusFilter) params.set('status', statusFilter);
-    if (owner) params.set('owner', owner);
-    if (priority) params.set('priority', priority);
-    const data = await apiGet<any[]>(`/gaps${params.toString() ? `?${params.toString()}` : ''}`);
-    setRows(data);
-    setSelectedIds([]);
-  }
-
-  useEffect(() => { loadRuns().catch(() => undefined); }, [years.length]);
-  useEffect(() => { if (runId) load().catch(() => undefined); }, [runId]);
-
-  async function review(id: string) { await apiPatch('/gaps/' + id + '/review', { comment: 'Reviewed in Gap Finder' }); await load(); }
-  async function ignore(id: string) { await apiPatch('/gaps/' + id + '/ignore', { reason: 'Validated and ignored by reviewer' }); await load(); }
-  async function resolve(id: string) { await apiPatch('/gaps/' + id + '/resolve', { reason: 'Resolved through reconciliation workflow' }); await load(); }
-  async function assign(id: string, assignee: string) { await apiPatch('/gaps/' + id + '/assign', { assignedTo: assignee }); await load(); }
-  async function addComment(id: string, comment: string) { await apiPost('/gaps/' + id + '/comment', { comment }); await load(); }
-  async function bulk(action: string) {
-    if (!selectedIds.length) {
-      setStateMsg('Select gap rows for bulk action.');
-      return;
-    }
-    const body: any = { ids: selectedIds, action };
-    if (action === 'assign') body.assignedTo = assignTo;
-    if (action === 'ignore' || action === 'resolve') body.reason = 'Bulk update from Gap Finder';
-    await apiPatch('/gaps/bulk', body);
-    setStateMsg(`Bulk ${action} done for ${selectedIds.length} gaps.`);
-    await load();
-  }
-  async function exportSelected() {
-    const response = await fetch(moduleApiUrl('/gaps/export'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: selectedIds })
-    });
-    if (!response.ok) {
-      setStateMsg('Gap export failed.');
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'gaps_export.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  const filtered = rows;
-  const grouped: Array<{ key: string; rows: any[] }> = groupBy === 'none'
-    ? [{ key: 'All', rows: filtered }]
-    : (Object.entries(filtered.reduce((acc, row) => {
-      const key = groupBy === 'deductor' ? (row.deductorGroup || '-') : groupBy === 'section' ? (row.sectionGroup || '-') : (row.rootCause || '-');
-      if (!acc[key]) acc[key] = [];
-      acc[key].push(row);
-      return acc;
-    }, {} as Record<string, any[]>)) as Array<[string, any[]]>).map(([key, value]) => ({ key, rows: value }));
-  const flatRows: any[] = grouped.flatMap((bucket) => bucket.rows as any[]);
-  const totalPages = Math.max(1, Math.ceil(flatRows.length / pageSize));
-  const paged: any[] = flatRows.slice((page - 1) * pageSize, page * pageSize);
-  const riskOptions = Array.from(new Set(rows.map((r) => r.riskLevel || '')));
-  const typeOptions = Array.from(new Set(rows.map((r) => r.gapType || r.type || '')));
-  const statusOptions = Array.from(new Set(rows.map((r) => r.workflowStatus || r.status || '')));
-  const selectedGap = rows.find((row) => row.id === selectedGapId) || null;
-
-  function toggleSelection(id: string) {
-    setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
-  }
-
-  return (
-    <Card title="Gap Finder List">
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-        <select value={runId} onChange={(e) => setRunId(e.target.value)}>
-          <option value="">Select Run</option>
-          {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status}`}</option>)}
-        </select>
-        <select value={risk} onChange={(e) => { setRisk(e.target.value); setPage(1); }}>
-          <option value="">All Risk</option>
-          {riskOptions.map((x) => <option key={x}>{x}</option>)}
-        </select>
-        <select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }}>
-          <option value="">All Type</option>
-          {typeOptions.map((x) => <option key={x}>{x}</option>)}
-        </select>
-        <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
-          <option value="">All Status</option>
-          {statusOptions.map((x) => <option key={x}>{x}</option>)}
-        </select>
-        <input placeholder="Owner" value={owner} onChange={(e) => setOwner(e.target.value)} />
-        <select value={priority} onChange={(e) => setPriority(e.target.value)}>
-          <option value="">All Priority</option>
-          <option value="P0">P0</option>
-          <option value="P1">P1</option>
-          <option value="P2">P2</option>
-          <option value="P3">P3</option>
-        </select>
-        <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as any)}>
-          <option value="none">No Group</option>
-          <option value="deductor">Group by Deductor</option>
-          <option value="section">Group by Section</option>
-          <option value="root">Group by Root Cause</option>
-        </select>
-        <button onClick={() => void load()}>Apply</button>
-        <button onClick={load}>Refresh</button>
-        <Badge label={`Selected: ${selectedIds.length}`} kind="warn" />
-      </div>
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-        <input value={assignTo} onChange={(e) => setAssignTo(e.target.value)} placeholder="Assignee" />
-        <button onClick={() => void bulk('assign')}>Bulk Assign</button>
-        <button onClick={() => void bulk('review')}>Bulk Review</button>
-        <button onClick={() => void bulk('resolve')}>Bulk Resolve</button>
-        <button onClick={() => void bulk('ignore')}>Bulk Ignore</button>
-        <button onClick={() => void exportSelected()}>Export Selected</button>
-      </div>
-      {stateMsg ? <p>{stateMsg}</p> : null}
-      <GridTable columns={['Pick', 'Type', 'Root Cause', 'Risk', 'Priority', 'Status', 'Impact', 'TDS', 'Owner', 'Actions']} rows={paged.map((r) => ({
-        Pick: <input type="checkbox" checked={selectedIds.includes(r.id)} onChange={() => toggleSelection(r.id)} />,
-        Type: r.gapType || r.type,
-        'Root Cause': r.rootCause || '-',
-        Risk: r.riskLevel,
-        Priority: r.priority || '-',
-        Status: r.workflowStatus || r.status,
-        Impact: fmt(Number(r.financialImpact || 0)),
-        TDS: fmt(Number(r.tdsImpact || 0)),
-        Owner: r.assignedTo || '-',
-        Actions: (
-          <div className="quick-row">
-            <button onClick={() => setSelectedGapId(r.id)}>View</button>
-            <button onClick={() => void review(r.id)}>Review</button>
-            <button onClick={() => void resolve(r.id)}>Resolve</button>
-            <button onClick={() => void ignore(r.id)}>Ignore</button>
-            <button onClick={() => void assign(r.id, assignTo)}>Assign</button>
-          </div>
-        )
-      }))} />
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-        <button onClick={() => void load()}>Reload Gaps</button>
-        <Badge label={`Open: ${rows.filter((r) => (r.workflowStatus || r.status) === 'Open').length}`} kind="risk" />
-        <Badge label={`In Review: ${rows.filter((r) => (r.workflowStatus || r.status) === 'In Review').length}`} kind="warn" />
-        <Badge label={`Resolved: ${rows.filter((r) => (r.workflowStatus || r.status) === 'Resolved').length}`} kind="ok" />
-      </div>
-      <div className="quick-row" style={{ marginTop: 8 }}>
-        <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>Prev</button>
-        <span>Page {page}/{totalPages}</span>
-        <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>Next</button>
-      </div>
-      {selectedGap ? (
-        <Card title={`Gap Detail ${selectedGap.id.slice(0, 8)}`}>
-          <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-            <Badge label={`Type: ${selectedGap.gapType || selectedGap.type}`} kind="warn" />
-            <Badge label={`Risk: ${selectedGap.riskLevel}`} kind="risk" />
-            <Badge label={`Priority: ${selectedGap.priority || '-'}`} kind="info" />
-            <Badge label={`Owner: ${selectedGap.assignedTo || '-'}`} kind="info" />
-          </div>
-          <p><strong>Suggested Action:</strong> {selectedGap.suggestedAction || '-'}</p>
-          <p><strong>Linked 26AS Rows:</strong> {(selectedGap.linked26ASRows || []).join(', ') || '-'}</p>
-          <p><strong>Linked Books Rows:</strong> {(selectedGap.linkedBooksRows || []).join(', ') || '-'}</p>
-          <textarea value={commentText} onChange={(e) => setCommentText(e.target.value)} placeholder="Add reviewer comment" />
-          <div className="quick-row">
-            <button onClick={() => selectedGapId && commentText.trim() && void addComment(selectedGapId, commentText.trim())}>Add Comment</button>
-          </div>
-          <GridTable
-            columns={['Comments']}
-            rows={(selectedGap.reviewerComments || []).map((comment: string) => ({ Comments: comment }))}
-          />
-        </Card>
-      ) : null}
-    </Card>
-  );
-}
-export function GapFinderDetail() { return <GapFinderList />; }
-
-export function TaxImpact() {
-  const { years } = useClientsYears();
-  const [runs, setRuns] = useState<any[]>([]);
-  const [runId, setRunId] = useState('');
-  const [summary, setSummary] = useState<any>(null);
-  const [gapTypeFilter, setGapTypeFilter] = useState('');
-  const [sectionFilter, setSectionFilter] = useState('');
-  const [deductorFilter, setDeductorFilter] = useState('');
-  const [simulateResolvedPct, setSimulateResolvedPct] = useState(25);
-  const [stateMsg, setStateMsg] = useState('');
-
-  async function loadRuns() {
-    const y = resolvePreferredClientYear(years);
-    if (!y) return;
-    rememberActiveClientYear(y);
-    const payload = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
-    setRuns(payload);
-    if (!runId && payload[0]) setRunId(payload[0].id);
-  }
-
-  async function loadTaxImpact(selectedRunId: string) {
-    if (!selectedRunId) return;
-    const existing = await apiGet<any[]>(`/tax-impact?runId=${encodeURIComponent(selectedRunId)}`);
-    if (existing[0]) {
-      setSummary(existing[0]);
-      return;
-    }
-    const run = runs.find((r) => r.id === selectedRunId);
-    if (!run) return;
-    const created = await apiPost<any>('/tax-impact', { clientId: run.clientId, clientYearId: run.clientYearId, runId: selectedRunId });
-    setSummary(created);
-  }
-
-  useEffect(() => { loadRuns().catch(() => undefined); }, [years.length]);
-  useEffect(() => { if (runId) loadTaxImpact(runId).catch((e) => setStateMsg(toErrorMessage(e))); }, [runId, runs.length]);
-
-  if (!summary) return <Card title="Tax Impact"><p>No tax impact summary found yet. Run reconciliation first.</p>{stateMsg ? <p>{stateMsg}</p> : null}</Card>;
-
-  const gapImpacts = (summary.gapTypeImpact || []).filter((row: any) => !gapTypeFilter || row.gapType === gapTypeFilter);
-  const deductorRows = (summary.deductorWiseBlockedTDS || []).filter((row: any) => !deductorFilter || String(row.deductor || '').toLowerCase().includes(deductorFilter.toLowerCase()));
-  const sectionRows = (summary.sectionWiseBlockedTDS || []).filter((row: any) => !sectionFilter || String(row.section || '').toLowerCase().includes(sectionFilter.toLowerCase()));
-  const traceRows = (summary.traceRows || []).filter((row: any) => !gapTypeFilter || row.gapType === gapTypeFilter);
-  const gapTypeOptions: string[] = Array.from(new Set((summary.gapTypeImpact || []).map((row: any) => String(row?.gapType || "")))).filter((value): value is string => Boolean(value));
-  const simulatedBlocked = Number(summary.blockedTds || 0) * Math.max(0, 1 - (simulateResolvedPct / 100));
-  const simulatedRisk = Math.max(0, Number(summary.clientRiskScore || 0) * Math.max(0, 1 - (simulateResolvedPct / 130)));
-
-  return (
-    <div className="panel">
-      <Card title="Tax Impact Controls">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <select value={runId} onChange={(e) => setRunId(e.target.value)}>
-            <option value="">Select Run</option>
-            {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status}`}</option>)}
-          </select>
-          <select value={gapTypeFilter} onChange={(e) => setGapTypeFilter(e.target.value)}>
-            <option value="">All Gap Types</option>
-            {gapTypeOptions.map((gapType) => <option key={gapType} value={gapType}>{gapType}</option>)}
-          </select>
-          <input placeholder="Deductor filter" value={deductorFilter} onChange={(e) => setDeductorFilter(e.target.value)} />
-          <input placeholder="Section filter" value={sectionFilter} onChange={(e) => setSectionFilter(e.target.value)} />
-          <button onClick={() => runId && void loadTaxImpact(runId)}>Refresh</button>
-          <button onClick={() => window.alert('Use Report Studio to export Tax Impact sections.')}>Export</button>
-        </div>
-      </Card>
-
-      <div className="grid">
-        <Card title="Total 26AS TDS" value={fmt(Number(summary.total26AS || 0))} tone="mint" />
-        <Card title="Total Books TDS" value={fmt(Number(summary.totalBooks || 0))} tone="mint" />
-        <Card title="Claimable TDS" value={fmt(Number(summary.claimableTds || 0))} tone="sky" />
-        <Card title="Blocked TDS" value={fmt(Number(summary.blockedTds || 0))} tone="amber" />
-        <Card title="Mismatch Value" value={fmt(Number(summary.incomeMismatchValue || 0))} tone="rose" />
-        <Card title="Risk Score" value={String(Number(summary.clientRiskScore || 0).toFixed(2))} tone="rose" />
-        <Card title="Risk Level" value={summary.riskLevel || '-'} tone="rose" />
-      </div>
-
-      <Card title="Risk Drivers">
-        <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-          {(summary.riskDrivers || []).map((driver: any) => (
-            <div key={driver.driver} className="risk-chip">
-              <strong>{driver.driver}</strong>
-              <span>{driver.value}</span>
-            </div>
-          ))}
-        </div>
-        <p>{summary.riskScoreExplanation || '-'}</p>
-      </Card>
-
-      <Card title="What-If Simulation (Resolve Gaps)">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <label>Resolve %</label>
-          <input type="range" min={0} max={100} value={simulateResolvedPct} onChange={(e) => setSimulateResolvedPct(Number(e.target.value))} />
-          <Badge label={`Resolved: ${simulateResolvedPct}%`} kind="ok" />
-          <Badge label={`Simulated Blocked TDS: ${fmt(simulatedBlocked)}`} kind="warn" />
-          <Badge label={`Simulated Risk Score: ${simulatedRisk.toFixed(2)}`} kind="risk" />
-        </div>
-      </Card>
-
-      <Card title="Gap-Type Impact Breakdown">
-        <GridTable
-          columns={['Gap Type', 'Count', 'Financial Impact', 'TDS Impact']}
-          rows={gapImpacts.map((row: any) => ({
-            'Gap Type': row.gapType,
-            Count: row.count,
-            'Financial Impact': fmt(Number(row.financialImpact || 0)),
-            'TDS Impact': fmt(Number(row.tdsImpact || 0))
-          }))}
-        />
-      </Card>
-
-      <Card title="Deductor-wise Blocked TDS">
-        <GridTable
-          columns={['Deductor', 'Blocked TDS']}
-          rows={deductorRows.map((row: any) => ({ Deductor: row.deductor, 'Blocked TDS': fmt(Number(row.blockedTds || 0)) }))}
-        />
-      </Card>
-
-      <Card title="Section-wise Blocked TDS">
-        <GridTable
-          columns={['Section', 'Blocked TDS']}
-          rows={sectionRows.map((row: any) => ({ Section: row.section, 'Blocked TDS': fmt(Number(row.blockedTds || 0)) }))}
-        />
-      </Card>
-
-      <Card title="Row-Level Traceability">
-        <GridTable
-          columns={['Match', 'Gap Type', 'Row26 TDS', 'RowBooks TDS', 'Claimable', 'Blocked', 'Reason']}
-          rows={traceRows.slice(0, 400).map((row: any) => ({
-            Match: row.matchId ? String(row.matchId).slice(0, 8) : '-',
-            'Gap Type': row.gapType || '-',
-            'Row26 TDS': fmt(Number(row.row26Tds || 0)),
-            'RowBooks TDS': fmt(Number(row.rowBooksTds || 0)),
-            Claimable: fmt(Number(row.claimableTds || 0)),
-            Blocked: fmt(Number(row.blockedTds || 0)),
-            Reason: row.blockedReason || '-'
-          }))}
-        />
-      </Card>
-    </div>
-  );
-}
-
-export function ActionDesk() {
-  const [actions, setActions] = useState<any[]>([]);
-  const [mismatches, setMismatches] = useState<any[]>([]);
-  const [runs, setRuns] = useState<any[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState('');
-  const [newAction, setNewAction] = useState({ mismatchId: '', assignedTo: 'reviewer-1', priority: 'High', status: 'Pending' });
-  const [stateMsg, setStateMsg] = useState('');
-  const [queueFilter, setQueueFilter] = useState<'all' | 'high' | 'mine' | 'pending' | 'aging'>('all');
-  async function load() {
-    const [a, r] = await Promise.all([apiGet<any[]>('/actions'), apiGet<any[]>('/reconciliation/runs')]);
-    setActions(a);
-    setRuns(r);
-    const runId = selectedRunId || r[0]?.id || '';
-    if (!selectedRunId && runId) setSelectedRunId(runId);
-    const q = runId ? `?runId=${encodeURIComponent(runId)}` : '';
-    const g = await apiGet<any[]>(`/gaps${q}`);
-    setMismatches(g);
-  }
-  useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (mismatches[0] && !newAction.mismatchId) setNewAction((s) => ({ ...s, mismatchId: mismatches[0].id }));
-  }, [mismatches]);
-  async function createAction() {
-    if (!newAction.mismatchId || !newAction.assignedTo.trim()) {
-      setStateMsg('Select mismatch and assignee to create action.');
-      return;
-    }
-    try {
-      await apiPost('/actions', { ...newAction, comments: ['Initial assignment'] });
-      setStateMsg('Action created.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function markDone(id: string) {
-    try {
-      await apiPatch('/actions/' + id, { status: 'Completed' });
-      setStateMsg('Action marked completed.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function startReview(gapId: string) {
-    await apiPatch(`/gaps/${gapId}/review`, { comment: 'Started from Action Desk' });
-    await load();
-  }
-  async function assignGap(gapId: string, assignee: string) {
-    await apiPatch(`/gaps/${gapId}/assign`, { assignedTo: assignee });
-    await load();
-  }
-  async function resolveGap(gapId: string) {
-    await apiPatch(`/gaps/${gapId}/resolve`, { reason: 'Resolved from Action Desk quick action' });
-    await load();
-  }
-  async function ignoreGap(gapId: string) {
-    await apiPatch(`/gaps/${gapId}/ignore`, { reason: 'Ignored from Action Desk quick action' });
-    await load();
-  }
-  async function generateReportForRun() {
-    if (!selectedRunId) {
-      setStateMsg('Select run first.');
-      return;
-    }
-    await apiPost('/reports/generate-pack', { reconciliationRunId: selectedRunId, generatedBy: 'manager' });
-    setStateMsg('Report pack generated for selected run.');
-  }
-  const queued = mismatches.filter((gap) => {
-    if (queueFilter === 'high') return ['High', 'Critical'].includes(String(gap.riskLevel || ''));
-    if (queueFilter === 'mine') return String(gap.assignedTo || '').toLowerCase() === 'reviewer-1';
-    if (queueFilter === 'pending') return ['Open', 'In Review'].includes(String(gap.workflowStatus || gap.status || 'Open'));
-    if (queueFilter === 'aging') return Number(gap.agingDays || 0) >= 30;
-    return true;
-  }).sort((a, b) => Number(b.financialImpact || 0) - Number(a.financialImpact || 0));
-
-  return (
-    <Card title="Action Desk">
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-        <select value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)}>
-          <option value="">Select Run</option>
-          {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status}`}</option>)}
-        </select>
-        <select value={queueFilter} onChange={(e) => setQueueFilter(e.target.value as any)}>
-          <option value="all">All Queue</option>
-          <option value="high">High Risk</option>
-          <option value="mine">Assigned To Me</option>
-          <option value="pending">Pending Review</option>
-          <option value="aging">Aging 30+ Days</option>
-        </select>
-        <select value={newAction.mismatchId} onChange={(e) => setNewAction({ ...newAction, mismatchId: e.target.value })}>
-          {mismatches.map((m) => <option key={m.id} value={m.id}>{`${m.id.slice(0, 6)} | ${m.type} | ${m.riskLevel}`}</option>)}
-        </select>
-        <input value={newAction.assignedTo} onChange={(e) => setNewAction({ ...newAction, assignedTo: e.target.value })} placeholder="Assignee" />
-        <select value={newAction.priority} onChange={(e) => setNewAction({ ...newAction, priority: e.target.value })}><option>Low</option><option>Medium</option><option>High</option></select>
-        <button onClick={createAction}>Create Action</button>
-        <button onClick={() => void generateReportForRun()}>Generate Report</button>
-        <button onClick={load}>Refresh</button>
-      </div>
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-        <Badge label={`Queue: ${queued.length}`} kind="info" />
-        <Badge label={`High/Critical: ${mismatches.filter((gap) => ['High', 'Critical'].includes(String(gap.riskLevel || ''))).length}`} kind="risk" />
-        <Badge label={`Pending: ${mismatches.filter((gap) => ['Open', 'In Review'].includes(String(gap.workflowStatus || gap.status || 'Open'))).length}`} kind="warn" />
-      </div>
-      <GridTable columns={['Mismatch', 'Type', 'Risk', 'Priority', 'Aging', 'Owner', 'Status', 'Actions']} rows={queued.slice(0, 120).map((gap) => ({
-        Mismatch: String(gap.id || '').slice(0, 8),
-        Type: gap.gapType || gap.type || '-',
-        Risk: gap.riskLevel || '-',
-        Priority: gap.priority || '-',
-        Aging: `${gap.agingDays || 0}d`,
-        Owner: gap.assignedTo || '-',
-        Status: gap.workflowStatus || gap.status || '-',
-        Actions: (
-          <div className="quick-row">
-            <button onClick={() => void startReview(gap.id)}>Start</button>
-            <button onClick={() => void assignGap(gap.id, newAction.assignedTo)}>Assign</button>
-            <button onClick={() => void resolveGap(gap.id)}>Resolve</button>
-            <button onClick={() => void ignoreGap(gap.id)}>Ignore</button>
-          </div>
-        )
-      }))} />
-      <GridTable columns={['Mismatch', 'Assignee', 'Priority', 'Status']} rows={actions.map((a) => ({ Mismatch: String(a.mismatchId || '').slice(0, 6), Assignee: a.assignedTo, Priority: a.priority, Status: a.status }))} />
-      {stateMsg && <p>{stateMsg}</p>}
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-        {actions.filter((a) => a.status !== 'Completed').slice(0, 10).map((a) => <button key={a.id} onClick={() => markDone(a.id)}>Mark Done {String(a.mismatchId || '').slice(0, 4)}</button>)}
-      </div>
-    </Card>
-  );
-}
-
-export function DeductorFollowUp() {
-  const [items, setItems] = useState<any[]>([]);
-  const [mismatches, setMismatches] = useState<Mismatch[]>([]);
-  const [draft, setDraft] = useState({ mismatchId: '', reason: 'TDS not reflected in 26AS', draftMessage: 'Please file correction statement.' });
-  const [stateMsg, setStateMsg] = useState('');
-  async function load() {
-    const [f, g] = await Promise.all([apiGet<any[]>('/follow-ups'), apiGet<Mismatch[]>('/gaps')]);
-    setItems(f);
-    setMismatches(g);
-  }
-  useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (mismatches[0] && !draft.mismatchId) setDraft((s) => ({ ...s, mismatchId: mismatches[0].id }));
-  }, [mismatches]);
-  async function add() {
-    if (!draft.mismatchId || !draft.reason.trim() || !draft.draftMessage.trim()) {
-      setStateMsg('Mismatch, reason and draft message are required.');
-      return;
-    }
-    try {
-      await apiPost('/follow-ups', { ...draft, history: [] });
-      setStateMsg('Follow-up created.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function closeFollowup(id: string) {
-    try {
-      await apiPatch('/follow-ups/' + id, { status: 'Closed' });
-      setStateMsg('Follow-up closed.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  return (
-    <Card title="Deductor Follow-up">
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-        <select value={draft.mismatchId} onChange={(e) => setDraft({ ...draft, mismatchId: e.target.value })}>
-          {mismatches.map((m) => <option key={m.id} value={m.id}>{`${m.id.slice(0, 6)} | ${m.type}`}</option>)}
-        </select>
-        <input value={draft.reason} onChange={(e) => setDraft({ ...draft, reason: e.target.value })} />
-        <input value={draft.draftMessage} onChange={(e) => setDraft({ ...draft, draftMessage: e.target.value })} />
-        <button onClick={add}>Create Follow-up</button>
-      </div>
-      <GridTable columns={['Mismatch', 'Reason', 'Draft', 'Status']} rows={items.map((x) => ({ Mismatch: String(x.mismatchId || '').slice(0, 6), Reason: x.reason, Draft: x.draftMessage, Status: x.status || 'Open' }))} />
-      {stateMsg && <p>{stateMsg}</p>}
-      <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-        {items.filter((x) => (x.status || 'Open') !== 'Closed').slice(0, 10).map((x) => <button key={x.id} onClick={() => closeFollowup(x.id)}>Close {String(x.mismatchId || '').slice(0, 4)}</button>)}
-      </div>
-    </Card>
-  );
-}
-
-export function ReportStudio() {
-  const { years } = useClientsYears();
-  const [runs, setRuns] = useState<any[]>([]);
-  const [reports, setReports] = useState<any[]>([]);
-  const [sections, setSections] = useState<string[]>([]);
-  const [selectedSections, setSelectedSections] = useState<string[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState('');
-  const [stateMsg, setStateMsg] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [reportType, setReportType] = useState('26AS reconciliation report');
-  const [format, setFormat] = useState('XLSX');
-  const [wizardStep, setWizardStep] = useState(1);
-
-  async function loadAll() {
-    const [s, r] = await Promise.all([apiGet<string[]>('/reports/sections'), apiGet<any[]>('/reports')]);
-    setSections(s);
-    if (!selectedSections.length) setSelectedSections(s);
-    setReports(r);
-    const preferredYear = resolvePreferredClientYear(years);
-    if (preferredYear) {
-      rememberActiveClientYear(preferredYear);
-      const runList = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(preferredYear.clientId)}&clientYearId=${encodeURIComponent(preferredYear.id)}`);
-      setRuns(runList);
-      if (!selectedRunId && runList[0]) setSelectedRunId(runList[0].id);
-    }
-  }
-  useEffect(() => { loadAll().catch(() => undefined); }, [years.length]);
-
-  function toggleSection(section: string) {
-    setSelectedSections((prev) => prev.includes(section) ? prev.filter((x) => x !== section) : [...prev, section]);
-  }
-
-  async function generateSingle() {
-    if (!selectedRunId) {
-      setStateMsg('Select reconciliation run.');
-      return;
-    }
-    if (!selectedSections.length) {
-      setStateMsg('Select at least one section.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await apiPost('/reports', {
-        reportType,
-        format,
-        generatedBy: 'reviewer-1',
-        sections: selectedSections,
-        reconciliationRunId: selectedRunId
-      });
-      setStateMsg('Report generated successfully.');
-      setWizardStep(3);
-      await loadAll();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function generatePack() {
-    if (!selectedRunId) {
-      setStateMsg('Select reconciliation run.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await apiPost('/reports/generate-pack', { reconciliationRunId: selectedRunId, generatedBy: 'reviewer-1', sections: selectedSections });
-      setStateMsg('CSV + XLSX report pack generated.');
-      await loadAll();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function downloadReport(reportId: string, fallbackName = 'report') {
-    const response = await fetch(moduleApiUrl(`/reports/${reportId}/download`));
-    if (!response.ok) {
-      setStateMsg('Download failed.');
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fallbackName;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  return (
-    <div className="panel">
-      <Card title="Report Builder Wizard">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <Badge label={`Step ${wizardStep}/3`} kind="info" />
-          <button onClick={() => setWizardStep(1)}>1. Source</button>
-          <button onClick={() => setWizardStep(2)}>2. Sections</button>
-          <button onClick={() => setWizardStep(3)}>3. Generate</button>
-        </div>
-        {wizardStep === 1 ? (
-          <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-            <select value={selectedRunId} onChange={(e) => setSelectedRunId(e.target.value)}>
-              <option value="">Select Run</option>
-              {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status} | ${new Date(run.createdAt).toLocaleString()}`}</option>)}
-            </select>
-            <select value={reportType} onChange={(e) => setReportType(e.target.value)}>
-              <option>26AS reconciliation report</option>
-              <option>TDS mismatch report</option>
-              <option>Deductor-wise report</option>
-              <option>Section-wise report</option>
-            </select>
-            <select value={format} onChange={(e) => setFormat(e.target.value)}>
-              <option>CSV</option>
-              <option>XLSX</option>
-              <option>PDF</option>
-            </select>
-          </div>
-        ) : null}
-        {wizardStep === 2 ? (
-          <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-            {sections.map((section) => (
-              <label key={section} className="section-check">
-                <input type="checkbox" checked={selectedSections.includes(section)} onChange={() => toggleSection(section)} />
-                {section}
-              </label>
-            ))}
-          </div>
-        ) : null}
-        {wizardStep === 3 ? (
-          <div className="quick-row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
-            <button onClick={() => void generateSingle()} disabled={busy}>{busy ? 'Generating...' : 'Generate Selected Report'}</button>
-            <button onClick={() => void generatePack()} disabled={busy}>{busy ? 'Generating...' : 'Generate Full Pack (CSV+XLSX)'}</button>
-          </div>
-        ) : null}
-        {stateMsg ? <p>{stateMsg}</p> : null}
-      </Card>
-
-      <Card title="Report History">
-        <GridTable
-          columns={['Type', 'Format', 'Status', 'Sections', 'Size', 'Generated By', 'Run', 'At', 'Download']}
-          rows={reports.slice(0, 200).map((r) => ({
-            Type: r.reportType,
-            Format: r.format,
-            Status: r.status,
-            Sections: (r.generatedSections || []).join(', '),
-            Size: fmtNumber(Number(r.fileSize || 0)),
-            'Generated By': r.generatedBy,
-            Run: r.sourceReconciliationRunId ? String(r.sourceReconciliationRunId).slice(0, 8) : '-',
-            At: new Date(r.createdAt).toLocaleString(),
-            Download: r.fileUrl ? <button onClick={() => void downloadReport(r.id, `${r.reportType}.${String(r.format || 'csv').toLowerCase()}`)}>Download</button> : '-'
-          }))}
-        />
-      </Card>
-    </div>
-  );
-}
-
-export function ReviewFlow() {
-  const { years } = useClientsYears();
-  const [runs, setRuns] = useState<any[]>([]);
-  const [runId, setRunId] = useState('');
-  const [gaps, setGaps] = useState<any[]>([]);
-  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
-  const [owner, setOwner] = useState('reviewer-1');
-  const [reason, setReason] = useState('Reviewed and resolved');
-  const [stateMsg, setStateMsg] = useState('');
-
-  async function load() {
-    const y = resolvePreferredClientYear(years);
-    if (!y) return;
-    rememberActiveClientYear(y);
-    const runList = await apiGet<any[]>(`/reconciliation/runs?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}`);
-    setRuns(runList);
-    const current = runId || runList[0]?.id || '';
-    if (!runId && current) setRunId(current);
-    if (current) {
-      const rows = await apiGet<any[]>(`/gaps?runId=${encodeURIComponent(current)}`);
-      setGaps(rows);
-    }
-  }
-  useEffect(() => { load().catch(() => undefined); }, [years.length]);
-  useEffect(() => { if (runId) void load(); }, [runId]);
-
-  async function move(gap: any, next: 'Open' | 'In Review' | 'Resolved' | 'Ignored') {
-    try {
-      if (next === 'Open' || next === 'In Review') await apiPatch(`/gaps/${gap.id}/review`, { comment: 'Moved to review flow lane' });
-      if (next === 'Resolved') await apiPatch(`/gaps/${gap.id}/resolve`, { reason: reason || 'Resolved in review flow' });
-      if (next === 'Ignored') await apiPatch(`/gaps/${gap.id}/ignore`, { reason: reason || 'Ignored in review flow' });
-      if (owner) await apiPatch(`/gaps/${gap.id}/assign`, { assignedTo: owner });
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function addComment(gapId: string) {
-    if (!reason.trim()) return;
-    await apiPost(`/gaps/${gapId}/comment`, { comment: reason.trim() });
-    await load();
-  }
-
-  const columns = ['Open', 'In Review', 'Resolved', 'Ignored'];
-  const grouped = Object.fromEntries(columns.map((col) => [col, gaps.filter((gap) => String(gap.workflowStatus || gap.status || 'Open') === col)]));
-
-  return (
-    <div className="panel">
-      <Card title="Review Flow Controls">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <select value={runId} onChange={(e) => setRunId(e.target.value)}>
-            <option value="">Select Run</option>
-            {runs.map((run) => <option key={run.id} value={run.id}>{`${run.id.slice(0, 8)} | ${run.status}`}</option>)}
-          </select>
-          <select value={viewMode} onChange={(e) => setViewMode(e.target.value as any)}>
-            <option value="kanban">Kanban View</option>
-            <option value="list">List View</option>
-          </select>
-          <input value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="Assign owner" />
-          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason/comment" />
-          <button onClick={() => void load()}>Refresh</button>
-        </div>
-        {stateMsg ? <p>{stateMsg}</p> : null}
-      </Card>
-
-      {viewMode === 'kanban' ? (
-        <div className="kanban-grid">
-          {columns.map((column) => (
-            <Card key={column} title={`${column} (${grouped[column]?.length || 0})`}>
-              <div className="kanban-col">
-                {(grouped[column] || []).slice(0, 80).map((gap: any) => (
-                  <div key={gap.id} className="kanban-card">
-                    <p><strong>{(gap.gapType || gap.type || '-')}</strong> | {(gap.riskLevel || '-')}</p>
-                    <p>{gap.rootCause || gap.description || '-'}</p>
-                    <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-                      {column !== 'Open' ? <button onClick={() => void move(gap, 'Open')}>Open</button> : null}
-                      {column !== 'In Review' ? <button onClick={() => void move(gap, 'In Review')}>Review</button> : null}
-                      {column !== 'Resolved' ? <button onClick={() => void move(gap, 'Resolved')}>Resolve</button> : null}
-                      {column !== 'Ignored' ? <button onClick={() => void move(gap, 'Ignored')}>Ignore</button> : null}
-                      <button onClick={() => void addComment(gap.id)}>Comment</button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          ))}
-        </div>
-      ) : (
-        <Card title="Review List">
-          <GridTable
-            columns={['Gap', 'Type', 'Risk', 'Status', 'Owner', 'Reason', 'Actions']}
-            rows={gaps.slice(0, 300).map((gap) => ({
-              Gap: gap.id.slice(0, 8),
-              Type: gap.gapType || gap.type,
-              Risk: gap.riskLevel,
-              Status: gap.workflowStatus || gap.status,
-              Owner: gap.assignedTo || '-',
-              Reason: gap.resolutionReason || gap.ignoreReason || '-',
-              Actions: (
-                <div className="quick-row">
-                  <button onClick={() => void move(gap, 'In Review')}>Review</button>
-                  <button onClick={() => void move(gap, 'Resolved')}>Resolve</button>
-                  <button onClick={() => void move(gap, 'Ignored')}>Ignore</button>
-                </div>
-              )
-            }))}
-          />
-        </Card>
-      )}
-    </div>
-  );
-}
-
-
-export function ControlPanelSettings() {
-  const { years } = useClientsYears();
-  const [settings, setSettings] = useState<any>(null);
-  const [users, setUsers] = useState<any[]>([]);
-  const [roles, setRoles] = useState<any>({ roles: [], permissions: [] });
-  const [audit, setAudit] = useState<any[]>([]);
-  const [runHistory, setRunHistory] = useState<any[]>([]);
-  const [rules, setRules] = useState<any>(null);
-  const [mapping, setMapping] = useState<any>(null);
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [stateMsg, setStateMsg] = useState('');
-  const [auditFilterAction, setAuditFilterAction] = useState('');
-  const [auditFilterUser, setAuditFilterUser] = useState('');
-
-  async function load() {
-    const y = resolvePreferredClientYear(years);
-    if (y) rememberActiveClientYear(y);
-    const query = y ? `?clientId=${encodeURIComponent(y.clientId)}&clientYearId=${encodeURIComponent(y.id)}` : '';
-    const [s, u, r, a, n] = await Promise.all([
-      apiGet<any>('/control-panel/settings'),
-      apiGet<any[]>('/users'),
-      apiGet<any>('/control-panel/roles'),
-      apiGet<any[]>('/control-panel/audit'),
-      apiGet<any[]>('/notifications')
-    ]);
-    const [ruleConfig, fieldMap, history] = await Promise.all([
-      apiGet<any>(`/control-panel/rules${query}`),
-      apiGet<any>(`/control-panel/mapping${query}`),
-      apiGet<any[]>(`/control-panel/run-history${query}`)
-    ]);
-    setSettings(s);
-    setUsers(u);
-    setRoles(r);
-    setAudit(a);
-    setNotifications(n);
-    setRules(ruleConfig);
-    setMapping(fieldMap);
-    setRunHistory(history);
-  }
-  useEffect(() => { load(); }, [years.length]);
-
-  async function saveSettings() {
-    try {
-      await apiPost('/control-panel/settings', {
-        matchingToleranceAmount: 10,
-        dateMatchRangeDays: 30,
-        autoMatchRules: ['PAN+TAN exact', 'Amount tolerance'],
-        reportBranding: 'TaxLens 26AS',
-        riskThresholds: { medium: 35, high: 65, critical: 85 },
-        statusLabels: {},
-        reminderSettings: { cadence: 'daily' },
-        portalSyncSettings: { retry: 'enabled' },
-        credentialStoragePreference: 'Do Not Store'
-      });
-      setStateMsg('Settings saved.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-
-  async function saveRules() {
-    const y = resolvePreferredClientYear(years);
-    if (!y || !rules) return;
-    rememberActiveClientYear(y);
-    try {
-      await apiPost('/control-panel/rules', {
-        clientId: y.clientId,
-        clientYearId: y.id,
-        config: rules
-      });
-      setStateMsg('Rule configuration saved.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-
-  async function saveMapping() {
-    const y = resolvePreferredClientYear(years);
-    if (!y || !mapping) return;
-    rememberActiveClientYear(y);
-    try {
-      await apiPost('/control-panel/mapping', {
-        clientId: y.clientId,
-        clientYearId: y.id,
-        mapping
-      });
-      setStateMsg('Field mapping saved.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-
-  async function addUser() {
-    try {
-      await apiPost('/users', { name: 'Reviewer One', email: `reviewer${users.length + 1}@taxlens.local`, roleId: roles.roles[2]?.id || 'reviewer' });
-      setStateMsg('User added.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-
-  async function runBulk() {
-    try {
-      await apiPost('/control-panel/bulk', { operation: 'bulk-reminders', payload: [{ userId: 'manager', title: 'Pending reviewer approval', message: 'Please close under-review cases' }] });
-      setStateMsg('Bulk reminder completed.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function runBulkReconciliation() {
-    const years = await apiGet<any[]>('/years');
-    const payload = years.slice(0, 3).map((y) => ({ clientId: y.clientId, clientYearId: y.id, initiatedBy: 'manager' }));
-    if (payload.length === 0) return;
-    try {
-      await apiPost('/control-panel/bulk', { operation: 'bulk-reconciliation-run', payload });
-      setStateMsg('Bulk reconciliation initiated.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-  async function runBulkReportGeneration() {
-    const years = await apiGet<any[]>('/years');
-    const payload = years.slice(0, 3).map((y) => ({ clientId: y.clientId, clientYearId: y.id, reportType: '26AS reconciliation report', format: 'JSON', generatedBy: 'manager' }));
-    if (payload.length === 0) return;
-    try {
-      await apiPost('/control-panel/bulk', { operation: 'bulk-report-generation', payload });
-      setStateMsg('Bulk report generation completed.');
-      await load();
-    } catch (error) {
-      setStateMsg(toErrorMessage(error));
-    }
-  }
-
-  const filteredAudit = audit
-    .filter((row) => !auditFilterAction || String(row.action || '').toLowerCase().includes(auditFilterAction.toLowerCase()))
-    .filter((row) => !auditFilterUser || String(row.userId || row.actorId || '').toLowerCase().includes(auditFilterUser.toLowerCase()));
-
-  return (
-    <div className="panel">
-      <Card title="Control Panel Settings"><button onClick={saveSettings}>Save Default Settings</button><p>{settings ? 'Settings configured' : 'No settings saved'}</p></Card>
-      {stateMsg && <Card title="Status"><p>{stateMsg}</p></Card>}
-      <Card title="Field Mapping">
-        {mapping ? (
-          <div className="panel">
-            {Object.keys(mapping).map((key) => (
-              <div key={key} className="quick-row" style={{ flexWrap: 'wrap' }}>
-                <label style={{ minWidth: 220 }}>{key}</label>
-                <input value={mapping[key] || ''} onChange={(e) => setMapping((prev: any) => ({ ...prev, [key]: e.target.value }))} />
-              </div>
-            ))}
-            <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-              <button onClick={saveMapping}>Save Mapping</button>
-              <button onClick={() => void load()}>Restore Default</button>
-            </div>
-          </div>
-        ) : <p>Loading mapping...</p>}
-      </Card>
-      <Card title="Rule Configuration">
-        {rules ? (
-          <div className="panel">
-            <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-              <label>Preset</label>
-              <select value={rules.preset || 'Balanced'} onChange={(e) => setRules((prev: any) => ({ ...prev, preset: e.target.value }))}>
-                <option>Strict</option><option>Balanced</option><option>Flexible</option>
-              </select>
-              <label>Amount Tolerance</label>
-              <input type="range" min={0} max={100} value={Number(rules.amountTolerance || 0)} onChange={(e) => setRules((prev: any) => ({ ...prev, amountTolerance: Number(e.target.value) }))} />
-              <span>{rules.amountTolerance}</span>
-              <label>TDS Tolerance</label>
-              <input type="range" min={0} max={100} value={Number(rules.tdsTolerance || 0)} onChange={(e) => setRules((prev: any) => ({ ...prev, tdsTolerance: Number(e.target.value) }))} />
-              <span>{rules.tdsTolerance}</span>
-            </div>
-            <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-              <label>Date Tolerance Days</label>
-              <input type="number" value={Number(rules.dateToleranceDays || 0)} onChange={(e) => setRules((prev: any) => ({ ...prev, dateToleranceDays: Number(e.target.value) }))} />
-              <label>Match Threshold</label>
-              <input type="number" value={Number(rules.matchThreshold || 0)} onChange={(e) => setRules((prev: any) => ({ ...prev, matchThreshold: Number(e.target.value) }))} />
-              <label>Partial Threshold</label>
-              <input type="number" value={Number(rules.partialThreshold || 0)} onChange={(e) => setRules((prev: any) => ({ ...prev, partialThreshold: Number(e.target.value) }))} />
-            </div>
-            <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-              <label><input type="checkbox" checked={Boolean(rules.mandatoryPAN)} onChange={(e) => setRules((prev: any) => ({ ...prev, mandatoryPAN: e.target.checked }))} /> Mandatory PAN</label>
-              <label><input type="checkbox" checked={Boolean(rules.mandatoryTAN)} onChange={(e) => setRules((prev: any) => ({ ...prev, mandatoryTAN: e.target.checked }))} /> Mandatory TAN</label>
-              <label><input type="checkbox" checked={Boolean(rules.mandatorySection)} onChange={(e) => setRules((prev: any) => ({ ...prev, mandatorySection: e.target.checked }))} /> Mandatory Section</label>
-              <label><input type="checkbox" checked={Boolean(rules.enableGroupedMatching)} onChange={(e) => setRules((prev: any) => ({ ...prev, enableGroupedMatching: e.target.checked }))} /> Grouped Matching</label>
-              <label><input type="checkbox" checked={Boolean(rules.enableInvoiceVoucherHints)} onChange={(e) => setRules((prev: any) => ({ ...prev, enableInvoiceVoucherHints: e.target.checked }))} /> Invoice/Voucher Hints</label>
-            </div>
-            <button onClick={saveRules}>Save Rules</button>
-          </div>
-        ) : <p>Loading rules...</p>}
-      </Card>
-      <Card title="Access Roles"><GridTable columns={['Role']} rows={roles.roles.map((r: any) => ({ Role: r.name }))} /></Card>
-      <Card title="Users"><button onClick={addUser}>Add User</button><GridTable columns={['Name', 'Email']} rows={users.map((u) => ({ Name: u.name, Email: u.email }))} /></Card>
-      <Card title="Bulk Operations">
-        <div className="quick-row" style={{ flexWrap: 'wrap' }}>
-          <button onClick={runBulk}>Run Bulk Reminder</button>
-          <button onClick={runBulkReconciliation}>Run Bulk Reconciliation</button>
-          <button onClick={runBulkReportGeneration}>Run Bulk Report Generation</button>
-        </div>
-      </Card>
-      <Card title="Notifications"><GridTable columns={['Title', 'Message', 'Read']} rows={notifications.map((n) => ({ Title: n.title, Message: n.message, Read: n.read ? 'Yes' : 'No' }))} /></Card>
-      <Card title="Run History">
-        <GridTable columns={['Run', 'Date', 'Client', 'FY Scope', 'Match %', 'Blocked TDS', 'Risk', 'Report']} rows={runHistory.map((x) => ({ Run: String(x.runId || '').slice(0, 8), Date: new Date(x.runDate).toLocaleString(), Client: x.clientId, 'FY Scope': x.clientYearId, 'Match %': Number(x.matchPercentage || 0).toFixed(2), 'Blocked TDS': fmt(Number(x.blockedTds || 0)), Risk: x.riskLevel, Report: x.reportStatus }))} />
-      </Card>
-      <Card title="Audit Trail">
-        <div className="quick-row" style={{ flexWrap: 'wrap', marginBottom: 8 }}>
-          <input placeholder="Filter action" value={auditFilterAction} onChange={(e) => setAuditFilterAction(e.target.value)} />
-          <input placeholder="Filter user" value={auditFilterUser} onChange={(e) => setAuditFilterUser(e.target.value)} />
-          <button onClick={() => window.alert('Use Report Studio audit section export for file output.')}>Export Audit</button>
-        </div>
-        <GridTable columns={['Action', 'Entity', 'User', 'Run', 'At']} rows={filteredAudit.slice(-200).reverse().map((x) => ({ Action: x.action, Entity: x.entityName || x.entityType, User: x.userId || x.actorId || '-', Run: x.reconciliationRunId ? String(x.reconciliationRunId).slice(0, 8) : '-', At: new Date(x.createdAt || x.timestamp).toLocaleString() }))} />
-      </Card>
-    </div>
-  );
-}
-
-export function AccessRoles() { return <ControlPanelSettings />; }
-export function AuditTrail() { return <ControlPanelSettings />; }
-export function BulkOperations() { return <ControlPanelSettings />; }
-
 export const screenRegistry: Record<string, React.ComponentType> = {
   'Tax Hub Dashboard': TaxHubDashboard,
+  'Profile': Profile,
   'Client Vault List': ClientVaultList,
   'Add/Edit Client': ClientVaultList,
   'Client Detail': ClientVaultList,
   'Year Detail': ClientVaultList,
   'Data Dock Upload': DataDockUpload,
+  'TDS Receivables': TdsReceivables,
+  'ReconHub': ReconHubPage,
+  'Report': ReportPage,
   'Import History': ImportHistory,
-  'Data Preview': DataPreview,
-  'Match Engine': MatchEngine,
-  'Gap Finder List': GapFinderList,
-  'Gap Finder Detail': GapFinderDetail,
-  'Tax Impact': TaxImpact,
-  'Action Desk': ActionDesk,
-  'Deductor Follow-up': DeductorFollowUp,
-  'Report Studio': ReportStudio,
-  'Review Flow': ReviewFlow,
-  'Control Panel Settings': ControlPanelSettings,
-  'Access Roles': AccessRoles,
-  'Audit Trail': AuditTrail,
-  'Bulk Operations': BulkOperations
+  'Data Preview': DataPreview
 };
 

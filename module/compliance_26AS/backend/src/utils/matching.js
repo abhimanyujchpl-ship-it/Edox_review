@@ -625,7 +625,7 @@ export function buildGapRecord({ runId, status, riskLevel, description, aRows, b
     deductorGroup: a?.name || b?.name || '-',
     sectionGroup: a?.section || b?.section || '-',
     repeatedIssue: false,
-    suggestedAction: suggestedAction || 'Review and resolve in Action Desk',
+    suggestedAction: suggestedAction || 'Review and resolve in Reconciliation Center',
     linked26ASRows: aRows.map((row) => row.id),
     linkedBooksRows: bRows.map((row) => row.id),
     reviewed: false,

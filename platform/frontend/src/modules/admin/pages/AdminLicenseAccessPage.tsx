@@ -107,7 +107,6 @@ const MODULE_ORDER = [
   "books_closure",
   "tracker",
   "books",
-  "builder_to_portal",
 ];
 
 function emptyEditor(): EditorState {

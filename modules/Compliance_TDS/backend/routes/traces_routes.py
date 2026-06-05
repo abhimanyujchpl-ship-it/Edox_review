@@ -31,6 +31,7 @@ class TracesSessionStartRequest(BaseModel):
     tan: str = Field(min_length=4, max_length=64)
     password: str = Field(default="", max_length=256)
     show_browser: bool = Field(default=False, alias="showBrowser")
+    skip_captcha_capture: bool = Field(default=False, alias="skipCaptchaCapture")
 
     @field_validator("tan")
     @classmethod
@@ -52,6 +53,7 @@ class TracesSessionOnlyRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     session_id: str = Field(alias="sessionId", min_length=8, max_length=256)
+    skip_captcha_capture: bool = Field(default=False, alias="skipCaptchaCapture")
 
 
 class TracesPanVerificationUploadSubmitRequest(BaseModel):
@@ -117,8 +119,16 @@ async def start_traces_session(
         tan=req.tan,
         password=req.password,
         show_browser=req.show_browser,
+        skip_captcha_capture=req.skip_captcha_capture,
         actor=_user_actor(user),
     )
+
+
+@router.post("/warmup")
+async def warmup_traces_browser_driver(
+    _: LocalAuthUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _traces_service.warmup_browser_driver()
 
 
 @router.post("/submit-captcha")
@@ -143,6 +153,7 @@ async def refresh_traces_session_captcha(
 ) -> dict[str, Any]:
     return await _traces_service.refresh_captcha(
         session_id=req.session_id,
+        skip_captcha_capture=req.skip_captcha_capture,
         actor=_user_actor(user),
     )
 

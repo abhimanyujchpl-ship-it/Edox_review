@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { formatInr, getShowAmountDecimals, onAmountDecimalPreferenceChange, setShowAmountDecimals } from "../lib/currency";
-import { tdsApi } from "../lib/api";
+import { TDS_INGESTION_MUTATION_EVENT, tdsApi } from "../lib/api";
 import type {
   TdsAccountedDeductedRow,
   TdsAccountedPaidRow,
@@ -513,6 +513,32 @@ export default function TdsAccountedPage() {
       }
     }
   }
+
+  useEffect(() => {
+    let refreshTimer: number | null = null;
+    const onIngestionMutation = () => {
+      clearAccountedPageCache();
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        void load(
+          { taxYear, month, branch, tdsLedgerName },
+          view,
+          view === "deducted" ? deductedSubview : undefined,
+          { force: true },
+        );
+      }, 0);
+    };
+    window.addEventListener(TDS_INGESTION_MUTATION_EVENT, onIngestionMutation as EventListener);
+    return () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      window.removeEventListener(TDS_INGESTION_MUTATION_EVENT, onIngestionMutation as EventListener);
+    };
+  }, [branch, deductedSubview, month, taxYear, tdsLedgerName, view]);
 
   useEffect(() => {
     if (!loading || !loadingStartedAt) return;

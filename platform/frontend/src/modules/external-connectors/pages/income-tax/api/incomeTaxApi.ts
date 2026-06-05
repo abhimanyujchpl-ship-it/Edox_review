@@ -129,7 +129,11 @@ export type IncomeTaxEpayTaxOpenResponse = {
   };
 };
 
-export type IncomeTaxEpayTaxTabKey = "saved_drafts" | "generated_challans" | "payment_history";
+export type IncomeTaxEpayTaxTabKey =
+  | "saved_drafts"
+  | "generated_challans"
+  | "payment_history"
+  | "challan_status_inquiry_file";
 
 export type IncomeTaxEpayTaxRow = {
   id: string;
@@ -410,6 +414,11 @@ export async function openEpayTaxDashboard(payload: Record<string, unknown>) {
 
 export async function continueEpayTaxSelection(payload: Record<string, unknown>) {
   const response = await api.post<ApiResponse<Record<string, unknown>>>(`${BASE_PATH}/epay-tax/continue`, payload);
+  return unwrap(response.data);
+}
+
+export async function downloadEpayTaxChallan(payload: Record<string, unknown>) {
+  const response = await api.post<ApiResponse<Record<string, unknown>>>(`${BASE_PATH}/epay-tax/challan/download`, payload);
   return unwrap(response.data);
 }
 

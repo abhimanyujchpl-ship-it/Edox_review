@@ -137,16 +137,6 @@ const StockValuationPage = lazy(() => import("./modules/connectors/pages/StockVa
 const SyncPage = lazy(() => import("./modules/connectors/pages/SyncPage"));
 const VoucherWiseStockMovementPage = lazy(() => import("./modules/connectors/pages/VoucherWiseStockMovementPage"));
 const VoucherTypeMappingPage = lazy(() => import("./modules/connectors/pages/VoucherTypeMappingPage"));
-const BuilderToPortalModuleLayout = lazy(() => import("./modules/builder-to-portal/BuilderToPortalModuleLayout"));
-const BuilderDashboardPage = lazy(() => import("./modules/builder-to-portal/pages/BuilderDashboardPage"));
-const PortalSetupPage = lazy(() => import("./modules/builder-to-portal/pages/PortalSetupPage"));
-const SelectorBuilderPage = lazy(() => import("./modules/builder-to-portal/pages/SelectorBuilderPage"));
-const WorkflowBuilderPage = lazy(() => import("./modules/builder-to-portal/pages/WorkflowBuilderPage"));
-const TestRunPage = lazy(() => import("./modules/builder-to-portal/pages/TestRunPage"));
-const SessionsPage = lazy(() => import("./modules/builder-to-portal/pages/SessionsPage"));
-const ExecutionHistoryPage = lazy(() => import("./modules/builder-to-portal/pages/ExecutionHistoryPage"));
-const DownloadsPage = lazy(() => import("./modules/builder-to-portal/pages/DownloadsPage"));
-const BuilderSettingsPage = lazy(() => import("./modules/builder-to-portal/pages/BuilderSettingsPage"));
 const MasterAdminDashboardPage = lazy(() => import("./pages/master-admin/MasterAdminDashboardPage"));
 const MasterAdminLayout = lazy(() => import("./pages/master-admin/MasterAdminLayout"));
 const MasterAdminLicensesPage = lazy(() => import("./pages/master-admin/MasterAdminLicensesPage"));
@@ -248,7 +238,6 @@ function AppRoutes() {
   const connectorsIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "connectors")?.icon || MODULE_OPTIONS[0].icon;
   const closureIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books-closure")?.icon || connectorsIcon;
   const booksIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "books")?.icon || connectorsIcon;
-  const builderToPortalIcon = MODULE_OPTIONS.find((moduleItem) => moduleItem.key === "builder-to-portal")?.icon || connectorsIcon;
 
   return (
     <Routes>
@@ -686,27 +675,6 @@ function AppRoutes() {
         <Route index element={<ModuleComingSoonPage moduleLabel="Books Closure" />} />
       </Route>
 
-
-      <Route
-        path="/module/builder-to-portal"
-        element={
-          <ProtectedRoute>
-            <BuilderToPortalModuleLayout />
-          </ProtectedRoute>
-        }
-      >
-        <Route index element={<Navigate to="dashboard" replace />} />
-        <Route path="dashboard" element={<BuilderDashboardPage />} />
-        <Route path="portals" element={<PortalSetupPage />} />
-        <Route path="selectors" element={<SelectorBuilderPage />} />
-        <Route path="workflows" element={<WorkflowBuilderPage />} />
-        <Route path="test-run" element={<TestRunPage />} />
-        <Route path="sessions" element={<SessionsPage />} />
-        <Route path="execution-history" element={<ExecutionHistoryPage />} />
-        <Route path="downloads" element={<DownloadsPage />} />
-        <Route path="settings" element={<BuilderSettingsPage />} />
-      </Route>
-
       <Route
         path="/module/books"
         element={
@@ -718,19 +686,6 @@ function AppRoutes() {
         }
       >
         <Route index element={<ModuleComingSoonPage moduleLabel="Books" />} />
-      </Route>
-
-      <Route
-        path="/module/builder-to-portal"
-        element={
-          <ProtectedRoute>
-            <PermissionRoute permission="builder_to_portal.open">
-              <PlaceholderModuleLayout moduleLabel="Builder to Portal" moduleTo="/module/builder-to-portal" appIcon={builderToPortalIcon} />
-            </PermissionRoute>
-          </ProtectedRoute>
-        }
-      >
-        <Route index element={<ModuleComingSoonPage moduleLabel="Builder to Portal" />} />
       </Route>
 
       <Route path="*" element={<NotFoundPage />} />

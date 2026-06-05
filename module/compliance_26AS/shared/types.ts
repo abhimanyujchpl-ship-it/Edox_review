@@ -162,14 +162,7 @@ export interface MismatchAction extends BaseEntity {
   comments: string[];
 }
 
-export interface DeductorFollowUp extends BaseEntity {
-  mismatchId: UUID;
-  reason: string;
-  draftMessage: string;
-  history: string[];
-}
-
-export interface TaxImpactSummary extends BaseEntity {
+export interface ReconciliationImpactSummary extends BaseEntity {
   clientId: UUID;
   clientYearId: UUID;
   total26AS: number;

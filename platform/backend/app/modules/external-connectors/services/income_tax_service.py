@@ -43,10 +43,12 @@ INCOME_TAX_EPAY_TAX_ROWS_TABLE = "income_tax_epay_tax_rows"
 INCOME_TAX_EPAY_TAB_SAVED_DRAFTS = "saved_drafts"
 INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS = "generated_challans"
 INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY = "payment_history"
+INCOME_TAX_EPAY_TAB_CSI_FILE = "challan_status_inquiry_file"
 INCOME_TAX_EPAY_TAB_KEYS = {
     INCOME_TAX_EPAY_TAB_SAVED_DRAFTS,
     INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS,
     INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
+    INCOME_TAX_EPAY_TAB_CSI_FILE,
 }
 
 ASSESSMENT_YEAR_START = 2025
@@ -643,7 +645,7 @@ def open_income_tax_epay_tax_dashboard(
             "workflowType": normalized_workflow_type,
             "company_id": str(company_id or scoped_entity_id),
         },
-        timeout_seconds=120,
+        timeout_seconds=600,
         on_progress=on_progress,
     )
 
@@ -685,9 +687,58 @@ def continue_income_tax_epay_tax_selection(
             "selectedInputId": normalized_input_id or None,
             "selectedTitle": normalized_title or None,
         },
-        timeout_seconds=120,
+        timeout_seconds=600,
         on_progress=on_progress,
     )
+
+
+def download_income_tax_epay_tax_challan(
+    *,
+    user_id: int,
+    entity_id: str,
+    workflow_type: str | None = None,
+    company_id: str | None = None,
+    row_selector: dict[str, Any] | None = None,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    scoped_entity_id = _safe_entity_id(entity_id)
+    normalized_workflow_type = _safe_workflow_type(workflow_type)
+
+    assert_income_tax_active_session(
+        user_id=user_id,
+        entity_id=scoped_entity_id,
+        workflow_type=normalized_workflow_type,
+    )
+
+    selector = row_selector if isinstance(row_selector, dict) else {}
+    response = _send_session_daemon_command(
+        action="epay_tax_challan_download",
+        payload={
+            "edoxUserId": str(user_id),
+            "userId": str(user_id),
+            "companyId": scoped_entity_id,
+            "entityId": scoped_entity_id,
+            "workflowType": normalized_workflow_type,
+            "company_id": str(company_id or scoped_entity_id),
+            "rowSelector": selector,
+        },
+        timeout_seconds=600,
+        on_progress=on_progress,
+    )
+
+    if not bool(response.get("success", False)):
+        return response
+
+    try:
+        _sync_scoped_file_metadata_to_db(
+            user_id=user_id,
+            entity_id=scoped_entity_id,
+            workflow_type=normalized_workflow_type,
+        )
+    except Exception:
+        pass
+
+    return response
 
 
 def prepare_income_tax_form26as(
@@ -829,6 +880,13 @@ def _normalize_epay_tab_key(value: str | None) -> str:
         "payment_history": INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
         "payment_histories": INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
         "paymenthistory": INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
+        "challan_status_inquiry_csi_file": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "challan_status_inquiry_csi": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "challan_status_inquiry_file": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "challanstatusinquirycsifile": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "challanstatusinquiry": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "csi_file": INCOME_TAX_EPAY_TAB_CSI_FILE,
+        "csi": INCOME_TAX_EPAY_TAB_CSI_FILE,
     }
     if token in aliases:
         return aliases[token]
@@ -841,6 +899,8 @@ def get_income_tax_epay_tab_label(tab_key: str | None) -> str:
         return "Saved Drafts"
     if normalized_tab_key == INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY:
         return "Payment History"
+    if normalized_tab_key == INCOME_TAX_EPAY_TAB_CSI_FILE:
+        return "Challan Status Inquiry (CSI) File"
     return "Generated Challans"
 
 
@@ -1113,6 +1173,7 @@ def _list_epay_tab_summaries(*, user_id: int, entity_id: str, workflow_type: str
         INCOME_TAX_EPAY_TAB_SAVED_DRAFTS,
         INCOME_TAX_EPAY_TAB_GENERATED_CHALLANS,
         INCOME_TAX_EPAY_TAB_PAYMENT_HISTORY,
+        INCOME_TAX_EPAY_TAB_CSI_FILE,
     ):
         ordered.append(
             by_key.get(

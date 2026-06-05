@@ -131,18 +131,6 @@ FEATURE_CATALOG: list[dict[str, Any]] = [
             {"key": "journals", "label": "Journals", "description": "Journal workflows"},
         ],
     },
-    {
-        "key": "builder_to_portal",
-        "label": "Builder to Portal",
-        "description": "Low-code Playwright automation builder",
-        "entities": [
-            {"key": "playwright_builder", "label": "Playwright Builder", "description": "Builder canvas and actions"},
-            {"key": "automation_flows", "label": "Automation Flows", "description": "Flow definitions and orchestration"},
-            {"key": "selectors", "label": "Selectors", "description": "Selector library management"},
-            {"key": "run_history", "label": "Run History", "description": "Execution history and logs"},
-            {"key": "portal_scripts", "label": "Portal Scripts", "description": "Portal script management"},
-        ],
-    },
 ]
 
 FEATURE_KEYS: tuple[str, ...] = tuple(item["key"] for item in FEATURE_CATALOG)

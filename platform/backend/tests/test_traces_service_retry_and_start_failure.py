@@ -174,7 +174,7 @@ def test_submit_login_resolves_existing_session_prompt_and_recovers() -> None:
             _ = session
             counts["fill_captcha"] += 1
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             _ = page
             _ = session
             counts["click_login"] += 1
@@ -241,7 +241,7 @@ def test_submit_login_retries_refill_and_click_until_authenticated() -> None:
         async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
             counts["fill_captcha"] += 1
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             counts["click_login"] += 1
 
         async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]
@@ -295,7 +295,7 @@ def test_submit_login_stops_on_invalid_credentials_without_extra_retries() -> No
         async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
             counts["fill_captcha"] += 1
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             counts["click_login"] += 1
 
         async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]
@@ -351,7 +351,7 @@ def test_submit_login_continues_when_captcha_autofill_focus_fails_and_returns_ca
                 detail="Unable to focus and type Verification Code on TRACES page using selectors and coordinate fallback",
             )
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             _ = page
             _ = session
             counts["click_login"] += 1
@@ -390,6 +390,76 @@ def test_submit_login_continues_when_captcha_autofill_focus_fails_and_returns_ca
     asyncio.run(run())
 
 
+def test_submit_login_clicks_when_password_autofill_focus_fails() -> None:
+    async def run() -> None:
+        service = TracesAutomationService(TracesSessionStore())
+        service._login_submit_max_attempts = 4  # type: ignore[attr-defined]
+        counts = {"fill_creds": 0, "fill_captcha": 0, "wait_ready": 0, "click_login": 0, "eval": 0}
+
+        async def fill_creds(**kwargs) -> None:  # type: ignore[no-untyped-def]
+            _ = kwargs
+            counts["fill_creds"] += 1
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Unable to fill Password in TRACES portal during manual submit flow "
+                    "(url=https://traces.tdscpc.gov.in/auth/login/loginScreen, title=TRACES)"
+                ),
+            )
+
+        async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
+            _ = page
+            _ = captcha_value
+            _ = session
+            counts["fill_captcha"] += 1
+
+        async def wait_ready(**kwargs) -> bool:  # type: ignore[no-untyped-def]
+            _ = kwargs
+            counts["wait_ready"] += 1
+            return True
+
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
+            _ = page
+            _ = session
+            _ = login_ready_checked
+            counts["click_login"] += 1
+
+        async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]
+            _ = page
+            counts["eval"] += 1
+            return {
+                "success": True,
+                "state": "authenticated_session_ready",
+                "message": "Logged in successfully.",
+            }
+
+        service._fill_login_credentials_for_manual_submit = fill_creds  # type: ignore[attr-defined]
+        service._fill_captcha = fill_captcha  # type: ignore[attr-defined]
+        service._wait_for_login_control_ready = wait_ready  # type: ignore[attr-defined]
+        service._click_login = click_login  # type: ignore[attr-defined]
+        service._evaluate_login_outcome = eval_outcome  # type: ignore[attr-defined]
+
+        outcome = await service._submit_login_with_refill_retries(  # type: ignore[attr-defined]
+            page=_DummyPage(),
+            tan="ABCDE1234F",
+            password="secret",
+            captcha_value="1234",
+            session=None,
+        )
+
+        assert outcome["success"] is True
+        assert outcome["state"] == "authenticated_session_ready"
+        assert counts == {
+            "fill_creds": 1,
+            "fill_captcha": 1,
+            "wait_ready": 1,
+            "click_login": 1,
+            "eval": 1,
+        }
+
+    asyncio.run(run())
+
+
 def test_evaluate_login_outcome_detects_traces_verification_code_mismatch_message() -> None:
     async def run() -> None:
         service = TracesAutomationService(TracesSessionStore())
@@ -419,7 +489,7 @@ def test_submit_login_triggers_pan_navigation_when_target_is_pan_verification() 
         async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
             return None
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             return None
 
         async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]
@@ -468,7 +538,7 @@ def test_submit_login_returns_navigation_failed_when_pan_navigation_fails() -> N
         async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
             return None
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             return None
 
         async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]
@@ -516,7 +586,7 @@ def test_submit_login_keeps_default_flow_when_no_navigation_target() -> None:
         async def fill_captcha(page, captcha_value, *, session=None) -> None:  # type: ignore[no-untyped-def]
             return None
 
-        async def click_login(page, *, session=None) -> None:  # type: ignore[no-untyped-def]
+        async def click_login(page, *, session=None, login_ready_checked=False) -> None:  # type: ignore[no-untyped-def]
             return None
 
         async def eval_outcome(page) -> dict[str, object]:  # type: ignore[no-untyped-def]

@@ -34,8 +34,11 @@ export class PlaywrightLoginManager {
   async enablePortalLogin(payload: {
     tan: string;
     password: string;
+    skipCaptchaCapture?: boolean;
   }): Promise<SessionActionResult> {
-    const raw = await this.automationService.startPortalLogin(payload.tan, payload.password, true);
+    const raw = await this.automationService.startPortalLogin(payload.tan, payload.password, true, {
+      skipCaptchaCapture: Boolean(payload.skipCaptchaCapture),
+    });
     return buildResult(raw, true);
   }
 
@@ -53,8 +56,10 @@ export class PlaywrightLoginManager {
     return buildResult(raw, false);
   }
 
-  async refreshCaptcha(sessionId: string): Promise<SessionActionResult> {
-    const raw = await this.automationService.refreshCaptcha(sessionId);
+  async refreshCaptcha(sessionId: string, options?: { skipCaptchaCapture?: boolean }): Promise<SessionActionResult> {
+    const raw = await this.automationService.refreshCaptcha(sessionId, {
+      skipCaptchaCapture: Boolean(options?.skipCaptchaCapture),
+    });
     return buildResult(raw, true);
   }
 

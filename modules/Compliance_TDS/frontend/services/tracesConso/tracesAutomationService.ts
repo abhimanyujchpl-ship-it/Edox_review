@@ -11,8 +11,18 @@ export class TracesAutomationService {
     return String(payload.tan || payload.deductor_tan || "").trim().toUpperCase();
   }
 
-  async startPortalLogin(tan: string, password: string, showBrowser = true): Promise<Record<string, unknown>> {
-    const response = await tdsApi.startTracesSession(String(tan || "").trim().toUpperCase(), String(password || ""), showBrowser);
+  async startPortalLogin(
+    tan: string,
+    password: string,
+    showBrowser = true,
+    options?: { skipCaptchaCapture?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const response = await tdsApi.startTracesSession(
+      String(tan || "").trim().toUpperCase(),
+      String(password || ""),
+      showBrowser,
+      { skipCaptchaCapture: Boolean(options?.skipCaptchaCapture) },
+    );
     return (response && typeof response === "object") ? response as Record<string, unknown> : {};
   }
 
@@ -33,8 +43,11 @@ export class TracesAutomationService {
     return (response && typeof response === "object") ? response as Record<string, unknown> : {};
   }
 
-  async refreshCaptcha(sessionId: string): Promise<Record<string, unknown>> {
-    const response = await tdsApi.refreshTracesSessionCaptcha(String(sessionId || "").trim());
+  async refreshCaptcha(sessionId: string, options?: { skipCaptchaCapture?: boolean }): Promise<Record<string, unknown>> {
+    const response = await tdsApi.refreshTracesSessionCaptcha(
+      String(sessionId || "").trim(),
+      { skipCaptchaCapture: Boolean(options?.skipCaptchaCapture) },
+    );
     return (response && typeof response === "object") ? response as Record<string, unknown> : {};
   }
 

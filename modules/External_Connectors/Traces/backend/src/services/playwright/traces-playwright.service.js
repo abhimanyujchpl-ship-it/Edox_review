@@ -1367,7 +1367,16 @@ class TracesPlaywrightService {
     const clicked = await page.evaluate(() => {
       const normalize = (value = '') => value.replace(/\s+/g, ' ').trim().toLowerCase();
       const nodes = Array.from(document.querySelectorAll('flt-semantics[role="button"], [role="button"], button, input[type="submit"], input[type="button"]'));
-      const loginNode = nodes.find((node) => normalize(node.textContent || node.getAttribute?.('value') || '') === 'login');
+      const loginNode = nodes.find((node) => {
+        const label = [
+          node.textContent,
+          node.getAttribute?.('aria-label'),
+          node.getAttribute?.('aria-description'),
+          node.getAttribute?.('title'),
+          node.getAttribute?.('value')
+        ].filter(Boolean).join(' ');
+        return normalize(label) === 'login';
+      });
       if (!loginNode) {
         return false;
       }

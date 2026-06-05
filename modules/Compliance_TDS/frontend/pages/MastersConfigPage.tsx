@@ -610,6 +610,21 @@ function buildFinancialYearWindow(anchorYear: unknown, yearsBack = 2, yearsAhead
   return options;
 }
 
+function buildSortedFinancialYearOptions(values: Iterable<unknown>): string[] {
+  const set = new Set<string>();
+  for (const value of values) {
+    const normalized = normalizeFinancialYearLabel(value);
+    if (financialYearStartYear(normalized) === null) continue;
+    set.add(normalized);
+  }
+  return Array.from(set).sort((a, b) => {
+    const left = financialYearStartYear(a);
+    const right = financialYearStartYear(b);
+    if (left !== null && right !== null && left !== right) return right - left;
+    return a.localeCompare(b);
+  });
+}
+
 function isSameFinancialYear(a: unknown, b: unknown): boolean {
   const left = normalizeFinancialYearLabel(a);
   const right = normalizeFinancialYearLabel(b);
@@ -763,7 +778,7 @@ export default function MastersConfigPage() {
   const [deductorForm, setDeductorForm] = useState<DeductorForm>(getEmptyDeductorForm());
   const [deductorMessage, setDeductorMessage] = useState("");
   const [deductorError, setDeductorError] = useState("");
-  const [selectedYear, setSelectedYear] = useState(() => getCurrentFinancialYearLabel());
+  const [selectedYear, setSelectedYear] = useState(() => normalizeFinancialYearLabel(getCurrentFinancialYearLabel()));
   const [manualApplicabilityRows, setManualApplicabilityRows] = useState<ApplicabilityRule[]>([]);
   const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>({});
   const [applicabilitySortState, setApplicabilitySortState] = useState<ApplicabilitySortState>(null);
@@ -781,7 +796,8 @@ export default function MastersConfigPage() {
   const [uploadConfigRows, setUploadConfigRows] = useState<UploadConfigEditableRow[]>([]);
   const [uploadConfigSaving, setUploadConfigSaving] = useState(false);
   const [applicabilitySaving, setApplicabilitySaving] = useState(false);
-  const currentFinancialYear = useMemo(() => getCurrentFinancialYearLabel(), []);
+  const currentFinancialYear = useMemo(() => normalizeFinancialYearLabel(getCurrentFinancialYearLabel()), []);
+  const selectedYearDisplay = useMemo(() => toDisplayFinancialYearLabel(selectedYear), [selectedYear]);
 
   async function loadData() {
     setLoading(true);
@@ -797,7 +813,12 @@ export default function MastersConfigPage() {
         setRows(res.rows || []);
         return;
       }
-      const res = await tdsApi.listMaster(area, { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined });
+      const res = await tdsApi.listMaster(
+        area,
+        area === "applicability"
+          ? { q: query || undefined, status: statusFilter || undefined }
+          : { q: query || undefined, status: statusFilter || undefined, entity_id: entity.entityId || undefined },
+      );
       setRows(res.rows || []);
     } catch (e: any) {
       setError(e?.response?.data?.detail || e?.message || "Unable to load records");
@@ -851,20 +872,14 @@ export default function MastersConfigPage() {
   }, [active, entity.entityId]);
 
   const yearOptions = useMemo(() => {
-    const fromRows = rows
-      .map((row) => toDisplayFinancialYearLabel(row.payload?.financial_year || row.payload?.financialYear || ""))
-      .filter(Boolean);
-    const baseOptions = buildFinancialYearWindow(selectedYear);
-    return Array.from(new Set([selectedYear, currentFinancialYear, ...baseOptions, ...fromRows]))
-      .filter(Boolean)
-      .sort((a, b) => {
-        const left = financialYearStartYear(a);
-        const right = financialYearStartYear(b);
-        if (left !== null && right !== null) return left - right;
-        if (left !== null) return -1;
-        if (right !== null) return 1;
-        return a.localeCompare(b);
-      });
+    const fromRows = rows.map((row) => row.payload?.financial_year || row.payload?.financialYear || "");
+    const normalized = buildSortedFinancialYearOptions([
+      selectedYear,
+      currentFinancialYear,
+      ...buildFinancialYearWindow(selectedYear),
+      ...fromRows,
+    ]);
+    return normalized.length ? normalized : [selectedYear || currentFinancialYear].filter(Boolean);
   }, [rows, selectedYear, currentFinancialYear]);
 
   const applicabilityBaseRows = useMemo<ApplicabilityRule[]>(() => {
@@ -1332,8 +1347,7 @@ export default function MastersConfigPage() {
 
   async function saveApplicabilityRule(rule: ApplicabilityRule) {
     const payload = buildApplicabilityPayload(rule);
-    const scopeEntityId = entity.entityId > 0 ? entity.entityId : undefined;
-    await tdsApi.saveMaster("applicability", rule.recordKey, payload, rule.status || "active", scopeEntityId);
+    await tdsApi.saveMaster("applicability", rule.recordKey, payload, rule.status || "active");
   }
 
   async function saveApplicabilityUiRow(recordKey: string) {
@@ -1503,7 +1517,9 @@ export default function MastersConfigPage() {
           record_key: String(row.record_key || ""),
           nature: pick(row.payload, ["nature_of_transaction", "nature", "natureOfTransaction", "transaction_nature"], ""),
           keywords: normalizedKeywords,
-          financial_year: String(row.payload?.financial_year || row.payload?.financialYear || selectedYear || "").trim(),
+          financial_year: normalizeFinancialYearLabel(
+            row.payload?.financial_year || row.payload?.financialYear || selectedYear || "",
+          ) || selectedYear,
           status: normalizeKeywordStatus(row.status),
           is_new: false,
           is_editing: false,
@@ -1519,7 +1535,7 @@ export default function MastersConfigPage() {
 
     async function loadKeywordNatureOptions() {
       try {
-        const res = await tdsApi.listMaster("applicability", { entity_id: entity.entityId || undefined });
+        const res = await tdsApi.listMaster("applicability");
         const optionMap = new Map<string, string>();
         const addOption = (value: unknown) => {
           const next = String(value || "").trim();
@@ -2078,7 +2094,7 @@ export default function MastersConfigPage() {
     setError("");
     setKeywordEditableRows((prev) => {
       if (!keywordNatureOptions.length) {
-        setError(`No Nature of Transaction found in Applicability Rules for ${selectedYear}.`);
+        setError(`No Nature of Transaction found in Applicability Rules for ${selectedYearDisplay}.`);
         return prev;
       }
       const selectedNatures = new Set(
@@ -2091,7 +2107,7 @@ export default function MastersConfigPage() {
         (option) => !selectedNatures.has(option.trim().toLowerCase()),
       );
       if (!availableOptions.length) {
-        setError(`All Nature of Transaction options are already used for ${selectedYear}.`);
+        setError(`All Nature of Transaction options are already used for ${selectedYearDisplay}.`);
         return prev;
       }
       const nextNature = availableOptions[0] || "";
@@ -2289,7 +2305,7 @@ export default function MastersConfigPage() {
           key,
           {
             nature_of_transaction: row.nature.trim(),
-            financial_year: row.financial_year.trim() || selectedYear,
+            financial_year: normalizeFinancialYearLabel(row.financial_year.trim() || selectedYear) || selectedYear,
             keywords: keywordCsvToList(row.keywords),
           },
           row.status,
@@ -2360,12 +2376,12 @@ export default function MastersConfigPage() {
               <span className="text-[11px] font-semibold uppercase tracking-wide text-cyan-800">Financial Year</span>
               <select
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
+                onChange={(e) => setSelectedYear(normalizeFinancialYearLabel(e.target.value) || currentFinancialYear)}
                 className="rounded-full border border-cyan-300 bg-gradient-to-r from-cyan-100 to-blue-100 px-3 py-1 text-xs font-semibold text-cyan-900 outline-none focus:ring-2 focus:ring-cyan-300"
               >
                 {yearOptions.map((year) => (
                   <option key={year} value={year}>
-                    {year}
+                    {toDisplayFinancialYearLabel(year)}
                   </option>
                 ))}
               </select>
@@ -2784,11 +2800,11 @@ export default function MastersConfigPage() {
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">Financial Year</span>
                   <select
                     value={selectedYear}
-                    onChange={(e) => setSelectedYear(e.target.value)}
+                    onChange={(e) => setSelectedYear(normalizeFinancialYearLabel(e.target.value) || currentFinancialYear)}
                     className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                   >
                     {yearOptions.map((year) => (
-                      <option key={year} value={year}>{year}</option>
+                      <option key={year} value={year}>{toDisplayFinancialYearLabel(year)}</option>
                     ))}
                   </select>
                   <button
@@ -2809,7 +2825,7 @@ export default function MastersConfigPage() {
                 </div>
               </div>
               <p className="mb-2 text-[11px] text-slate-600">
-                Nature options are sourced from Applicability Rules for {selectedYear}.
+                Nature options are sourced from Applicability Rules for {selectedYearDisplay}.
               </p>
               <div className="overflow-auto rounded-xl">
                 <table className="min-w-[1000px] text-xs">
@@ -2992,7 +3008,7 @@ export default function MastersConfigPage() {
                     })}
                     {!keywordEditableRows.length ? (
                       <tr>
-                        <td colSpan={5} className="px-2 py-4 text-center text-slate-500">No keyword rows for {selectedYear}. Add one and save.</td>
+                        <td colSpan={5} className="px-2 py-4 text-center text-slate-500">No keyword rows for {selectedYearDisplay}. Add one and save.</td>
                       </tr>
                     ) : null}
                   </tbody>
@@ -3526,7 +3542,7 @@ export default function MastersConfigPage() {
                   {!applicabilityRows.length ? (
                     <tr>
                       <td colSpan={applicabilityColumns.length + 1} className="px-2 py-5 text-center text-slate-500">
-                        No applicability rules found for {selectedYear}.
+                        No applicability rules found for {selectedYearDisplay}.
                       </td>
                     </tr>
                   ) : null}
@@ -3672,6 +3688,29 @@ function classifyDeducteePanValidityStatus(value: unknown): "validated" | "inval
     return "validated";
   }
   return "pending";
+}
+
+const DEDUCTEE_PAN_VALIDITY_META: Record<ReturnType<typeof classifyDeducteePanValidityStatus>, { dot: string; text: string }> = {
+  validated: {
+    dot: "bg-emerald-500",
+    text: "text-emerald-700",
+  },
+  invalid: {
+    dot: "bg-rose-500",
+    text: "text-rose-700",
+  },
+  pending: {
+    dot: "bg-amber-500",
+    text: "text-amber-700",
+  },
+};
+
+function formatDeducteeDateOnlyDisplay(value: unknown): string {
+  const normalized = normalizeDeducteeDateOnly(value);
+  if (!normalized) return "-";
+  const [yyyy, mm, dd] = normalized.split("-");
+  if (!yyyy || !mm || !dd) return normalized;
+  return `${dd}/${mm}/${yyyy}`;
 }
 
 function normalizeDeducteeDateOnly(value: unknown): string {
@@ -5591,46 +5630,53 @@ function DeducteeManagementPanel() {
                 const draftValues = rowEditDrafts[row.local_id] || baselineValues;
                 const isDraftChanged = hasDeducteeEditableChanges(baselineValues, draftValues);
                 const showUndoCommittedEdit = !isEditing && Boolean(rowUndoSnapshots[row.local_id]);
+                const panValidityLabel = normalizeDeducteePanValidityStatus(isEditing ? draftValues.pan_validity_status : row.pan_validity_status);
+                const panValidityMeta = DEDUCTEE_PAN_VALIDITY_META[classifyDeducteePanValidityStatus(panValidityLabel)];
+                const validationDateValue = isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || "";
                 return (
                   <tr key={row.local_id} className={`border-t border-slate-100 ${row.marked_deleted ? "opacity-50" : ""}`}>
                     <td className="px-2 py-2"><input aria-label={`Select ${row.pan}`} type="checkbox" checked={!!selected[row.local_id]} onChange={(e) => setSelected((p) => ({ ...p, [row.local_id]: e.target.checked }))} /></td>
-                    <td className="px-2 py-2"><input value={isEditing ? draftValues.name : row.name} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { name: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
-                    <td className="px-2 py-2"><input value={isEditing ? draftValues.pan : row.pan} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700" /></td>
-                    <td className="px-2 py-2"><select value={isEditing ? draftValues.residential_status : row.residential_status} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700"><option>Resident</option><option>Non-Resident</option></select></td>
                     <td className="px-2 py-2">
-                      <select
-                        value={isEditing ? draftValues.person_status : row.person_status}
-                        disabled
-                        onChange={() => {}}
-                        className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700"
-                        title="Person Status cannot be edited"
-                      >
-                        <option>Individual</option>
-                        <option>Company</option>
-                        <option>HUF</option>
-                        <option>Firm</option>
-                        <option>AOP</option>
-                        <option>Trust</option>
-                        <option>BOI</option>
-                        <option>Local Authority</option>
-                        <option>Artificial Juridical Person</option>
-                        <option>Government</option>
-                      </select>
+                      {isEditing ? (
+                        <input value={draftValues.name} onChange={(e) => updateRowEditDraft(row, { name: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1" />
+                      ) : (
+                        <span className="block max-w-[180px] truncate font-medium text-slate-800" title={row.name || "-"}>{row.name || "-"}</span>
+                      )}
                     </td>
                     <td className="px-2 py-2">
-                      <select value={isEditing ? draftValues.employee : row.employee} disabled={!isEditing} onChange={(e) => updateRowEditDraft(row, { employee: e.target.value as "Yes" | "No" })} className="w-full rounded border border-slate-300 px-2 py-1 disabled:bg-slate-100 disabled:text-slate-700">
-                        <option>No</option>
-                        <option>Yes</option>
-                      </select>
+                      {isEditing ? (
+                        <input value={draftValues.pan} onChange={(e) => updateRowEditDraft(row, { pan: e.target.value.toUpperCase() })} className="w-full rounded border border-slate-300 px-2 py-1" />
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.pan || "-"}</span>
+                      )}
                     </td>
                     <td className="px-2 py-2">
-                      <input
-                        value={normalizeDeducteePanValidityStatus(isEditing ? draftValues.pan_validity_status : row.pan_validity_status)}
-                        disabled
-                        className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700"
-                      />
+                      {isEditing ? (
+                        <select value={draftValues.residential_status} onChange={(e) => updateRowEditDraft(row, { residential_status: e.target.value })} className="w-full rounded border border-slate-300 px-2 py-1"><option>Resident</option><option>Non-Resident</option></select>
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.residential_status || "-"}</span>
+                      )}
                     </td>
-                    <td className="px-2 py-2"><input type="date" value={isEditing ? draftValues.last_pan_validation_date || "" : row.last_pan_validation_date || ""} disabled className="w-full rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700" /></td>
+                    <td className="px-2 py-2">
+                      <span className="whitespace-nowrap text-slate-700" title="Person Status cannot be edited">{(isEditing ? draftValues.person_status : row.person_status) || "-"}</span>
+                    </td>
+                    <td className="px-2 py-2">
+                      {isEditing ? (
+                        <select value={draftValues.employee} onChange={(e) => updateRowEditDraft(row, { employee: e.target.value as "Yes" | "No" })} className="w-full rounded border border-slate-300 px-2 py-1">
+                          <option>No</option>
+                          <option>Yes</option>
+                        </select>
+                      ) : (
+                        <span className="whitespace-nowrap text-slate-700">{row.employee || "-"}</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2">
+                      <span className={`inline-flex items-center gap-1.5 whitespace-nowrap font-semibold ${panValidityMeta.text}`}>
+                        <span className={`h-2 w-2 rounded-full ${panValidityMeta.dot}`} aria-hidden="true" />
+                        {panValidityLabel || "-"}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2 whitespace-nowrap text-slate-700">{formatDeducteeDateOnlyDisplay(validationDateValue)}</td>
                     <td className="px-2 py-2">
                       <span className={`rounded-full border px-2 py-0.5 ${DEDUCTEE_SOURCE_META[source].chip}`}>{DEDUCTEE_SOURCE_META[source].label}</span>
                     </td>

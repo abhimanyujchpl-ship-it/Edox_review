@@ -658,10 +658,9 @@ export const reconciliationApi = {
     page?: number;
     page_size?: number;
   }) {
-    const rows = await apiGet<any[]>('/control-panel/audit').catch(() => [] as any[]);
     return {
-      total: rows.length,
-      rows,
+      total: 0,
+      rows: [] as any[],
     };
   },
 

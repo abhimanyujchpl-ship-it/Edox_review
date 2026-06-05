@@ -24,7 +24,6 @@ MODULE_KEYS = [
     "books_closure",
     "tracker",
     "books",
-    "builder_to_portal",
 ]
 
 ACTION_KEYS = [
