@@ -2,10 +2,27 @@ import { Router } from "express";
 
 import { pool } from "../config/db.js";
 
+const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const PAYOUT_STATUSES = new Set(["draft", "pending_approval", "approved", "held", "paid", "failed", "cancelled"]);
 
 const router = Router();
+
+function currentIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const partValue = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${partValue("year")}-${partValue("month")}-${partValue("day")}`;
+}
+
+function isFutureDate(value) {
+  const text = String(value || "").trim();
+  return YYYY_MM_DD_RE.test(text) && text > currentIndiaDate();
+}
 
 function parsePositiveInteger(raw) {
   const value = Number.parseInt(String(raw ?? "").trim(), 10);
@@ -358,6 +375,14 @@ router.post("/:id/record-payment", async (req, res, next) => {
     }
     if (!paymentMode || !paymentDate) {
       res.status(422).json({ detail: { message: "Payment mode and payment date are required.", errors: { payment_mode: "Payment mode is required.", payment_date: "Payment date is required." } } });
+      return;
+    }
+    if (!YYYY_MM_DD_RE.test(paymentDate)) {
+      res.status(422).json({ detail: { message: "Please fix the validation errors.", errors: { payment_date: "Enter a valid date." } } });
+      return;
+    }
+    if (isFutureDate(paymentDate)) {
+      res.status(422).json({ detail: { message: "Please fix the validation errors.", errors: { payment_date: "Future dates are not allowed." } } });
       return;
     }
 

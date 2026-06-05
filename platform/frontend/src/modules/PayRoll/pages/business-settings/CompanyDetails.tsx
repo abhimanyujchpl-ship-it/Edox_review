@@ -40,6 +40,11 @@ const REQUIRED_LABELS: Record<string, string> = {
   contact_mobile: "Contact Mobile Number",
 };
 
+function currentDate(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function trimOrNull(value: string): string | null {
   const cleaned = value.trim();
   return cleaned ? cleaned : null;
@@ -148,6 +153,9 @@ function validate(values: CompanyDetailsFormValues, saveMode: SaveMode): Record<
 
   if (values.payroll_start_month && !PAYROLL_START_MONTH_RE.test(values.payroll_start_month)) {
     errors.payroll_start_month = "Payroll Start Month must be in YYYY-MM format.";
+  }
+  if (values.date_of_incorporation && values.date_of_incorporation > currentDate()) {
+    errors.date_of_incorporation = "Future dates are not allowed.";
   }
   if (values.contact_email && !EMAIL_RE.test(values.contact_email)) {
     errors.contact_email = "Enter a valid contact email.";

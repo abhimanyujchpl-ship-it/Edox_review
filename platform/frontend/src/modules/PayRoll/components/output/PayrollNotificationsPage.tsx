@@ -18,6 +18,20 @@ const audiences = ["All employees", "Department", "Location", "Selected employee
 const types = ["Payroll reminder", "Payslip notification", "Attendance reminder", "TDS proof reminder", "Reimbursement update", "General announcement"];
 const statuses = ["draft", "scheduled", "sent", "cancelled"];
 
+function currentDate(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function maxTodayDateTime(): string {
+  return `${currentDate()}T23:59`;
+}
+
+function clampFutureDateTime(value: string): string {
+  if (!value) return value;
+  return value.slice(0, 10) > currentDate() ? maxTodayDateTime() : value;
+}
+
 function initialValues() {
   return {
     audience: "All employees",
@@ -79,6 +93,7 @@ export default function PayrollNotificationsPage() {
     const errors: Record<string, string> = {};
     if (!values.title.trim()) errors.title = "Message title is required.";
     if (!values.message.trim()) errors.message = "Message body is required.";
+    if (values.scheduled_at && values.scheduled_at.slice(0, 10) > currentDate()) errors.scheduled_at = "Future dates are not allowed.";
     if (Object.keys(errors).length) {
       setFieldErrors(errors);
       return;
@@ -161,7 +176,8 @@ export default function PayrollNotificationsPage() {
                 </label>
                 <label>
                   <span className="text-[11px] font-medium text-slate-600">Schedule Date/Time</span>
-                  <input type="datetime-local" value={values.scheduled_at} onChange={(event) => setValues({ ...values, scheduled_at: event.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
+                  <input type="datetime-local" value={values.scheduled_at} max={maxTodayDateTime()} onChange={(event) => setValues({ ...values, scheduled_at: clampFutureDateTime(event.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
+                  {fieldErrors.scheduled_at ? <p className="mt-1 text-[11px] text-red-600">{fieldErrors.scheduled_at}</p> : null}
                 </label>
                 <label className="lg:col-span-2">
                   <span className="text-[11px] font-medium text-slate-600">Message Body *</span>

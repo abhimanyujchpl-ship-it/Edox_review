@@ -4,6 +4,7 @@ const MOBILE_RE = /^\d{10}$/;
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const TAN_RE = /^[A-Z]{4}[0-9]{5}[A-Z]$/;
 const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][A-Z0-9]Z[A-Z0-9]$/;
+const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const COMPANY_REQUIRED_FOR_COMPLETED = [
@@ -115,6 +116,22 @@ const SALARY_REQUIRED_FOR_COMPLETED = [
   "decimal_precision",
   "effective_from_month"
 ];
+
+function currentIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const partValue = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${partValue("year")}-${partValue("month")}-${partValue("day")}`;
+}
+
+function isFutureDate(value) {
+  const text = String(value || "").trim();
+  return YYYY_MM_DD_RE.test(text) && text > currentIndiaDate();
+}
 
 function normalizeNullableString(value, { upper = false } = {}) {
   if (value === null || value === undefined) return null;
@@ -301,6 +318,14 @@ export function validateCompanyPayload(payload, saveMode) {
 
   if (payload.payroll_start_month && !YYYY_MM_RE.test(payload.payroll_start_month)) {
     errors.payroll_start_month = "Payroll Start Month must be in YYYY-MM format.";
+  }
+
+  if (payload.date_of_incorporation) {
+    if (!YYYY_MM_DD_RE.test(payload.date_of_incorporation)) {
+      errors.date_of_incorporation = "Enter a valid date.";
+    } else if (isFutureDate(payload.date_of_incorporation)) {
+      errors.date_of_incorporation = "Future dates are not allowed.";
+    }
   }
 
   if (payload.contact_email && !EMAIL_RE.test(payload.contact_email)) {

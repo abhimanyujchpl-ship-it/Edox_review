@@ -8,11 +8,37 @@ import {
   isPayrollAdminContext,
   payloadMatchesDepartmentAccess
 } from "../services/accessControl.js";
+import {
+  buildAttendanceSummary,
+  dedupeAttendanceRows,
+  duplicateAttendanceMessage,
+  ensureCompletedAbsentRows,
+  ensureCompletedMissedPunchRows,
+  enrichAttendanceRows,
+  findDuplicateAttendanceRecord,
+  syncAttendanceRecordColumns
+} from "../services/attendanceSummaryService.js";
 
 const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
 const YYYY_MM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MISSING_EMPLOYEE_MAPPING_MESSAGE = "No employee record is mapped to this user. Please contact Payroll Admin.";
 const LEAVE_STATUS_UPDATE_FORBIDDEN_MESSAGE = "Only Payroll Admin, HR, or Manager can update leave application status.";
+
+function currentIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const partValue = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${partValue("year")}-${partValue("month")}-${partValue("day")}`;
+}
+
+function isFutureDate(value) {
+  const text = String(value || "").trim();
+  return YYYY_MM_DD_RE.test(text) && text > currentIndiaDate();
+}
 
 function parsePositiveInteger(raw) {
   const value = Number.parseInt(String(raw ?? "").trim(), 10);
@@ -236,8 +262,12 @@ function validatePayload(definition, payload, status) {
     const value = String(rawValue).trim();
     const lowerField = field.toLowerCase();
 
-    if (isDateFieldName(lowerField) && !YYYY_MM_DD_RE.test(value)) {
-      errors[field] = "Enter a valid date.";
+    if (isDateFieldName(lowerField)) {
+      if (!YYYY_MM_DD_RE.test(value)) {
+        errors[field] = "Enter a valid date.";
+      } else if (isFutureDate(value)) {
+        errors[field] = "Future dates are not allowed.";
+      }
     }
 
     if (lowerField.includes("month") && !YYYY_MM_RE.test(value)) {
@@ -404,6 +434,10 @@ function resolveLeaveAttendanceStatus(payload) {
 
 function isLeaveApplicationDefinition(definition) {
   return definition.tableName === "payroll_leave_applications";
+}
+
+function isAttendanceDefinition(definition) {
+  return definition.tableName === "payroll_attendance_records";
 }
 
 function isFinalLeaveStatus(status) {
@@ -677,16 +711,51 @@ async function syncAttendanceFromApprovedLeave(definition, entityId, recordId, p
       attendance_date: leaveDate,
       payroll_month: month,
       status: attendanceStatus,
+      in_time: null,
+      out_time: null,
+      check_in_time: null,
+      check_out_time: null,
+      work_hours: "00:00",
+      ot_hours: "00:00",
+      late_by: "-",
+      early_exit: "-",
       remarks: attendanceStatus === "lop" ? "Approved unpaid leave marked as LOP." : "Approved paid leave marked as Leave."
     };
 
-    await pool.query(
+    const duplicate = await findDuplicateAttendanceRecord(entityId, attendancePayload);
+    if (duplicate) {
+      const mergedPayload = {
+        ...(duplicate.payload || {}),
+        ...attendancePayload
+      };
+      const { rows: updatedRows } = await pool.query(
+        `
+          UPDATE payroll_attendance_records
+          SET status = $1,
+              payload = $2::jsonb,
+              updated_by = $3,
+              updated_at = NOW()
+          WHERE id = $4
+            AND entity_id = $5
+            AND deleted_at IS NULL
+          RETURNING *
+        `,
+        [attendanceStatus, JSON.stringify(mergedPayload), userId, duplicate.id, entityId]
+      );
+      if (updatedRows[0]) {
+        await syncAttendanceRecordColumns(updatedRows[0].id, entityId, mergedPayload, attendanceStatus, updatedRows[0]);
+      }
+      continue;
+    }
+
+    const { rows: attendanceRows } = await pool.query(
       `
         INSERT INTO payroll_attendance_records (
           entity_id, employee_id, employee_code, employee_name, operation_key, payroll_month,
           operation_date, status, payload, created_by, updated_by
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+        RETURNING *
       `,
       [
         entityId,
@@ -702,6 +771,95 @@ async function syncAttendanceFromApprovedLeave(definition, entityId, recordId, p
         userId
       ]
     );
+    if (attendanceRows[0]) {
+      await syncAttendanceRecordColumns(attendanceRows[0].id, entityId, attendancePayload, attendanceStatus, attendanceRows[0]);
+    }
+  }
+}
+
+async function syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, userId) {
+  if (definition.tableName !== "payroll_wfh_requests") return;
+  const dates = dateRange(payload.from_date, payload.to_date);
+  if (!dates.length) return;
+
+  await pool.query(
+    `
+      UPDATE payroll_attendance_records
+      SET deleted_at = NOW(),
+          updated_by = $3,
+          updated_at = NOW()
+      WHERE entity_id = $1
+        AND operation_key LIKE $2
+        AND payload->>'source' = 'wfh_approval'
+        AND deleted_at IS NULL
+    `,
+    [entityId, `WFH-${recordId}-%`, userId]
+  );
+
+  for (const wfhDate of dates) {
+    const month = wfhDate.slice(0, 7);
+    const attendancePayload = {
+      source: "wfh_approval",
+      wfh_request_id: recordId,
+      employee_code: resolveEmployeeCode(payload),
+      employee_name: resolveEmployeeName(payload),
+      attendance_date: wfhDate,
+      payroll_month: month,
+      status: "wfh",
+      remarks: "Approved work-from-home request marked as WFH."
+    };
+
+    const duplicate = await findDuplicateAttendanceRecord(entityId, attendancePayload);
+    if (duplicate) {
+      const mergedPayload = {
+        ...(duplicate.payload || {}),
+        ...attendancePayload
+      };
+      const { rows: updatedRows } = await pool.query(
+        `
+          UPDATE payroll_attendance_records
+          SET status = 'wfh',
+              payload = $1::jsonb,
+              updated_by = $2,
+              updated_at = NOW()
+          WHERE id = $3
+            AND entity_id = $4
+            AND deleted_at IS NULL
+          RETURNING *
+        `,
+        [JSON.stringify(mergedPayload), userId, duplicate.id, entityId]
+      );
+      if (updatedRows[0]) {
+        await syncAttendanceRecordColumns(updatedRows[0].id, entityId, mergedPayload, "wfh", updatedRows[0]);
+      }
+      continue;
+    }
+
+    const { rows: attendanceRows } = await pool.query(
+      `
+        INSERT INTO payroll_attendance_records (
+          entity_id, employee_id, employee_code, employee_name, operation_key, payroll_month,
+          operation_date, status, payload, created_by, updated_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'wfh', $8::jsonb, $9, $10)
+        RETURNING *
+      `,
+      [
+        entityId,
+        resolveEmployeeId(payload),
+        resolveEmployeeCode(payload),
+        resolveEmployeeName(payload),
+        `WFH-${recordId}-${wfhDate}`,
+        month,
+        wfhDate,
+        JSON.stringify(attendancePayload),
+        userId,
+        userId
+      ]
+    );
+    if (attendanceRows[0]) {
+      await syncAttendanceRecordColumns(attendanceRows[0].id, entityId, attendancePayload, "wfh", attendanceRows[0]);
+    }
   }
 }
 
@@ -725,17 +883,50 @@ export function createOperationCrudRouter(definitions) {
         const params = [entityId];
         const where = ["entity_id = $1", "deleted_at IS NULL"];
 
+        const attendanceDateExpression = `
+          COALESCE(
+            to_char(attendance_date, 'YYYY-MM-DD'),
+            NULLIF(payload->>'attendance_date', ''),
+            NULLIF(payload->>'check_date', ''),
+            to_char(operation_date, 'YYYY-MM-DD')
+          )
+        `;
+
+        const requestedMonth = req.query.month ? String(req.query.month) : "";
+        const requestedDate = req.query.date ? String(req.query.date) : "";
+        if (isAttendanceDefinition(definition)) {
+          await ensureCompletedAbsentRows(entityId, {
+            date: requestedDate || undefined,
+            month: requestedMonth || undefined,
+            updatedBy: parseUserId(req)
+          });
+          await ensureCompletedMissedPunchRows(entityId, {
+            date: requestedDate || undefined,
+            month: requestedMonth || undefined,
+            updatedBy: parseUserId(req)
+          });
+          await dedupeAttendanceRows(entityId, {
+            date: requestedDate || undefined,
+            month: requestedMonth || undefined,
+            updatedBy: parseUserId(req)
+          });
+        }
+
         if (req.query.month) {
           params.push(String(req.query.month));
-          where.push(`payroll_month = $${params.length}`);
+          where.push(isAttendanceDefinition(definition)
+            ? `left(${attendanceDateExpression}, 7) = $${params.length}`
+            : `payroll_month = $${params.length}`);
         }
 
         if (req.query.date) {
           params.push(String(req.query.date));
-          where.push(`operation_date = $${params.length}`);
+          where.push(isAttendanceDefinition(definition)
+            ? `${attendanceDateExpression} = $${params.length}`
+            : `operation_date = $${params.length}`);
         }
 
-        if (req.query.status) {
+        if (req.query.status && !isAttendanceDefinition(definition)) {
           params.push(String(req.query.status).toLowerCase());
           where.push(`status = $${params.length}`);
         }
@@ -757,7 +948,19 @@ export function createOperationCrudRouter(definitions) {
         } else {
           scopedRows = await filterRowsByPayrollEmployeeAccess(req, entityId, scopedRows);
         }
-        res.json({ success: true, data: scopedRows.map(serializeRow) });
+        let data = scopedRows.map(serializeRow);
+        if (isAttendanceDefinition(definition)) {
+          data = await enrichAttendanceRows(entityId, data);
+          if (req.query.status) {
+            const requestedStatus = String(req.query.status).toLowerCase();
+            data = data.filter((row) => String(row.status || row.payload?.status || "").toLowerCase() === requestedStatus);
+          }
+          const summary = await buildAttendanceSummary(entityId, data, { date: req.query.date ? String(req.query.date) : undefined });
+          res.json({ success: true, data, summary });
+          return;
+        }
+
+        res.json({ success: true, data });
       } catch (error) {
         next(error);
       }
@@ -811,12 +1014,26 @@ export function createOperationCrudRouter(definitions) {
           res.status(validation.status).json(validation.body);
           return;
         }
+        if (isAttendanceDefinition(definition)) {
+          const duplicate = await findDuplicateAttendanceRecord(entityId, payload);
+          if (duplicate) {
+            res.status(422).json({ detail: duplicateAttendanceMessage(payload) });
+            return;
+          }
+        }
 
         const inserted = await insertOperation(definition, entityId, payload, status, parseUserId(req));
+        if (isAttendanceDefinition(definition)) {
+          await syncAttendanceRecordColumns(inserted.id, entityId, payload, status, inserted);
+        }
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, inserted.id, payload, parseUserId(req));
+          await syncAttendanceFromApprovedWfh(definition, entityId, inserted.id, payload, parseUserId(req));
         }
-        res.json({ success: true, data: serializeRow(inserted), message: `${definition.label} saved successfully.` });
+        const responseData = isAttendanceDefinition(definition)
+          ? (await enrichAttendanceRows(entityId, [serializeRow(inserted)]))[0]
+          : serializeRow(inserted);
+        res.json({ success: true, data: responseData, message: `${definition.label} saved successfully.` });
       } catch (error) {
         next(error);
       }
@@ -851,7 +1068,11 @@ export function createOperationCrudRouter(definitions) {
           return;
         }
 
-        res.json({ success: true, data: serializeRow(scopedRow) });
+        let responseData = serializeRow(scopedRow);
+        if (isAttendanceDefinition(definition)) {
+          responseData = (await enrichAttendanceRows(entityId, [responseData]))[0];
+        }
+        res.json({ success: true, data: responseData });
       } catch (error) {
         next(error);
       }
@@ -933,12 +1154,26 @@ export function createOperationCrudRouter(definitions) {
           res.status(validation.status).json(validation.body);
           return;
         }
+        if (isAttendanceDefinition(definition)) {
+          const duplicate = await findDuplicateAttendanceRecord(entityId, payload, { excludeRecordId: recordId, row: current });
+          if (duplicate) {
+            res.status(422).json({ detail: duplicateAttendanceMessage(payload, current) });
+            return;
+          }
+        }
 
         const updated = await updateOperation(definition, entityId, recordId, payload, status, parseUserId(req));
+        if (isAttendanceDefinition(definition)) {
+          await syncAttendanceRecordColumns(recordId, entityId, payload, status, updated);
+        }
         if (status === "approved") {
           await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
+          await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
         }
-        res.json({ success: true, data: serializeRow(updated), message: `${definition.label} updated successfully.` });
+        const responseData = isAttendanceDefinition(definition)
+          ? (await enrichAttendanceRows(entityId, [serializeRow(updated)]))[0]
+          : serializeRow(updated);
+        res.json({ success: true, data: responseData, message: `${definition.label} updated successfully.` });
       } catch (error) {
         next(error);
       }
@@ -1016,11 +1251,68 @@ export function createOperationCrudRouter(definitions) {
           [status, JSON.stringify(payload), parseUserId(req), recordId, entityId]
         );
 
-        if (status === "approved") {
-          await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
+        if (isAttendanceDefinition(definition)) {
+          await syncAttendanceRecordColumns(recordId, entityId, payload, status, updated.rows[0]);
         }
 
-        res.json({ success: true, data: serializeRow(updated.rows[0]), message: `${definition.label} status updated successfully.` });
+        if (status === "approved") {
+          await syncAttendanceFromApprovedLeave(definition, entityId, recordId, payload, parseUserId(req));
+          await syncAttendanceFromApprovedWfh(definition, entityId, recordId, payload, parseUserId(req));
+        }
+
+        const responseData = isAttendanceDefinition(definition)
+          ? (await enrichAttendanceRows(entityId, [serializeRow(updated.rows[0])]))[0]
+          : serializeRow(updated.rows[0]);
+        res.json({ success: true, data: responseData, message: `${definition.label} status updated successfully.` });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.delete(routePath(definition.route, "/:id"), async (req, res, next) => {
+      try {
+        const entityId = parsePositiveInteger(req.query.entity_id ?? req.body?.entity_id);
+        const recordId = parsePositiveInteger(req.params.id);
+        if (!entityId) {
+          res.status(400).json({ detail: "entity_id is required." });
+          return;
+        }
+        if (!recordId) {
+          res.status(400).json({ detail: "Valid record id is required." });
+          return;
+        }
+
+        const current = await getOperationRow(definition, entityId, recordId);
+        const scopedRows = current ? await filterRowsByDepartmentAccess(req, entityId, [current]) : [];
+        let scopedRow = scopedRows[0] || null;
+        if (scopedRow && isLeaveApplicationDefinition(definition)) {
+          const leaveActor = await getLeaveActorContext(req, entityId);
+          scopedRow = scopeLeaveRowsForActor([scopedRow], leaveActor)[0] || null;
+        } else if (scopedRow) {
+          scopedRow = (await filterRowsByPayrollEmployeeAccess(req, entityId, [scopedRow]))[0] || null;
+        }
+        if (!scopedRow) {
+          res.status(404).json({ detail: `${definition.label} record not found.` });
+          return;
+        }
+
+        const updated = await pool.query(
+          `
+            UPDATE ${definition.tableName}
+            SET deleted_at = NOW(),
+                updated_by = $3,
+                updated_at = NOW()
+            WHERE id = $1 AND entity_id = $2 AND deleted_at IS NULL
+            RETURNING *
+          `,
+          [recordId, entityId, parseUserId(req)]
+        );
+
+        res.json({
+          success: true,
+          data: serializeRow(updated.rows[0]),
+          message: `${definition.label} deleted successfully.`
+        });
       } catch (error) {
         next(error);
       }

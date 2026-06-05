@@ -4,6 +4,24 @@ import { pool } from "../config/db.js";
 
 const router = Router();
 const STATUSES = new Set(["draft", "scheduled", "sent", "cancelled"]);
+const YYYY_MM_DD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function currentIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const partValue = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${partValue("year")}-${partValue("month")}-${partValue("day")}`;
+}
+
+function isFutureDate(value) {
+  const text = String(value || "").trim();
+  const datePart = text.slice(0, 10);
+  return YYYY_MM_DD_RE.test(datePart) && datePart > currentIndiaDate();
+}
 
 function parsePositiveInteger(raw) {
   const value = Number.parseInt(String(raw ?? "").trim(), 10);
@@ -49,6 +67,14 @@ function validate(body) {
   if (!nullableString(body.message)) errors.message = "Message body is required.";
   const status = nullableString(body.status) || "draft";
   if (!STATUSES.has(status)) errors.status = "Select a valid status.";
+  const scheduledAt = nullableString(body.scheduled_at);
+  if (scheduledAt) {
+    if (Number.isNaN(new Date(scheduledAt).getTime())) {
+      errors.scheduled_at = "Enter a valid date/time.";
+    } else if (isFutureDate(scheduledAt)) {
+      errors.scheduled_at = "Future dates are not allowed.";
+    }
+  }
   return errors;
 }
 

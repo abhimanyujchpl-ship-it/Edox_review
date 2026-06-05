@@ -27,6 +27,10 @@ function today(): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function clampFutureDate(value: string): string {
+  return value && value > today() ? today() : value;
+}
+
 function formatStatus(status: string): string {
   return status.split("_").map((item) => item.charAt(0).toUpperCase() + item.slice(1)).join(" ");
 }
@@ -227,7 +231,7 @@ export default function PayrollPayoutControlPage() {
                   </label>
                   <label>
                     <span className="text-[11px] font-medium text-slate-600">Payment Date</span>
-                    <input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
+                    <input type="date" value={paymentDate} max={today()} onChange={(event) => setPaymentDate(clampFutureDate(event.target.value))} className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
                   </label>
                   <label>
                     <span className="text-[11px] font-medium text-slate-600">Reference</span>

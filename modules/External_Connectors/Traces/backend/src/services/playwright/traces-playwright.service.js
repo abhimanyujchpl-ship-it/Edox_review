@@ -2031,6 +2031,7 @@ class TracesPlaywrightService {
         await page.waitForTimeout(700);
       }
 
+      await this.saveDebugArtifacts(page, 'taxpayer-login-success-timeout').catch(() => {});
       return {
         success: false,
         status_code: 400,
@@ -2381,19 +2382,92 @@ class TracesPlaywrightService {
     const isInvalidOtp = await invalidOtpMessage
       .isVisible({ timeout })
       .catch(() => false);
-    if (!isInvalidOtp) {
+    if (isInvalidOtp) {
+      const tracesMessage = await invalidOtpMessage
+        .innerText({ timeout: 1000 })
+        .catch(() => 'Invalid OTP.');
+      return {
+        success: false,
+        otpInvalid: true,
+        requiresOtpSubmit: true,
+        message: 'Entered OTP is Incorrect',
+        tracesMessage: this.normalizeTaxpayerInvalidOtpMessage(tracesMessage)
+      };
+    }
+
+    const textMessage = await page.evaluate(() => {
+      const text = String(document.body?.innerText || document.body?.textContent || '').replace(/\s+/g, ' ').trim();
+      const match = text.match(/(?:Error Icon:\s*)?Invalid OTP(?:\.\s*\d+\s*attempts?\s*remaining\.)?/i)
+        || text.match(/OTP\s+(?:entered\s+)?(?:is\s+)?invalid/i);
+      return match?.[0] || null;
+    }).catch(() => null);
+
+    if (!textMessage) {
       return null;
     }
-    const tracesMessage = await invalidOtpMessage
-      .innerText({ timeout: 1000 })
-      .catch(() => 'Invalid OTP.');
+
     return {
       success: false,
       otpInvalid: true,
       requiresOtpSubmit: true,
       message: 'Entered OTP is Incorrect',
-      tracesMessage: this.normalizeTaxpayerInvalidOtpMessage(tracesMessage)
+      tracesMessage: this.normalizeTaxpayerInvalidOtpMessage(textMessage)
     };
+  }
+
+  async hasTaxpayerOtpSubmitReaction(page) {
+    const invalidOtp = await this.detectInvalidTaxpayerOtp(page, 800);
+    if (invalidOtp) {
+      return true;
+    }
+    if (await this.hasTaxpayerLoginSuccessSignal(page)) {
+      return true;
+    }
+    const otpInput = await this.waitForTaxpayerOtpInput(page, 500);
+    return !otpInput;
+  }
+
+  async clickTaxpayerOtpSubmitButtonWithFallback(page) {
+    const buttonLocators = this.taxpayerOtpSubmitButtonLocators(page);
+    let sawDisabled = false;
+    for (const buttons of buttonLocators) {
+      const count = await buttons.count().catch(() => 0);
+      for (let index = 0; index < count; index += 1) {
+        const candidate = buttons.nth(index);
+        const visible = await candidate.isVisible({ timeout: 1000 }).catch(() => false);
+        if (!visible) continue;
+
+        const ariaDisabled = await candidate.getAttribute('aria-disabled').catch(() => null);
+        const disabled = String(ariaDisabled || '').toLowerCase() === 'true';
+        sawDisabled = sawDisabled || disabled;
+        if (disabled) continue;
+
+        await this.markLocatorRedSafely(candidate);
+        await candidate.click({ timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(1200);
+        if (await this.hasTaxpayerOtpSubmitReaction(page)) {
+          return { clicked: true, disabled: false };
+        }
+
+        const box = await candidate.boundingBox().catch(() => null);
+        if (box) {
+          await this.drawRedMarker(page, box.x + (box.width / 2), box.y + (box.height / 2), 'taxpayer-submit-otp').catch(() => {});
+          await page.mouse.click(box.x + (box.width / 2), box.y + (box.height / 2)).catch(() => {});
+          await page.waitForTimeout(1200);
+          if (await this.hasTaxpayerOtpSubmitReaction(page)) {
+            return { clicked: true, disabled: false };
+          }
+        }
+
+        await candidate.focus().catch(() => {});
+        await page.keyboard.press('Enter').catch(() => {});
+        await page.waitForTimeout(1200);
+        if (await this.hasTaxpayerOtpSubmitReaction(page)) {
+          return { clicked: true, disabled: false };
+        }
+      }
+    }
+    return { clicked: false, disabled: sawDisabled };
   }
 
   async submitTaxpayerOtp({ userId, otp }) {
@@ -2423,7 +2497,17 @@ class TracesPlaywrightService {
       await this.saveDebugArtifacts(page, 'taxpayer-otp-submit-disabled').catch(() => {});
       return { success: false, status_code: 400, error: 'OTP Submit button is disabled after entering OTP on TRACES page.' };
     }
-    await this.clickTaxpayerOtpLocator(page, otpSubmitButton, 'taxpayer-submit-otp');
+    const submitClick = await this.clickTaxpayerOtpSubmitButtonWithFallback(page);
+    if (!submitClick.clicked) {
+      await this.saveDebugArtifacts(page, 'taxpayer-otp-submit-no-reaction').catch(() => {});
+      return {
+        success: false,
+        status_code: 400,
+        error: submitClick.disabled
+          ? 'OTP Submit button is disabled after entering OTP on TRACES page.'
+          : 'OTP Submit button did not respond on TRACES page.'
+      };
+    }
 
     const invalidOtp = await this.detectInvalidTaxpayerOtp(page, 12000);
     if (invalidOtp) {
@@ -3450,25 +3534,65 @@ class TracesPlaywrightService {
   }
 
   async acceptTaxpayerOldWebsitePermissionPopupIfPresent(page, timeout = 10000) {
-    const checkbox = page.locator('input#Details[name="Details"]').first();
-    const visible = await checkbox.isVisible({ timeout }).catch(() => false);
-    if (!visible) {
+    const detected = await page.waitForFunction(() => {
+      const url = String(window.location.href || '').toLowerCase();
+      const checkbox = document.querySelector('input#Details[name="Details"]');
+      const modal = document.querySelector('#imageModel');
+      return url.includes('/app/auth/welcome.xhtml') || Boolean(checkbox) || Boolean(modal);
+    }, null, { timeout }).then(() => true).catch(() => false);
+
+    if (!detected) {
       return { success: true, skipped: true };
     }
 
+    const checkboxAttached = await page
+      .waitForSelector('input#Details[name="Details"]', { state: 'attached', timeout: 10000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!checkboxAttached) {
+      return { success: true, skipped: true };
+    }
+    await page.waitForSelector('input#btn', { state: 'attached', timeout: 10000 });
+
     console.log('[traces][taxpayer-login] TAX PAYER old website permission popup detected');
+    console.log('[traces][taxpayer-login] TAX PAYER old website permission checkbox click started');
+    const checkbox = page.locator('input#Details[name="Details"]').first();
+    await checkbox.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
     await this.markLocatorRedSafely(checkbox);
-    const alreadyChecked = await checkbox.isChecked({ timeout: 1000 }).catch(async () => {
+
+    let checked = await checkbox.isChecked({ timeout: 1000 }).catch(async () => {
       return checkbox.evaluate((el) => Boolean(el?.checked)).catch(() => false);
     });
-    if (!alreadyChecked) {
+
+    if (!checked) {
       await checkbox.click({ force: true });
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(250);
+      checked = await checkbox.isChecked({ timeout: 1000 }).catch(async () => {
+        return checkbox.evaluate((el) => Boolean(el?.checked)).catch(() => false);
+      });
+    }
+
+    if (!checked) {
+      checked = await page.evaluate(() => {
+        const details = document.querySelector('input#Details[name="Details"]');
+        if (!details) return false;
+        if (!details.checked) {
+          details.click?.();
+          details.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          details.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+        }
+        return Boolean(details.checked);
+      }).catch(() => false);
+      await page.waitForTimeout(250);
+    }
+
+    if (!checked) {
+      throw new Error('TAX PAYER old website permission checkbox did not get checked.');
     }
 
     await page.waitForFunction(() => {
       const details = document.querySelector('input#Details[name="Details"]');
-      const proceed = document.querySelector('input#btn[type="button"], input#btn');
+      const proceed = document.querySelector('input#btn[type="button"][value="Proceed"], input#btn[type="button"], input#btn');
       if (!details || !proceed) return false;
       const style = window.getComputedStyle(proceed);
       return Boolean(details.checked)
@@ -3478,9 +3602,126 @@ class TracesPlaywrightService {
         && style.visibility !== 'hidden';
     }, null, { timeout: 10000 });
 
-    const proceedButton = page.locator('input#btn[type="button"], input#btn').first();
+    const proceedButton = page.locator('input#btn[type="button"][value="Proceed"], input#btn[type="button"], input#btn').first();
+    await proceedButton.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
     await this.markLocatorRedSafely(proceedButton);
-    await proceedButton.click({ force: true });
+    console.log('[traces][taxpayer-login] TAX PAYER old website permission Proceed click started');
+    const waitForPermissionPopupClosed = async (waitTimeout = 2000) => {
+      return page.waitForFunction(() => {
+        const url = String(window.location.href || '').toLowerCase();
+        const modal = document.querySelector('#imageModel');
+        const dialog = modal?.closest('[role="dialog"], .ui-dialog');
+        const visibleTarget = dialog || modal;
+        if (!visibleTarget) return true;
+        const rect = visibleTarget.getBoundingClientRect();
+        const style = window.getComputedStyle(visibleTarget);
+        const visible = rect.width > 0
+          && rect.height > 0
+          && style.display !== 'none'
+          && style.visibility !== 'hidden'
+          && style.opacity !== '0';
+        return !url.includes('/app/auth/welcome.xhtml') || !visible;
+      }, null, { timeout: waitTimeout }).then(() => true).catch(() => false);
+    };
+
+    const proceedClickWorked = async (methodName) => {
+      const closed = await waitForPermissionPopupClosed(2200);
+      if (closed) {
+        console.log(`[traces][taxpayer-login] TAX PAYER old website permission Proceed accepted via ${methodName}`);
+      }
+      return closed;
+    };
+
+    let lastProceedError = null;
+
+    try {
+      await proceedButton.click({ force: true, timeout: 3000 });
+    } catch (error) {
+      lastProceedError = error;
+    }
+    let proceedAccepted = await proceedClickWorked('Playwright click');
+
+    if (!proceedAccepted) {
+      const buttonBox = await proceedButton.boundingBox().catch(() => null);
+      if (buttonBox) {
+        const centerX = buttonBox.x + (buttonBox.width / 2);
+        const centerY = buttonBox.y + (buttonBox.height / 2);
+        await page.mouse.move(centerX, centerY).catch(() => {});
+        await page.mouse.down().catch(() => {});
+        await page.waitForTimeout(80);
+        await page.mouse.up().catch((error) => {
+          lastProceedError = error;
+        });
+      }
+      proceedAccepted = await proceedClickWorked('mouse coordinates');
+    }
+
+    if (!proceedAccepted) {
+      await proceedButton.focus().catch(() => {});
+      await page.keyboard.press('Enter').catch((error) => {
+        lastProceedError = error;
+      });
+      proceedAccepted = await proceedClickWorked('keyboard Enter');
+    }
+
+    if (!proceedAccepted) {
+      await proceedButton.focus().catch(() => {});
+      await page.keyboard.press('Space').catch((error) => {
+        lastProceedError = error;
+      });
+      proceedAccepted = await proceedClickWorked('keyboard Space');
+    }
+
+    if (!proceedAccepted) {
+      await page.evaluate(() => {
+        const proceed = document.querySelector('input#btn[type="button"][value="Proceed"], input#btn[type="button"], input#btn');
+        if (!proceed) return;
+        const rect = proceed.getBoundingClientRect();
+        const clientX = rect.left + (rect.width / 2);
+        const clientY = rect.top + (rect.height / 2);
+        for (const eventName of ['mouseover', 'mousedown', 'mouseup', 'click']) {
+          proceed.dispatchEvent(new MouseEvent(eventName, {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            button: 0,
+            buttons: eventName === 'mousedown' ? 1 : 0,
+            clientX,
+            clientY
+          }));
+        }
+      }).catch((error) => {
+        lastProceedError = error;
+      });
+      proceedAccepted = await proceedClickWorked('DOM mouse events');
+    }
+
+    if (!proceedAccepted) {
+      const directMethod = await page.evaluate(() => {
+        const proceed = document.querySelector('input#btn[type="button"][value="Proceed"], input#btn[type="button"], input#btn');
+        if (!proceed) return 'missing-button';
+        if (typeof window.goCancel === 'function') {
+          window.goCancel();
+          return 'goCancel';
+        }
+        if (typeof proceed.onclick === 'function') {
+          proceed.onclick.call(proceed, new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          return 'onclick';
+        }
+        proceed.click?.();
+        return 'dom-click';
+      }).catch((error) => {
+        lastProceedError = error;
+        return 'failed';
+      });
+
+      proceedAccepted = await proceedClickWorked(directMethod);
+      if (!proceedAccepted) {
+        await this.saveDebugArtifacts(page, 'taxpayer-old-website-proceed-still-open').catch(() => {});
+        throw new Error(`TAX PAYER old website permission Proceed did not close popup. Last error: ${lastProceedError?.message || lastProceedError || 'none'}`);
+      }
+    }
+
     await page.waitForTimeout(700);
     console.log('[traces][taxpayer-login] TAX PAYER old website permission popup Proceed clicked');
     return { success: true, skipped: false };

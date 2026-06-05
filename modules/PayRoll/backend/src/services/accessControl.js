@@ -364,7 +364,6 @@ function isSelfServiceReadPath(path) {
 function isSelfServiceWritePath(path, method, body = {}) {
   const upperMethod = String(method || "").toUpperCase();
   if ((path === "/checkin/self" || path === "/checkout/self") && upperMethod === "POST") return true;
-  if (path === "/attendance/checkins" && upperMethod === "POST") return true;
   if (path === "/leave-applications" && upperMethod === "POST") return true;
   if (path.startsWith("/leave-applications/") && upperMethod === "PUT") return true;
   if (path.startsWith("/leave-applications/") && path.endsWith("/status") && upperMethod === "PATCH") {

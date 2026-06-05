@@ -23,6 +23,11 @@ const inputClass =
 const textareaClass =
   "w-full min-h-[90px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary-500/40 disabled:bg-slate-50 disabled:text-slate-500";
 
+function currentDate(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function Field({
   label,
   htmlFor,
@@ -177,6 +182,7 @@ export default function CompanyDetailsForm({
             type="date"
             className={inputClass}
             value={values.date_of_incorporation}
+            max={currentDate()}
             onChange={handleTextChange("date_of_incorporation")}
             disabled={readOnly}
           />

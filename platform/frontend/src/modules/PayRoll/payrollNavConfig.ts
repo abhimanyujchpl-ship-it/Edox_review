@@ -153,7 +153,7 @@ export const PAYROLL_PRIMARY_NAV: PayrollPrimaryNavItem[] = [
       },
       {
         id: "attendance-checkin",
-        label: "Checkin",
+        label: "Check-In / Check-Out",
         path: "/module/payroll/attendance-management/checkin",
         icon: CalendarClock,
         description: "Check-in and check-out event review, manual adjustments, and monitoring controls will be handled here.",

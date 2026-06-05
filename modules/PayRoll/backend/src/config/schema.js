@@ -230,6 +230,22 @@ CREATE TABLE IF NOT EXISTS ${tableName} (
 )
 `);
 
+const ATTENDANCE_RECORD_COLUMN_MIGRATIONS = [
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS department_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS shift_id INTEGER`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS attendance_date DATE`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS check_in_time VARCHAR(40)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS check_out_time VARCHAR(40)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS work_hours VARCHAR(20)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS ot_hours VARCHAR(20)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS late_by_minutes INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS early_exit_minutes INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS location_name TEXT`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS latitude NUMERIC(12, 8)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS longitude NUMERIC(12, 8)`,
+  `ALTER TABLE IF EXISTS payroll_attendance_records ADD COLUMN IF NOT EXISTS attendance_status VARCHAR(50)`
+];
+
 const CREATE_ATTENDANCE_IMPORT_BATCHES_TABLE = `
 CREATE TABLE IF NOT EXISTS payroll_attendance_import_batches (
   id SERIAL PRIMARY KEY,
@@ -302,6 +318,9 @@ const OPERATION_SCHEMA_INDEXES = [
   ]),
   `CREATE INDEX IF NOT EXISTS ix_payroll_attendance_import_batches_entity_month
    ON payroll_attendance_import_batches (entity_id, payroll_month)
+   WHERE deleted_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS ix_payroll_attendance_records_entity_date
+   ON payroll_attendance_records (entity_id, attendance_date)
    WHERE deleted_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS ix_payroll_salary_advice_batches_entity_month
    ON payroll_salary_advice_batches (entity_id, payroll_month)
@@ -471,6 +490,9 @@ export async function ensurePayrollSchema() {
   await pool.query(CREATE_SALARY_COMPONENTS_TABLE);
   await pool.query(CREATE_MASTER_RECORDS_TABLE);
   for (const statement of CREATE_OPERATION_TABLES) {
+    await pool.query(statement);
+  }
+  for (const statement of ATTENDANCE_RECORD_COLUMN_MIGRATIONS) {
     await pool.query(statement);
   }
   await pool.query(CREATE_ATTENDANCE_IMPORT_BATCHES_TABLE);

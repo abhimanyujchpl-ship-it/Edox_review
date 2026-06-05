@@ -25,6 +25,22 @@ const DEPARTMENT_SCOPED_MASTER_TYPES = new Set([
   "roster"
 ]);
 
+function currentIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const partValue = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${partValue("year")}-${partValue("month")}-${partValue("day")}`;
+}
+
+function isFutureDate(value) {
+  const text = String(value || "").trim();
+  return YYYY_MM_DD_RE.test(text) && text > currentIndiaDate();
+}
+
 function parseEntityId(raw) {
   const value = Number.parseInt(String(raw ?? "").trim(), 10);
   if (!Number.isInteger(value) || value <= 0) return null;
@@ -929,6 +945,8 @@ function validatePayload(definition, payload, saveMode) {
     if (isDateFieldName(lowerField)) {
       if (!YYYY_MM_DD_RE.test(value) && !YYYY_MM_RE.test(value)) {
         errors[field] = "Enter a valid date.";
+      } else if (isFutureDate(value)) {
+        errors[field] = "Future dates are not allowed.";
       }
     }
 

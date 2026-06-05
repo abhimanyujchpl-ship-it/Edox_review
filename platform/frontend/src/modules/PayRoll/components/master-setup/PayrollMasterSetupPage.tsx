@@ -50,6 +50,11 @@ const MINUTE_OPTIONS: MasterFieldOption[] = Array.from({ length: 60 }, (_, index
 });
 const PERIOD_OPTIONS: MasterFieldOption[] = ["AM", "PM"].map((period) => ({ value: period, label: period }));
 
+function currentDate(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 function initialValues(config: MasterSetupPageConfig): FormValues {
   const values: FormValues = {};
   for (const field of config.fields) {
@@ -423,8 +428,12 @@ function validate(
     if ((lowerName.includes("pin_code") || lowerName === "pin") && !PIN_RE.test(text)) {
       errors[field.name] = "PIN code must be 6 digits.";
     }
-    if (field.type === "date" && !DATE_RE.test(text)) {
-      errors[field.name] = "Enter a valid date.";
+    if (field.type === "date") {
+      if (!DATE_RE.test(text)) {
+        errors[field.name] = "Enter a valid date.";
+      } else if (text > currentDate()) {
+        errors[field.name] = "Future dates are not allowed.";
+      }
     }
     if (field.type === "month" && !MONTH_RE.test(text)) {
       errors[field.name] = "Enter a valid month.";
@@ -1138,6 +1147,7 @@ function MasterInput({
         value={String(value || "")}
         disabled={disabled}
         placeholder={field.placeholder}
+        max={field.type === "date" ? currentDate() : undefined}
         onChange={(event) => onChange(field.name.toLowerCase().includes("code") ? event.target.value.toUpperCase() : event.target.value)}
         className={inputClass}
       />

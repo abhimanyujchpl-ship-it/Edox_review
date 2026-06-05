@@ -1,6 +1,11 @@
 import { Router } from "express";
 
 import { pool } from "../config/db.js";
+import {
+  duplicateAttendanceMessage,
+  findDuplicateAttendanceRecord,
+  syncAttendanceRecordColumns
+} from "../services/attendanceSummaryService.js";
 
 const UNAUTHORIZED_MESSAGE = "You do not have permission to perform this payroll action.";
 
@@ -208,6 +213,11 @@ router.post("/checkin/self", async (req, res, next) => {
       check_in_longitude: longitude,
       check_in_remark: remark
     };
+    const duplicate = await findDuplicateAttendanceRecord(entityId, payload);
+    if (duplicate) {
+      res.status(422).json({ detail: duplicateAttendanceMessage(payload) });
+      return;
+    }
     const userId = parseUserId(req);
 
     const { rows } = await pool.query(
@@ -241,6 +251,7 @@ router.post("/checkin/self", async (req, res, next) => {
         userId
       ]
     );
+    await syncAttendanceRecordColumns(rows[0].id, entityId, payload, "checked_in", rows[0]);
 
     res.json({
       success: true,
@@ -308,6 +319,7 @@ router.post("/checkout/self", async (req, res, next) => {
       `,
       [JSON.stringify(payload), parseUserId(req), existing.id, entityId]
     );
+    await syncAttendanceRecordColumns(rows[0].id, entityId, payload, "checked_out", rows[0]);
 
     res.json({
       success: true,

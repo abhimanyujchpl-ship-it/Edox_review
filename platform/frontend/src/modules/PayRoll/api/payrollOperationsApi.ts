@@ -6,11 +6,17 @@ import type {
   PayrollOperationEnvelope,
   PayrollOperationListEnvelope,
   PayrollOperationRecord,
+  PayrollAttendanceSummary,
   PayrollSalaryAdviceBatch,
   PayrollSalaryAdviceEnvelope,
   PayrollSalaryAdviceLine,
   PayrollSalaryAdviceListEnvelope,
 } from "../types/payrollOperations";
+
+export type FetchOperationRecordsResult = {
+  records: PayrollOperationRecord[];
+  summary?: PayrollAttendanceSummary | null;
+};
 
 function normalizeApiError(error: unknown, fallback: string): PayrollOperationApiError {
   if (!axios.isAxiosError(error)) {
@@ -47,7 +53,7 @@ export async function fetchOperationRecords(
   apiPath: string,
   entityId: number,
   filters?: { month?: string; date?: string; status?: string },
-): Promise<PayrollOperationRecord[]> {
+): Promise<FetchOperationRecordsResult> {
   const response = await api.get<PayrollOperationListEnvelope>(apiPath, {
     params: {
       entity_id: entityId,
@@ -56,7 +62,10 @@ export async function fetchOperationRecords(
       ...(filters?.status ? { status: filters.status } : {}),
     },
   });
-  return response.data?.data || [];
+  return {
+    records: response.data?.data || [],
+    summary: response.data?.summary || null,
+  };
 }
 
 export async function saveOperationRecord({

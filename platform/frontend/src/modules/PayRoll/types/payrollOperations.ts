@@ -58,6 +58,19 @@ export type PayrollOperationRecord = {
   employee_id?: number | null;
   employee_code?: string | null;
   employee_name?: string | null;
+  attendance_date?: string | null;
+  check_date?: string | null;
+  check_in_time?: string | null;
+  check_out_time?: string | null;
+  in_time?: string | null;
+  out_time?: string | null;
+  work_hours?: string | null;
+  ot_hours?: string | null;
+  late_by?: string | null;
+  early_exit?: string | null;
+  department?: string | null;
+  shift?: string | null;
+  location_name?: string | null;
   operation_key?: string | null;
   payroll_month?: string | null;
   operation_date?: string | null;
@@ -71,6 +84,23 @@ export type PayrollOperationRecord = {
   deleted_at?: string | null;
 };
 
+export type PayrollAttendanceSummary = {
+  date?: string;
+  present_today: number;
+  absent_today: number;
+  on_leave: number;
+  checked_in: number;
+  checked_out: number;
+  late_arrivals: number;
+  early_exit: number;
+  total_work_minutes: number;
+  total_work_hours: string;
+  total_ot_minutes: number;
+  total_ot_hours: string;
+  active_employees: number;
+  attendance_percentage: number;
+};
+
 export type PayrollOperationEnvelope = {
   success: boolean;
   data: PayrollOperationRecord | null;
@@ -80,6 +110,7 @@ export type PayrollOperationEnvelope = {
 export type PayrollOperationListEnvelope = {
   success: boolean;
   data: PayrollOperationRecord[];
+  summary?: PayrollAttendanceSummary | null;
   message?: string | null;
 };
 
