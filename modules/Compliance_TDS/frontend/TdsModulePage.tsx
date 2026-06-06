@@ -23,7 +23,6 @@ const ApprovalFinalizationPage = lazy(() => import("./pages/ApprovalFinalization
 const ReportsDashboardsPage = lazy(() => import("./pages/ReportsDashboardsPage"));
 const AdjustmentsCorrectionsPage = lazy(() => import("./pages/AdjustmentsCorrectionsPage"));
 const ValidationSystemControlsPage = lazy(() => import("./pages/ValidationSystemControlsPage"));
-const BuilderPage = lazy(() => import("./pages/BuilderPage"));
 const TdsFilingPage = lazy(() => import("./pages/TdsFilingPage"));
 const ThreeCdReportingPage = lazy(() => import("./pages/ThreeCdReportingPage"));
 const TracesDownloadsPage = lazy(() => import("../../../platform/frontend/src/modules/external-connectors/pages/traces/DownloadsPage"));
@@ -106,7 +105,6 @@ export default function TdsModulePage() {
             <Route path="reports" element={<ReportsDashboardsPage />} />
             <Route path="adjustments" element={<AdjustmentsCorrectionsPage />} />
             <Route path="system-controls" element={<ValidationSystemControlsPage />} />
-            <Route path="builder" element={<BuilderPage />} />
             <Route path="filing" element={<TdsFilingPage />} />
             <Route path="3cd-reporting" element={<ThreeCdReportingPage />} />
           </Route>
